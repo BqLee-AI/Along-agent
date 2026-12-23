@@ -14,6 +14,7 @@ import type {
   BrowserSearchPublicWebPayload,
   LearnDocsSearchPayload,
   RemoteMcpResultPayload,
+  SandboxRunPayload,
 } from '@along/contracts';
 import type {
   FollowupRegisteredPayload,
@@ -86,7 +87,8 @@ export type ToolId =
   | 'browser_use'
   | 'browser_search_public_web'
   | 'browser_research_public_web'
-  | 'read_attachment_slice';
+  | 'read_attachment_slice'
+  | 'sandbox_run';
 
 /** Shared capability predicate for paginated `list_tasks` parameters (`after_task_id`, `future_only`). */
 export function canPaginateTaskList(allowlist: readonly string[]): boolean {
@@ -327,6 +329,7 @@ export type ToolPayload =
   | BrowserSearchPublicWebPayload
   | BrowserResearchPublicWebPayload
   | AttachmentSlicePayload
+  | SandboxRunPayload
   | EvidencePayload
   | WorkspaceResult;
 export type ToolResult =

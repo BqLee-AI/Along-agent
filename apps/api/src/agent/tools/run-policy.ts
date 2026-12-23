@@ -74,6 +74,11 @@ export function deriveRunTaint(
     if (!policy) throw forbidden('unknown tool observation source');
     if (row.state !== 'completed' || row.outcome_kind === 'denied') continue;
     for (const source of policy.producesTaint) taint.add(source);
+    // Preserve host-frozen sandbox input sources (e.g. directly mounted workspace files -> P)
+    // across pause/compact/attempt recovery even when the Run never called workspace_read.
+    if (row.sandbox_input_sources) {
+      for (const source of row.sandbox_input_sources) taint.add(source);
+    }
   }
   return {
     context,

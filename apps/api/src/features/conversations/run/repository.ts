@@ -75,6 +75,7 @@ export interface FrozenContext {
   /** Frozen model vision capability at admission; pause/resume never re-interprets live metadata. */
   modelImageInput?: boolean | null;
   hasDocumentAttachments?: boolean;
+  sandboxEnabled?: boolean;
 }
 export interface LockedRun {
   run: RunRow;

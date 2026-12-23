@@ -8,6 +8,7 @@ import {
 } from '../../../features/approvals/public.js';
 import {
   canonicalWorkspaceFilename,
+  canOpenWorkspaceFile,
   compileWorkspaceEdit,
   getWorkspaceOutputIdentity,
   hashBytes,
@@ -15,6 +16,7 @@ import {
   utf8Bytes,
   isCurrentWorkspaceWritablePath,
 } from '../../../features/workspaces/public.js';
+import { hasRunBoundAttachment } from '../../../features/conversations/public.js';
 import { forbidden, stateConflict } from '../../../platform/errors.js';
 import { botScopeAllows, lockRunBotScope, type BotScope } from '../../../features/bots/public.js';
 import { isFrozenMcpToolAuthorizedInTx } from '../../../features/remote-mcp/public.js';
@@ -32,6 +34,7 @@ import {
   WorkspaceCreateInputSchema,
   WorkspaceReplaceInputSchema,
 } from '../schemas.js';
+import { SandboxRunInputSchema } from '@along/contracts';
 import {
   canonicalJson,
   digestInvocationArgs,
@@ -277,6 +280,64 @@ async function insertReservation(
   let documentEdit: ToolContext['documentEdit'];
   let documentCreate: ToolContext['documentCreate'];
   let documentApprovalId: string | undefined;
+  let sandboxMounts:
+    | Array<
+        | { source: 'attachment'; attachment_id: string; mount_name?: string }
+        | {
+            source: 'workspace';
+            workspace_grant: NonNullable<ToolContext['workspaceGrant']>;
+            relative_path: string;
+            mount_name?: string;
+          }
+      >
+    | undefined;
+  let sandboxInputSources: Array<'private_local' | 'external_untrusted'> | undefined;
+  if (input.toolId === 'sandbox_run') {
+    if (ctx.authorizationRevision !== 'delegation/1' || input.executionKind !== 'non_transactional')
+      throw forbidden();
+    if (!botScopeAllows(scope, 'sandbox_run')) throw forbidden();
+    const args = SandboxRunInputSchema.parse(input.args);
+    const grants = ctx.workspaceGrants ?? [];
+    const mounts: NonNullable<typeof sandboxMounts> = [];
+    const sources = new Set<'private_local' | 'external_untrusted'>();
+    for (const file of args.input_files ?? []) {
+      if (file.source === 'attachment') {
+        const ok = await hasRunBoundAttachment(client, {
+          ownerId: ctx.ownerId,
+          conversationId: ctx.conversationId,
+          runId: ctx.runId,
+          attachmentId: file.attachment_id,
+        });
+        if (!ok) throw forbidden('attachment outside current Run authority');
+        sources.add('external_untrusted');
+        sources.add('private_local');
+        mounts.push({
+          source: 'attachment',
+          attachment_id: file.attachment_id,
+          ...(file.mount_name ? { mount_name: file.mount_name } : {}),
+        });
+      } else {
+        const grant = await resolveCurrentFrozenWorkspaceGrant(
+          client,
+          ctx.ownerId,
+          grants,
+          file.workspace_id,
+        );
+        if (!botScopeAllows(scope, 'sandbox_run', grant.workspace_id)) throw forbidden();
+        const readable = await canOpenWorkspaceFile(ctx.ownerId, grant, file.relative_path, client);
+        if (!readable) throw forbidden('workspace file outside current Run authority');
+        sources.add('private_local');
+        mounts.push({
+          source: 'workspace',
+          workspace_grant: grant,
+          relative_path: file.relative_path,
+          ...(file.mount_name ? { mount_name: file.mount_name } : {}),
+        });
+      }
+    }
+    sandboxMounts = mounts;
+    sandboxInputSources = [...sources];
+  }
   if (input.toolId.startsWith('workspace_')) {
     if (ctx.authorizationRevision !== 'delegation/1') throw forbidden();
     const grants = ctx.workspaceGrants ?? [];
@@ -429,6 +490,8 @@ async function insertReservation(
         ...(documentEdit ? { documentEdit } : {}),
         ...(documentCreate ? { documentCreate } : {}),
         ...(documentApprovalId === undefined ? {} : { documentApprovalId }),
+        ...(sandboxMounts !== undefined ? { sandboxMounts } : {}),
+        ...(sandboxInputSources !== undefined ? { sandboxInputSources } : {}),
       }),
     ],
   );

@@ -3,9 +3,11 @@ import type { Pool, PoolClient } from 'pg';
 import {
   commitTransaction,
   discardAfterCommit,
+  isDefiniteCommitAbort,
   rollbackTransaction,
   setTransactionOwner,
   withTransaction,
+  type TransactionOptions,
 } from '../../../db/transaction.js';
 import { getDbOwner, runWithDbOwner, runWithoutDbOwner } from '../../../db/rls-context.js';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
@@ -90,17 +92,24 @@ export class RunOwnership {
   }
 
   /** No external I/O belongs inside this serialized transaction. */
-  async transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  async transaction<T>(
+    fn: (client: PoolClient) => Promise<T>,
+    options?: TransactionOptions,
+  ): Promise<T> {
     const { promise, resolve } = Promise.withResolvers<void>();
     const previous = this.queue;
     this.queue = promise;
     await previous;
     try {
-      if (this.closed || this.lost) throw stateConflict('Run ownership lost');
+      if (this.closed || this.lost) {
+        options?.onOutcome?.('rolled_back');
+        throw stateConflict('Run ownership lost');
+      }
       try {
         await this.client.query('BEGIN');
       } catch (error) {
         this.lose();
+        options?.onOutcome?.('rolled_back');
         throw error;
       }
       let value: T;
@@ -117,24 +126,30 @@ export class RunOwnership {
         // Release its row locks before another session accounts for late effects.
         try {
           await rollbackTransaction(this.client);
+          options?.onOutcome?.('rolled_back');
         } catch {
           this.lose();
+          options?.onOutcome?.('uncertain_commit');
         }
         throw error;
       }
       if (this.lost || this.closed) {
         try {
           await rollbackTransaction(this.client);
+          options?.onOutcome?.('rolled_back');
         } catch {
           this.lose();
+          options?.onOutcome?.('uncertain_commit');
         }
         throw stateConflict('Run ownership lost');
       }
       try {
         await commitTransaction(this.client);
+        options?.onOutcome?.('committed');
       } catch (error) {
         discardAfterCommit(this.client);
         this.lose();
+        options?.onOutcome?.(isDefiniteCommitAbort(error) ? 'rolled_back' : 'uncertain_commit');
         throw error;
       }
       return value;
@@ -169,7 +184,8 @@ export async function withRunTransaction<T>(
   pool: Pool,
   ownership: Pick<RunOwnership, 'transaction'> | undefined,
   fn: (client: PoolClient) => Promise<T>,
+  options?: TransactionOptions,
 ): Promise<T> {
-  if (ownership) return ownership.transaction(fn);
-  return withTransaction(pool, fn);
+  if (ownership) return ownership.transaction(fn, options);
+  return withTransaction(pool, fn, undefined, options);
 }

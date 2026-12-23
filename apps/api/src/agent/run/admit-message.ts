@@ -70,6 +70,7 @@ import type { ConversationDeps, RunContext, StartResult } from '../execution/con
 import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
 import { buildHarnessStart, unavailable } from '../runtime/context.js';
 import { buildFrozenMcpToolPolicies } from '../tools/definitions.js';
+import { codeRunnerConfigured } from '../../platform/code-runner-client.js';
 import {
   isAccountMemoryAdvice,
   isBlockingReminderDirective,
@@ -424,11 +425,19 @@ export async function startConversationRun(
                 feishuUrl,
               )
             : null;
+        const allowSandboxRun =
+          !fromExtension &&
+          Boolean(ownership) &&
+          !feishuDocx &&
+          allowedTools.has('sandbox_run') &&
+          codeRunnerConfigured() &&
+          storageEnabled();
         allowlist = narrowPrivateSourceAllowlist(allowlist, {
           hasFeishuDocx: Boolean(feishuDocx),
           hasFiles: Boolean(input.files),
           hasAttachments: claimedAttachments.length > 0,
           hasDocumentAttachments,
+          allowSandboxRun,
         });
         const explicitReminderIntent = Boolean(
           input.page_context &&
@@ -615,6 +624,7 @@ export async function startConversationRun(
           trustedExecutionContext,
           modelImageInput: selected.image_input,
           ...(hasDocumentAttachments ? { hasDocumentAttachments: true } : {}),
+          ...(allowlist.includes('sandbox_run') ? { sandboxEnabled: true } : {}),
         };
         const { r3Context, contextPolicy } = await initializeRun(
           client,

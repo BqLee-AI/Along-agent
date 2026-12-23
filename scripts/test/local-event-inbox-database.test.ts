@@ -191,7 +191,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
         });
         expect(await db.inspectEventCutover('0052')).toEqual({ version: '0052', ...inventory });
         await expect(db.initialize()).rejects.toMatchObject({ code: 'explicit_upgrade_required' });
-        expect((await db.upgrade()).version).toBe('0088');
+        expect((await db.upgrade()).version).toBe('0089');
         expect(await db.inspectEventCutover('0055')).toEqual({ version: '0055', ...inventory });
       });
       const queued = randomUUID();
@@ -239,6 +239,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
           '0086',
           '0087',
           '0088',
+          '0089',
         ]);
         await client.query(
           `INSERT INTO agent_event_inbox(id,owner_id,conversation_id,source,source_key,payload_hash,run_id,handed_off_at,rejected_at,rejection_reason)
@@ -258,8 +259,8 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
       ].sort((left, right) => left.id.localeCompare(right.id));
       for (let restart = 0; restart < 2; restart++) {
         await deployment(url, async (db) => {
-          expect((await db.initialize()).version).toBe('0088');
-          expect((await db.upgrade()).version).toBe('0088');
+          expect((await db.initialize()).version).toBe('0089');
+          expect((await db.upgrade()).version).toBe('0089');
           expect(await db.inspectEventCutover('0055')).toEqual({
             version: '0055',
             ...inventory,
@@ -302,7 +303,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
         expect(await originalFacts(client)).toEqual(before);
         await client.query('DROP EVENT TRIGGER cutover_index_failure');
       });
-      await deployment(url, async (db) => expect((await db.upgrade()).version).toBe('0088'));
+      await deployment(url, async (db) => expect((await db.upgrade()).version).toBe('0089'));
       await sql(url, async (client) => expect(await originalFacts(client)).toEqual(before));
     });
   }, 90_000);
@@ -332,7 +333,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
       await sql(url, (client) =>
         client.query("DELETE FROM schema_migrations WHERE version='0053'"),
       );
-      await deployment(url, async (db) => expect((await db.upgrade()).version).toBe('0088'));
+      await deployment(url, async (db) => expect((await db.upgrade()).version).toBe('0089'));
       await sql(url, (client) =>
         client.query(`ALTER TABLE agent_followups DROP CONSTRAINT agent_followups_check;
         ALTER TABLE agent_followups ADD CONSTRAINT agent_followups_check CHECK (expires_at >= due_at)`),
@@ -340,7 +341,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
       await deployment(url, async (db) =>
         expect(await db.classify()).toMatchObject({
           kind: 'unknown',
-          version: '0088',
+          version: '0089',
           reason: 'baseline_additional_constraints_mismatch',
         }),
       );
@@ -354,7 +355,7 @@ databaseTests('0053–0055 event cutover against isolated PG16', () => {
       await deployment(url, async (db) =>
         expect(await db.classify()).toMatchObject({
           kind: 'unknown',
-          version: '0088',
+          version: '0089',
           reason: 'baseline_additional_indexes_mismatch',
         }),
       );

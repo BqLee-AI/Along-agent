@@ -53,15 +53,27 @@ services:
       BROWSER_RUNNER_URL:
       BROWSER_RUNNER_INSTANCES:
       BROWSER_MAX_SESSIONS_PER_OWNER:
+      SANDBOX_RUNNER_SOCKET: ${SANDBOX_RUNNER_SOCKET:-}
+      SANDBOX_RUNNER_AUTH_SECRET:
+      OBJECT_STORAGE_ENDPOINT: ${OBJECT_STORAGE_ENDPOINT:-}
+      OBJECT_STORAGE_PUBLIC_ENDPOINT: ${OBJECT_STORAGE_PUBLIC_ENDPOINT:-}
+      OBJECT_STORAGE_REGION: ${OBJECT_STORAGE_REGION:-auto}
+      OBJECT_STORAGE_BUCKET: ${OBJECT_STORAGE_BUCKET:-}
+      OBJECT_STORAGE_ACCESS_KEY_ID:
+      OBJECT_STORAGE_SECRET_ACCESS_KEY:
+      OBJECT_STORAGE_FORCE_PATH_STYLE: ${OBJECT_STORAGE_FORCE_PATH_STYLE:-true}
       WEB_SEARCH_URL: ${WEB_SEARCH_URL:-}
       WEB_SEARCH_FREE_URL: ${WEB_SEARCH_FREE_URL:-}
       WEB_SEARCH_BAIDU_URL: ${WEB_SEARCH_BAIDU_URL:-}
       DEEPSEEK_SEARCH_API_KEY:
     ports:
       - '3000:3000'
+    group_add:
+      - '10004'
     volumes:
       - workspace_data:/var/lib/along/workspaces
       - browser_runner_socket:/run/along-browser:ro
+      - sandbox_runner_socket:/run/along-sandbox:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -118,6 +130,34 @@ services:
     volumes:
       - browser_egress_socket:/run/along-egress
 
+  code-runner:
+    profiles: [sandbox]
+    restart: unless-stopped
+    build:
+      context: ../../apps/code-runner
+      target: runner
+    network_mode: none
+    environment:
+      SANDBOX_RUNNER_AUTH_SECRET:
+      SANDBOX_RUNNER_SOCKET: /run/along-sandbox/runner.sock
+      SANDBOX_RUNNER_SOCKET_GID: '10004'
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    # Controller holds only these four narrow caps to spawn uid=10003 via setpriv,
+    # reap surviving descendants, and reclaim out/ without DAC_OVERRIDE or SYS_ADMIN.
+    cap_add: [SETUID, SETGID, CHOWN, KILL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=../../apps/code-runner/seccomp-sandbox.json
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=256m,mode=1777
+    mem_limit: 1g
+    cpus: 2
+    pids_limit: 128
+    volumes:
+      - sandbox_runner_socket:/run/along-sandbox
+
 networks:
   browser_internet:
     driver: bridge
@@ -127,3 +167,4 @@ volumes:
   workspace_data:
   browser_runner_socket:
   browser_egress_socket:
+  sandbox_runner_socket:

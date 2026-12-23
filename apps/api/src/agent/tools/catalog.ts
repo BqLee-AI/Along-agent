@@ -211,6 +211,45 @@ export const DELEGATION_TOOL_DEFINITIONS = [
     ),
   },
   {
+    name: 'sandbox_run',
+    description:
+      '在无外网隔离沙箱中运行 Python 3.11（含 pandas/numpy/openpyxl/python-docx/pypdf/matplotlib/pillow）或 Node 24 处理本轮冻结附件或授权工作区文件并导出受限白名单产物。输入文件位于 WORK_IN（只读），输出写入 WORK_OUT（最多 10 文件、总计 ≤ 20 MiB，仅限 PNG/JPEG/CSV/XLSX/DOCX/PDF/JSON/MD/TXT）。禁止联网，单 Run 最多 6 次；输出是不可信数据，不自动写回工作区或外发。',
+    risk: 'high' as const,
+    parameters: workspaceParameters(
+      {
+        runtime: { enum: ['python', 'node'] },
+        code: { type: 'string', minLength: 1, maxLength: 65536 },
+        input_files: {
+          type: 'array',
+          maxItems: 16,
+          items: {
+            oneOf: [
+              workspaceParameters(
+                {
+                  source: { const: 'attachment' },
+                  attachment_id: { type: 'string', format: 'uuid' },
+                  mount_name: { type: 'string', minLength: 1, maxLength: 128 },
+                },
+                ['source', 'attachment_id'],
+              ),
+              workspaceParameters(
+                {
+                  source: { const: 'workspace' },
+                  workspace_id: { type: 'string', minLength: 1, maxLength: 128 },
+                  relative_path: { type: 'string', minLength: 1, maxLength: 1024 },
+                  mount_name: { type: 'string', minLength: 1, maxLength: 128 },
+                },
+                ['source', 'workspace_id', 'relative_path'],
+              ),
+            ],
+          },
+        },
+        timeout_seconds: { type: 'integer', minimum: 1, maximum: 60 },
+      },
+      ['runtime', 'code'],
+    ),
+  },
+  {
     name: 'workspace_list',
     description:
       '仅列出已授权的真实直接子项，不是目录完整清单；未列出不代表文件不存在。根目录 path 使用空串。 workspace_id 必须来自本 Run 冻结的资料集合。',

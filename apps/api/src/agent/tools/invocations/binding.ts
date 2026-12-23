@@ -8,7 +8,11 @@ import {
   lockToolRunBinding as lockConversationToolBinding,
 } from '../../../features/conversations/public.js';
 import { feishuBotDocxGrantSchema } from '../../../features/office-connectors/public.js';
-import { assertCurrentWorkspaceGrant } from '../../../features/workspaces/public.js';
+import {
+  assertCurrentWorkspaceGrant,
+  canOpenWorkspaceFile,
+} from '../../../features/workspaces/public.js';
+import { hasRunBoundAttachment } from '../../../features/conversations/public.js';
 import { canonicalJson as serializeCanonicalJson } from '../../../platform/canonical-json.js';
 import { ApplicationError, forbidden, notFound } from '../../../platform/errors.js';
 import type { InvocationInput, ToolContext, ToolResult } from '../contracts.js';
@@ -76,6 +80,32 @@ export const frozenSchema = z
       })
       .strict()
       .optional(),
+    sandboxMounts: z
+      .array(
+        z.discriminatedUnion('source', [
+          z
+            .object({
+              source: z.literal('attachment'),
+              attachment_id: z.string().uuid(),
+              mount_name: z.string().min(1).max(128).optional(),
+            })
+            .strict(),
+          z
+            .object({
+              source: z.literal('workspace'),
+              workspace_grant: workspaceGrantSchema,
+              relative_path: z.string().min(1).max(1024),
+              mount_name: z.string().min(1).max(128).optional(),
+            })
+            .strict(),
+        ]),
+      )
+      .max(16)
+      .optional(),
+    sandboxInputSources: z
+      .array(z.enum(['private_local', 'external_untrusted']))
+      .max(2)
+      .optional(),
   })
   .strict();
 
@@ -138,19 +168,27 @@ export const permissionDenied: ToolResult = {
 
 // Conversations owns execution qualification; tools owns the immutable result
 // ledger. Keep the permission-stop check under the same Run lock as acceptance.
-export async function lockToolRunBinding(client: PoolClient, ctx: ToolContext) {
+export async function lockToolRunBinding(
+  client: PoolClient,
+  ctx: ToolContext,
+  options?: { excludeUnknownInvocationId?: string },
+) {
   const binding = await lockConversationToolBinding(client, ctx);
   if (!binding.canExecute || ctx.authorizationRevision !== 'delegation/1') return binding;
   // Unknown effects and inactive attempts are audit-only. Only a live permission
   // stop can settle outstanding batch slots without executing their tools.
+  // Live-authority acceptance for sandbox_run may exclude ONLY its own committed
+  // unknown dispatch permit; every other unknown invocation in the Run still blocks.
+  const excludeId = options?.excludeUnknownInvocationId ?? null;
   const result = await client.query<{ state: string }>(
     `SELECT state FROM tool_invocations
        WHERE owner_id=$1 AND conversation_id=$2 AND run_id=$3
-         AND (state='unknown' OR (state='completed'
-           AND accepted_result->>'status'='denied'
-           AND accepted_result->'error'->>'code' IN ('TOOL_FORBIDDEN','TOOL_DENIED')))
+         AND ((state='unknown' AND ($4::uuid IS NULL OR invocation_id <> $4::uuid))
+           OR (state='completed'
+             AND accepted_result->>'status'='denied'
+             AND accepted_result->'error'->>'code' IN ('TOOL_FORBIDDEN','TOOL_DENIED')))
        ORDER BY (state='unknown') DESC LIMIT 1`,
-    [ctx.ownerId, ctx.conversationId, ctx.runId],
+    [ctx.ownerId, ctx.conversationId, ctx.runId, excludeId],
   );
   return {
     canExecute: !result.rows.length,
@@ -179,6 +217,7 @@ export async function workspaceAuthorized(
   ctx: ToolContext,
   row: Invocation,
 ): Promise<boolean> {
+  if (row.tool_id === 'sandbox_run') return sandboxInputsAuthorized(client, ctx, row);
   if (!row.tool_id.startsWith('workspace_')) return true;
   const grant = row.frozen_context.workspaceGrant;
   if (!grant || !ctx.workspaceGrants?.some((item) => canonicalJson(item) === canonicalJson(grant)))
@@ -191,16 +230,69 @@ export async function workspaceAuthorized(
   }
 }
 
+/** Re-verify every frozen attachment or workspace input mount for `sandbox_run`. */
+export async function sandboxInputsAuthorized(
+  client: PoolClient,
+  ctx: ToolContext,
+  row: Invocation,
+): Promise<boolean> {
+  if (row.tool_id !== 'sandbox_run') return true;
+  const mounts = row.frozen_context.sandboxMounts ?? [];
+  for (const mount of mounts) {
+    if (mount.source === 'attachment') {
+      const ok = await hasRunBoundAttachment(client, {
+        ownerId: ctx.ownerId,
+        conversationId: ctx.conversationId,
+        runId: ctx.runId,
+        attachmentId: mount.attachment_id,
+      });
+      if (!ok) return false;
+    } else {
+      if (
+        !ctx.workspaceGrants?.some(
+          (item) => canonicalJson(item) === canonicalJson(mount.workspace_grant),
+        )
+      ) {
+        return false;
+      }
+      try {
+        await assertCurrentWorkspaceGrant(client, ctx.ownerId, mount.workspace_grant);
+        const readable = await canOpenWorkspaceFile(
+          ctx.ownerId,
+          mount.workspace_grant,
+          mount.relative_path,
+          client,
+        );
+        if (!readable) return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export async function liveBotAllows(
   client: PoolClient,
   ctx: ToolContext,
   row: Invocation,
 ): Promise<boolean> {
-  return botScopeAllows(
-    await lockRunBotScope(client, ctx),
-    row.tool_id,
-    row.frozen_context.workspaceGrant?.workspace_id,
-  );
+  const scope = await lockRunBotScope(client, ctx);
+  if (row.tool_id === 'sandbox_run') {
+    if (!botScopeAllows(scope, 'sandbox_run')) return false;
+    // Check EVERY workspace mount in frozen sandboxMounts so revoking one workspace
+    // while keeping sandbox_run enabled blocks dispatch, in-flight execution, and acceptance.
+    for (const mount of row.frozen_context.sandboxMounts ?? []) {
+      if (
+        mount.source === 'workspace' &&
+        !botScopeAllows(scope, 'sandbox_run', mount.workspace_grant.workspace_id)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return botScopeAllows(scope, row.tool_id, row.frozen_context.workspaceGrant?.workspace_id);
 }
 
 export async function executionContext(
@@ -267,11 +359,16 @@ export async function loadInvocation(
   ctx: ToolContext,
   input: InvocationInput,
   acceptingExternalFact = false,
+  options?: { allowSelfUnknown?: boolean },
 ): Promise<LockedInvocation> {
   // Always lock Run/attempt binding BEFORE locking tool_invocations to preserve global lock order.
-  const binding = await (
-    acceptingExternalFact ? lockToolEffectAcceptanceBinding : lockToolRunBinding
-  )(client, ctx);
+  const binding = acceptingExternalFact
+    ? await lockToolEffectAcceptanceBinding(client, ctx)
+    : await lockToolRunBinding(
+        client,
+        ctx,
+        options?.allowSelfUnknown ? { excludeUnknownInvocationId: input.invocationId } : undefined,
+      );
   const result = await client.query(
     `SELECT * FROM tool_invocations WHERE invocation_id = $1 AND owner_id = $2 AND run_id = $3 AND conversation_id = $4 FOR UPDATE`,
     [input.invocationId, ctx.ownerId, ctx.runId, ctx.conversationId],

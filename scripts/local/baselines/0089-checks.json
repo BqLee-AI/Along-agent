@@ -1,0 +1,275 @@
+{
+  "version": "0089",
+  "tables": ["run_artifacts", "run_chart_inspections"],
+  "row_security": {
+    "exempt": [],
+    "policies": [
+      {
+        "tables": ["run_artifacts", "run_chart_inspections"],
+        "expression": "(owner_id = (NULLIF(current_setting('app.current_owner_id'::text, true), ''::text))::uuid)"
+      }
+    ]
+  },
+  "columns": [
+    {
+      "table": "run_artifacts",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_artifacts",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_artifacts",
+      "name": "conversation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_artifacts",
+      "name": "run_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_artifacts",
+      "name": "invocation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_artifacts",
+      "name": "object_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_artifacts",
+      "name": "filename",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_artifacts",
+      "name": "content_type",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_artifacts",
+      "name": "byte_size",
+      "type": "int8",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_artifacts",
+      "name": "sha256",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_artifacts",
+      "name": "kind",
+      "type": "text",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_artifacts",
+      "name": "created_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    },
+    {
+      "table": "run_chart_inspections",
+      "name": "owner_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_chart_inspections",
+      "name": "run_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_chart_inspections",
+      "name": "artifact_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_chart_inspections",
+      "name": "invocation_id",
+      "type": "uuid",
+      "required": true,
+      "default": ""
+    },
+    {
+      "table": "run_chart_inspections",
+      "name": "inspected_at",
+      "type": "timestamptz",
+      "required": true,
+      "default": "now()"
+    }
+  ],
+  "constraints": [
+    {
+      "table": "run_artifacts",
+      "name": "run_artifacts_byte_size_check",
+      "type": "c",
+      "columns": ["byte_size"],
+      "expression": "(byte_size >= 0)"
+    },
+    {
+      "table": "run_artifacts",
+      "name": "run_artifacts_content_type_check",
+      "type": "c",
+      "columns": ["content_type"],
+      "expression": "((char_length(content_type) >= 1) AND (char_length(content_type) <= 200))"
+    },
+    {
+      "table": "run_artifacts",
+      "name": "run_artifacts_filename_check",
+      "type": "c",
+      "columns": ["filename"],
+      "expression": "((char_length(filename) >= 1) AND (char_length(filename) <= 255))"
+    },
+    {
+      "table": "run_artifacts",
+      "name": "run_artifacts_kind_check",
+      "type": "c",
+      "columns": ["kind"],
+      "expression": "(kind = ANY (ARRAY['image'::text, 'spreadsheet'::text, 'document'::text, 'data'::text, 'text'::text]))"
+    },
+    {
+      "table": "run_artifacts",
+      "name": "run_artifacts_owner_id_conversation_id_run_id_invocation_i_fkey",
+      "type": "f",
+      "columns": ["owner_id", "conversation_id", "run_id", "invocation_id"],
+      "expression": null,
+      "target": "tool_invocations",
+      "target_columns": ["owner_id", "conversation_id", "run_id", "invocation_id"],
+      "delete_action": "r",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "run_artifacts",
+      "name": "run_artifacts_owner_id_object_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "object_id"],
+      "expression": null,
+      "target": "stored_objects",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "r",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "run_artifacts",
+      "name": "run_artifacts_owner_id_object_id_key",
+      "type": "u",
+      "columns": ["owner_id", "object_id"],
+      "expression": null
+    },
+    {
+      "table": "run_artifacts",
+      "name": "run_artifacts_pkey",
+      "type": "p",
+      "columns": ["id"],
+      "expression": null
+    },
+    {
+      "table": "run_artifacts",
+      "name": "run_artifacts_run_id_owner_id_conversation_id_fkey",
+      "type": "f",
+      "columns": ["run_id", "owner_id", "conversation_id"],
+      "expression": null,
+      "target": "agent_runs",
+      "target_columns": ["id", "owner_id", "conversation_id"],
+      "delete_action": "r",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "run_artifacts",
+      "name": "run_artifacts_sha256_check",
+      "type": "c",
+      "columns": ["sha256"],
+      "expression": "(sha256 ~ '^[a-f0-9]{64}$'::text)"
+    },
+    {
+      "table": "tool_invocations",
+      "name": "tool_invocations_owner_conv_run_inv_uniq",
+      "type": "u",
+      "columns": ["owner_id", "conversation_id", "run_id", "invocation_id"],
+      "expression": null
+    },
+    {
+      "table": "run_chart_inspections",
+      "name": "run_chart_inspections_pkey",
+      "type": "p",
+      "columns": ["owner_id", "run_id", "artifact_id"],
+      "expression": null
+    },
+    {
+      "table": "run_artifacts",
+      "name": "run_artifacts_owner_id_run_id_invocation_id_id_key",
+      "type": "u",
+      "columns": ["owner_id", "run_id", "invocation_id", "id"],
+      "expression": null
+    },
+    {
+      "table": "run_chart_inspections",
+      "name": "run_chart_inspections_owner_id_run_id_invocation_id_artifa_fkey",
+      "type": "f",
+      "columns": ["owner_id", "run_id", "invocation_id", "artifact_id"],
+      "expression": null,
+      "target": "run_artifacts",
+      "target_columns": ["owner_id", "run_id", "invocation_id", "id"],
+      "delete_action": "r",
+      "update_action": "a",
+      "match_type": "s"
+    }
+  ],
+  "alter_constraints": [
+    {
+      "table": "stored_objects",
+      "name": "stored_objects_category_check",
+      "type": "c",
+      "columns": ["category"],
+      "expression": "(category = ANY (ARRAY['avatar'::text, 'attachment'::text, 'workspace_file'::text, 'browser_artifact'::text, 'proactive_draft'::text, 'standing_draft'::text, 'sandbox_artifact'::text]))"
+    }
+  ],
+  "indexes": [
+    {
+      "table": "run_artifacts",
+      "name": "run_artifacts_owner_run_created_idx",
+      "unique": false,
+      "method": "btree",
+      "plain": true,
+      "keys": ["owner_id", "run_id", "created_at", "id"],
+      "options": [0, 0, 0, 0],
+      "predicate": null
+    }
+  ]
+}

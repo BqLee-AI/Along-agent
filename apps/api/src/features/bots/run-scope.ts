@@ -57,6 +57,7 @@ export async function lockRunBotScope(
     frozen_browser_use: boolean;
     frozen_mcp_tools: unknown;
     frozen_attachment_slice: boolean;
+    frozen_sandbox_run: boolean;
     config: BotScope;
   }>(
     `SELECT c.bot_id, r.frozen_context->'personalBot'->>'id' AS frozen_bot_id,
@@ -71,6 +72,8 @@ export async function lockRunBotScope(
               WHERE ma.owner_id=r.owner_id AND ma.conversation_id=r.conversation_id
                 AND ma.message_id=r.input_message_id AND ma.kind IN ('pdf','xlsx','docx','csv')
             ), false) AS frozen_attachment_slice,
+            COALESCE(r.tools_allowlist ? 'sandbox_run' AND r.frozen_context->>'sandboxEnabled'='true',
+                     false) AS frozen_sandbox_run,
             b.config
        FROM agent_runs r
        JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
@@ -90,7 +93,8 @@ export async function lockRunBotScope(
         row.frozen_web_search_grant === CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT) &&
       (id !== 'browser_download_public_csv' || row.frozen_browser_download) &&
       (id !== 'browser_use' || row.frozen_browser_use) &&
-      (id !== 'read_attachment_slice' || row.frozen_attachment_slice),
+      (id !== 'read_attachment_slice' || row.frozen_attachment_slice) &&
+      (id !== 'sandbox_run' || row.frozen_sandbox_run),
   );
   // L0 read_attachment_slice is scoped to Runs that actually froze document attachments on admission,
   // so existing Bots can paginate user-uploaded office docs without widening non-attachment Runs.

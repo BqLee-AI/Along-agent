@@ -19,6 +19,8 @@ import {
 } from '../../tools/contracts.js';
 import { webSearchBackend } from '../../tools/web-search-client.js';
 import { browserRunnerConfigured } from '../../../platform/browser-runner-client.js';
+import { codeRunnerConfigured } from '../../../platform/code-runner-client.js';
+import { storageEnabled } from '../../../features/storage/public.js';
 
 const QUOTED_SPAN_RE =
   /“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|《[^》\n]*》|"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/gu;
@@ -136,6 +138,7 @@ export function buildDelegationAllowlist(workspaceSet: WorkspaceGrantSet): strin
     ...(workspaceSet.grants.some((grant) => grant.output_directories?.length)
       ? DELEGATION_WORKSPACE_CREATE_TOOL_IDS
       : []),
+    'sandbox_run',
   ];
 }
 
@@ -175,6 +178,7 @@ export function narrowPrivateSourceAllowlist(
     hasFiles: boolean;
     hasAttachments?: boolean;
     hasDocumentAttachments?: boolean;
+    allowSandboxRun?: boolean;
   },
 ): string[] {
   if (!options.hasFeishuDocx && !options.hasFiles && !options.hasAttachments) return [...allowlist];
@@ -189,10 +193,13 @@ export function narrowPrivateSourceAllowlist(
     get_user_prefs: true,
     read_run_observation: true,
   };
+  const keepSandbox =
+    options.allowSandboxRun === true && !options.hasFeishuDocx && allowlist.includes('sandbox_run');
   return [
     ...allowlist.filter((tool) => privateReadTools[tool] === true),
     ...(options.hasFeishuDocx ? ['feishu_docx_read'] : []),
     ...(options.hasDocumentAttachments ? ['read_attachment_slice'] : []),
+    ...(keepSandbox ? ['sandbox_run'] : []),
   ];
 }
 
@@ -296,6 +303,18 @@ export function resolveBrowserAndSearchAllowlist(
     ];
   // Untrusted interactive pages cannot drive other Bot capabilities in this Run.
   if (browserUse) allowlist = ['browser_use'];
+  // Drop sandbox_run if the runner service is not configured, request came from extension,
+  // Run is not server-owned, or Feishu private document is attached.
+  if (
+    fromExtension ||
+    !serverOwned ||
+    options.hasFeishuDocx ||
+    !codeRunnerConfigured() ||
+    !storageEnabled() ||
+    !allowedTools.has('sandbox_run')
+  ) {
+    allowlist = allowlist.filter((tool) => tool !== 'sandbox_run');
+  }
   // Final authoritative narrowing pass after all tool-selection branches so neither
   // browser download/read/use grants nor future branches can bypass extension or page_context bounds.
   if (fromExtension || input.page_context) {

@@ -263,10 +263,12 @@ export class RuntimeContext {
           continue;
         }
         // Keep pure-text requests strictly bounded to 1 MiB; only requests carrying
-        // authorized image parts may use the independent 4 MiB multimodal HTTP ceiling.
-        const httpLimit = this.options.hasTurnImages
-          ? HARNESS_MAX_MULTIMODAL_HTTP_BYTES
-          : HARNESS_MAX_FRAME_BYTES;
+        // authorized image parts (user images OR a temporary sandbox chart) may use
+        // the independent 4 MiB multimodal HTTP ceiling.
+        const httpLimit =
+          this.options.hasTurnImages || measured.has_image_parts === true
+            ? HARNESS_MAX_MULTIMODAL_HTTP_BYTES
+            : HARNESS_MAX_FRAME_BYTES;
         const tooLarge =
           measured.wire_bytes > HARNESS_MAX_FRAME_BYTES || measured.http_bytes > httpLimit;
         if (tooLarge && output > 1) {

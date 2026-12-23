@@ -150,12 +150,20 @@ export async function prepareRunWechatResult(
            WHERE restricted.owner_id=r.owner_id AND restricted.conversation_id=r.conversation_id
              AND restricted.source_run_id=r.id)
          AND NOT EXISTS (SELECT 1 FROM feishu_pending_disclosures p WHERE p.run_id=r.id)
+         AND NOT EXISTS (SELECT 1 FROM message_attachments ma
+           WHERE ma.owner_id=r.owner_id AND ma.conversation_id=r.conversation_id
+             AND ma.message_id=r.input_message_id)
+         AND NOT EXISTS (SELECT 1 FROM run_artifacts ra
+           WHERE ra.owner_id=r.owner_id AND ra.conversation_id=r.conversation_id
+             AND ra.run_id=r.id)
          AND NOT EXISTS (SELECT 1 FROM tool_invocations i
            WHERE i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id AND i.run_id=r.id
-             AND i.state='completed' AND i.outcome_kind='success'
-             AND (i.tool_id='feishu_docx_read' OR starts_with(i.tool_id, 'workspace_')
-               OR (i.tool_id='read_run_observation'
-                 AND starts_with(i.accepted_result->'result'->>'source_tool_id', 'workspace_'))))`,
+             AND i.state='completed'
+             AND (i.tool_id='sandbox_run'
+               OR (i.outcome_kind='success'
+                 AND (i.tool_id='feishu_docx_read' OR starts_with(i.tool_id, 'workspace_')
+                   OR (i.tool_id='read_run_observation'
+                     AND starts_with(i.accepted_result->'result'->>'source_tool_id', 'workspace_'))))))`,
     [ownerId, conversationId, runId],
   );
   if (!run) return null;

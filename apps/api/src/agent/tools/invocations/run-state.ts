@@ -22,6 +22,7 @@ const runInvocationStateSchema = z
       .enum(['success', 'approval_pending', 'clarification', 'time_error', 'denied', 'failed'])
       .nullable(),
     approval_id: z.string().uuid().nullable(),
+    sandbox_input_sources: z.array(z.enum(['private_local', 'external_untrusted'])).optional(),
   })
   .strict();
 export type RunInvocationState = z.infer<typeof runInvocationStateSchema>;
@@ -39,7 +40,9 @@ export async function readRunInvocationStates(
 ): Promise<RunInvocationState[]> {
   await assertToolRunBinding(client, ctx);
   const { rows } = await client.query(
-    `SELECT invocation_id, call_key, tool_id, state, outcome_kind, approval_id FROM tool_invocations
+    `SELECT invocation_id, call_key, tool_id, state, outcome_kind, approval_id,
+            frozen_context->'sandboxInputSources' AS sandbox_input_sources
+     FROM tool_invocations
      WHERE owner_id = $1 AND conversation_id = $2 AND run_id = $3
      ORDER BY created_at, invocation_id`,
     [ctx.ownerId, ctx.conversationId, ctx.runId],
@@ -58,7 +61,18 @@ export async function readRunInvocationStates(
           }
         : null;
     if (approvalRef?.kind === 'task') throw stateConflict('retired task approval tool reference');
-    return runInvocationStateSchema.parse({ ...row, approval_ref: approvalRef });
+    return runInvocationStateSchema.parse({
+      invocation_id: row.invocation_id,
+      call_key: row.call_key,
+      tool_id: row.tool_id,
+      state: row.state,
+      outcome_kind: row.outcome_kind,
+      approval_id: row.approval_id,
+      approval_ref: approvalRef,
+      ...(Array.isArray(row.sandbox_input_sources)
+        ? { sandbox_input_sources: row.sandbox_input_sources }
+        : {}),
+    });
   });
 }
 

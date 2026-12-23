@@ -9,6 +9,7 @@ import {
   ReadAttachmentSliceInputSchema,
   ReadMemorySourceInputSchema,
   ResearchSourceIdSchema,
+  SandboxRunInputSchema,
   WebResearchPurposeSchema,
   RecurringCommandSchema,
 } from '@along/contracts';
@@ -196,6 +197,7 @@ export const TOOL_INPUT_SCHEMAS = {
   workspace_apply_replace: WorkspaceApplyReplaceInputSchema,
   read_run_observation: ReadRunObservationInputSchema,
   read_attachment_slice: ReadAttachmentSliceInputSchema,
+  sandbox_run: SandboxRunInputSchema,
   remember_memory: RememberMemoryInputSchema,
   recall_memories: RecallMemoriesInputSchema,
   read_memory_source: ReadMemorySourceInputSchema,

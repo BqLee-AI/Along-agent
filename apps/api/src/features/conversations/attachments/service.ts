@@ -392,3 +392,62 @@ export async function hasRunBoundDocumentAttachment(
   if (!row) return false;
   return args.expectedSha256 === undefined || row.sha256 === args.expectedSha256;
 }
+
+/** Verify any attachment (image or document) belongs strictly to the Run inside an existing tx. */
+export async function hasRunBoundAttachment(
+  client: Pick<PoolClient, 'query'>,
+  args: {
+    ownerId: string;
+    conversationId: string;
+    runId: string;
+    attachmentId: string;
+    expectedSha256?: string;
+  },
+): Promise<boolean> {
+  const { rows } = await client.query<{ sha256: string }>(
+    `SELECT a.sha256
+     FROM agent_runs r
+     JOIN message_attachments a
+       ON a.owner_id = r.owner_id
+      AND a.conversation_id = r.conversation_id
+      AND a.message_id = r.input_message_id
+     WHERE r.owner_id = $1 AND r.conversation_id = $2 AND r.id = $3 AND a.id = $4`,
+    [args.ownerId, args.conversationId, args.runId, args.attachmentId],
+  );
+  const row = rows[0];
+  if (!row) return false;
+  return args.expectedSha256 === undefined || row.sha256 === args.expectedSha256;
+}
+
+/** Load raw bytes of a Run-bound attachment (image or document) for sandbox input mounting. */
+export async function loadRunAttachmentBytes(
+  pool: Pool,
+  args: {
+    ownerId: string;
+    conversationId: string;
+    runId: string;
+    attachmentId: string;
+    maxBytes: number;
+  },
+): Promise<{ filename: string; sha256: string; bytes: Buffer } | null> {
+  if (!storageEnabled()) throw notReady('object storage unavailable');
+  const bound = await withOwnerRead(pool, args.ownerId, (client) =>
+    findRunBoundAttachment(client, {
+      ownerId: args.ownerId,
+      conversationId: args.conversationId,
+      runId: args.runId,
+      attachmentId: args.attachmentId,
+    }),
+  );
+  if (!bound || bound.byte_size < 1 || bound.byte_size > args.maxBytes) return null;
+  const bytes = await readStoredBytes(
+    {
+      status: bound.object_status,
+      storage_key: bound.storage_key,
+      sha256: bound.object_sha256,
+      byte_size: bound.object_byte_size,
+    },
+    { version_sha256: bound.sha256, byte_size: String(bound.byte_size) },
+  );
+  return { filename: bound.filename, sha256: bound.sha256, bytes };
+}

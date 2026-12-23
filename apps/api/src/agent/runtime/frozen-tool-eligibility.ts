@@ -89,6 +89,7 @@ export function supportsFrozenTools(run: RunRow): boolean {
         !frozen.feishuDocx) ||
       (name === 'browser_use' && !!frozen.browserUse) ||
       (name === 'read_attachment_slice' && !!frozen.hasDocumentAttachments) ||
+      (name === 'sandbox_run' && !!frozen.sandboxEnabled) ||
       delegationTools.includes(name) ||
       (MEMORY_TOOL_IDS as readonly string[]).includes(name) ||
       name === MEMORY_SOURCE_TOOL_ID,

@@ -22,13 +22,19 @@ import {
 } from '../../agent/run/public.js';
 import {
   downloadMessageAttachment,
+  downloadRunArtifact,
   getConversationBot,
   getConversationList,
   getConversationMessages,
   getConversationRuns,
   getConversationDetail,
+  listRunArtifactsByRunIds,
   requirePool,
+  toRunArtifactView,
 } from './public.js';
+import { withOwnerRead } from '../../db/transaction.js';
+import { isActiveOwner } from '../identity/public.js';
+import { forbidden } from '../../platform/errors.js';
 import { readBrowserReportAttachment } from './browser-reports.js';
 import { controlBrowser, readBrowserArtifact, readBrowserView } from './browser-use.js';
 import { streamRun, subscribeRun } from './run-event-response.js';
@@ -216,6 +222,54 @@ export function createConversationController(deps: ConversationDeps, access: Htt
           requestId,
         ),
       { response: responses(model.ConversationRunPageSchema) },
+    )
+    .get(
+      '/api/v1/conversations/runs/:runId/artifacts',
+      async ({ actor, path, requestId }) => {
+        const runId = literalUuidAt(path, 4, 'artifact not found');
+        const items = await withOwnerRead(requirePool(deps), actor.ownerId, async (client) => {
+          if (!(await isActiveOwner(client, actor.ownerId))) {
+            throw forbidden('owner authorization revoked');
+          }
+          const runRow = (
+            await client.query<{ conversation_id: string }>(
+              'SELECT conversation_id FROM agent_runs WHERE owner_id=$1 AND id=$2',
+              [actor.ownerId, runId],
+            )
+          ).rows[0];
+          if (!runRow) throw notFound('Run not found');
+          const grouped = await listRunArtifactsByRunIds(
+            client,
+            actor.ownerId,
+            runRow.conversation_id,
+            [runId],
+          );
+          return (grouped.get(runId) ?? []).map(toRunArtifactView);
+        });
+        return okEnvelope({ items }, requestId);
+      },
+      { response: errorResponses },
+    )
+    .get(
+      '/api/v1/conversations/runs/:runId/artifacts/:artifactId',
+      async ({ actor, path }) => {
+        const runId = literalUuidAt(path, 4, 'artifact not found');
+        const artifactId = literalUuidAt(path, 6, 'artifact not found');
+        const downloaded = await downloadRunArtifact(requirePool(deps), {
+          ownerId: actor.ownerId,
+          runId,
+          artifactId,
+        });
+        return new Response(new Uint8Array(downloaded.bytes), {
+          headers: {
+            'content-type': downloaded.contentType,
+            'content-disposition': downloaded.contentDisposition,
+            'x-content-type-options': 'nosniff',
+            'cache-control': 'private, no-store',
+          },
+        });
+      },
+      { response: errorResponses },
     )
     .get(
       '/api/v1/conversations/runs/:runId/browser-report',

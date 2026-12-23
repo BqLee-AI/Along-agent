@@ -2,7 +2,10 @@ import type { PoolClient } from 'pg';
 import { readRunPolicy, permitsRunTool, type RunPolicy } from '../tools/run-policy.js';
 import {
   hasPendingPauseWithinTransaction,
+  listInspectedChartArtifactIds,
+  loadRunChartImageForInspection,
   loadRunTurnImages,
+  recordChartInspection,
   recordRunExternalToolExposure,
   type LoadedTurnImage,
 } from '../../features/conversations/public.js';
@@ -11,7 +14,9 @@ import {
   resolveLiveAuthorizedMcpModelNames,
 } from '../../features/remote-mcp/public.js';
 import {
+  ATTACHMENT_MAX_IMAGES,
   HarnessContextMeasurementSchema,
+  HarnessObservationSchema,
   MAX_PARALLEL_READ_CALLS,
   type HarnessContextMeasurement,
   type HarnessModelStep,
@@ -19,6 +24,8 @@ import {
 import { ModelDeltaBatcher } from './delta-batch.js';
 import { allowsParallelReads } from '../tools/parallel-reads.js';
 import { ApplicationError, forbidden, stateConflict } from '../../platform/errors.js';
+import { codeRunnerConfigured } from '../../platform/code-runner-client.js';
+import { storageEnabled } from '../../features/storage/public.js';
 import { resolveRunSelection } from '../../features/model-providers/public.js';
 import { readAccountMemoryForRun } from '../../features/memory/public.js';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
@@ -81,6 +88,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         name === 'finish_goal' ||
         (!closing &&
           context.allowlist.includes(name) &&
+          (name !== 'sandbox_run' || (codeRunnerConfigured() && storageEnabled())) &&
           (!scope || botScopeAllows(scope, name)) &&
           (!isMcpModelToolName(name) || liveAuthorizedMcpNames.has(name)) &&
           permitsRunTool(name, policy)),
@@ -363,6 +371,68 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     const turnImageParts = cachedTurnImages?.length
       ? cachedTurnImages.map(({ mediaType, data, filename }) => ({ mediaType, data, filename }))
       : undefined;
+    // Ephemeral single-use chart visual verification (never added to cachedTurnImages, DB, or snapshot).
+    // Consumption state is read from durable `run_chart_inspections` so pause/resume never re-sends old charts.
+    let ephemeralChartPart:
+      | {
+          artifactId: string;
+          invocationId: string;
+          mediaType: 'image/png' | 'image/jpeg' | 'image/webp';
+          data: string;
+          filename?: string;
+        }
+      | undefined;
+    if (
+      effectiveImageInput === true &&
+      !context.compactControl &&
+      (turnImageParts?.length ?? 0) < ATTACHMENT_MAX_IMAGES &&
+      effective.messages.some(
+        (msg) => msg.role === 'tool' && msg.content.includes('"tool_id":"sandbox_run"'),
+      )
+    ) {
+      let candidate: { artifactId: string; invocationId: string } | undefined;
+      for (let i = effective.messages.length - 1; i >= 0 && !candidate; i--) {
+        const msg = effective.messages[i]!;
+        if (msg.role !== 'tool' || !msg.content.includes('"tool_id":"sandbox_run"')) continue;
+        try {
+          const obs = HarnessObservationSchema.parse(JSON.parse(msg.content));
+          if (
+            obs.tool_id === 'sandbox_run' &&
+            obs.view === 'full' &&
+            obs.result.status === 'ok' &&
+            obs.result.result.kind === 'sandbox_run'
+          ) {
+            const img = obs.result.result.artifacts.find(
+              (art) => art.content_type === 'image/png' || art.content_type === 'image/jpeg',
+            );
+            if (img) candidate = { artifactId: img.artifact_id, invocationId: obs.invocation_id };
+          }
+        } catch {
+          // Ignore malformed/projected tool observations.
+        }
+      }
+      if (candidate) {
+        const inspected = await guarded((client) =>
+          listInspectedChartArtifactIds(client, context.ownerId, context.runId),
+        );
+        if (!inspected.has(candidate.artifactId)) {
+          const loaded = await loadRunChartImageForInspection(environment.pool, {
+            ownerId: context.ownerId,
+            runId: context.runId,
+            artifactId: candidate.artifactId,
+          }).catch(() => null);
+          if (loaded) {
+            ephemeralChartPart = {
+              artifactId: loaded.artifactId,
+              invocationId: loaded.invocationId,
+              mediaType: loaded.mediaType,
+              data: loaded.data,
+              filename: loaded.filename,
+            };
+          }
+        }
+      }
+    }
     const resolveTurnImageIndex = (messages: typeof effective.messages): number | undefined => {
       if (!turnImageParts?.length || !currentInput) return undefined;
       for (let i = messages.length - 1; i >= 0; i--) {
@@ -371,15 +441,17 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       }
       return undefined;
     };
-    const turnImageOptionsFor = (messages: typeof effective.messages) =>
-      turnImageParts
+    const turnImageOptionsFor = (messages: typeof effective.messages) => ({
+      ...(turnImageParts
         ? {
             turnImages: turnImageParts,
             ...(resolveTurnImageIndex(messages) !== undefined
               ? { turnImagesMessageIndex: resolveTurnImageIndex(messages) }
               : {}),
           }
-        : {};
+        : {}),
+      ...(ephemeralChartPart ? { chartImage: ephemeralChartPart } : {}),
+    });
     let measurement = await transport.measure(
       {
         ...effective,
@@ -494,27 +566,47 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       }
       // The network adapter may prepare a request after this transaction commits.
       // Never send a catalog measured before a new source or scope restriction.
-      const authorizeDispatch = (enqueue: () => void) =>
-        guarded(async (current) => {
-          await assertActionAuthority(current);
-          const live = await catalog(current);
-          const policy = requestExposesExternalMcp ? live.effectivePolicy : live.policy;
-          if (
-            policy.states.length !== states.length ||
-            policy.memoryDisclosureScope !== expectedPolicy.memoryDisclosureScope ||
-            policy.hasOfficeEvidence !== expectedPolicy.hasOfficeEvidence ||
-            policy.taint.size !== expectedPolicy.taint.size ||
-            [...policy.taint].some((source) => !expectedPolicy.taint.has(source)) ||
-            permittedTools.some((tool) => !live.permittedTools.includes(tool))
-          )
-            throw forbidden('Run authority changed before provider dispatch');
-          if (live.scope) {
-            await assertBotPromptScope(current, context, live.scope);
-            await assertContextSourcesAuthorized(current, context, observations);
+      const verifyDispatchAuthority = async (current: PoolClient) => {
+        await assertActionAuthority(current);
+        const live = await catalog(current);
+        const policy = requestExposesExternalMcp ? live.effectivePolicy : live.policy;
+        if (
+          policy.states.length !== states.length ||
+          policy.memoryDisclosureScope !== expectedPolicy.memoryDisclosureScope ||
+          policy.hasOfficeEvidence !== expectedPolicy.hasOfficeEvidence ||
+          policy.taint.size !== expectedPolicy.taint.size ||
+          [...policy.taint].some((source) => !expectedPolicy.taint.has(source)) ||
+          permittedTools.some((tool) => !live.permittedTools.includes(tool))
+        )
+          throw forbidden('Run authority changed before provider dispatch');
+        if (live.scope) {
+          await assertBotPromptScope(current, context, live.scope);
+          await assertContextSourcesAuthorized(current, context, observations);
+        }
+        if (privateReceipt) await requireCurrentFeishuBotAuthority(current, context);
+      };
+      const authorizeDispatch = async (enqueue: () => void) => {
+        if (ephemeralChartPart) {
+          // Commit single-use chart consumption in its OWN short transaction BEFORE enqueue(),
+          // so a subsequent rollback never erases consumption and duplicates never re-send.
+          const claimed = await guarded(async (current) => {
+            await verifyDispatchAuthority(current);
+            return recordChartInspection(current, {
+              ownerId: context.ownerId,
+              runId: context.runId,
+              artifactId: ephemeralChartPart.artifactId,
+              invocationId: ephemeralChartPart.invocationId,
+            });
+          });
+          if (!claimed) {
+            throw stateConflict('sandbox chart visual inspection already consumed');
           }
-          if (privateReceipt) await requireCurrentFeishuBotAuthority(current, context);
+        }
+        await guarded(async (current) => {
+          await verifyDispatchAuthority(current);
           enqueue();
         });
+      };
       // Establish the model reservation under the same attempt → Run
       // locks used by pause registration, before invoking the transport.
       // Bounded delta batching (100ms / 2 KiB / <=4000 UTF-16 units) applies uniformly;

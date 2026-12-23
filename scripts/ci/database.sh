@@ -20,9 +20,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# Parallel schema-per-test isolation across 89+ migrations locks hundreds of
+# relations per DROP/CREATE batch; PG16's default 64 hits 53200 under --parallel=4.
 docker run -d --rm --name "$postgres" \
   -e POSTGRES_USER=along -e POSTGRES_PASSWORD=along -e POSTGRES_DB=along \
-  -p 127.0.0.1::5432 postgres:16-alpine >/dev/null
+  -p 127.0.0.1::5432 postgres:16-alpine -c max_locks_per_transaction=256 >/dev/null
 ready=false
 for _ in {1..60}; do
   if docker exec "$postgres" pg_isready -h 127.0.0.1 -U along -d along >/dev/null 2>&1; then

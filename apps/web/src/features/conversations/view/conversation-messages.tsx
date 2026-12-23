@@ -24,6 +24,7 @@ import { AssistantMarkdown } from './assistant-markdown';
 import { CopyReplyButton } from './copy-reply-button';
 import { ReplyStandingTaskAction } from '@/features/standing-tasks/view/standing-task-editor-loader';
 import { BrowserReplyFiles } from './browser-reply-files';
+import { SandboxReplyArtifacts } from './sandbox-reply-artifacts';
 
 const messageLayoutClass = 'flex-row items-start gap-2.5 sm:gap-3';
 const avatarClass = 'size-7 sm:size-8';
@@ -631,6 +632,12 @@ export const MessageRow = memo(function MessageRow({
           {browserFileRunId ? (
             <BrowserReplyFiles key={browserFileRunId} runId={browserFileRunId} />
           ) : null}
+          {message.reply_run_id ? (
+            <SandboxReplyArtifacts
+              key={`sandbox:${message.reply_run_id}`}
+              runId={message.reply_run_id}
+            />
+          ) : null}
           {research ? <PublicWebResearch receipt={research} /> : null}
         </AssistantReply>
       )}
@@ -654,6 +661,7 @@ export function StreamingMessage({
   research,
   reportRunId,
   browserFileRunId,
+  sandboxRunId,
 }: {
   botId: string;
   botAvatar?: string;
@@ -671,6 +679,7 @@ export function StreamingMessage({
   research?: PublicWebResearchReceipt;
   reportRunId?: string;
   browserFileRunId?: string;
+  sandboxRunId?: string;
 }) {
   const reduced = useReducedContentMotion();
   return (
@@ -709,6 +718,9 @@ export function StreamingMessage({
           {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
           {browserFileRunId ? (
             <BrowserReplyFiles key={browserFileRunId} runId={browserFileRunId} />
+          ) : null}
+          {!streaming && sandboxRunId ? (
+            <SandboxReplyArtifacts key={`sandbox:${sandboxRunId}`} runId={sandboxRunId} />
           ) : null}
           {streaming ? (
             <p
@@ -937,6 +949,7 @@ export function ConversationReplies({
           research={selected ? runsById.get(selected.runId)?.public_web_research : undefined}
           reportRunId={liveReportId}
           browserFileRunId={liveBrowserFileId}
+          sandboxRunId={selected?.runId}
         />
       ) : null}
       {detachedReceipts}

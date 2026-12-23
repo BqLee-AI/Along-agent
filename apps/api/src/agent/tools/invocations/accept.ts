@@ -201,6 +201,11 @@ export async function accept(
     (result.result.kind === 'attachment_slice') !== (row.tool_id === 'read_attachment_slice')
   )
     throw stateConflict('invalid attachment slice tool');
+  if (
+    result.status === 'ok' &&
+    (result.result.kind === 'sandbox_run') !== (row.tool_id === 'sandbox_run')
+  )
+    throw stateConflict('invalid sandbox run tool');
   // Research normalizes NULs at the provider boundary. Keep its receipts
   // queryable even when ordinary page text contains the literal "\u0000".
   let serialized = logical;

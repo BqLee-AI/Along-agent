@@ -28,6 +28,12 @@ export interface InMemoryImagePart {
   filename?: string;
 }
 
+/** Single-use ephemeral chart part linked to a sandbox_run artifact (never saved to DB/snapshot). */
+export interface InMemoryChartImagePart extends InMemoryImagePart {
+  artifactId: string;
+  invocationId: string;
+}
+
 // The trusted runtime computes parallel_tool_calls from the final offered catalog.
 // Non-agent consumers (e.g. compact and probe) keep the single-call default.
 type ProviderOptions = {
@@ -35,6 +41,7 @@ type ProviderOptions = {
   parallel_tool_calls?: boolean;
   turnImages?: readonly InMemoryImagePart[];
   turnImagesMessageIndex?: number;
+  chartImage?: InMemoryChartImagePart;
 };
 
 export type ModelStepTransport = (
