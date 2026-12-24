@@ -31,9 +31,9 @@
 
 ## 增量 4：显式开启的微信 iLink 双向入站、真实接收端证据与归档收口
 
-- [ ] 4.1 实现显式「双向入站启用」设置（Web 签名会话 + CSRF + Origin 绑定当前 `binding_id` 与本人非历史默认 Bot；换绑不继承）及 `worker/` 常驻两阶段可恢复入站消费器（仅拉取已显式启用入站的活跃绑定；Tx1 推进游标、校验本人私聊并加密落库 `received`；Tx2a 单事务锁入站行 + `consumeApiRateLimitWithClient` + 写 `rate_limit_charged_at` 原子限流扣额）。
-- [ ] 4.2 在 `admit-message.ts`（覆盖正常创建、幂等重放、唯一冲突恢复三分支）与 `run-actions.ts#cancelConversationRun`（`/stop`）的既有事务锁内接入类型化 `channelSource` 回调，严格遵守「业务聚合锁 → 投递/入站行锁 → 通道绑定/入站授权叶子锁」全局锁序，原子复验 `lockActiveInboundAuthorization` 并写回 `admitted_run_id` / `handled` 与清空入站密文；同步实现 `/new`、`/bot` 确定性命令、终态脱敏回发（`im_run_reply`）及严禁微信纯文本消费任何批准的红线。
-- [ ] 4.3 **增量 4 安全与竞争验收（D8/A2/A3）**：
+- [x] 4.1 实现显式「双向入站启用」设置（Web 签名会话 + CSRF + Origin 绑定当前 `binding_id` 与本人非历史默认 Bot；换绑不继承）及 `worker/` 常驻两阶段可恢复入站消费器（仅拉取已显式启用入站的活跃绑定；Tx1 推进游标、校验本人私聊并加密落库 `received`；Tx2a 单事务锁入站行 + `consumeApiRateLimitWithClient` + 写 `rate_limit_charged_at` 原子限流扣额）。
+- [x] 4.2 在 `admit-message.ts`（覆盖正常创建、幂等重放、唯一冲突恢复三分支）与 `run-actions.ts#cancelConversationRun`（`/stop`）的既有事务锁内接入类型化 `channelSource` 回调，严格遵守「业务聚合锁 → 投递/入站行锁 → 通道绑定/入站授权叶子锁」全局锁序，原子复验 `lockActiveInboundAuthorization` 并写回 `admitted_run_id` / `handled` 与清空入站密文；同步实现 `/new`、`/bot` 确定性命令、终态脱敏回发（`im_run_reply`）及严禁微信纯文本消费任何批准的红线。
+- [x] 4.3 **增量 4 安全与竞争验收（D8/A2/A3）**：
   - 验证存量绑定迁移后默认不开启入站、换绑后不继承入站授权；
   - 验证 Tx1 提交后接纳前强杀恢复、三分支同事务回写 `admitted_run_id` 与跨 24h 不误判 `expired`/不丢终态回发/不重复建 Run；
   - 验证单事务原子限流继承 `API_RATE_LIMIT_ENABLED`/`API_RATE_LIMIT_MULTIPLIER`、Web 与 IM 混合触发、扣额后崩溃与重复消息零重复扣额；

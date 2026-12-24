@@ -321,6 +321,155 @@ async function freezeContext(
   return context;
 }
 
+/**
+ * Locked Contract #4: Persist an IM-isolated R3 context freeze.
+ * Excludes ALL Web turns, non-IM turns, prior binding/auth generations, compaction
+ * summaries (which could incorporate Web turns), attachments, page contexts, and any
+ * Run carrying private disclosure/taint evidence.
+ */
+export async function freezeImR3Context(
+  client: PoolClient,
+  binding: R3ContextBinding & {
+    channelKind: string;
+    bindingId: string;
+    authEnabledAt: string;
+    executionInputText?: string;
+  },
+): Promise<R3Context> {
+  const { ownerId, conversationId, runId, userMessageId, channelKind, bindingId, authEnabledAt } =
+    binding;
+  const locked = await client.query(
+    `SELECT 1 FROM conversations WHERE id=$1 AND owner_id=$2 AND status='open' FOR UPDATE`,
+    [conversationId, ownerId],
+  );
+  if (!locked.rowCount) throw notFound('conversation unavailable');
+  const run = await client.query(
+    `SELECT 1 FROM agent_runs WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND input_message_id=$4::uuid`,
+    [runId, ownerId, conversationId, userMessageId],
+  );
+  if (!run.rowCount) throw stateConflict('R3 Run binding unavailable');
+
+  const inputRow = (
+    await client.query<{ message_id: string; content: string; bytes: number }>(
+      `SELECT m.id AS message_id, m.content, octet_length(m.content) AS bytes
+         FROM messages m
+        WHERE m.id=$1 AND m.owner_id=$2 AND m.conversation_id=$3
+          AND m.role='user' AND m.source_run_id IS NULL`,
+      [userMessageId, ownerId, conversationId],
+    )
+  ).rows[0];
+  if (!inputRow) throw stateConflict('R3 message binding unavailable');
+  if (inputRow.bytes > HARNESS_MAX_FRAME_BYTES) capacity();
+
+  // Only include prior turns whose owning Run originated from this exact IM binding
+  // and authorization generation and has zero private disclosures/artifacts/tainted tools.
+  const historyRows = (
+    await client.query<{
+      message_id: string;
+      role: 'user' | 'assistant';
+      content: string;
+    }>(
+      `SELECT m.id AS message_id, m.role, m.content
+         FROM messages m
+         JOIN agent_runs r
+           ON r.owner_id = m.owner_id
+          AND r.conversation_id = m.conversation_id
+          AND (
+            (m.role = 'user' AND r.input_message_id = m.id)
+            OR (m.role = 'assistant' AND m.reply_run_id = r.id)
+          )
+        WHERE m.owner_id = $1
+          AND m.conversation_id = $2
+          AND m.id <> $3
+          AND m.role IN ('user', 'assistant')
+          AND m.source_run_id IS NULL
+          AND r.id <> $4
+          AND r.execution = 'harness'
+          AND r.frozen_context->'channelOrigin'->>'authKind' = 'channel_im'
+          AND r.frozen_context->'channelOrigin'->>'channelKind' = $5
+          AND r.frozen_context->'channelOrigin'->>'bindingId' = $6
+          AND r.frozen_context->'channelOrigin'->>'authEnabledAt' = $7
+          AND NOT EXISTS (
+            SELECT 1 FROM message_attachments ma
+             WHERE ma.owner_id = m.owner_id AND ma.conversation_id = m.conversation_id AND ma.message_id = m.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM message_page_contexts pc
+             WHERE pc.owner_id = m.owner_id AND pc.conversation_id = m.conversation_id AND pc.message_id = m.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM feishu_pending_disclosures p WHERE p.run_id = r.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM run_artifacts ra
+             WHERE ra.owner_id = r.owner_id AND ra.conversation_id = r.conversation_id AND ra.run_id = r.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM messages restricted
+             WHERE restricted.owner_id = r.owner_id AND restricted.conversation_id = r.conversation_id AND restricted.source_run_id = r.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM tool_invocations i
+             WHERE i.owner_id = r.owner_id AND i.conversation_id = r.conversation_id AND i.run_id = r.id
+               AND i.state = 'completed'
+               AND (i.tool_id = 'sandbox_run'
+                 OR (i.outcome_kind = 'success'
+                   AND (i.tool_id = 'feishu_docx_read'
+                     OR starts_with(i.tool_id, 'workspace_')
+                     OR starts_with(i.tool_id, 'mcp__')
+                     OR i.tool_id IN ('remember_memory', 'recall_memories', 'read_memory_source', 'read_brief_cards', 'read_run_observation', 'browser_use', 'browser_read_public_page', 'browser_download_public_csv', 'load_skill', 'read_attachment_slice'))))
+          )
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT $8`,
+      [
+        ownerId,
+        conversationId,
+        userMessageId,
+        runId,
+        channelKind,
+        bindingId,
+        authEnabledAt,
+        MAX_MANIFEST_MESSAGES,
+      ],
+    )
+  ).rows;
+
+  const messages: Message[] = [];
+  let runningBytes = inputRow.bytes;
+  // historyRows is already newest-first; take recent safe IM turns up to frame budget,
+  // then unshift so the final messages array is in chronological ascending order.
+  for (let i = 0; i < historyRows.length; i++) {
+    const row = historyRows[i]!;
+    const bytes = Buffer.byteLength(row.content, 'utf8') + 128;
+    if (runningBytes + bytes > HARNESS_MAX_FRAME_BYTES - 8192) break;
+    runningBytes += bytes;
+    messages.unshift({ message_id: row.message_id, role: row.role, content: row.content });
+  }
+
+  const context: R3Context = {
+    manifest: { message_ids: messages.map((m) => m.message_id) },
+    summary: null,
+    messages,
+    input: {
+      type: 'user',
+      message_id: inputRow.message_id,
+      content: binding.executionInputText ?? inputRow.content,
+    },
+  };
+  const json = JSON.stringify(context);
+  if (Buffer.byteLength(json, 'utf8') > HARNESS_MAX_FRAME_BYTES) capacity();
+  const storedSize = (
+    await client.query<{ bytes: number }>('SELECT octet_length($1::jsonb::text) AS bytes', [json])
+  ).rows[0];
+  if (!storedSize || storedSize.bytes > HARNESS_MAX_FRAME_BYTES) capacity();
+  await client.query(
+    `INSERT INTO r3_context_freezes(run_id,owner_id,conversation_id,input_message_id,context)
+     VALUES ($1,$2,$3,$4,$5::jsonb)`,
+    [runId, ownerId, conversationId, userMessageId, json],
+  );
+  return context;
+}
+
 /** Resolve only the immutable admission snapshot; never select the current head. */
 export async function readR3Context(
   client: PoolClient,

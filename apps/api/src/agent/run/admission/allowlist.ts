@@ -100,6 +100,29 @@ export const PAGE_CONTEXT_SAFE_TOOL_IDS: ReadonlySet<string> = new Set<string>([
   'learn_docs_search',
 ]);
 
+/**
+ * Q5 positive capability allowlist for WeChat iLink IM-originated Runs.
+ * Excludes remote MCP, workspaces, Feishu private docs, memory read/write/source,
+ * attachments, sandbox, interactive browser/download, skills, followups, brief cards,
+ * indirect observation recovery, and recurring reminder write tools (along_worker
+ * lacks write grants on recurring_reminder_requests/series rules per 0087).
+ */
+export const IM_MINIMAL_TOOL_ALLOWLIST: ReadonlySet<string> = new Set<string>([
+  'get_user_prefs',
+  'set_user_timezone',
+  'create_reminder',
+  'list_tasks',
+  'get_task',
+  'cancel_reminder',
+  'list_recurring_reminders',
+  'browser_search_public_web',
+  'browser_research_public_web',
+]);
+
+export function narrowImAllowlist(allowlist: readonly string[]): string[] {
+  return allowlist.filter((tool) => IM_MINIMAL_TOOL_ALLOWLIST.has(tool));
+}
+
 export function narrowExtensionAllowlist(
   allowlist: readonly string[],
   options: {

@@ -225,6 +225,7 @@ export async function startApplication(
         standingTasks,
         proactiveService,
         externalActionConfig,
+        conversationDeps: background,
         runFollowups: (reportError) => runFollowupTick(background, reportError),
         subscribeFollowupWake: runDriver ? (onWake) => runDriver.onSlotReleased(onWake) : undefined,
       });

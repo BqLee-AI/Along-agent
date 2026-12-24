@@ -233,3 +233,91 @@ export async function prepareRunWechatResult(
     : '';
   return header + visibleAnswer + gapText + sources;
 }
+
+const IM_DISCLOSED_BLOCKED_FALLBACK = '需要补充信息，请说明具体时间或目标后重试。';
+const IM_FAILED_TEXT = '本次任务未完成，请稍后重试或在网页端查看详情。';
+const IM_CANCELLED_TEXT = '本次任务已停止。';
+const IM_UNKNOWN_TEXT = '本次任务结果暂未确认，请前往网页端查看详情。';
+const IM_NON_DISCLOSABLE_TEXT = '该结果包含受限内容，暂无法通过微信展示，请前往网页端查看。';
+
+/**
+ * Owner-side external reply projection specifically for WeChat iLink IM Runs (im_run_reply).
+ * Hard-excludes non-IM Runs, private tool invocations (including MCP/workspace/feishu/memory/
+ * sandbox/browser/skills/attachments/observations), and any disclosure-restricted facts.
+ * Safely projects blocked/clarification questions without exposing raw goal_result.
+ */
+export async function prepareImRunWechatReply(
+  client: PoolClient,
+  binding: Binding,
+  botName: string,
+): Promise<string | null> {
+  const { ownerId, conversationId, runId } = binding;
+  const {
+    rows: [run],
+  } = await client.query<{
+    status: string;
+    goal_result: unknown;
+    is_im_origin: boolean;
+    has_private_context: boolean;
+  }>(
+    `SELECT r.status,
+            r.goal_result,
+            (r.frozen_context->'channelOrigin'->>'authKind' = 'channel_im'
+              AND r.frozen_context->'channelOrigin'->>'channelKind' = 'wechat_ilink') AS is_im_origin,
+            (
+              COALESCE(jsonb_array_length(COALESCE(r.frozen_context->'workspaceGrants', '[]'::jsonb)), 0) > 0
+              OR COALESCE(jsonb_array_length(COALESCE(r.frozen_context->'mcpTools', '[]'::jsonb)), 0) > 0
+              OR (r.frozen_context ? 'feishuDocx')
+              OR (r.frozen_context ? 'browserUse')
+              OR (r.frozen_context ? 'browserDownload')
+              OR COALESCE((r.frozen_context->>'hasDocumentAttachments')::boolean, false)
+              OR COALESCE((r.frozen_context->>'sandboxEnabled')::boolean, false)
+              OR EXISTS (SELECT 1 FROM messages restricted
+                WHERE restricted.owner_id=r.owner_id AND restricted.conversation_id=r.conversation_id
+                  AND restricted.source_run_id=r.id)
+              OR EXISTS (SELECT 1 FROM feishu_pending_disclosures p WHERE p.run_id=r.id)
+              OR EXISTS (SELECT 1 FROM message_attachments ma
+                WHERE ma.owner_id=r.owner_id AND ma.conversation_id=r.conversation_id
+                  AND ma.message_id=r.input_message_id)
+              OR EXISTS (SELECT 1 FROM run_artifacts ra
+                WHERE ra.owner_id=r.owner_id AND ra.conversation_id=r.conversation_id
+                  AND ra.run_id=r.id)
+              OR EXISTS (SELECT 1 FROM tool_invocations i
+                WHERE i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id AND i.run_id=r.id
+                  AND i.state='completed'
+                  AND (i.tool_id='sandbox_run'
+                    OR (i.outcome_kind='success'
+                      AND (i.tool_id='feishu_docx_read'
+                        OR starts_with(i.tool_id, 'workspace_')
+                        OR starts_with(i.tool_id, 'mcp__')
+                        OR i.tool_id IN ('remember_memory', 'recall_memories', 'read_memory_source', 'read_brief_cards', 'read_run_observation', 'browser_use', 'browser_read_public_page', 'browser_download_public_csv', 'load_skill', 'read_attachment_slice')))))
+            ) AS has_private_context
+       FROM agent_runs r
+       JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
+      WHERE r.owner_id=$1 AND r.conversation_id=$2 AND r.id=$3`,
+    [ownerId, conversationId, runId],
+  );
+  if (!run || !run.is_im_origin) return null;
+  if (run.has_private_context) return IM_NON_DISCLOSABLE_TEXT;
+  if (run.status === 'cancelled') return IM_CANCELLED_TEXT;
+  if (run.status === 'failed') return IM_FAILED_TEXT;
+  if (run.status !== 'done') return IM_UNKNOWN_TEXT;
+
+  const parsed = GoalResultSchema.safeParse(run.goal_result);
+  if (!parsed.success) return IM_UNKNOWN_TEXT;
+  const goal = parsed.data;
+  if (goal.status === 'cancelled') return IM_CANCELLED_TEXT;
+  if (goal.status === 'unknown') return IM_UNKNOWN_TEXT;
+  if (goal.status === 'blocked') {
+    if (goal.clarification) {
+      const label = fit(botName.replace(/\s+/gu, ' ').trim(), 160) || '助手';
+      const question = fit(plain(goal.clarification.question), 1024);
+      return `${label} · 需要补充信息\n\n${question || IM_DISCLOSED_BLOCKED_FALLBACK}`;
+    }
+    const label = fit(botName.replace(/\s+/gu, ' ').trim(), 160) || '助手';
+    const summary = fit(plain(goal.answer), 1024);
+    return summary ? `${label} · 暂无法完成\n\n${summary}` : IM_FAILED_TEXT;
+  }
+  const full = await prepareRunWechatResult(client, binding, botName);
+  return full ?? IM_NON_DISCLOSABLE_TEXT;
+}

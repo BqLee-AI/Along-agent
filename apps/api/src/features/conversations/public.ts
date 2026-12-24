@@ -103,6 +103,7 @@ export {
 export {
   freezeR3Context,
   freezeR3ControlContext,
+  freezeImR3Context,
   freezeSingleMessageR3Context,
   readR3Context,
   readR3ControlContext,
@@ -110,7 +111,11 @@ export {
 export { lockIdleCompactRequest, saveIdleCompactRequest } from './compact/idle-compact.js';
 export type { IdleCompactReceipt } from './compact/idle-compact.js';
 export { AutoCompactPolicySchema, createAutoCompactPolicy } from './compact/auto-compact-policy.js';
-export { createFirstBotConversation, insertProactiveConversation } from './first-conversation.js';
+export {
+  createFirstBotConversation,
+  insertImConversation,
+  insertProactiveConversation,
+} from './first-conversation.js';
 export type { AutoCompactPolicy } from './compact/auto-compact-policy.js';
 export { acceptReminderDate, readReminderDateInput } from './run/reminder-date-continuation.js';
 export type { RunContext } from './contracts.js';

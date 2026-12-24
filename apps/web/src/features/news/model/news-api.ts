@@ -23,6 +23,23 @@ const channelPreferences = z.object({
   reminder: z.boolean(),
   approval_notice: z.boolean(),
 });
+const channelInbound = z.object({
+  binding_id: uuid.nullable(),
+  binding_status: z.enum(['active', 'needs_rebind']).nullable(),
+  enabled: z.boolean(),
+  default_bot_id: uuid.nullable(),
+  active_conversation_id: uuid.nullable(),
+  enabled_at: z.string().nullable(),
+});
+const channelBotsPage = z.object({
+  items: z.array(
+    z.object({
+      id: uuid,
+      read_only: z.boolean().optional(),
+      config: z.object({ name: z.string() }).passthrough(),
+    }),
+  ),
+});
 const channelPreferenceWrite = z.object({
   channel_kind: z.enum(['wechat_ilink', 'feishu_bot']),
   source_kind: z.enum(['reminder', 'approval_notice']),
@@ -70,6 +87,8 @@ export type WechatPair = z.infer<typeof pair>;
 export type WechatPoll = z.infer<typeof poll>;
 export type WechatTestStatus = z.infer<typeof test>['status'];
 export type WechatChannelPreferences = z.infer<typeof channelPreferences>;
+export type WechatInboundState = z.infer<typeof channelInbound>;
+export type WechatBotOption = { id: string; name: string };
 
 async function read<T>(path: string, schema: z.ZodType<T>, signal: AbortSignal) {
   return schema.parse(await readEnvelope(await fetch(path, { signal, cache: 'no-store' })));
@@ -113,6 +132,21 @@ export const unbindWechat = (csrf: string, signal: AbortSignal) =>
   write(wechat, binding, 'DELETE', csrf, signal);
 export const readWechatPreferences = (signal: AbortSignal) =>
   read(`${wechat}/preferences`, channelPreferences, signal);
+export const readWechatInbound = (signal: AbortSignal) =>
+  read(`${wechat}/inbound`, channelInbound, signal);
+export const writeWechatInbound = (
+  body:
+    | { enabled: true; binding_id: string; default_bot_id: string }
+    | { enabled: false; binding_id: string },
+  csrf: string,
+  signal: AbortSignal,
+) => write(`${wechat}/inbound`, channelInbound, 'PUT', csrf, signal, body);
+export async function listWechatBots(signal: AbortSignal): Promise<WechatBotOption[]> {
+  const page = await read('/api/v1/bots', channelBotsPage, signal);
+  return page.items
+    .filter((bot) => !bot.read_only)
+    .map((bot) => ({ id: bot.id, name: bot.config.name }));
+}
 export const writeWechatPreference = (
   body:
     | { source_kind: 'reminder' | 'approval_notice'; enabled: true; binding_id: string }

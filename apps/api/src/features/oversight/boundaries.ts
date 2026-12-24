@@ -9,7 +9,7 @@ import {
   readBackgroundModelDestination,
   type AccountInferenceBinding,
 } from '../model-providers/public.js';
-import { readActiveChannelBindingId } from '../channels/public.js';
+import { readInboundAuthorizationState } from '../channels/public.js';
 import { readStandingTaskBoundary } from '../standing-tasks/public.js';
 import { readBrowserExtensionBoundary } from '../identity/public.js';
 import { readCurrentWorkspaceBoundary } from '../workspaces/public.js';
@@ -56,9 +56,7 @@ export async function readBoundaries(
       readAvailable('工作区登记', () =>
         withOwnerRead(pool, ownerId, (client) => readCurrentWorkspaceBoundary(client, ownerId)),
       ),
-      readAvailable('微信连接', () =>
-        withOwnerRead(pool, ownerId, (client) => readActiveChannelBindingId(client, ownerId)),
-      ),
+      readAvailable('微信连接', () => readInboundAuthorizationState(pool, ownerId)),
       readAvailable('常事委托', () =>
         withOwnerRead(pool, ownerId, (client) => readStandingTaskBoundary(client, ownerId)),
       ),
@@ -122,7 +120,13 @@ export async function readBoundaries(
     items.push({
       id: 'wechat',
       label: '微信连接',
-      state: wechat ? '已连接' : '未连接',
+      state: !wechat.binding_id
+        ? '未连接'
+        : wechat.binding_status === 'needs_rebind'
+          ? '需要重新绑定'
+          : wechat.enabled
+            ? '已连接 · 已开启双向对话'
+            : '已连接 · 仅单向推送',
       href: '/channels',
     });
   else unavailable.push('微信连接');

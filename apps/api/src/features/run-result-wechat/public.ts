@@ -33,45 +33,73 @@ export async function freezeRunWechat(
     channelOrigin,
   }: RunKey & {
     botName: string;
-    channelOrigin?: { authKind: string; channelKind?: string; bindingId?: string };
+    channelOrigin?: {
+      authKind: string;
+      channelKind?: string;
+      bindingId?: string;
+      authEnabledAt?: string;
+      inboundMessageId?: string;
+    };
   },
-): Promise<void> {
+): Promise<{ deliveryId: string | null }> {
   const isWechatImOrigin =
     channelOrigin?.authKind === 'channel_im' && channelOrigin.channelKind === 'wechat_ilink';
-  const existingChannel = await readChannelDeliveryStatus(
-    client,
-    ownerId,
-    RUN_DELIVERY_SOURCE_KINDS,
-    runId,
-  );
-  if (existingChannel !== null) return;
-  const {
-    rows: [existingLegacy],
-  } = await client.query<{ status: DeliveryStatus }>(
-    'SELECT status FROM bot_run_wechat_deliveries WHERE owner_id=$1 AND run_id=$2',
-    [ownerId, runId],
-  );
-  if (existingLegacy) return;
 
   // Enforce Run ownership at enqueue time because channel_deliveries does not carry a FK
   // to agent_runs(id, owner_id). Unlocked read avoids reversing Runtime's Run -> owner lock order.
-  const { rowCount: ownsRun } = await client.query(
-    'SELECT 1 FROM agent_runs WHERE id=$1 AND owner_id=$2',
-    [runId, ownerId],
-  );
-  if (!ownsRun) throw notFound('未找到可登记微信投递的运行。');
+  const verifyRunOwnership = async () => {
+    const { rowCount: ownsRun } = await client.query(
+      'SELECT 1 FROM agent_runs WHERE id=$1 AND owner_id=$2',
+      [runId, ownerId],
+    );
+    if (!ownsRun) throw notFound('未找到可登记微信投递的运行。');
+  };
 
-  // Runs admitted from WeChat iLink IM merge into a single im_run_reply:<run_id>:wechat_ilink
-  // logical delivery rather than enqueueing a duplicate bot_run row.
   if (isWechatImOrigin) {
     const bindingId = channelOrigin.bindingId;
     if (!bindingId) {
       throw validationError('微信 IM 入站合并投递缺少 bindingId。');
     }
     const {
+      rows: [existingIm],
+    } = await client.query<{
+      id: string;
+      owner_id: string;
+      binding_id: string;
+      source_kind: string;
+      source_id: string;
+      metadata_json: Record<string, unknown>;
+    }>(
+      `SELECT id, owner_id, binding_id, source_kind, source_id, metadata_json
+         FROM channel_deliveries
+        WHERE idempotency_key = $1`,
+      [
+        buildDeliveryIdempotencyKey({
+          sourceKind: 'im_run_reply',
+          runId,
+          channelKind: 'wechat_ilink',
+        }),
+      ],
+    );
+    if (existingIm) {
+      if (
+        existingIm.owner_id !== ownerId ||
+        existingIm.binding_id !== bindingId ||
+        existingIm.source_kind !== 'im_run_reply' ||
+        existingIm.source_id !== runId ||
+        (channelOrigin.authEnabledAt !== undefined &&
+          existingIm.metadata_json?.auth_enabled_at !== undefined &&
+          existingIm.metadata_json.auth_enabled_at !== channelOrigin.authEnabledAt)
+      ) {
+        throw validationError('微信 IM 入站合并投递与既有记录冲突。');
+      }
+      return { deliveryId: existingIm.id };
+    }
+    await verifyRunOwnership();
+    const {
       rows: [clockRow],
     } = await client.query<{ now: string }>('SELECT clock_timestamp()::text AS now');
-    await enqueueChannelDelivery(client, {
+    const enqueued = await enqueueChannelDelivery(client, {
       ownerId,
       channelKind: 'wechat_ilink',
       bindingId,
@@ -83,10 +111,34 @@ export async function freezeRunWechat(
         channelKind: 'wechat_ilink',
       }),
       payloadText: '',
-      metadata: { bot_name: botName, requested_at: clockRow!.now },
+      metadata: {
+        bot_name: botName,
+        requested_at: clockRow!.now,
+        ...(channelOrigin.authEnabledAt ? { auth_enabled_at: channelOrigin.authEnabledAt } : {}),
+        ...(channelOrigin.inboundMessageId
+          ? { inbound_message_id: channelOrigin.inboundMessageId }
+          : {}),
+      },
     });
-    return;
+    return { deliveryId: enqueued.id };
   }
+
+  const existingChannel = await readChannelDeliveryStatus(
+    client,
+    ownerId,
+    RUN_DELIVERY_SOURCE_KINDS,
+    runId,
+  );
+  if (existingChannel !== null) return { deliveryId: null };
+  const {
+    rows: [existingLegacy],
+  } = await client.query<{ status: DeliveryStatus }>(
+    'SELECT status FROM bot_run_wechat_deliveries WHERE owner_id=$1 AND run_id=$2',
+    [ownerId, runId],
+  );
+  if (existingLegacy) return { deliveryId: null };
+
+  await verifyRunOwnership();
 
   const bindingId = await readActiveChannelBindingId(client, ownerId, 'wechat_ilink');
   if (!bindingId) {
@@ -96,12 +148,12 @@ export async function freezeRunWechat(
        VALUES ($1,$2,NULL,$3,'unbound') ON CONFLICT (run_id) DO NOTHING`,
       [runId, ownerId, botName],
     );
-    return;
+    return { deliveryId: null };
   }
   const {
     rows: [clockRow],
   } = await client.query<{ now: string }>('SELECT clock_timestamp()::text AS now');
-  await enqueueChannelDelivery(client, {
+  const enqueued = await enqueueChannelDelivery(client, {
     ownerId,
     channelKind: 'wechat_ilink',
     bindingId,
@@ -115,6 +167,7 @@ export async function freezeRunWechat(
     payloadText: '',
     metadata: { bot_name: botName, requested_at: clockRow!.now },
   });
+  return { deliveryId: enqueued.id };
 }
 
 export async function readRunWechatStatus(

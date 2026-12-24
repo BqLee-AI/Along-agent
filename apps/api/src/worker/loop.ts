@@ -22,7 +22,14 @@ import type { ExternalActionConfig } from '../features/approvals/public.js';
 import type { ProactiveService } from '../features/proactive-service/public.js';
 import type { StandingTasksService } from '../features/standing-tasks/public.js';
 import type { TimeContext } from '../features/time/public.js';
+import type { ConversationDeps } from '../agent/execution/contracts.js';
 import { runUnifiedChannelDeliveryTick } from './channel-deliveries.js';
+import {
+  DEFAULT_INBOUND_CONSUME_INTERVAL_MS,
+  DEFAULT_INBOUND_POLL_INTERVAL_MS,
+  runChannelInboundConsumeTick,
+  runChannelInboundPollTick,
+} from './channel-inbound.js';
 import { FOLLOWUP_POLL_INTERVAL_MS } from './followups.js';
 import {
   startWakeablePoller,
@@ -46,6 +53,8 @@ export interface WorkerLoopOptions {
   subscribeFollowupWake?: (onWake: () => void) => () => void;
   signalHub?: SignalHub | null;
   followupFallbackMs?: number;
+  conversationDeps?: ConversationDeps;
+  channelInboundEnabled?: boolean;
 }
 
 export interface WorkerLoopHandle {
@@ -74,6 +83,8 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
   let activeMailTick: Promise<void> | null = null;
   let activeNewsTick: Promise<void> | null = null;
   let activeChannelDeliveryTick: Promise<void> | null = null;
+  let activeChannelInboundPollTick: Promise<void> | null = null;
+  let activeChannelInboundConsumeTick: Promise<void> | null = null;
   const storage = configuredStorage();
   let activeStorageTick: Promise<void> | null = null;
   let stopped = false;
@@ -147,6 +158,38 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
   }, intervalMs);
 
   // S3 latency must not delay scheduling or keep a stopped worker checking out clients.
+  const inboundEnabled = Boolean(pool && options.channelInboundEnabled !== false);
+  const inboundPollTimer = inboundEnabled
+    ? setInterval(() => {
+        if (!pool || activeChannelInboundPollTick || stopped) return;
+        activeChannelInboundPollTick = runChannelInboundPollTick({
+          pool,
+          workerId,
+          onError,
+        })
+          .then(() => undefined)
+          .catch((error: unknown) => onError('channel-inbound-poll', error))
+          .finally(() => {
+            activeChannelInboundPollTick = null;
+          });
+      }, DEFAULT_INBOUND_POLL_INTERVAL_MS)
+    : undefined;
+  const inboundConsumeTimer = inboundEnabled
+    ? setInterval(() => {
+        if (!pool || activeChannelInboundConsumeTick || stopped) return;
+        activeChannelInboundConsumeTick = runChannelInboundConsumeTick({
+          pool,
+          workerId,
+          ...(options.conversationDeps ? { conversationDeps: options.conversationDeps } : {}),
+          onError,
+        })
+          .then(() => undefined)
+          .catch((error: unknown) => onError('channel-inbound-consume', error))
+          .finally(() => {
+            activeChannelInboundConsumeTick = null;
+          });
+      }, DEFAULT_INBOUND_CONSUME_INTERVAL_MS)
+    : undefined;
   const storageTimer =
     pool && storage
       ? setInterval(() => {
@@ -183,6 +226,8 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
         stopped = true;
         clearInterval(timer);
         clearInterval(storageTimer);
+        clearInterval(inboundPollTimer);
+        clearInterval(inboundConsumeTimer);
         stopping = (async () => {
           try {
             await Promise.all([
@@ -190,6 +235,8 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
               activeMailTick,
               activeNewsTick,
               activeChannelDeliveryTick,
+              activeChannelInboundPollTick,
+              activeChannelInboundConsumeTick,
               activeStorageTick,
               followupPoller?.stop(),
             ]);

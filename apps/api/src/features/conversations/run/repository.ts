@@ -86,6 +86,12 @@ export interface FrozenContext {
   modelImageInput?: boolean | null;
   hasDocumentAttachments?: boolean;
   sandboxEnabled?: boolean;
+  channelOrigin?: {
+    authKind: 'channel_im';
+    channelKind: 'wechat_ilink';
+    bindingId: string;
+    authEnabledAt?: string;
+  };
 }
 export interface LockedRun {
   run: RunRow;
