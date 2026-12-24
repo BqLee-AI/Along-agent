@@ -25,6 +25,21 @@ type LocalBrowserPanelControls = Pick<
   | 'revokeLocalBrowser'
 >;
 
+function leaseStatusSummary(
+  lease: LocalBrowserLeaseView | null,
+  acting: boolean,
+  resuming: boolean,
+): string {
+  if (lease?.status === 'revoked') return '本机标签页接管已停止，调试会话已断开。';
+  if (lease?.status === 'expired') return '本机标签页租约已过期。';
+  if (acting) return '正在同步本机标签页操作…';
+  if (resuming) return '已批准，正在继续原浏览器任务…';
+  if (lease) {
+    return `当前接管站点：${lease.initial_origin}${lease.tab_title ? ` · ${lease.tab_title}` : ''}`;
+  }
+  return '正在确认本机 Chrome/Edge 标签页状态…';
+}
+
 export function LocalBrowserPanel({
   task,
   runId,
@@ -48,6 +63,11 @@ export function LocalBrowserPanel({
   const target = task.selected;
   const run = task.run?.run_id === runId ? task.run : null;
   const runTerminal = Boolean(run && ['done', 'failed', 'cancelled'].includes(run.status));
+  const controlsBusy = acting || resuming || task.stopping;
+
+  const isRequestActive = (request: AbortController) =>
+    !request.signal.aborted && mountedRef.current;
+  const bumpRefresh = () => setRefreshKey((value) => value + 1);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -58,7 +78,7 @@ export function LocalBrowserPanel({
   }, []);
 
   useEffect(() => {
-    if (acting || resuming || task.stopping) return;
+    if (controlsBusy) return;
     let active = true;
     let timeout: number | undefined;
     async function poll() {
@@ -67,16 +87,14 @@ export function LocalBrowserPanel({
       let shouldContinue = !runTerminal;
       try {
         const next = await readLocalBrowserLease(leaseId, request.signal);
-        if (!request.signal.aborted && mountedRef.current) {
+        if (isRequestActive(request)) {
           setLease(next);
           setFresh(true);
           setReadError(null);
-          if (next.status === 'revoked' || next.status === 'expired') {
-            shouldContinue = false;
-          }
+          if (next.status === 'revoked' || next.status === 'expired') shouldContinue = false;
         }
       } catch {
-        if (!request.signal.aborted && mountedRef.current) {
+        if (isRequestActive(request)) {
           setFresh(false);
           setReadError('无法读取本机标签页租约状态，请刷新状态。');
         }
@@ -93,7 +111,7 @@ export function LocalBrowserPanel({
       if (timeout !== undefined) window.clearTimeout(timeout);
       readRef.current?.abort();
     };
-  }, [leaseId, acting, resuming, task.stopping, runTerminal, refreshKey]);
+  }, [leaseId, controlsBusy, runTerminal, refreshKey]);
 
   const waiting =
     run?.status === 'suspended_approval' &&
@@ -107,7 +125,10 @@ export function LocalBrowserPanel({
   const pending = leaseActive ? lease?.pending_action : undefined;
   const decided = pending?.status === 'approved' || pending?.status === 'rejected';
   const blockedOrigin = leaseActive ? lease?.blocked_origin : undefined;
-  const disabled = !fresh || acting || resuming || task.stopping;
+  const disabled = !fresh || controlsBusy;
+  const isApprovedMatch =
+    pending?.status === 'approved' && waiting?.approval_id === pending.approval_id;
+  const taskBlocked = task.busy || task.reading || Boolean(task.readError) || task.effectsUnknown;
 
   const approvalReady = Boolean(
     waiting &&
@@ -115,69 +136,91 @@ export function LocalBrowserPanel({
     !decided &&
     waiting.approval_id === pending.approval_id &&
     !task.streaming &&
-    !task.busy &&
-    !task.reading &&
-    !task.readError &&
-    !task.effectsUnknown,
+    !taskBlocked,
   );
   // Allow manual resume when already approved (e.g. after reload or failed second phase),
   // without ever auto-dispatching resume on mount/refresh.
   const canManualResume = Boolean(
-    target &&
-    waiting &&
-    leaseActive &&
-    (run?.can_resume ||
-      (pending?.status === 'approved' && waiting.approval_id === pending.approval_id)),
+    target && waiting && leaseActive && (run?.can_resume || isApprovedMatch),
   );
 
-  async function grantOrigin(origin: string) {
-    if (!task.grantLocalBrowserOrigin || disabled || actionRef.current) return;
+  async function runAction<T>(
+    work: (signal: AbortSignal) => Promise<T>,
+    onSuccess: (result: T) => void,
+    errorMessage: string,
+    options: { markStaleOnError?: boolean; refreshOnFinally?: boolean } = {},
+  ): Promise<{ aborted: boolean }> {
     const request = new AbortController();
     actionRef.current = request;
     readRef.current?.abort();
     setActing(true);
     setActionError(null);
     try {
-      const updated = await task.grantLocalBrowserOrigin(leaseId, origin, request.signal);
-      if (!request.signal.aborted && mountedRef.current) {
-        setLease(updated);
-        setFresh(true);
-        setReadError(null);
-      }
+      const result = await work(request.signal);
+      if (isRequestActive(request)) onSuccess(result);
     } catch {
-      if (!request.signal.aborted && mountedRef.current) {
-        setFresh(false);
-        setActionError('未能放行新站点，请刷新状态后确认。');
+      if (isRequestActive(request)) {
+        if (options.markStaleOnError) setFresh(false);
+        setActionError(errorMessage);
       }
     } finally {
       if (actionRef.current === request) actionRef.current = null;
-      if (!request.signal.aborted && mountedRef.current) {
+      if (isRequestActive(request)) {
         setActing(false);
-        setRefreshKey((value) => value + 1);
+        if (options.refreshOnFinally !== false) bumpRefresh();
       }
     }
+    return { aborted: request.signal.aborted };
   }
 
-  async function manualResume() {
-    if (!target || !waiting || resuming || acting || task.stopping) return;
+  async function runResume(
+    selectedTarget: NonNullable<LocalBrowserPanelControls['selected']>,
+    checkpointId: string,
+    approvalId: string,
+    errorMessage: string,
+    refreshOnError = false,
+  ) {
     setResuming(true);
-    setActionError(null);
     try {
-      await task.resumeBrowser(target, waiting.checkpoint_id, waiting.approval_id);
+      await task.resumeBrowser(selectedTarget, checkpointId, approvalId);
     } catch {
       if (mountedRef.current) {
-        setActionError(
-          pending?.status === 'approved'
-            ? '已批准，但未能继续原浏览器任务。请核对状态后点击「继续原浏览器任务」重试。'
-            : '未能继续原浏览器任务。请核对状态后点击「继续原浏览器任务」重试。',
-        );
+        setActionError(errorMessage);
+        if (refreshOnError) void task.refresh(false);
       }
     } finally {
       if (mountedRef.current) {
         setResuming(false);
-        setRefreshKey((value) => value + 1);
+        bumpRefresh();
       }
     }
+  }
+
+  async function grantOrigin(origin: string) {
+    if (!task.grantLocalBrowserOrigin || disabled || actionRef.current) return;
+    await runAction(
+      (signal) => task.grantLocalBrowserOrigin!(leaseId, origin, signal),
+      (updated) => {
+        setLease(updated);
+        setFresh(true);
+        setReadError(null);
+      },
+      '未能放行新站点，请刷新状态后确认。',
+      { markStaleOnError: true },
+    );
+  }
+
+  async function manualResume() {
+    if (!target || !waiting || controlsBusy) return;
+    setActionError(null);
+    await runResume(
+      target,
+      waiting.checkpoint_id,
+      waiting.approval_id,
+      pending?.status === 'approved'
+        ? '已批准，但未能继续原浏览器任务。请核对状态后点击「继续原浏览器任务」重试。'
+        : '未能继续原浏览器任务。请核对状态后点击「继续原浏览器任务」重试。',
+    );
   }
 
   async function decide(decision: 'approve' | 'deny') {
@@ -195,104 +238,62 @@ export function LocalBrowserPanel({
       return;
     }
     const currentWaiting = waiting;
-    const request = new AbortController();
-    actionRef.current = request;
-    readRef.current?.abort();
-    setActing(true);
-    setActionError(null);
     let approved = false;
-    try {
-      const receipt = await task.decideLocalBrowser(
-        leaseId,
-        pending.approval_id,
-        { digest: pending.digest, decision },
-        request.signal,
-      );
-      if (!request.signal.aborted && mountedRef.current) {
+    const { aborted } = await runAction(
+      (signal) =>
+        task.decideLocalBrowser!(
+          leaseId,
+          pending.approval_id,
+          { digest: pending.digest, decision },
+          signal,
+        ),
+      (receipt) => {
         setLease((current) =>
           current
-            ? {
-                ...current,
-                pending_action: { ...pending, status: receipt.status },
-              }
+            ? { ...current, pending_action: { ...pending, status: receipt.status } }
             : current,
         );
         approved = decision === 'approve' && receipt.status === 'approved';
-      }
-    } catch {
-      if (!request.signal.aborted && mountedRef.current) {
-        setFresh(false);
-        setActionError('未能记录审批决定，请刷新状态后确认，不要重复提交。');
-      }
-    } finally {
-      if (actionRef.current === request) actionRef.current = null;
-      if (!request.signal.aborted && mountedRef.current) {
-        setActing(false);
-      }
-    }
-
+      },
+      '未能记录审批决定，请刷新状态后确认，不要重复提交。',
+      { markStaleOnError: true, refreshOnFinally: false },
+    );
+    if (aborted || !mountedRef.current) return;
     if (decision === 'deny') {
-      if (!request.signal.aborted && mountedRef.current) {
-        void task.refresh(true);
-        setRefreshKey((value) => value + 1);
-      }
+      void task.refresh(true);
+      bumpRefresh();
       return;
     }
-    if (!approved || request.signal.aborted || !mountedRef.current) {
-      if (!request.signal.aborted && mountedRef.current) {
-        setRefreshKey((value) => value + 1);
-      }
+    if (!approved) {
+      bumpRefresh();
       return;
     }
-
     // One-click「批准并继续」: only after explicit approval succeeds, resume the exact checkpoint.
-    setResuming(true);
-    try {
-      await task.resumeBrowser(target, currentWaiting.checkpoint_id, currentWaiting.approval_id);
-    } catch {
-      if (mountedRef.current) {
-        setActionError(
-          '已批准，但未能继续原浏览器任务。请核对状态后点击「继续原浏览器任务」重试。',
-        );
-        void task.refresh(false);
-      }
-    } finally {
-      if (mountedRef.current) {
-        setResuming(false);
-        setRefreshKey((value) => value + 1);
-      }
-    }
+    await runResume(
+      target,
+      currentWaiting.checkpoint_id,
+      currentWaiting.approval_id,
+      '已批准，但未能继续原浏览器任务。请核对状态后点击「继续原浏览器任务」重试。',
+      true,
+    );
   }
 
   async function stopControl() {
-    if (acting || resuming || task.stopping || actionRef.current) return;
-    const request = new AbortController();
-    actionRef.current = request;
-    readRef.current?.abort();
-    setActing(true);
-    setActionError(null);
-    try {
-      if (task.revokeLocalBrowser && leaseActive) {
-        const updated = await task.revokeLocalBrowser(leaseId, 'web_user_stopped', request.signal);
-        if (!request.signal.aborted && mountedRef.current) {
-          setLease(updated);
-          setFresh(true);
+    if (controlsBusy || actionRef.current) return;
+    await runAction(
+      async (signal) => {
+        if (task.revokeLocalBrowser && leaseActive) {
+          const updated = await task.revokeLocalBrowser(leaseId, 'web_user_stopped', signal);
+          if (!signal.aborted && mountedRef.current) {
+            setLease(updated);
+            setFresh(true);
+          }
         }
-      }
-      if (!runTerminal) {
-        await task.stop();
-      }
-    } catch {
-      if (!request.signal.aborted && mountedRef.current) {
-        setActionError('停止本机标签页控制失败，请重试或在扩展侧栏点击「停止控制」。');
-      }
-    } finally {
-      if (actionRef.current === request) actionRef.current = null;
-      if (!request.signal.aborted && mountedRef.current) {
-        setActing(false);
-        setRefreshKey((value) => value + 1);
-      }
-    }
+        if (!runTerminal) await task.stop();
+      },
+      () => undefined,
+      '停止本机标签页控制失败，请重试或在扩展侧栏点击「停止控制」。',
+    );
   }
 
   const statusText = lease ? localBrowserLeaseStatusLabel(lease) : '正在读取本机标签页状态';
@@ -313,17 +314,7 @@ export function LocalBrowserPanel({
         </span>
       </div>
       <p role="status" className="text-secondary-foreground">
-        {lease?.status === 'revoked'
-          ? '本机标签页接管已停止，调试会话已断开。'
-          : lease?.status === 'expired'
-            ? '本机标签页租约已过期。'
-            : acting
-              ? '正在同步本机标签页操作…'
-              : resuming
-                ? '已批准，正在继续原浏览器任务…'
-                : lease
-                  ? `当前接管站点：${lease.initial_origin}${lease.tab_title ? ` · ${lease.tab_title}` : ''}`
-                  : '正在确认本机 Chrome/Edge 标签页状态…'}
+        {leaseStatusSummary(lease, acting, resuming)}
       </p>
       {lease ? (
         <p className="text-xs text-muted-foreground">
@@ -340,9 +331,9 @@ export function LocalBrowserPanel({
           type="button"
           variant="glass"
           color="default"
-          disabled={acting || resuming || task.stopping}
+          disabled={controlsBusy}
           onClick={() => {
-            setRefreshKey((value) => value + 1);
+            bumpRefresh();
             void task.refresh(true);
           }}
         >
@@ -353,7 +344,7 @@ export function LocalBrowserPanel({
             type="button"
             variant="clear"
             color="default"
-            disabled={acting || resuming || task.stopping}
+            disabled={controlsBusy}
             data-testid="local-browser-stop"
             onClick={() => void stopControl()}
           >
@@ -434,21 +425,13 @@ export function LocalBrowserPanel({
       {canManualResume ? (
         <div className="space-y-2 border-t border-separator pt-3">
           <p className="text-secondary-foreground">
-            {pending?.status === 'approved' && waiting?.approval_id === pending.approval_id
+            {isApprovedMatch
               ? '该高风险动作已获批准。点击下方按钮显式继续原浏览器任务（页面刷新不会自动触发）。'
               : '该高风险动作的审批决定已记录。点击下方按钮显式继续原浏览器任务（页面刷新不会自动触发）。'}
           </p>
           <Button
             type="button"
-            disabled={
-              acting ||
-              resuming ||
-              task.stopping ||
-              task.busy ||
-              task.reading ||
-              Boolean(task.readError) ||
-              task.effectsUnknown
-            }
+            disabled={controlsBusy || taskBlocked}
             data-testid="local-browser-manual-resume"
             onClick={() => void manualResume()}
           >

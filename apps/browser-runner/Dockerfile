@@ -11,7 +11,7 @@ WORKDIR /app
 COPY runtime-manifest/package.json runtime-manifest/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && install -d -m 0755 -o 10001 -g 10001 /run/along-browser
-COPY auth.mjs http.mjs public-page.mjs render.mjs runner.mjs interactive-egress.mjs browser-pipe.mjs browser-dom.mjs interactive.mjs ./
+COPY auth.mjs http.mjs public-page.mjs render.mjs runner.mjs interactive-egress.mjs browser-pipe.mjs dom-core.mjs browser-dom.mjs interactive.mjs ./
 COPY test/ ./test/
 ENV HOME=/tmp XDG_CACHE_HOME=/tmp/.cache
 USER 10001:10001

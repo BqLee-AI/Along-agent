@@ -222,7 +222,7 @@ function createMockCdpHarness(overrides: Partial<MockCdpState> = {}) {
             },
           } as T;
         }
-        if (expr.includes('pageScanScript')) {
+        if (expr.includes('pageScanDocument')) {
           return {
             result: {
               value: {
@@ -858,7 +858,11 @@ describe('LocalBrowserCdpExecutor guardrails, screenshots, approvals, and batch'
     const srcDir = new URL('../src/', import.meta.url).pathname.replace(/^\/([A-Za-z]:\/)/, '$1');
     const stripComments = (code: string) =>
       code.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/\/\/[^\n]*/gu, '');
-    for (const file of ['local-browser-dom.ts', 'local-browser-cdp.ts']) {
+    for (const file of [
+      'local-browser-dom.ts',
+      'local-browser-cdp.ts',
+      '../../browser-runner/dom-core.mjs',
+    ]) {
       const code = stripComments(await readFile(join(srcDir, file), 'utf8'));
       expect(code).not.toContain('document.cookie');
       expect(code).not.toContain('localStorage');

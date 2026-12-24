@@ -85,7 +85,7 @@ function createSimpleTransport(options?: { url?: string; screenshotB64?: string 
             },
           } as T;
         }
-        if (expr.includes('pageScanScript')) {
+        if (expr.includes('pageScanDocument')) {
           return {
             result: {
               value: {
