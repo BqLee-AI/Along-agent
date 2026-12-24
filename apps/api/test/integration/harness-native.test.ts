@@ -579,7 +579,10 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
               });
             case 'retire':
               if (!confirmRetirement) return Response.json({ error: 'busy' }, { status: 503 });
-              return Response.json({ ...state, result: await siteReply('retire') });
+              return Response.json({
+                ...state,
+                result: site ? await siteReply('retire') : { retired: true },
+              });
             case 'close':
               return Response.json({ state: 'model', origin: null });
             default:
@@ -726,6 +729,7 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
         expect(approvals.map(({ ok }) => ok).sort()).toEqual([false, true]);
         expect(releases).toBe(0);
         if (scenario === 'cancelled before release') {
+          confirmRetirement = true;
           const cancelPath = `/api/v1/conversations/${conversationId}/runs/${runId}/actions/cancel`;
           expect((await post(cancelPath, { idempotency_key: randomUUID() }, headers)).status).toBe(
             200,

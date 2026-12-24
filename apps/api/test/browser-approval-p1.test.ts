@@ -326,10 +326,10 @@ describe('P1-3 trusted runtime direct browser release', () => {
     ]);
   });
 
-  it('checkpoints valid snapshot v4 and finishes with error code when direct release is denied or fails', async () => {
+  it('checkpoints failed direct releases and finishes denied audit-mode releases without checkpointing', async () => {
     for (const outcome of [
-      { status: 'denied' as const, code: 'TOOL_FORBIDDEN' },
-      { status: 'failed' as const, code: 'BROWSER_ACTION_FAILED' },
+      { status: 'denied' as const, code: 'TOOL_FORBIDDEN', expectSnapshot: 0 },
+      { status: 'failed' as const, code: 'BROWSER_ACTION_FAILED', expectSnapshot: 1 },
     ]) {
       const { start } = makeBrowserApprovalResumeStart();
       const releaseInvocationId = randomUUID();
@@ -359,7 +359,7 @@ describe('P1-3 trusted runtime direct browser release', () => {
       const state = new RuntimeState(start);
       await executeRuntimeLoop(state, start, ops);
 
-      expect(writtenSnapshots).toHaveLength(1);
+      expect(writtenSnapshots).toHaveLength(outcome.expectSnapshot);
       expect(finishes).toEqual([
         expect.objectContaining({
           outcome: 'failed',

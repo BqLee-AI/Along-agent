@@ -398,7 +398,12 @@ export async function executeRuntimeLoop(
     // a synthetic assistant/tool_calls pair, keeping snapshot v4 validation intact.
     context.append(observation);
     if (outcome.status !== 'ok') {
-      await checkpoint();
+      // Only checkpoint completed failures; denied audit-mode invocations (such as
+      // Bot permission revocation during prepareRead) keep their reservation row
+      // uncompleted so validateSnapshot rejects checkpointing them (matches L663).
+      if (!state.delegated || outcome.status === 'failed') {
+        await checkpoint();
+      }
       return finish(outcome.error.code);
     }
     message(
