@@ -581,7 +581,7 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
               if (!confirmRetirement) return Response.json({ error: 'busy' }, { status: 503 });
               return Response.json({
                 ...state,
-                result: site ? await siteReply('retire') : { retired: true },
+                result: site ? await siteReply('retire') : { retired: input.sessionId },
               });
             case 'close':
               return Response.json({ state: 'model', origin: null });
@@ -793,7 +793,7 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
           } else {
             expect(terminal).toMatchObject({
               type: 'thread.failed',
-              payload: { error: { code: 'TOOL_FORBIDDEN' } },
+              payload: { error: { code: 'TOOL_DENIED' } },
             });
             expect(detail.goal_result?.status).toBe('blocked');
           }
