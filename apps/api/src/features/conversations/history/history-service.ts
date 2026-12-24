@@ -288,6 +288,7 @@ export async function getConversationRuns(
     ...(wechat?.has(row.run_id) ? { wechat_delivery: wechat.get(row.run_id)! } : {}),
     ...(row.browser_report ? { browser_report: row.browser_report } : {}),
     ...(row.browser_use ? { browser_use: true as const } : {}),
+    ...(row.local_browser_lease_id ? { local_browser_lease_id: row.local_browser_lease_id } : {}),
     ...(research?.has(row.run_id) ? { public_web_research: research.get(row.run_id)! } : {}),
     ...(toolUsage?.has(row.run_id) ? { tool_usage: toolUsage.get(row.run_id)! } : {}),
   }));

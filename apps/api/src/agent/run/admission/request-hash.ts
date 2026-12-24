@@ -26,6 +26,7 @@ export function requestHashOf(input: {
   newsEditionId?: string;
   skill?: SkillSelection;
   browserUse?: { url: string };
+  localBrowserLeaseId?: string;
   pageContext?: PageContext;
 }): string {
   const material: unknown[] = [
@@ -54,6 +55,9 @@ export function requestHashOf(input: {
   if (input.newsEditionId) material.push({ news_edition_id: input.newsEditionId });
   if (input.skill) material.push({ skill: [input.skill.id, input.skill.revision] });
   if (input.browserUse) material.push({ browser_use: input.browserUse.url });
+  if (input.localBrowserLeaseId) {
+    material.push({ local_browser_lease_id: input.localBrowserLeaseId });
+  }
   material.push('delegation/1');
   if (input.modelSelection !== undefined)
     material.push({

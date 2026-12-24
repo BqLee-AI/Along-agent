@@ -150,6 +150,8 @@ function describeActionActivity(action: LocalBrowserCommandAction): string {
       return '正在提取页面结构化信息…';
     case 'batch':
       return '正在执行连续页面操作…';
+    case 'release':
+      return '正在执行已批准的高风险动作…';
   }
 }
 

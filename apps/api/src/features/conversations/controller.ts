@@ -34,6 +34,7 @@ import {
 } from './public.js';
 import { withOwnerRead } from '../../db/transaction.js';
 import { isActiveOwner } from '../identity/public.js';
+import { isExtensionTokenBoundLeaseRun } from '../local-browser/public.js';
 import { forbidden } from '../../platform/errors.js';
 import { readBrowserReportAttachment } from './browser-reports.js';
 import { controlBrowser, readBrowserArtifact, readBrowserView } from './browser-use.js';
@@ -446,13 +447,31 @@ export function createConversationController(deps: ConversationDeps, access: Htt
     )
     .post(
       '/api/v1/conversations/:id/runs/:run/actions/resume',
-      async ({ actor, params, body, requestId }) =>
-        streamRun(
+      async ({ actor, request, params, body, requestId }) => {
+        // Extension tokens may ONLY resume an active local-browser Run bound to the exact
+        // same owner_id and extension_token_id; document/reminder/cloud/foreign Runs return 403.
+        if (actor.authKind === 'extension_token') {
+          const bound =
+            Boolean(actor.extensionTokenId) &&
+            (await isExtensionTokenBoundLeaseRun(requirePool(deps), {
+              ownerId: actor.ownerId,
+              runId: params.run,
+              extensionTokenId: actor.extensionTokenId!,
+            }));
+          if (!bound) {
+            throw forbidden('extension token can only resume its own bound local browser run', {
+              reason: 'EXTENSION_RESUME_FORBIDDEN',
+            });
+          }
+        }
+        return streamRun(
           deps,
           await resumeConversationRun(deps, actor.ownerId, params.id, params.run, requestId, body),
           actor,
           requestId,
-        ),
+          sseCorsHeaders(request),
+        );
+      },
       {
         parse: access.parser(),
         transform: validateRunPath,

@@ -61,6 +61,7 @@ import {
   selectActiveLeases,
   selectCommandByApprovalId,
   selectCommandById,
+  selectLatestCompletedCommandForLease,
   selectLeaseById,
   toCommandView,
   toLeaseView,
@@ -193,12 +194,47 @@ export async function getLocalBrowserLease(
 ): Promise<LocalBrowserLeaseView> {
   const db = requirePool(pool);
   if (!isUuid(leaseId)) throw notFound('local browser lease not found');
-  const row = await withOwnerRead(db, actor.ownerId, (client) =>
-    selectLeaseById(client, actor.ownerId, leaseId),
-  );
+  const { row, latestCommand } = await withOwnerRead(db, actor.ownerId, async (client) => {
+    const lease = await selectLeaseById(client, actor.ownerId, leaseId);
+    if (!lease) return { row: null, latestCommand: null };
+    const latest =
+      (lease.status === 'open' || lease.status === 'bound') && !lease.is_expired
+        ? await selectLatestCompletedCommandForLease(client, actor.ownerId, leaseId)
+        : null;
+    return { row: lease, latestCommand: latest };
+  });
   if (!row) throw notFound('local browser lease not found');
   assertLeaseActorAccess(actor, row);
-  return toLeaseView(row);
+  const view = toLeaseView(row);
+  if (latestCommand) {
+    if (
+      latestCommand.pending_action &&
+      (latestCommand.approval_status === 'pending' || latestCommand.approval_status === 'approved')
+    ) {
+      view.pending_action = {
+        ...latestCommand.pending_action,
+        status: latestCommand.approval_status,
+      };
+    }
+    const rawResult = latestCommand.result;
+    let candidateOrigin: string | null = null;
+    if (rawResult && rawResult.kind === 'origin_changed' && typeof rawResult.origin === 'string') {
+      candidateOrigin = rawResult.origin;
+    } else if (
+      rawResult &&
+      rawResult.kind === 'batch' &&
+      rawResult.origin_changed &&
+      typeof rawResult.origin_changed === 'object' &&
+      'origin' in rawResult.origin_changed &&
+      typeof (rawResult.origin_changed as { origin?: unknown }).origin === 'string'
+    ) {
+      candidateOrigin = (rawResult.origin_changed as { origin: string }).origin;
+    }
+    if (candidateOrigin && !view.allowed_origins.includes(candidateOrigin)) {
+      view.blocked_origin = candidateOrigin;
+    }
+  }
+  return view;
 }
 
 export async function heartbeatLocalBrowserLease(
@@ -861,6 +897,20 @@ export async function isExtensionTokenBoundLeaseRun(
   if (!isUuid(args.runId) || !isUuid(args.extensionTokenId)) return false;
   const query = (client: PoolClient) =>
     existsExtensionTokenBoundLeaseRun(client, args.ownerId, args.runId, args.extensionTokenId);
+  return 'release' in db ? query(db) : withOwnerRead(db, args.ownerId, query);
+}
+
+export async function isLeaseBoundAndActiveForRun(
+  db: Pool | PoolClient,
+  args: { ownerId: string; leaseId: string; runId: string },
+): Promise<boolean> {
+  if (!isUuid(args.leaseId) || !isUuid(args.runId)) return false;
+  const query = async (client: PoolClient) => {
+    const lease = await selectLeaseById(client, args.ownerId, args.leaseId);
+    return Boolean(
+      lease && lease.status === 'bound' && lease.run_id === args.runId && !lease.is_expired,
+    );
+  };
   return 'release' in db ? query(db) : withOwnerRead(db, args.ownerId, query);
 }
 

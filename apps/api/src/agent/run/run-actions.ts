@@ -16,6 +16,10 @@ import {
 import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/public.js';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { getDocumentApproval } from '../../features/approvals/public.js';
+import {
+  isLeaseBoundAndActiveForRun,
+  revokeLeaseForRun,
+} from '../../features/local-browser/public.js';
 import { readRunWechatStatus } from '../../features/run-result-wechat/public.js';
 import { assertCurrentWorkspaceGrant } from '../../features/workspaces/public.js';
 import type { ConversationDeps, StartResult } from '../execution/contracts.js';
@@ -121,7 +125,7 @@ export async function inspectReleaseWaiting(
           [];
         for (const run of runs) {
           try {
-            if (run.frozen_context?.browserUse)
+            if (run.frozen_context?.browserUse || run.frozen_context?.localBrowserLeaseId)
               throw stateConflict('a browser waiting point cannot survive runner restart');
             if (
               !run.waiting_checkpoint_id ||
@@ -318,6 +322,9 @@ export async function cancelConversationRun(
               'Browser cancellation not confirmed; the Run is not marked cancelled',
             );
         }
+        if (locked.run.frozen_context?.localBrowserLeaseId) {
+          await revokeLeaseForRun(client, { ownerId, runId, reason: 'run_cancelled' });
+        }
         if (isActiveV2Run(locked.run.frozen_context)) {
           const terminal = await commitTerminal(
             client,
@@ -401,18 +408,29 @@ export async function resumeConversationRun(
         )
           throw forbidden('interactive browser permission was revoked');
         if (decision.status === 'approved') {
-          const browser = await callBrowserRunner(
-            { ownerId, runId },
-            { op: 'state' },
-            AbortSignal.timeout(2_000),
-          );
-          if (
-            'error' in browser ||
-            browser.state !== 'model' ||
-            browser.pending?.requestId !== decision.approval_id ||
-            browser.pending.digest !== decision.presentation_hash
-          )
-            throw stateConflict('original held browser request is no longer available');
+          if (run.frozen_context?.localBrowserLeaseId) {
+            const active = await isLeaseBoundAndActiveForRun(client, {
+              ownerId,
+              leaseId: run.frozen_context.localBrowserLeaseId,
+              runId,
+            });
+            if (!active) {
+              throw stateConflict('original local browser lease is no longer active');
+            }
+          } else {
+            const browser = await callBrowserRunner(
+              { ownerId, runId },
+              { op: 'state' },
+              AbortSignal.timeout(2_000),
+            );
+            if (
+              'error' in browser ||
+              browser.state !== 'model' ||
+              browser.pending?.requestId !== decision.approval_id ||
+              browser.pending.digest !== decision.presentation_hash
+            )
+              throw stateConflict('original held browser request is no longer available');
+          }
         }
       }
       if (

@@ -35,6 +35,7 @@ export const SendMessageBodySchema = z
       .optional(),
     page_context: PageContextSchema.optional(),
     browser_use: z.object({ url: BrowserUseUrlSchema }).strict().optional(),
+    local_browser_lease_id: z.string().uuid().optional(),
     news_edition_id: z.string().uuid().optional(),
     skill: SkillSelectionSchema.transform(({ id, revision }) => ({
       id: id.toLowerCase(),
@@ -105,6 +106,23 @@ export const SendMessageBodySchema = z
       message:
         'page_context cannot be combined with files, attachments, workspaces, news editions, or browser_use',
       path: ['page_context'],
+    },
+  )
+  .refine(
+    (input) =>
+      !input.local_browser_lease_id ||
+      (!input.browser_use &&
+        !input.page_context &&
+        !input.files &&
+        !input.attachment_ids &&
+        !input.workspace_ids &&
+        !input.news_edition_id &&
+        !input.skill &&
+        !input.card_ref &&
+        !input.clarification_of_run_id),
+    {
+      message: 'local_browser_lease_id requires a standalone controlled browser chat request',
+      path: ['local_browser_lease_id'],
     },
   );
 

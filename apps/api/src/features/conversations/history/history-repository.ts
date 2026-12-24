@@ -41,7 +41,11 @@ export interface MessageHistoryRow
   page_context: MessageHistoryItem['page_context'] | null;
 }
 export interface RunHistoryRow
-  extends Omit<ConversationRunHistoryItem, 'model_selection'>, HistoryBoundary {}
+  extends
+    Omit<ConversationRunHistoryItem, 'model_selection' | 'local_browser_lease_id'>,
+    HistoryBoundary {
+  local_browser_lease_id: string | null;
+}
 
 function utc(column: string): string {
   return `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
@@ -153,6 +157,7 @@ export async function listRunHistory(
       ${utc('p.created_at')} AS created_at,${utc('p.ended_at')} AS ended_at,${boundaryColumns},
       report.metadata AS browser_report,
       p.frozen_context ? 'browserUse' AS browser_use,
+      p.frozen_context->>'localBrowserLeaseId' AS local_browser_lease_id,
       CASE
         WHEN original_message.id IS NOT NULL THEN jsonb_build_object(
           'state','available','source',CASE WHEN p.input_message_id IS NOT NULL THEN 'input_message' ELSE 'idempotency_reference' END,

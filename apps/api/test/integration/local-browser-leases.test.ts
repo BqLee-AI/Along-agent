@@ -663,4 +663,153 @@ describe.skipIf(!databaseUrl)('local browser leases and command ledger on Postgr
       client.release();
     }
   });
+
+  test('enforces strict extension_token /actions/resume gate and cancelConversationRun lease revocation on PG16', async () => {
+    const ownerA = await seedAdmittedSession(db.pool);
+    const ownerB = await seedAdmittedSession(db.pool);
+    const tokenA1 = await issueToken(ownerA, 'Chrome A1');
+    const tokenA2 = await issueToken(ownerA, 'Chrome A2');
+    const tokenB = await issueToken(ownerB, 'Chrome B');
+
+    const actorA = {
+      ownerId: ownerA.userId,
+      sessionId: ownerA.sessionId,
+      authKind: 'session' as const,
+      displayName: 'Owner A',
+      timezoneId: 'Asia/Shanghai',
+    };
+    const bot = await createPersonalBot(db.pool, actorA, {
+      name: 'Local Browser Gate Bot',
+      introduction: 'test',
+      role: 'assistant',
+      instructions: '',
+      model_selection: null,
+      tool_ids: ['browser_use'],
+      workspace_ids: [],
+    });
+    const conv = await createBotConversation(db.pool, actorA, bot.id, randomUUID());
+
+    // Seed three Runs under ownerA:
+    // 1) localRunId bound to tokenA1's active local browser lease
+    // 2) docRunId (ordinary document approval run, NOT a local browser lease run)
+    // 3) cloudRunId (cloud browser_use run, NOT a local browser lease run)
+    const leaseRes = await extReq(tokenA1.token, 'POST', '/api/v1/local-browser/leases', {
+      url: 'https://shop.example.com/cart',
+      tab_title: 'Cart',
+    });
+    expect(leaseRes.status).toBe(200);
+    const lease = leaseRes.body!.data as LocalBrowserLeaseView;
+
+    const localRunId = randomUUID();
+    const docRunId = randomUUID();
+    const cloudRunId = randomUUID();
+
+    await withOwnerTransaction(db.pool, ownerA.userId, async (client) => {
+      for (const [id, allowlist, frozen] of [
+        [localRunId, ['browser_use'], { localBrowserLeaseId: lease.id }],
+        [docRunId, ['workspace_read', 'workspace_propose_replace'], {}],
+        [cloudRunId, ['browser_use'], { browserUse: { url: 'https://example.com/' } }],
+      ] as const) {
+        await client.query(
+          `INSERT INTO agent_runs (
+            id, owner_id, conversation_id, agent_revision, mode, status,
+            budget_max_iterations, budget_max_tokens, execution, tools_allowlist, frozen_context
+          ) VALUES ($1, $2, $3, 'test/1', 'chat', 'running', 40, 8000, 'business', $4::jsonb, $5::jsonb)`,
+          [
+            id,
+            ownerA.userId,
+            conv.conversation_id,
+            JSON.stringify(allowlist),
+            JSON.stringify(frozen),
+          ],
+        );
+      }
+      await bindLeaseToRun(client, {
+        ownerId: ownerA.userId,
+        leaseId: lease.id,
+        runId: localRunId,
+        extensionTokenId: tokenA1.item.id,
+      });
+    });
+
+    const resumePayload = {
+      checkpoint_id: randomUUID(),
+      idempotency_key: randomUUID(),
+    };
+
+    // Document approval Run, cloud browser Run, cross-token Run, and cross-owner Run MUST all get 403.
+    const docAttempt = await extReq(
+      tokenA1.token,
+      'POST',
+      `/api/v1/conversations/${conv.conversation_id}/runs/${docRunId}/actions/resume`,
+      resumePayload,
+    );
+    expect(docAttempt.status).toBe(403);
+    expect(docAttempt.body?.error?.code).toBe('FORBIDDEN');
+
+    const cloudAttempt = await extReq(
+      tokenA1.token,
+      'POST',
+      `/api/v1/conversations/${conv.conversation_id}/runs/${cloudRunId}/actions/resume`,
+      resumePayload,
+    );
+    expect(cloudAttempt.status).toBe(403);
+    expect(cloudAttempt.body?.error?.code).toBe('FORBIDDEN');
+
+    const otherTokenAttempt = await extReq(
+      tokenA2.token,
+      'POST',
+      `/api/v1/conversations/${conv.conversation_id}/runs/${localRunId}/actions/resume`,
+      resumePayload,
+    );
+    expect(otherTokenAttempt.status).toBe(403);
+    expect(otherTokenAttempt.body?.error?.code).toBe('FORBIDDEN');
+
+    const otherOwnerAttempt = await extReq(
+      tokenB.token,
+      'POST',
+      `/api/v1/conversations/${conv.conversation_id}/runs/${localRunId}/actions/resume`,
+      resumePayload,
+    );
+    expect(otherOwnerAttempt.status).toBe(403);
+    expect(otherOwnerAttempt.body?.error?.code).toBe('FORBIDDEN');
+
+    // Same owner + same extension_token_id passes the extension gate (not 403; hits run state 409/404 because run is 'running' not 'suspended_approval').
+    const sameTokenAttempt = await extReq(
+      tokenA1.token,
+      'POST',
+      `/api/v1/conversations/${conv.conversation_id}/runs/${localRunId}/actions/resume`,
+      resumePayload,
+    );
+    expect(sameTokenAttempt.status).not.toBe(403);
+
+    // Cancelling the bound local browser Run automatically revokes the lease with reason 'run_cancelled'.
+    const cancelRes = await extReq(
+      tokenA1.token,
+      'POST',
+      `/api/v1/conversations/${conv.conversation_id}/runs/${localRunId}/actions/cancel`,
+      { idempotency_key: randomUUID(), reason: 'user_cancelled_test' },
+    );
+    expect(cancelRes.status).toBe(200);
+
+    const leaseAfterCancel = await extReq(
+      tokenA1.token,
+      'GET',
+      `/api/v1/local-browser/leases/${lease.id}`,
+    );
+    expect(leaseAfterCancel.status).toBe(200);
+    const afterView = leaseAfterCancel.body!.data as LocalBrowserLeaseView;
+    expect(afterView.status).toBe('revoked');
+    expect(afterView.revoke_reason).toBe('run_cancelled');
+
+    // Once revoked, even the original extension token is blocked (403) from resuming that Run.
+    const afterRevokeAttempt = await extReq(
+      tokenA1.token,
+      'POST',
+      `/api/v1/conversations/${conv.conversation_id}/runs/${localRunId}/actions/resume`,
+      resumePayload,
+    );
+    expect(afterRevokeAttempt.status).toBe(403);
+    expect(afterRevokeAttempt.body?.error?.code).toBe('FORBIDDEN');
+  });
 });

@@ -460,8 +460,12 @@ describe('Sidepanel UI integration for local browser takeover, origin grant, pen
     const mockCdp = createSimpleTransport();
     const grantedOrigins: string[] = [];
     const approvalDecisions: Array<{ approvalId: string; digest: string; decision: string }> = [];
+    const resumeCalls: Array<{ checkpoint_id: string; idempotency_key: string }> = [];
+    const callOrder: string[] = [];
     const sentMessages: unknown[] = [];
     const revokeReasons: string[] = [];
+    const CHECKPOINT_ID = '77777777-7777-4777-8777-777777777777';
+    const resumeFinished = Promise.withResolvers<void>();
     let pollStep = 0;
 
     const pendingCommandQueue: Array<LocalBrowserCommandView | null> = [
@@ -599,12 +603,47 @@ describe('Sidepanel UI integration for local browser takeover, origin grant, pen
           ) {
             const approvalId = url.split('/approvals/')[1]!.split('/decide')[0]!;
             const body = JSON.parse(String(init?.body)) as { digest: string; decision: string };
+            callOrder.push('decide');
             approvalDecisions.push({ approvalId, digest: body.digest, decision: body.decision });
             return okJson({
               approval_id: approvalId,
               command_id: CMD_ID,
               status: body.decision === 'approve' ? 'approved' : 'rejected',
               decided_at: '2026-12-24T10:00:05.000Z',
+            });
+          }
+          if (url.endsWith(`/api/v1/conversations/${CONV_ID}/runs/${RUN_ID}`)) {
+            callOrder.push('getRunView');
+            return okJson({
+              conversation_id: CONV_ID,
+              run_id: RUN_ID,
+              attempt_id: '88888888-8888-4888-8888-888888888888',
+              attempt_no: 1,
+              execution: 'harness',
+              model_selection: { state: 'not_applicable' },
+              execution_lifecycle: 'server-owned',
+              status: 'suspended_approval',
+              can_resume: true,
+              local_browser_lease_id: LEASE_ID,
+              waiting: {
+                checkpoint_id: CHECKPOINT_ID,
+                invocation_id: '66666666-6666-4666-8666-666666666603',
+                approval_id: reportedPending?.approval_id ?? APPROVAL_ID,
+                approval_kind: 'browser',
+              },
+            });
+          }
+          if (url.endsWith(`/api/v1/conversations/${CONV_ID}/runs/${RUN_ID}/actions/resume`)) {
+            callOrder.push('resume');
+            const body = JSON.parse(String(init?.body)) as {
+              checkpoint_id: string;
+              idempotency_key: string;
+            };
+            resumeCalls.push(body);
+            resumeFinished.resolve();
+            return new Response('', {
+              status: 200,
+              headers: { 'content-type': 'text/event-stream', 'x-run-id': RUN_ID },
             });
           }
           if (url.endsWith(`/api/v1/local-browser/leases/${LEASE_ID}/revoke`)) {
@@ -675,8 +714,11 @@ describe('Sidepanel UI integration for local browser takeover, origin grant, pen
       expect(root.findById('along-local-approval-summary')!.textContent).toContain('提交订单');
       expect(reportedPending).toBeTruthy();
 
-      // Click 「批准」
+      // Click 「批准并继续」 -> decides approval first, then fetches RunView and resumes checkpoint.
+      expect(approveBtn.textContent).toBe('批准并继续');
+      expect(callOrder).toEqual([]);
       approveBtn.dispatchEvent(new FakeEvent('click'));
+      await resumeFinished.promise;
       await new Promise((r) => setTimeout(r, 15));
       expect(approvalDecisions).toEqual([
         {
@@ -685,6 +727,9 @@ describe('Sidepanel UI integration for local browser takeover, origin grant, pen
           decision: 'approve',
         },
       ]);
+      expect(callOrder).toEqual(['decide', 'getRunView', 'resume']);
+      expect(resumeCalls).toHaveLength(1);
+      expect(resumeCalls[0]?.checkpoint_id).toBe(CHECKPOINT_ID);
       expect(approvalCard.hidden).toBe(true);
 
       // Click 「停止控制」
