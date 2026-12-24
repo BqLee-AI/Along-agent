@@ -549,7 +549,7 @@ export function mountSidepanel(
       type: 'button',
       class: 'local-btn local-btn-brand',
     },
-    ['批准'],
+    ['批准并继续'],
   );
   localApproveBtn.addEventListener('click', () => {
     void controller.decideLocalBrowserPendingAction('approve');
@@ -1049,7 +1049,7 @@ export function mountSidepanel(
       localApprovalReason.textContent = `原因：${lb.pendingAction.risk_reason}`;
       localApproveBtn.disabled = lb.decidingApproval;
       localDenyBtn.disabled = lb.decidingApproval;
-      localApproveBtn.textContent = lb.decidingApproval ? '提交中…' : '批准';
+      localApproveBtn.textContent = lb.decidingApproval ? '提交中…' : '批准并继续';
     } else {
       localApprovalCard.hidden = true;
     }

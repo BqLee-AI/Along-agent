@@ -182,6 +182,9 @@ export async function viewOf(
     status: run.status,
     ...(browserReport ? { browser_report: browserReport } : {}),
     ...(run.frozen_context?.browserUse ? { browser_use: true as const } : {}),
+    ...(run.frozen_context?.localBrowserLeaseId
+      ? { local_browser_lease_id: run.frozen_context.localBrowserLeaseId }
+      : {}),
     ...(run.frozen_context?.missingPermissions?.length
       ? { missing_permissions: run.frozen_context.missingPermissions }
       : {}),

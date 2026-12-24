@@ -130,6 +130,22 @@ export const LocalBrowserLeaseCreateSchema = z
   })
   .strict();
 
+export const LocalBrowserPendingActionSchema = z
+  .object({
+    approval_id: uuid,
+    digest: sha256Hex,
+    action_type: z.string().min(1).max(64).refine(isSafeText, 'invalid action_type'),
+    summary: z.string().min(1).max(512).refine(isSafeText, 'invalid summary'),
+    target_label: z.string().max(256).refine(isSafeText, 'invalid target_label'),
+    target_url: LocalBrowserUrlSchema,
+    risk_reason: z.string().min(1).max(256).refine(isSafeText, 'invalid risk_reason'),
+  })
+  .strict();
+
+export const LocalBrowserPendingActionStatusSchema = LocalBrowserPendingActionSchema.extend({
+  status: z.enum(['pending', 'approved', 'rejected']).optional(),
+}).strict();
+
 /**
  * Public lease projection shared by Web and Extension callers.
  * Never exposes `owner_id`, `extension_token_id`, token secrets, or hashes.
@@ -150,6 +166,9 @@ export const LocalBrowserLeaseViewSchema = z
     revoke_reason: z.string().max(128).nullable(),
     created_at: timestamp,
     updated_at: timestamp,
+    /** Optional runtime hints projected only when an active pending approval or blocked cross-origin exists. */
+    pending_action: LocalBrowserPendingActionStatusSchema.optional(),
+    blocked_origin: LocalBrowserOriginSchema.optional(),
   })
   .strict();
 
@@ -181,18 +200,6 @@ export const LocalBrowserRevokeSchema = z
       .max(128)
       .refine(isSafeText, 'revoke reason contains invalid characters')
       .optional(),
-  })
-  .strict();
-
-export const LocalBrowserPendingActionSchema = z
-  .object({
-    approval_id: uuid,
-    digest: sha256Hex,
-    action_type: z.string().min(1).max(64).refine(isSafeText, 'invalid action_type'),
-    summary: z.string().min(1).max(512).refine(isSafeText, 'invalid summary'),
-    target_label: z.string().max(256).refine(isSafeText, 'invalid target_label'),
-    target_url: LocalBrowserUrlSchema,
-    risk_reason: z.string().min(1).max(256).refine(isSafeText, 'invalid risk_reason'),
   })
   .strict();
 
@@ -269,6 +276,14 @@ const LocalBrowserCommandActionUnionSchema = z.discriminatedUnion('type', [
     .object({
       type: z.literal('batch'),
       actions: z.array(BrowserBatchStepSchema).min(1).max(4),
+    })
+    .strict(),
+  // One-shot trusted release dispatched solely by the server runtime after explicit approval resume.
+  z
+    .object({
+      type: z.literal('release'),
+      approval_id: uuid,
+      digest: sha256Hex,
     })
     .strict(),
 ]);

@@ -1491,6 +1491,13 @@ export class LocalBrowserCdpExecutor {
             command.allowed_origins,
             signal,
           );
+
+        case 'release':
+          return await this.releasePendingAction(
+            action.approval_id,
+            action.digest,
+            command.allowed_origins,
+          );
       }
     } catch (error) {
       if (isDetachedError(error)) {

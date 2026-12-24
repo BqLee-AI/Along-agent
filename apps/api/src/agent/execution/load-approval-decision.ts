@@ -3,6 +3,7 @@ import type { HarnessApprovalDecision } from '@along/contracts';
 import { stateConflict } from '../../platform/errors.js';
 import { readDocumentApprovalDecision } from '../../features/approvals/public.js';
 import { readBrowserApprovalDecision } from '../../features/conversations/public.js';
+import { readLocalBrowserApprovalDecision } from '../../features/local-browser/public.js';
 import { readRunInvocationStates } from '../tools/invocations/run-state.js';
 
 // Approval storage selection comes only from tools' immutable invocation
@@ -24,6 +25,32 @@ export async function readRunApprovalDecision(
     throw stateConflict('invalid trusted approval invocation reference');
   if (row.approval_ref.kind === 'browser') {
     if (row.tool_id !== 'browser_use') throw stateConflict('browser approval tool mismatch');
+    // Local single-tab lease Runs store pending action approvals on `local_browser_commands`
+    // rather than cloud `browser_use_approvals`. Select storage strictly from frozen Run state.
+    const leaseId = (
+      await client.query<{ lease_id: string | null }>(
+        `SELECT frozen_context->>'localBrowserLeaseId' AS lease_id
+           FROM agent_runs
+          WHERE id = $1 AND owner_id = $2 AND conversation_id = $3`,
+        [binding.runId, binding.ownerId, binding.conversationId],
+      )
+    ).rows[0]?.lease_id;
+    if (leaseId) {
+      const localDecision = await readLocalBrowserApprovalDecision(client, {
+        ownerId: binding.ownerId,
+        leaseId,
+        approvalId,
+      });
+      if (!localDecision || localDecision.runId !== binding.runId) {
+        throw stateConflict('local browser approval not found');
+      }
+      return {
+        kind: 'browser',
+        approval_id: localDecision.approvalId,
+        presentation_hash: localDecision.pendingAction.digest,
+        status: localDecision.status,
+      };
+    }
     return readBrowserApprovalDecision(client, binding, approvalId);
   }
   if (row.approval_ref.kind === 'document') {

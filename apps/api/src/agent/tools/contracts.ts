@@ -149,6 +149,7 @@ export interface ToolContext extends RunToolPolicyContext {
   remoteMcpOptions?: RemoteMcpServiceOptions | undefined;
   formLearnQuery?: (signal: AbortSignal) => Promise<string | null>;
   r3Context?: HarnessR3Context;
+  localBrowserLeaseId?: string;
   browserApproval?: Extract<HarnessApprovalDecision, { kind: 'browser' }>;
   /** In-memory single-turn handoff for redacted browser screenshots (never written to PG or snapshot v4). */
   onEphemeralBrowserImage?: (image: {

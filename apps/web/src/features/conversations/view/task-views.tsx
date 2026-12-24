@@ -41,6 +41,7 @@ import {
 } from '@/features/conversations/model/task';
 import type { ConversationTask } from '@/features/conversations/viewmodel/use-conversation-task';
 import { archivedReplyRuns, composerBlockedReason } from '../model/presentation';
+import { formatLocalBrowserHost } from '../model/local-browser';
 import { useComposerDisplay } from '../viewmodel/use-composer-display';
 import { chatFileAccept } from '../model/chat-files';
 import { chatBinaryAttachmentAccept } from '../model/chat-attachments';
@@ -383,7 +384,7 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
           </div>
         </section>
       ) : null}
-      {(waiting || resumable) && !run?.browser_use ? (
+      {(waiting || resumable) && !(run?.browser_use || run?.local_browser_lease_id) ? (
         <section className="space-y-4 border-y border-separator py-4" data-testid="run-waiting">
           <p className="font-medium">
             {run?.can_resume ? '已可继续原运行' : '此运行正在等待审阅或继续'}
@@ -556,12 +557,11 @@ export function TaskComposer({
     ? task.compactAvailable && task.intent !== 'browser'
     : task.eligibility.allowed && !(task.ambiguousProposal && !task.foldChoice);
   const run = task.run;
-  const showInterrupt = !run?.browser_use && (task.streaming || run?.status === 'running');
+  const isBrowserRun = Boolean(run?.browser_use || run?.local_browser_lease_id);
+  const showInterrupt = !isBrowserRun && (task.streaming || run?.status === 'running');
   const pausePending = task.pauseBusy || run?.pause?.status === 'pending';
   const usePause =
-    !run?.browser_use &&
-    run?.status === 'running' &&
-    (pausePending || (run.can_pause && !run.pause));
+    !isBrowserRun && run?.status === 'running' && (pausePending || (run.can_pause && !run.pause));
   const interruptLabel = usePause
     ? pausePending
       ? '正在暂停'
@@ -571,7 +571,7 @@ export function TaskComposer({
       : '停止回复';
   const showReadRun =
     run?.status === 'running' &&
-    !run.browser_use &&
+    !isBrowserRun &&
     run.execution_lifecycle === 'request-bound' &&
     !task.streaming &&
     !task.readError;
@@ -1010,6 +1010,43 @@ export function TaskComposer({
               </motion.div>
             ) : null}
           </AnimatePresence>
+          {(task.localBrowserLeases?.length ?? 0) > 0 && task.setSelectedLocalBrowserLeaseId ? (
+            <div
+              className="flex flex-wrap items-center gap-1.5 px-0.5"
+              data-testid="local-browser-lease-picker"
+            >
+              <span className="text-xs text-muted-foreground">本机标签页：</span>
+              {task.localBrowserLeases!.map((lease) => {
+                const selected = task.selectedLocalBrowserLeaseId === lease.id;
+                const label = lease.tab_title
+                  ? `${formatLocalBrowserHost(lease.initial_origin)} · ${lease.tab_title}`
+                  : formatLocalBrowserHost(lease.initial_origin);
+                return (
+                  <button
+                    key={lease.id}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={task.active}
+                    data-testid={`local-browser-lease-chip-${lease.id}`}
+                    className={
+                      selected
+                        ? 'along-control inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-brand/45 bg-(--along-selection)/80 px-2.5 py-0.5 text-xs font-medium text-brand-ink focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50'
+                        : 'along-control inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-separator bg-muted/60 px-2.5 py-0.5 text-xs text-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50'
+                    }
+                    onClick={() =>
+                      task.setSelectedLocalBrowserLeaseId?.(selected ? null : lease.id)
+                    }
+                  >
+                    <Globe className="size-3 shrink-0" aria-hidden="true" />
+                    <span className="max-w-56 truncate" title={lease.current_url}>
+                      {label}
+                    </span>
+                    {selected ? <X className="size-3 shrink-0" aria-hidden="true" /> : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
           {task.intent === 'browser' ? (
             <div className="space-y-1 px-1">
               <Label htmlFor="browser-start-url">起始公开 HTTPS 地址</Label>

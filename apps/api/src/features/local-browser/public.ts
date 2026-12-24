@@ -4,6 +4,7 @@ export {
   awaitLocalBrowserCommandResult,
   readLocalBrowserApprovalDecision,
   isExtensionTokenBoundLeaseRun,
+  isLeaseBoundAndActiveForRun,
   revokeLeaseForRun,
   type EnqueuedLocalBrowserCommand,
   type LocalBrowserCommandAwaitOutcome,

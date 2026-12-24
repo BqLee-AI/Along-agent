@@ -29,6 +29,7 @@ import {
 } from './bot-permission-guide';
 import { ConversationReplies } from './conversation-messages';
 import { BrowserTaskPanel } from './browser-task-panel';
+import { LocalBrowserPanel } from './local-browser-panel';
 import { RunResults } from './run-results';
 import { LeaveRunDialog, RunStatusPanel, TaskComposer } from './task-views';
 import { ProactiveConversation } from '@/features/proactive-service/view/proactive-conversation';
@@ -108,6 +109,10 @@ function OrdinaryConversation({
     selectedRun?.browser_use && !['done', 'failed', 'cancelled'].includes(selectedRun.status)
       ? selectedRun.run_id
       : null;
+  const activeLocalBrowserRun =
+    !selectedRun?.browser_use && selectedRun?.local_browser_lease_id
+      ? { runId: selectedRun.run_id, leaseId: selectedRun.local_browser_lease_id }
+      : null;
   const replyRuns = useMemo(
     () => archivedReplyRuns(task.messages, task.transcript),
     [task.messages, task.transcript],
@@ -126,6 +131,7 @@ function OrdinaryConversation({
     !task.readError &&
     !blockedRuns.length &&
     !activeBrowserRun &&
+    !activeLocalBrowserRun &&
     !task.admitting &&
     !task.run &&
     !entries.length;
@@ -476,6 +482,14 @@ function OrdinaryConversation({
                   ) : null}
                   {!readOnly && activeBrowserRun ? (
                     <BrowserTaskPanel key={activeBrowserRun} runId={activeBrowserRun} task={task} />
+                  ) : null}
+                  {!readOnly && activeLocalBrowserRun ? (
+                    <LocalBrowserPanel
+                      key={activeLocalBrowserRun.leaseId}
+                      runId={activeLocalBrowserRun.runId}
+                      leaseId={activeLocalBrowserRun.leaseId}
+                      task={task}
+                    />
                   ) : null}
                   {readOnly ? null : <RunStatusPanel task={task} />}
                   <RunResults

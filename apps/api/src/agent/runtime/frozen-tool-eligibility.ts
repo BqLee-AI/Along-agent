@@ -76,6 +76,7 @@ export function supportsFrozenTools(run: RunRow): boolean {
       new Set(parsed.data.map((skill) => skill.id)).size !== parsed.data.length ||
       frozen.feishuDocx ||
       frozen.browserUse ||
+      frozen.localBrowserLeaseId ||
       frozen.browserDownload ||
       frozen.hasDocumentAttachments
     )
@@ -103,6 +104,7 @@ export function supportsFrozenTools(run: RunRow): boolean {
     Boolean(
       frozen.feishuDocx ||
       frozen.browserUse ||
+      frozen.localBrowserLeaseId ||
       frozen.browserDownload ||
       frozen.hasDocumentAttachments,
     ),
@@ -123,7 +125,7 @@ export function supportsFrozenTools(run: RunRow): boolean {
         !!frozen.browserDownload &&
         frozen.browserDownload.input_message_id === run.input_message_id &&
         !frozen.feishuDocx) ||
-      (name === 'browser_use' && !!frozen.browserUse) ||
+      (name === 'browser_use' && (!!frozen.browserUse || !!frozen.localBrowserLeaseId)) ||
       (name === 'read_attachment_slice' && !!frozen.hasDocumentAttachments) ||
       (name === 'sandbox_run' && !!frozen.sandboxEnabled) ||
       delegationTools.includes(name) ||

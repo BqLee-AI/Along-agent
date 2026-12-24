@@ -14,7 +14,7 @@
 
 ## 3. Phase 2-3：共用大脑双后端接入、Web 入口与文档收口
 
-- [ ] 3.1 在 `apps/api/src/agent/run/admit-message.ts` 与 `admission/allowlist.ts` 支持传入 `local_browser_lease_id` 发起受控本机浏览器 Run（核验 owner、Bot 已开启 `browser_use`、租约活跃且未绑定他 Run，收敛 `allowlist = ['browser_use']` 与 40 轮步数预算，严守普通对话 0 token 膨胀与扩展无租约请求的最小白名单隔离）
-- [ ] 3.2 在 `apps/api/src/agent/tools/browser-use.ts` 与 `apps/api/src/agent/runtime/runtime-loop.ts` 实现云端隔离 runner 与本机 Tab Lease 双后端分流，复用 Phase 1 `#424` 内存态多模态通道（PG/`snapshot v4` 零 base64）、历史观察投影、可信 Runtime 审批恢复直发固定动作及取消优先语义
-- [ ] 3.3 在 `apps/web/src/features/conversations/` 支持查看与选择本人当前活跃的本机 Chrome/Edge 标签页租约发起任务、展示本机接管状态/跨站放行/一键「批准并继续」与即时停止按钮，并补齐 API/Web 回归与集成测试
-- [ ] 3.4 原地更新 `docs/design/browser-extension.md`、`docs/design/26-general-browser-use.md` 与 `docs/README.md`，通过全套门禁（`bun run verify`、`bun scripts/check-docs-links.mjs`、`openspec validate --all --strict`、`browser-extension-isolation.test.ts`）并在收口时归档本变更
+- [x] 3.1 在 `apps/api/src/agent/run/admit-message.ts` 与 `admission/allowlist.ts` 支持传入 `local_browser_lease_id` 发起受控本机浏览器 Run（核验 owner、Bot 已开启 `browser_use`、租约活跃且未绑定他 Run，收敛 `allowlist = ['browser_use']` 与 40 轮步数预算，严守普通对话 0 token 膨胀与扩展无租约请求的最小白名单隔离）
+- [x] 3.2 在 `apps/api/src/agent/tools/browser-use.ts` 与 `apps/api/src/agent/runtime/runtime-loop.ts` 实现云端隔离 runner 与本机 Tab Lease 双后端分流，复用 Phase 1 `#424` 内存态多模态通道（PG/`snapshot v4` 零 base64）、历史观察投影、可信 Runtime 审批恢复直发固定动作及取消优先语义
+- [x] 3.3 在 `apps/web/src/features/conversations/` 支持查看与选择本人当前活跃的本机 Chrome/Edge 标签页租约发起任务、展示本机接管状态/跨站放行/一键「批准并继续」与即时停止按钮，并补齐 API/Web 回归与集成测试
+- [x] 3.4 原地更新 `docs/design/browser-extension.md`、`docs/design/26-general-browser-use.md` 与 `docs/README.md`，通过全套门禁（`bun run verify`、`bun scripts/check-docs-links.mjs`、`openspec validate --all --strict`、`browser-extension-isolation.test.ts`）并在收口时归档本变更

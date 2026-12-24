@@ -15,6 +15,9 @@ import type {
   ChatFile,
   DocumentApprovalDetail,
   ConversationRunHistoryItem,
+  LocalBrowserApprovalDecided,
+  LocalBrowserApprovalDecisionInput,
+  LocalBrowserLeaseView,
   MessageHistoryItem,
   MissingBotPermission,
   ModelSelection,
@@ -93,8 +96,14 @@ import {
 } from '../model/chat-attachments';
 import { browserStartUrl, browserToolId, postBrowserTask } from '../model/browser-task';
 import type { BrowserCommand, BrowserTaskState } from '../model/browser-task';
+import {
+  decideLocalBrowserApprovalRequest,
+  grantLocalBrowserOriginRequest,
+  revokeLocalBrowserLeaseRequest,
+} from '../model/local-browser';
 import { extractMissingPermissionRejection } from '../view/bot-permission-guide';
 import { useBrowserEnabled } from './use-browser-enabled';
+import { useLocalBrowserLeases } from './use-local-browser-leases';
 import { useMultimodalCapabilities } from './use-multimodal-capabilities';
 import { useConversationComposer } from './use-conversation-composer';
 import { useConversationNavigationGuard } from './use-conversation-navigation-guard';
@@ -146,6 +155,26 @@ export interface ConversationTask {
   browserAllowed: boolean;
   browserUrl: string;
   setBrowserUrl: (value: string) => void;
+  localBrowserLeases?: readonly LocalBrowserLeaseView[];
+  selectedLocalBrowserLeaseId?: string | null;
+  setSelectedLocalBrowserLeaseId?: (leaseId: string | null) => void;
+  refreshLocalBrowserLeases?: () => Promise<void>;
+  decideLocalBrowser?: (
+    leaseId: string,
+    approvalId: string,
+    input: LocalBrowserApprovalDecisionInput,
+    signal: AbortSignal,
+  ) => Promise<LocalBrowserApprovalDecided>;
+  grantLocalBrowserOrigin?: (
+    leaseId: string,
+    origin: string,
+    signal: AbortSignal,
+  ) => Promise<LocalBrowserLeaseView>;
+  revokeLocalBrowser?: (
+    leaseId: string,
+    reason: string | undefined,
+    signal: AbortSignal,
+  ) => Promise<LocalBrowserLeaseView>;
   workspaces: WorkspaceSummary[];
   workspaceId: string;
   setWorkspaceId: (value: string) => void;
@@ -278,6 +307,11 @@ export function useConversationTask({
   const documentAllowed =
     workspaceIds.length > 0 && toolIds.some((tool) => tool.startsWith('workspace_'));
   const browserAllowed = useBrowserEnabled(!readOnly && toolIds.includes(browserToolId));
+  const { openLeases: localBrowserLeases, refreshLeases: refreshLocalBrowserLeases } =
+    useLocalBrowserLeases(!readOnly);
+  const [selectedLocalBrowserLeaseId, setSelectedLocalBrowserLeaseIdState] = useState<
+    string | null
+  >(null);
   const { storageEnabled, modelImageInput } = useMultimodalCapabilities(modelSelection, !readOnly);
   const [browserUrl, setBrowserUrl] = useState('');
   const [files, setFiles] = useState<ChatFile[]>([]);
@@ -1120,11 +1154,21 @@ export function useConversationTask({
         ? '消息和文件内容超出单条消息的容量。'
         : null;
   const hasAnyFiles = files.length > 0 || attachments.length > 0;
+  useEffect(() => {
+    if (
+      selectedLocalBrowserLeaseId &&
+      !localBrowserLeases.some((lease) => lease.id === selectedLocalBrowserLeaseId)
+    ) {
+      setSelectedLocalBrowserLeaseIdState(null);
+    }
+  }, [localBrowserLeases, selectedLocalBrowserLeaseId]);
+
   const clarificationSourceId = clarificationContinuationSourceId({
     intent,
     filesCount: files.length + attachments.length,
     selectedRunId: selected?.runId,
     run,
+    localBrowserLeaseId: selectedLocalBrowserLeaseId,
   });
   const clarificationReply =
     clarificationSourceId !== null && clarificationSourceId === clarificationReplyTo;
@@ -1134,6 +1178,16 @@ export function useConversationTask({
     documentAllowed,
   });
   const browserUrlForAdmission = intent === 'browser' ? browserStartUrl(browserUrl) : null;
+  const localBrowserBlockedReason = !selectedLocalBrowserLeaseId
+    ? null
+    : intent !== 'chat' ||
+        hasAnyFiles ||
+        skill ||
+        pendingNewsEditionId ||
+        clarificationReply ||
+        ambiguousProposal
+      ? '本机标签页任务不能同时附带文件、技能、简报或切换到其他工具模式。'
+      : null;
   const browserBlockedReason =
     intent !== 'browser'
       ? null
@@ -1147,6 +1201,7 @@ export function useConversationTask({
   const blockedBeforeAdmission =
     fileBlockedReason ??
     scopeBlockedReason ??
+    localBrowserBlockedReason ??
     browserBlockedReason ??
     (intent === 'document' && hasAnyFiles
       ? '使用已登记资料时不能同时附带本地文件或附件，请先移除附件或切换到普通对话。'
@@ -1311,6 +1366,7 @@ export function useConversationTask({
             pendingNewsEditionId,
             workspaceId,
             browserUrl: browserUrlForAdmission,
+            localBrowserLeaseId: selectedLocalBrowserLeaseId,
             ambiguousProposal: proposal,
             foldChoice,
             clarificationReply,
@@ -1366,6 +1422,10 @@ export function useConversationTask({
           if (pending.body.browser_use) {
             setBrowserUrl('');
             setIntent('chat');
+          }
+          if (pending.body.local_browser_lease_id) {
+            setSelectedLocalBrowserLeaseIdState(null);
+            void refreshLocalBrowserLeases();
           }
           if (submittedSkill && submittedSkillName) {
             setLiveSkill({ ...submittedSkill, name: submittedSkillName });
@@ -1442,7 +1502,7 @@ export function useConversationTask({
       if (
         expected &&
         (!(expected.kind === 'browser'
-          ? current.browser_use &&
+          ? (current.browser_use || current.local_browser_lease_id) &&
             current.status === 'suspended_approval' &&
             current.waiting &&
             'approval_kind' in current.waiting &&
@@ -2129,7 +2189,10 @@ export function useConversationTask({
     },
     intent,
     setIntent: (next) => {
-      if (next !== 'chat') clearFiles({ deleteUnboundAttachments: true });
+      if (next !== 'chat') {
+        clearFiles({ deleteUnboundAttachments: true });
+        setSelectedLocalBrowserLeaseIdState(null);
+      }
       if (next === 'browser') {
         setSkill(null);
         setClarificationReplyTo(null);
@@ -2143,11 +2206,52 @@ export function useConversationTask({
     skill,
     setSkill: (value) => {
       if (busyRef.current || sendUncertain) return;
+      if (value) setSelectedLocalBrowserLeaseIdState(null);
       setSkill(value);
     },
     browserAllowed,
     browserUrl,
     setBrowserUrl,
+    localBrowserLeases,
+    selectedLocalBrowserLeaseId,
+    setSelectedLocalBrowserLeaseId: (leaseId) => {
+      if (busyRef.current || sendUncertain) return;
+      if (leaseId) {
+        clearFiles({ deleteUnboundAttachments: true });
+        setSkill(null);
+        setClarificationReplyTo(null);
+        setBrowserUrl('');
+        if (intent !== 'chat') setIntent('chat');
+      }
+      setSelectedLocalBrowserLeaseIdState(leaseId);
+    },
+    refreshLocalBrowserLeases,
+    decideLocalBrowser: async (leaseId, approvalId, input, signal) => {
+      const me = await loadMe(signal);
+      signal.throwIfAborted();
+      if (!mounted.current || readOnly || stopRef.current) {
+        throw new Error('会话已切换或正在停止，未发送审批操作。');
+      }
+      return decideLocalBrowserApprovalRequest(leaseId, approvalId, input, me.csrf_token, signal);
+    },
+    grantLocalBrowserOrigin: async (leaseId, origin, signal) => {
+      const me = await loadMe(signal);
+      signal.throwIfAborted();
+      if (!mounted.current || readOnly || stopRef.current) {
+        throw new Error('会话已切换或正在停止，未发送放行操作。');
+      }
+      return grantLocalBrowserOriginRequest(leaseId, origin, me.csrf_token, signal);
+    },
+    revokeLocalBrowser: async (leaseId, reason, signal) => {
+      const me = await loadMe(signal);
+      signal.throwIfAborted();
+      if (!mounted.current || readOnly) {
+        throw new Error('会话已切换，未发送停止控制操作。');
+      }
+      const updated = await revokeLocalBrowserLeaseRequest(leaseId, reason, me.csrf_token, signal);
+      void refreshLocalBrowserLeases();
+      return updated;
+    },
     availableSkills: currentSkillPage?.items ?? [],
     readingSkills: Boolean(availableSkillTarget && (!currentSkillPage || currentSkillPage.reading)),
     skillReadError: currentSkillPage?.error ?? null,

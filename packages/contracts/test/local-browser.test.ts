@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  BrowserUsePayloadSchema,
   LOCAL_BROWSER_MAX_SCREENSHOT_BYTES,
   LocalBrowserApprovalDecisionSchema,
   LocalBrowserCommandActionSchema,
@@ -13,6 +14,7 @@ import {
   LocalBrowserPendingActionSchema,
   LocalBrowserRevokeSchema,
   LocalBrowserUrlSchema,
+  RunViewSchema,
   extractLocalBrowserOrigin,
   isAllowedLocalBrowserOrigin,
   isAllowedLocalBrowserUrl,
@@ -248,6 +250,94 @@ describe('local browser lease, command, pending action, and result DTOs', () => 
         status: 'failed',
         error_code: 'UNLISTED_CODE',
       }).success,
+    ).toBe(false);
+  });
+
+  test('validates P2-3 release command action, origin_changed BrowserUsePayload, and optional lease view/run fields', () => {
+    expect(
+      LocalBrowserCommandActionSchema.safeParse({
+        type: 'release',
+        approval_id: UUID_A,
+        digest: DIGEST,
+      }).success,
+    ).toBe(true);
+    expect(
+      LocalBrowserCommandActionSchema.safeParse({
+        type: 'release',
+        approval_id: UUID_A,
+        digest: 'bad-digest',
+      }).success,
+    ).toBe(false);
+    expect(
+      LocalBrowserCommandActionSchema.safeParse({
+        type: 'release',
+        approval_id: UUID_A,
+        digest: DIGEST,
+        extra: true,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      BrowserUsePayloadSchema.safeParse({
+        kind: 'browser_use',
+        result: {
+          kind: 'origin_changed',
+          origin: 'https://pay.example.org',
+          url: 'https://pay.example.org/checkout',
+          title: '支付收银台',
+        },
+        blocked_origin: 'https://pay.example.org',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      LocalBrowserLeaseViewSchema.safeParse({
+        id: UUID_A,
+        run_id: UUID_B,
+        initial_origin: 'https://shop.example.com',
+        allowed_origins: ['https://shop.example.com'],
+        current_url: 'https://shop.example.com/cart',
+        tab_title: '购物车',
+        approval_mode: 'high_impact',
+        status: 'bound',
+        heartbeat_at: NOW,
+        expires_at: NOW,
+        revoked_at: null,
+        revoke_reason: null,
+        created_at: NOW,
+        updated_at: NOW,
+        blocked_origin: 'https://pay.example.org',
+        pending_action: {
+          approval_id: UUID_C,
+          digest: DIGEST,
+          action_type: 'click',
+          summary: '点击「提交订单」',
+          target_label: '提交订单',
+          target_url: 'https://shop.example.com/checkout',
+          risk_reason: 'irreversible_submit',
+          status: 'pending',
+        },
+      }).success,
+    ).toBe(true);
+
+    const baseRunView = {
+      conversation_id: UUID_A,
+      run_id: UUID_B,
+      attempt_id: UUID_C,
+      attempt_no: 1,
+      execution: 'harness' as const,
+      model_selection: { state: 'not_applicable' as const },
+      execution_lifecycle: 'server-owned' as const,
+      status: 'running' as const,
+      can_resume: false,
+      waiting: null,
+    };
+    expect(RunViewSchema.safeParse(baseRunView).success).toBe(true);
+    expect(
+      RunViewSchema.safeParse({ ...baseRunView, local_browser_lease_id: UUID_D }).success,
+    ).toBe(true);
+    expect(
+      RunViewSchema.safeParse({ ...baseRunView, local_browser_lease_id: 'not-a-uuid' }).success,
     ).toBe(false);
   });
 });

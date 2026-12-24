@@ -4,7 +4,7 @@
 
 `apps/browser-runner/render.mjs` 为每次静态公开读页或固定 CSV 下载新建 Chromium context，关闭页面 JavaScript，拦截并合成静态文档，调用结束后关闭。`egress.mjs` 在独立网络通过 Unix socket 提供受限 HTTPS 出站代理；runner 本身没有网络接口。DeepSeek Search / Fetch 则直接调用服务 API。三者都不维护模型可逐步操作的页面状态。
 
-[浏览器服务](../guides/browser-runner.md)通过 Compose 分离 runner 和公网出口。有状态通用浏览器复用 Playwright、出口地址与压缩/内存限额校验、Run 调度、多模态视觉通道与工具账本。模型只能通过 `browser_use` 独占工具调用受限动作，绝不向普通对话 `DELEGATION_TOOL_IDS` 暴露浏览器动作定义；直接转发 Playwright MCP 会额外开放未授权操作，而独立 profile 不能提供网络隔离。
+[浏览器服务](../guides/browser-runner.md)通过 Compose 分离 runner 和公网出口；对于需要复用用户本机登录态或内网页面的场景，[浏览器侧栏与本机单页受控接管](browser-extension.md)提供基于 Chrome/Edge MV3 `optional_permissions: ["debugger"]` 的本机单标签页租约执行后端。两条轨道在服务端共用同一套 `browser_use` 独占大脑、40 轮步数预算、历史观察投影、脱敏视觉内存通道、高风险审批与一次性派发账本，绝不向普通对话 `DELEGATION_TOOL_IDS` 暴露浏览器动作定义；直接转发 Playwright MCP 会额外开放未授权操作，而独立 profile 不能提供网络隔离。
 
 ## 2. 用户入口、权限与工具合同
 
@@ -14,7 +14,8 @@
 
 - **带公开 HTTPS 链接且具备交互意图：**若 Bot 已获 `browser_use` 授权、当前为服务端托管 Run 且隔离浏览器就绪，自动进入受控 `browser_use` 独占 Run（`allowlist = ['browser_use']`、`frozen_context.browserUse = { url }`，独立步数预算默认 40 轮，可由 `HARNESS_BROWSER_MAX_ITERATIONS` 覆盖，并跳过记忆学习入队），Web 对话页收到 `run.browser_use === true` 后自动渲染浏览器任务面板。
 - **带公开 HTTPS 链接但属纯静态阅读/摘要/翻译：**优先走轻量 `browser_read_public_page`；若 Bot 未开启 `browser_read_public_page` 但已开启 `browser_use` 且浏览器就绪，可自然回退到 `browser_use` 打开读取。
-- **显式入口与缺权限引导：**显式传入 `browser_use` 时保持严格校验（缺权返回带 `BOT_TOOL_PERMISSION_REQUIRED` 与结构化 `missing_permissions` 的 403）。普通聊天中用户明确请求但当前 Bot 未开启的常见能力（交互式操作网页、读取公开网页、创建/取消提醒、访问受管资料）由纯检测函数按需识别：仅在该次 Run 冻结可选 `missing_permissions` 并向系统提示词追加一句短指引，普通对话与既有审批恢复的固定提示词字节增长严格为 0；Web 在对话输入区上方展示直达该 Bot 权限设置的引导条，未授权前绝不执行对应工具。
+- **本机单标签页租约入口：**用户在 Chrome/Edge 扩展侧栏显式点击「接管当前标签页」创建 `open` 状态的单页租约后，可直接从扩展侧栏或 Along Web 对话页勾选该活跃租约发起消息（携带 `local_browser_lease_id`，与 `browser_use`、`page_context`、文件/附件、工作区、新闻简报、技能和澄清续接互斥）。接纳事务内原子核验 `owner_id`、Bot 的 `browser_use` 权限与租约状态（扩展调用额外校验 `extension_token_id` 一致），并将租约绑定到该 Run，收敛 `allowlist = ['browser_use']` 与 40 轮预算，跳过学习入队、技能与 MCP 冻结；本机轨道不依赖云端 `browser-runner` 是否部署。
+- **显式入口与缺权限引导：**显式传入 `browser_use` 或 `local_browser_lease_id` 时保持严格校验（缺权返回带 `BOT_TOOL_PERMISSION_REQUIRED` 与结构化 `missing_permissions` 的 403）。普通聊天中用户明确请求但当前 Bot 未开启的常见能力（交互式操作网页、读取公开网页、创建/取消提醒、访问受管资料）由纯检测函数按需识别：仅在该次 Run 冻结可选 `missing_permissions` 并向系统提示词追加一句短指引，普通对话与既有审批恢复的固定提示词字节增长严格为 0；Web 在对话输入区上方展示直达该 Bot 权限设置的引导条，未授权前绝不执行对应工具。
 
 Web 新建 Bot 表单默认预选日常常用权限（基础与重复提醒、偏好与简报、记忆与观察、公开搜索与公开网页读取，部署启用浏览器服务时自动包含 `browser_use`），用户手动改动勾选后不被异步探测覆盖；编辑或保存既有旧 Bot 时绝对不改动其已有 `tool_ids`。
 
@@ -24,9 +25,9 @@ Web 新建 Bot 表单默认预选日常常用权限（基础与重复提醒、�
 
 工具合同完全收敛在 `browser_use` 独占动作 schema 内，不暴露 Playwright、脚本、任意协议、CDP 或调试地址：
 
-- **导航与标签管理：**`start`、`navigate`、`back`、`forward`、`reload`、`tabs`、`new_tab`、`switch_tab`、`close_tab`；页面触发的新标签页也必须在首次出站前检查目标 origin。
+- **导航与标签管理：**云端轨道支持 `start`、`navigate`、`back`、`forward`、`reload`、`tabs`、`new_tab`、`switch_tab`、`close_tab`（新标签页首次出站前同样检查目标 origin）；本机单标签页轨道将 `start` 翻译为首帧 `observe(interactive, screenshot: true)`，显式拒绝多标签与云端接管原语（`tabs`/`new_tab`/`switch_tab`/`close_tab`/`wait_for_user`），跨站导航时立即停止并返回 `origin_changed` 等待本人显式放行新站点。
 - **融合感知与结构化抽取：**`observe`（支持 `full`/`interactive`/`text` 模式、元素上限与文本偏移分段）在 `1280×800` 视口下融合 Accessibility Tree、DOM 与布局命中信息，覆盖开放 Shadow DOM、非语义可点击候选、截断提示以及原生 `alert`/`confirm`/`prompt`/`beforeunload` 对话框观察；`extract` 支持结构化提取页面 `tables`、`links`、`lists`。所有页面输出均为不可信资料。
-- **确定性局部遮盖视觉（复用多模态通道）：**模型冻结能力支持 `image_input` 且请求视觉观察时，执行端在截图离开 runner 前对密码框、验证码、敏感输入值与未授权 iframe 做确定性涂黑，并在遮盖后叠加 Set-of-Mark 元素编号；若采集前后页面文档、焦点或遮盖区域发生竞态变化，或无法可靠定位遮盖区域，直接丢弃截图并回退整页禁图。脱敏截图仅在当前轮内存直连多模态推理通道（独立 4 MiB 多模态 HTTP 上限），历史轮次自动退化为占位文本，PostgreSQL 与 `snapshot v4` 零 base64 落库；无视觉模型仍可仅凭结构化观察完成语义可访问页面操作。
+- **确定性局部遮盖视觉（复用多模态通道）：**模型冻结能力支持 `image_input` 且请求视觉观察时，执行端（云端 runner 或本机扩展 CDP）在截图离开执行端前对密码框、验证码、敏感输入值与未授权 iframe 做确定性涂黑，并在遮盖后叠加 Set-of-Mark 元素编号；若采集前后页面文档、焦点或遮盖区域发生竞态变化，或无法可靠定位遮盖区域，直接丢弃截图并回退整页禁图。脱敏截图经单次消费内存通道（云端响应剥离或本机 `takeEphemeralLocalBrowserScreenshot` 30 秒 TTL 槽，800 KiB 解码上限）直连当前轮多模态推理，历史轮次自动退化为占位文本，PostgreSQL 与 `snapshot v4` 零 base64 落库；分角色 `ROLE=api` + `ROLE=worker` 部署或无视觉模型自动退化为纯结构化观察。
 - **交互、条件等待与有界连贯动作：**`click`、`hover`、`fill`、`select`、`press`（有限常用键与组合键）、`scroll`（支持页面与指定容器四向滚动）、`wait_for`（文本出现或元素消失，受动作 deadline 约束）、`dialog`（显式接受/拒绝原生弹窗）以及 `batch`（单批至多 4 步有界连贯动作）。元素引用绑定 Run、标签页、frame、同文档节点身份与观察版本；导航、弹窗、待审批、私密文档、越界 origin 或元素失效时立即中止剩余子步骤并如实回报已完成步数，禁止按相似文本或位置猜测替换控件，也不自动重跑整批。
 - **历史观察投影与预算控制：**浏览器历史 `snapshot`/`extract` 观察接入 `snapshot v4` 整批函数组投影语义，保留最新完整页面视图并压缩旧轮观察；配套 40 轮独立步数预算与死循环检测，避免长链路过早耗尽上下文。
 - **下载：**由任务内真实页面操作产生有界文件，返回本人可取回的文件引用；不把文件作为程序打开，不自动上传。
@@ -56,8 +57,15 @@ Chromium 保持受验证的 renderer 沙箱和进程约束，并与 Along API、
 
 动作结果沿 `tool_invocations` 与原 Run 历史投影，区分已观察、已发生、被阻断和未知。只存必要证据，清理含认证材料的 URL、头、正文及个人输入；未经允许不把原始请求、截图 base64 或浏览器 profile 落盘。下载文件由服务端以生成的 ID 存入受管产物，文件和成功回执在外部可见性上原子接受；可能提前写入的临时字节不提供读地址、由生命周期清理。文件读取检查当前账户与会话资格，以附件方式返回；文件名不当作路径，活动或可执行内容不得同源内联渲染。用户从原聊天同一回复取回；Run 或 owner 之外不能通过知道标识读到文件。
 
-## 5. 兼容、交付与验证
+## 5. 本机单标签页轨道差异与边界
 
-未启用受管浏览器服务的部署不提供交互浏览器入口，也不向新建 Bot 预选 `browser_use`；所有已保存旧 Bot、旧 Run 与固定 CSV 报告权限保持原样不受影响。回退停用新能力，不重放旧动作、不迁移浏览器态；既有搜索、正文读取与任务表下载继续运行。
+本机 Chrome/Edge 单标签页轨道（`run.local_browser_lease_id`）与云端隔离 runner（`run.browser_use`）在前端视图、后端分流与安全门禁上保持清晰隔离：
+
+- **执行载体与范围：**本机轨道直接操作用户主动授权的单个普通网页标签页（支持公网及用户本机可达的 `http(s)` 页面），不访问其他标签页、无痕窗口、浏览器内部页或本地文件，也不提供独立云端视口流；用户可直接在本机 Chrome/Edge 标签页内查看过程或通过 Chrome 原生调试条、关闭标签页、侧栏或 Web「停止控制」按钮立即熔断，取消 Run 时服务端同步吊销绑定租约。
+- **审批与恢复边界：**本机动作前审批记录持久化在 `local_browser_commands` 中，`load-approval-decision` 按 `frozen_context.localBrowserLeaseId` 分流读取并交由同一可信 Runtime 在恢复时直发 `{ type: 'release', approval_id, digest }`。Web 会话与绑定的扩展令牌均可提交决议与恢复；但扩展令牌调用 `/actions/resume` 时强制校验目标 Run 绑定了同一 `owner_id` 且同一 `extension_token_id` 的活跃本机租约，针对文档批准、提醒批准、云端浏览器 Run、他人或他令牌 Run 一律返回 `403 FORBIDDEN`。
+
+## 6. 兼容、交付与验证
+
+未启用云端受管浏览器服务的部署不提供云端浏览器入口，也不向新建 Bot 预选 `browser_use`；但已获 `browser_use` 权限的 Bot 仍可绑定本机单标签页租约执行任务。所有已保存旧 Bot、旧 Run 与固定 CSV 报告权限保持原样不受影响。回退停用新能力，不重放旧动作、不迁移浏览器态；既有搜索、正文读取与任务表下载继续运行。
 
 发布证据包括：云端出口压缩解码/超限/SSRF 与批放行确定性及真实 Chromium 回归、融合感知与局部遮盖视觉回归、真实 PG16 并发批准/恢复/取消竞态与独立计数服务端集成测试（未批准/拒绝/先取消 = 0 次、并发重复点击最多 = 1 次）、普通对话免手切自然触发与 0 token 膨胀基线验证、扩展隔离回归，以及合成账号/资料下的真实公网多域站点矩阵验收。测试不能以工具模拟替代实际页面，也不能为测试放开验收范围之外的出站权限。更换承载平台时复验同一矩阵。

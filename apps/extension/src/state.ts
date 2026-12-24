@@ -25,6 +25,7 @@ import {
 } from './config.js';
 import {
   LocalBrowserController,
+  type LocalBrowserApprovalDecidedHookPayload,
   type LocalBrowserControllerDeps,
   type LocalBrowserState,
 } from './local-browser-controller.js';
@@ -144,6 +145,7 @@ export class SidepanelController {
   private creatingConversation = false;
   private pendingCancel = false;
   private cancelSentForRunId: string | null = null;
+  private lastLocalBrowserRunId: string | null = null;
   private pendingSendIntent: PendingSendIntent | null = null;
   private pendingCreateBotIntent: { name: string; role: string; idempotencyKey: string } | null =
     null;
@@ -159,6 +161,14 @@ export class SidepanelController {
       uuid: deps.localBrowser?.uuid ?? deps.uuid,
       onUnauthorized: async () => {
         await this.handleUnauthorized();
+      },
+      onApprovalDecided: async (payload) => {
+        await deps.localBrowser?.onApprovalDecided?.(payload);
+        // Only resume in direct response to the user clicking「批准并继续」;
+        // never auto-resume on panel refresh or reconnect.
+        if (payload.decision === 'approve') {
+          await this.resumeApprovedLocalBrowserRun(payload);
+        }
       },
     });
     this.state = {
@@ -219,6 +229,7 @@ export class SidepanelController {
     this.creatingConversation = false;
     this.pendingCancel = false;
     this.cancelSentForRunId = null;
+    this.lastLocalBrowserRunId = null;
     this.pendingSendIntent = null;
     this.abortSet(this.sessionControllers);
     return this.sessionGen;
@@ -613,7 +624,12 @@ export class SidepanelController {
       this.emit({ error: '请先完成 Along 扩展配对后再开启本机标签页接管。' });
       return false;
     }
-    return this.localBrowserController.startTakeover(client);
+    const ok = await this.localBrowserController.startTakeover(client);
+    if (ok && this.state.attachedPage) {
+      // Local browser lease and static page_context are mutually exclusive on message admission.
+      this.emit({ attachedPage: null });
+    }
+    return ok;
   }
 
   async stopLocalBrowserTakeover(reason = 'user_stopped'): Promise<void> {
@@ -626,6 +642,142 @@ export class SidepanelController {
 
   async decideLocalBrowserPendingAction(decision: 'approve' | 'deny'): Promise<boolean> {
     return this.localBrowserController.decidePendingAction(decision);
+  }
+
+  /**
+   * Resumes the bound local browser Run from its approval checkpoint immediately after
+   * the user explicitly approved the held action in the sidepanel.
+   */
+  private async resumeApprovedLocalBrowserRun(
+    payload: LocalBrowserApprovalDecidedHookPayload,
+  ): Promise<void> {
+    const client = this.client;
+    const conversationId = this.state.conversationId;
+    const runId = payload.runId ?? this.lastLocalBrowserRunId;
+    if (!client || this.state.status !== 'ready' || !conversationId || !runId) {
+      return;
+    }
+    if (this.state.streaming) {
+      return;
+    }
+
+    const myAuthGen = this.authGen;
+    const mySessionGen = this.sessionGen;
+    const { controller: streamAbort, release } = this.trackController('session');
+    this.activeStreamAbort = streamAbort;
+    this.pendingCancel = false;
+    this.cancelSentForRunId = null;
+
+    let streamedText = '';
+    try {
+      const runView = await client.getRunView(conversationId, runId, streamAbort.signal);
+      if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return;
+      const waiting = runView.waiting;
+      if (
+        !runView.can_resume ||
+        !waiting?.checkpoint_id ||
+        waiting.approval_id !== payload.approvalId
+      ) {
+        this.emit({
+          notice: '已批准该高风险动作，当前任务暂未进入可恢复等待点，请查看会话进度。',
+          error: null,
+        });
+        return;
+      }
+
+      this.emit({
+        error: null,
+        notice: null,
+        pendingHistoryRefresh: null,
+        streaming: { runId, text: '' },
+      });
+
+      const onEvent = (event: ThreadEvent) => {
+        if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return;
+        if (event.type === 'message.delta') {
+          streamedText += event.payload.delta;
+          this.emit({
+            streaming: {
+              runId,
+              text: streamedText,
+              stopping: this.pendingCancel,
+            },
+          });
+        } else if (event.type === 'thread.completed') {
+          const answer =
+            'goal_result' in event.payload && event.payload.goal_result
+              ? event.payload.goal_result.answer
+              : streamedText;
+          streamedText = answer;
+          this.emit({
+            streaming: {
+              runId,
+              text: answer,
+              goalStatus:
+                'goal_result' in event.payload && event.payload.goal_result
+                  ? event.payload.goal_result.status
+                  : 'completed',
+              stopping: this.pendingCancel,
+            },
+          });
+        } else if (event.type === 'thread.failed') {
+          this.emit({ error: event.payload.error.message });
+        } else if (event.type === 'thread.cancelled') {
+          this.emit({ notice: '本次生成已取消。' });
+        }
+      };
+
+      await client.resumeLocalBrowserRun({
+        conversationId,
+        runId,
+        checkpointId: waiting.checkpoint_id,
+        idempotencyKey: this.newId(),
+        onEvent,
+        signal: streamAbort.signal,
+      });
+      if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return;
+      if (this.pendingCancel) return;
+
+      try {
+        const messages = await client.listMessages(conversationId, streamAbort.signal);
+        if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return;
+        this.emit({
+          messages: mergeMessages(this.state.messages, messages),
+          streaming: null,
+          pendingHistoryRefresh: null,
+        });
+      } catch (refreshError) {
+        if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return;
+        if (refreshError instanceof ExtensionUnauthorizedError) {
+          await this.handleUnauthorized(undefined, myAuthGen);
+          return;
+        }
+        this.emit({
+          streaming: null,
+          pendingHistoryRefresh: { conversationId },
+          error: '已批准并恢复任务，但刷新历史记录失败，请点击「重新读取历史」。',
+        });
+      }
+    } catch (error) {
+      if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return;
+      if (error instanceof ExtensionUnauthorizedError) {
+        await this.handleUnauthorized(undefined, myAuthGen);
+        return;
+      }
+      if (streamAbort.signal.aborted) return;
+      this.emit({
+        streaming: null,
+        error:
+          error instanceof ExtensionApiError || error instanceof Error
+            ? `已批准该动作，但恢复执行失败：${error.message}`
+            : '已批准该动作，但恢复执行失败，请稍后重试。',
+      });
+    } finally {
+      if (this.activeStreamAbort === streamAbort) {
+        this.activeStreamAbort = null;
+      }
+      release();
+    }
   }
 
   private async submitServerCancel(
@@ -850,15 +1002,25 @@ export class SidepanelController {
       const { runId } = await client.sendMessageStream({
         conversationId,
         rawText: text,
-        pageContext: attached,
+        pageContext: activeLocalLeaseId ? null : attached,
         ...(activeLocalLeaseId ? { localBrowserLeaseId: activeLocalLeaseId } : {}),
         idempotencyKey,
-        onRunStarted: markAdmitted,
+        onRunStarted: (startedRunId) => {
+          if (activeLocalLeaseId) {
+            this.lastLocalBrowserRunId = startedRunId;
+          }
+          markAdmitted(startedRunId);
+        },
         onEvent,
         signal: streamAbort.signal,
       });
       if (!this.isSessionCurrent(myAuthGen, mySessionGen)) return false;
-      if (runId) markAdmitted(runId);
+      if (runId) {
+        if (activeLocalLeaseId) {
+          this.lastLocalBrowserRunId = runId;
+        }
+        markAdmitted(runId);
+      }
 
       // If user already triggered stop & cancel is in flight, let submitServerCancel own the final refresh.
       if (this.pendingCancel && observedRunId) {

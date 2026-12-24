@@ -603,6 +603,24 @@ export async function isExtensionTokenActive(
   return rows[0]?.active === true;
 }
 
+export async function selectLatestCompletedCommandForLease(
+  client: PoolClient,
+  ownerId: string,
+  leaseId: string,
+): Promise<LocalBrowserCommandRow | null> {
+  const { rows } = await client.query<LocalBrowserCommandRow>(
+    `SELECT ${COMMAND_COLUMNS}
+       FROM local_browser_commands
+      WHERE lease_id = $1
+        AND owner_id = $2
+        AND status = 'completed'
+      ORDER BY completed_at DESC NULLS LAST, created_at DESC, id DESC
+      LIMIT 1`,
+    [leaseId, ownerId],
+  );
+  return rows[0] ?? null;
+}
+
 export async function existsExtensionTokenBoundLeaseRun(
   client: PoolClient,
   ownerId: string,
@@ -616,6 +634,8 @@ export async function existsExtensionTokenBoundLeaseRun(
         WHERE owner_id = $1
           AND run_id = $2
           AND extension_token_id = $3
+          AND status = 'bound'
+          AND expires_at > clock_timestamp()
      ) AS present`,
     [ownerId, runId, extensionTokenId],
   );

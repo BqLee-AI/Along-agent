@@ -106,8 +106,13 @@ export function narrowExtensionAllowlist(
     fromExtension: boolean;
     hasPageContext: boolean;
     explicitReminderIntent: boolean;
+    /** Explicit bound local single-tab lease exclusively narrows to `browser_use` without relaxing ordinary extension runs. */
+    hasLocalBrowserLease?: boolean;
   },
 ): string[] {
+  if (options.hasLocalBrowserLease && !options.hasPageContext) {
+    return allowlist.filter((tool) => tool === 'browser_use');
+  }
   let next = [...allowlist];
   if (options.fromExtension) {
     next = next.filter((tool) => EXTENSION_MINIMAL_TOOL_ALLOWLIST.has(tool));
@@ -210,6 +215,8 @@ export function resolveBrowserAndSearchAllowlist(
     input: SendMessageBody;
     /** Effective interactive browser target (explicit `input.browser_use` or naturally triggered). */
     browserUse?: { url: string };
+    /** Active local Chrome/Edge single-tab lease bound to this Run. */
+    localBrowserLeaseId?: string;
     serverOwned: boolean;
     fromExtension: boolean;
     explicitReminderIntent: boolean;
@@ -233,13 +240,15 @@ export function resolveBrowserAndSearchAllowlist(
   let allowlist = [...currentAllowlist];
   const { input, text, serverOwned, fromExtension, allowedTools } = options;
   const browserUse = options.browserUse ?? input.browser_use;
+  const localBrowserLeaseId = options.localBrowserLeaseId ?? input.local_browser_lease_id;
+  const interactiveBrowser = Boolean(browserUse || localBrowserLeaseId);
   if (allowedTools.has(MEMORY_SOURCE_TOOL_ID)) allowlist = [...allowlist, MEMORY_SOURCE_TOOL_ID];
   const hasBrowserLink =
-    !browserUse && !input.page_context && serverOwned && !browserLinks(text).next().done;
+    !interactiveBrowser && !input.page_context && serverOwned && !browserLinks(text).next().done;
   const downloadRequested =
     !fromExtension &&
     serverOwned &&
-    !browserUse &&
+    !interactiveBrowser &&
     !options.suppliedFeishuUrl &&
     !input.files &&
     !input.attachment_ids?.length &&
@@ -280,7 +289,7 @@ export function resolveBrowserAndSearchAllowlist(
   const searchBackend = webSearchBackend();
   const browserSearch =
     serverOwned &&
-    !browserUse &&
+    !interactiveBrowser &&
     !downloadRequested &&
     !hasBrowserLink &&
     !options.suppliedFeishuUrl &&
@@ -304,7 +313,7 @@ export function resolveBrowserAndSearchAllowlist(
         : 'browser_search_public_web',
     ];
   // Untrusted interactive pages cannot drive other Bot capabilities in this Run.
-  if (browserUse) allowlist = ['browser_use'];
+  if (interactiveBrowser) allowlist = ['browser_use'];
   // Drop sandbox_run if the runner service is not configured, request came from extension,
   // Run is not server-owned, or Feishu private document is attached.
   if (
@@ -324,6 +333,7 @@ export function resolveBrowserAndSearchAllowlist(
       fromExtension,
       hasPageContext: Boolean(input.page_context),
       explicitReminderIntent: options.explicitReminderIntent,
+      hasLocalBrowserLease: Boolean(localBrowserLeaseId),
     });
   }
   return {

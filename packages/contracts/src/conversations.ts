@@ -123,6 +123,7 @@ export const ConversationRunHistoryItemSchema = z
     wechat_delivery: RunViewSchema.shape.wechat_delivery,
     browser_report: RunViewSchema.shape.browser_report,
     browser_use: RunViewSchema.shape.browser_use,
+    local_browser_lease_id: RunViewSchema.shape.local_browser_lease_id,
     public_web_research: PublicWebResearchReceiptSchema.optional(),
     tool_usage: z.array(acceptedToolUsage).optional(),
     original: z.discriminatedUnion('state', [

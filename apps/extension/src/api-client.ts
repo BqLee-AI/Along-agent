@@ -2,6 +2,7 @@ import {
   EnvelopeSchema,
   EXTENSION_PREFILL_REF_PATTERN,
   LOCAL_BROWSER_MAX_RESULT_HTTP_BODY_BYTES,
+  RunViewSchema,
   type LocalBrowserApprovalDecided,
   type LocalBrowserApprovalDecisionInput,
   type LocalBrowserCommandResultAck,
@@ -15,6 +16,7 @@ import {
   type LocalBrowserRevokeInput,
   type MessageHistoryItem,
   type PageContext,
+  type RunView,
 } from '@along/contracts';
 import { ThreadEventSchema, type ThreadEvent } from '@along/stream-protocol';
 
@@ -274,6 +276,68 @@ export class AlongExtensionClient {
     return [...byId.values()];
   }
 
+  private async consumeThreadEventStream(
+    response: Response,
+    input: {
+      onRunStarted?: (runId: string) => void;
+      onEvent: (event: ThreadEvent) => void;
+      signal?: AbortSignal;
+    },
+  ): Promise<{ runId: string | null }> {
+    // Notify caller immediately on response headers so Stop before the first SSE event
+    // can submit a real server-side cancel POST using x-run-id.
+    let runId = response.headers.get('x-run-id');
+    if (runId) {
+      input.onRunStarted?.(runId);
+    }
+    if (input.signal?.aborted) {
+      await response.body?.cancel().catch(() => undefined);
+      return { runId };
+    }
+    if (!response.body) return { runId };
+    const reader = response.body.getReader();
+    const onAbort = () => {
+      void reader.cancel().catch(() => undefined);
+    };
+    input.signal?.addEventListener('abort', onAbort, { once: true });
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        let boundary = buffer.indexOf('\n\n');
+        while (boundary !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          for (const line of frame.split('\n')) {
+            if (!line.startsWith('data:')) continue;
+            const jsonText = line.slice(5).trim();
+            if (!jsonText) continue;
+            try {
+              const event = ThreadEventSchema.safeParse(JSON.parse(jsonText));
+              if (event.success) {
+                if (!runId && event.data.payload.run_id) {
+                  runId = event.data.payload.run_id;
+                  input.onRunStarted?.(runId);
+                }
+                input.onEvent(event.data);
+              }
+            } catch {
+              // Ignore malformed SSE comments/keepalives.
+            }
+          }
+          boundary = buffer.indexOf('\n\n');
+        }
+      }
+    } finally {
+      input.signal?.removeEventListener('abort', onAbort);
+      reader.releaseLock();
+    }
+    return { runId };
+  }
+
   async sendMessageStream(input: {
     conversationId: string;
     rawText: string;
@@ -332,58 +396,76 @@ export class AlongExtensionClient {
           : `发送失败（HTTP ${response.status}）`,
       );
     }
-    // Notify caller immediately on response headers so Stop before the first SSE event
-    // can submit a real server-side cancel POST using x-run-id.
-    let runId = response.headers.get('x-run-id');
-    if (runId) {
-      input.onRunStarted?.(runId);
+    return this.consumeThreadEventStream(response, input);
+  }
+
+  async getRunView(conversationId: string, runId: string, signal?: AbortSignal): Promise<RunView> {
+    const data = await this.requestJson<unknown>(
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/runs/${encodeURIComponent(runId)}`,
+      { signal },
+    );
+    const parsed = RunViewSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new ExtensionApiError(502, null, '服务端返回的任务状态格式无效。');
     }
-    if (input.signal?.aborted) {
-      await response.body?.cancel().catch(() => undefined);
-      return { runId };
-    }
-    if (!response.body) return { runId };
-    const reader = response.body.getReader();
-    const onAbort = () => {
-      void reader.cancel().catch(() => undefined);
-    };
-    input.signal?.addEventListener('abort', onAbort, { once: true });
-    const decoder = new TextDecoder();
-    let buffer = '';
+    return parsed.data;
+  }
+
+  /**
+   * Resumes a bound local browser Run from its explicit approval checkpoint after the user
+   * clicks「批准并继续」in the sidepanel.
+   */
+  async resumeLocalBrowserRun(input: {
+    conversationId: string;
+    runId: string;
+    checkpointId: string;
+    idempotencyKey: string;
+    onRunStarted?: (runId: string) => void;
+    onEvent: (event: ThreadEvent) => void;
+    signal?: AbortSignal;
+  }): Promise<{ runId: string | null }> {
+    const serialized = JSON.stringify({
+      checkpoint_id: input.checkpointId,
+      idempotency_key: input.idempotencyKey,
+    });
+    let response: Response;
     try {
-      while (true) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        buffer += decoder.decode(chunk.value, { stream: true });
-        let boundary = buffer.indexOf('\n\n');
-        while (boundary !== -1) {
-          const frame = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          for (const line of frame.split('\n')) {
-            if (!line.startsWith('data:')) continue;
-            const jsonText = line.slice(5).trim();
-            if (!jsonText) continue;
-            try {
-              const event = ThreadEventSchema.safeParse(JSON.parse(jsonText));
-              if (event.success) {
-                if (!runId && event.data.payload.run_id) {
-                  runId = event.data.payload.run_id;
-                  input.onRunStarted?.(runId);
-                }
-                input.onEvent(event.data);
-              }
-            } catch {
-              // Ignore malformed SSE comments/keepalives.
-            }
-          }
-          boundary = buffer.indexOf('\n\n');
-        }
-      }
-    } finally {
-      input.signal?.removeEventListener('abort', onAbort);
-      reader.releaseLock();
+      response = await this.fetchImpl(
+        this.url(
+          `/api/v1/conversations/${encodeURIComponent(input.conversationId)}/runs/${encodeURIComponent(input.runId)}/actions/resume`,
+        ),
+        {
+          method: 'POST',
+          credentials: 'omit',
+          cache: 'no-store',
+          signal: input.signal,
+          headers: this.headers({
+            'content-type': 'application/json',
+            accept: 'text/event-stream',
+            'idempotency-key': input.idempotencyKey,
+          }),
+          body: serialized,
+        },
+      );
+    } catch (error) {
+      if (input.signal?.aborted) throw error;
+      throw new ExtensionApiError(0, 'NETWORK_ERROR', '恢复任务失败，无法连接到 Along 实例。');
     }
-    return { runId };
+    if (response.status === 401) {
+      throw new ExtensionUnauthorizedError();
+    }
+    if (!response.ok) {
+      const raw = await response.json().catch(() => null);
+      const parsed = EnvelopeSchema.safeParse(raw);
+      throw new ExtensionApiError(
+        response.status,
+        parsed.success ? (parsed.data.error?.code ?? null) : null,
+        parsed.success
+          ? (parsed.data.error?.message ?? parsed.data.msg)
+          : `恢复任务失败（HTTP ${response.status}）`,
+      );
+    }
+    return this.consumeThreadEventStream(response, input);
   }
 
   async cancelRun(input: {

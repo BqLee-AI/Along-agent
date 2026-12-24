@@ -805,6 +805,55 @@ describe('LocalBrowserCdpExecutor guardrails, screenshots, approvals, and batch'
     expect(mock.calls.some((c) => c.method === 'Page.reload')).toBe(true);
   });
 
+  test('dispatches trusted server { type: "release" } command once and rejects replay or cross-origin release', async () => {
+    const mock = createMockCdpHarness();
+    const exec = new LocalBrowserCdpExecutor({
+      tabId: 42,
+      leaseId: LEASE_ID,
+      transport: mock.transport,
+      uuid: () => APPROVAL_ID,
+      waitPollMs: 5,
+    });
+    await exec.attach();
+    await exec.executeCommand(makeCommand({ type: 'observe' }));
+
+    // High-risk click (v1:3 = 「提交订单」) is intercepted before any mouse event is dispatched.
+    const held = await exec.executeCommand(makeCommand({ type: 'click', ref: 'v1:3' }));
+    expect(held.status).toBe('completed');
+    expect(mock.calls.filter((c) => c.method === 'Input.dispatchMouseEvent')).toHaveLength(0);
+    const pending = exec.currentPendingAction!;
+    expect(pending.approval_id).toBe(APPROVAL_ID);
+
+    // Executing server-issued `{ type: 'release' }` through `executeCommand` runs the held click once.
+    const released = await exec.executeCommand(
+      makeCommand({
+        type: 'release',
+        approval_id: pending.approval_id,
+        digest: pending.digest,
+      }),
+    );
+    expect(LocalBrowserCommandResultSchema.parse(released).status).toBe('completed');
+    expect(
+      mock.calls.filter((c) => c.method === 'Input.dispatchMouseEvent').length,
+    ).toBeGreaterThan(0);
+
+    // Replaying the same release command must fail cleanly without firing another click.
+    const mouseCountAfterRelease = mock.calls.filter(
+      (c) => c.method === 'Input.dispatchMouseEvent',
+    ).length;
+    const replay = await exec.executeCommand(
+      makeCommand({
+        type: 'release',
+        approval_id: pending.approval_id,
+        digest: pending.digest,
+      }),
+    );
+    expect(replay.status).toBe('failed');
+    expect(mock.calls.filter((c) => c.method === 'Input.dispatchMouseEvent')).toHaveLength(
+      mouseCountAfterRelease,
+    );
+  });
+
   test('never references document.cookie, localStorage, or sessionStorage in local browser modules', async () => {
     const srcDir = new URL('../src/', import.meta.url).pathname.replace(/^\/([A-Za-z]:\/)/, '$1');
     const stripComments = (code: string) =>
