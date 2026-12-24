@@ -14,31 +14,34 @@ import {
 import type { ChromeDebuggee } from './chrome-types.js';
 import {
   buildEvaluateExpression,
-  classifyLocalActionRisk,
-  computePendingActionDigest,
   pageApplyScreenshotOverlay,
   pageCheckWaitCondition,
   pageCleanupScreenshotOverlay,
   pageExtractData,
   pageFinishScreenshotOverlay,
-  pageInspectFocusForPress,
   pageOperateElement,
-  pageReadLocationAndTitle,
-  pageScanScript,
+  pageScanDocument,
   resolveCdpKeyDescriptor,
+  type PageExtractResult,
+  type PageOverlayMountResult,
+  type PageRect,
+  type PageScanResult,
+} from '../../browser-runner/dom-core.mjs';
+import {
+  classifyLocalActionRisk,
+  computePendingActionDigest,
+  pageInspectFocusForPress,
+  pageReadLocationAndTitle,
   sanitizeSafeText,
   sha256Hex,
   type LocalBrowserDialog,
   type ObservedElementRiskMeta,
-  type PageExtractResult,
   type PageLocationSnapshot,
-  type PageOverlayMountResult,
-  type PageRect,
-  type PageScanResult,
   type PressFocusContext,
 } from './local-browser-dom.js';
 
 const CDP_PROTOCOL_VERSION = '1.3';
+const LOCAL_STORE_KEY = '__alongLocalElements';
 const PNG_BASE64_RE = /^iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/u;
 const JPEG_BASE64_RE = /^\/9j\/[A-Za-z0-9+/]+={0,2}$/u;
 const SCROLL_STEP_PX = 500;
@@ -581,9 +584,17 @@ export class LocalBrowserCdpExecutor {
     const textOffset = Math.max(0, action.text_offset ?? 0);
     const textLimit = 12_000;
 
-    const scan = await this.evaluate<PageScanResult>(pageScanScript, [
+    const scan = await this.evaluate<PageScanResult>(pageScanDocument, [
       version,
-      { mode, maxElements, textOffset, textLimit },
+      {
+        mode,
+        maxElements,
+        maxElementsCap: 140,
+        textOffset,
+        textLimit,
+        storeKey: LOCAL_STORE_KEY,
+        includeRiskMeta: true,
+      },
     ]);
     if (!scan) {
       return {
@@ -620,12 +631,12 @@ export class LocalBrowserCdpExecutor {
         version,
         id: item.id,
         url: scanUrl,
-        tag: item.tag,
+        tag: item.tag ?? '',
         role: safeRole,
-        type: item.type,
+        type: item.type ?? '',
         name: safeName,
-        inForm: item.inForm,
-        isSubmit: item.isSubmit,
+        inForm: Boolean(item.inForm),
+        isSubmit: Boolean(item.isSubmit),
       });
       markItems.push({ id: item.id, mark });
       elements.push({
@@ -664,6 +675,7 @@ export class LocalBrowserCdpExecutor {
               version,
               extraRects,
               markItems,
+              LOCAL_STORE_KEY,
             ]);
           } catch {
             overlay = null;
@@ -678,11 +690,16 @@ export class LocalBrowserCdpExecutor {
               // Unconditionally remove overlays & observers even if screenshot capture throws.
               try {
                 intact = Boolean(
-                  await this.evaluate<boolean>(pageFinishScreenshotOverlay, [version]),
+                  await this.evaluate<boolean>(pageFinishScreenshotOverlay, [
+                    version,
+                    LOCAL_STORE_KEY,
+                  ]),
                 );
               } catch {
                 intact = false;
-                await this.evaluate<boolean>(pageCleanupScreenshotOverlay).catch(() => undefined);
+                await this.evaluate<boolean>(pageCleanupScreenshotOverlay, [LOCAL_STORE_KEY]).catch(
+                  () => undefined,
+                );
               }
             }
             const afterLoc = await this.readCurrentLocation().catch(() => null);
@@ -696,7 +713,9 @@ export class LocalBrowserCdpExecutor {
             }
           } else {
             // Ensure no partial overlay ever lingers if mount failed halfway.
-            await this.evaluate<boolean>(pageCleanupScreenshotOverlay).catch(() => undefined);
+            await this.evaluate<boolean>(pageCleanupScreenshotOverlay, [LOCAL_STORE_KEY]).catch(
+              () => undefined,
+            );
           }
         }
       }
@@ -934,6 +953,7 @@ export class LocalBrowserCdpExecutor {
           refEntry.id,
           action.type,
           action.type === 'select' ? action.value : null,
+          LOCAL_STORE_KEY,
         ],
       );
       if (!operated) {
@@ -1110,6 +1130,7 @@ export class LocalBrowserCdpExecutor {
         targetRef?.version ?? null,
         action.text ?? null,
         targetRef?.id ?? null,
+        LOCAL_STORE_KEY,
       ]).catch(() => false);
 
       if (matched) {

@@ -69,6 +69,14 @@ module.exports = {
       to: { pathNot: 'packages/time-core/src' },
     },
     {
+      name: 'browser-dom-core-zero-deps',
+      comment:
+        'D1: apps/browser-runner/dom-core.mjs MUST NOT import anything (zero outgoing deps).',
+      severity: 'error',
+      from: { path: '^apps/browser-runner/dom-core\\.mjs$' },
+      to: { pathNot: '^apps/browser-runner/dom-core\\.mjs$' },
+    },
+    {
       name: 'contracts-zod-only',
       comment: 'packages/contracts/src MUST depend only on zod.',
       severity: 'error',

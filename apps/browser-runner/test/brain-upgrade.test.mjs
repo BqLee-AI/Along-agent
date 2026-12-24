@@ -386,7 +386,7 @@ test('scroll with container ref targets element center and wait_for reports matc
   let checkCount = 0;
   const { call, act, pipes } = createFixture(t, {
     'Runtime.evaluate': (params) => {
-      if (params.expression.includes('checkWaitCondition')) {
+      if (params.expression.includes('pageCheckWaitCondition')) {
         checkCount++;
         return { result: { value: checkCount >= 2 } };
       }
@@ -425,10 +425,10 @@ test('screenshot falls back to JPEG when PNG exceeds 800 KiB and drops when cros
   const smallJpeg = '/9j/' + Buffer.alloc(100, 2).toString('base64');
   const { call, act } = createFixture(t, {
     'Runtime.evaluate': (params) => {
-      if (params.expression.includes('applyScreenshotOverlay')) {
+      if (params.expression.includes('pageApplyScreenshotOverlay')) {
         return { result: { value: { ok: true, redactedCount: 2, somCount: 1 } } };
       }
-      if (params.expression.includes('finishScreenshotOverlay')) {
+      if (params.expression.includes('pageFinishScreenshotOverlay')) {
         return { result: { value: true } };
       }
       return {
@@ -469,7 +469,7 @@ test('screenshot falls back to JPEG when PNG exceeds 800 KiB and drops when cros
       throw new Error('cannot resolve owner');
     },
     'Runtime.evaluate': (params) => {
-      if (params.expression.includes('applyScreenshotOverlay')) {
+      if (params.expression.includes('pageApplyScreenshotOverlay')) {
         throw new Error('overlay must not mount when child frame cannot be localized');
       }
       return {
