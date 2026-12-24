@@ -637,9 +637,9 @@ test(
       const html = gzipSync(
         Buffer.from(`<!doctype html><title>Compressed SPA</title>
         <link rel="stylesheet" href="${cdn}/theme.css">
-        <script src="${cdn}/bundle.js"></script>
         <p id="status">CDN blocked</p>
         <button id="go">Submit now</button>
+        <script src="${cdn}/bundle.js"></script>
         <script>
           navigator.sendBeacon('/ping-beacon', 'metric=1');
           document.querySelector('#go').onclick = () => {
