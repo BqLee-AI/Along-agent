@@ -33,6 +33,7 @@ const featureAdapters = exactPaths([
   'apps/api/src/features/entitlements/controller.ts',
   'apps/api/src/features/bots/controller.ts',
   'apps/api/src/features/brief/controller.ts',
+  'apps/api/src/features/desktop/controller.ts',
   'apps/api/src/features/channels/controller.ts',
   'apps/api/src/features/email-connectors/controller.ts',
   'apps/api/src/features/followups/controller.ts',

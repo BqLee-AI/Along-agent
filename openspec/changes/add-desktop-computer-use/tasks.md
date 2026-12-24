@@ -1,8 +1,8 @@
 ## 1. 数据模型与设备配对控制面（`features/desktop`）
 
-- [ ] 1.1 协调迁移编号后新增迁移（创建 `desktop_devices`、`desktop_sessions`、`desktop_action_events`，配置 `FORCE RLS`、部分唯一活跃租约索引与审计表只追加触发器/权限，同步本地校验基线与角色脚本）。
-- [ ] 1.2 实现签名 Web 会话签发/列出/吊销 `along_dsk_` 桌面设备令牌，校验与扩展令牌物理隔离及撤销断连通知。
-- [ ] 1.3 实现出站加密 WebSocket 控制面（`/api/v1/desktop/agent-ws`）、单设备独占控制租约、控制代次核验与心跳失联收尾。
+- [x] 1.1 协调迁移编号后新增迁移（创建 `desktop_devices`、`desktop_sessions`、`desktop_action_events`，配置 `FORCE RLS`、部分唯一活跃租约索引与审计表只追加触发器/权限，同步本地校验基线与角色脚本）。
+- [x] 1.2 实现签名 Web 会话签发/列出/吊销 `along_dsk_` 桌面设备令牌，校验与扩展令牌物理隔离及撤销断连通知。
+- [x] 1.3 实现出站加密 WebSocket 控制面（`/api/v1/desktop/agent-ws`）、单设备独占控制租约、控制代次核验与心跳失联收尾。
 
 ## 2. Windows Electron 伴侣端与 Win32 薄执行层（`apps/desktop`）
 

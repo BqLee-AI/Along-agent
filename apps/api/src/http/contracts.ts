@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import type { SignalHub } from '../db/signal-hub.js';
 import type { ActorResolver } from './auth.js';
 import type { TimeContext } from '../features/time/public.js';
 import type { RunDriver } from '../agent/execution/driver/driver.js';
@@ -12,6 +13,7 @@ import type { ProactiveService } from '../features/proactive-service/public.js';
 import type { StandingTasksService } from '../features/standing-tasks/public.js';
 import type { ActivityProjection } from '../features/oversight/public.js';
 import type { ExternalActionConfig } from '../features/approvals/public.js';
+import type { DesktopAgentHub, DesktopTokenAuthenticator } from '../features/desktop/public.js';
 import type {
   AccountService,
   InvitedAccountService,
@@ -49,5 +51,9 @@ export interface AppDeps {
   activityProjections?: readonly ActivityProjection[];
   /** Trusted registration only. No write adapter is registered in Part-2A production. */
   externalActionConfig?: ExternalActionConfig;
+  desktopHub?: DesktopAgentHub;
+  authenticateDesktopToken?: DesktopTokenAuthenticator;
+  desktopSignalHub?: SignalHub;
+  verifyDesktopDeviceActive?: (ownerId: string, deviceId: string) => Promise<boolean>;
   onDefaultModelChanged?: (client: PoolClient, ownerId: string) => Promise<void>;
 }
