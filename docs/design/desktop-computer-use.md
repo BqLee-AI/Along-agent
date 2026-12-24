@@ -8,10 +8,10 @@
 
 ### 1.1 现状事实（Observed）
 
-- **形态与隔离边界**：Along 服务端为 Bun + Elysia 模块化单体（见[技术栈与仓库结构](01-tech-stack-and-repo-structure.md)与[模块所有权](02-modular-monolith-and-split-triggers.md)），当前仅包含 `apps/api`、`apps/web`、`apps/extension`、`apps/browser-runner`，尚无原生桌面客户端与实时音视频媒体通道。
+- **形态与隔离边界**：Along 服务端为 Bun + Elysia 模块化单体（见[技术栈与仓库结构](01-tech-stack-and-repo-structure.md)与[模块所有权](02-modular-monolith-and-split-triggers.md)），当前仅包含 `apps/api`、`apps/web`、`apps/browser-runner`，尚无原生桌面客户端与实时音视频媒体通道。
 - **浏览器与网页边界**：[通用浏览器操作](26-general-browser-use.md)聚焦网页内任务；浏览器安全沙箱禁止网页直接观测、操控操作系统级桌面应用或绘制全屏穿透标注。
 - **可复用的现役基线**：
-  - [扩展配对令牌](../../apps/api/src/features/identity/extension/tokens.ts)提供了签名 Web 会话签发、32 字节随机值、SHA-256 摘要落库、可吊销与安全审计的成熟模式。
+  - [安全审计账本](../../apps/api/src/platform/audit/security-audit.ts)与 [SignalHub](../../apps/api/src/db/signal-hub.ts) 提供了签名 Web 会话签发独立凭据、SHA-256 摘要落库、可吊销跨副本断连与安全审计的成熟模式。
   - [浏览器工具入口](../../apps/api/src/agent/tools/browser-use.ts)提供了独占工具白名单（`allowlist.length === 1`）、人工接管切换控制代次（`human_control_active` → 强制重新观察 `stale`）及 `TOOL_EFFECT_UNKNOWN` 不自动重试的执行纪律。
   - [模型上下文适配](../../apps/api/src/features/model-providers/inference/sdk-context.ts)已支持将工具观察中的截图作为多模态图片 part 注入 OpenAI 兼容视觉模型（需配置 `image_input: true`），但尚无历史截图滑窗压缩与实时 WebSocket 协议传输。
 
@@ -105,8 +105,8 @@
 ### 3.4 轨 A：回合制 Computer Use（`desktop_use` 工具）
 
 - **授权与工具隔离**：默认关闭，由本人为指定 Bot 显式开启 `desktop_use` 授权；进入桌面 Run 时，工具白名单独占 `desktop_use`（与 [browser-use.ts](../../apps/api/src/agent/tools/browser-use.ts) 一致），不混开工作区写入、办公连接器或凭据读取工具。
-- **动作契约**：`observe`（抓屏 + 前台进程名/窗口标题 + 显示器列表）、`click` / `double_click` / `right_click` / `move` / `drag` / `scroll`、`type_text`、`press_key`、`overlay_hint`、`wait`、`release`。
-- **模型复用、高速传输与截图滑窗降本**：直接复用 Bot 绑定的现有 OpenAI 兼容视觉模型（须 `image_input: true`，否则接纳或执行前返回明确不可用错误，不静默降级）。对支持 OpenAI Responses API WebSocket 模式（`WSS /v1/responses`）的上游网关与视觉模型（如 `gpt-6.1-terra`），支持作为回合制 Computer Use 的可选高速长连接传输（利用 `previous_response_id` 增量推进工具循环，降低每轮重传开销）。同时扩展 [sdk-context.ts](../../apps/api/src/features/model-providers/inference/sdk-context.ts) 提取 `desktop_use` 截图并执行**滑窗裁剪**：仅保留最近 **2 张**完整截图作为图片 part，更早轮次自动退化为结构化文字摘要（前台应用、动作类型、坐标摘要、结果状态），防止长任务视觉输入 token 呈平方增长。
+- **动作契约**：Phase 1 收敛为 `observe`（抓屏 + 前台进程名/窗口标题 + 显示器列表）、`click` / `double_click` / `right_click` / `move` / `drag` / `scroll`、`type_text`、`press_key`、`wait`、`release`；`overlay_hint` 在 Phase 2A 全局透明 Overlay 引擎落地后增补。
+- **模型复用与截图滑窗降本**：直接复用 Bot 绑定的现有 OpenAI 兼容视觉模型（须 `image_input: true`，否则接纳或执行前返回明确不可用错误，不静默降级）。Phase 1 统一复用受 `outboundFetch` 安全校验保护的 HTTP SSE 传输路径；可选的 OpenAI Responses API WebSocket 模式（`WSS /v1/responses`）留后至具备出站 WS 安全连接与 attempt 级连接生命周期后实施。同时扩展 [sdk-context.ts](../../apps/api/src/features/model-providers/inference/sdk-context.ts) 提取 `desktop_use` 截图并执行**滑窗裁剪**：仅保留最近 **2 张**完整截图作为图片 part，更早轮次自动退化为结构化文字摘要（前台应用、动作类型、坐标摘要、结果状态），防止长任务视觉输入 token 呈平方增长。
 - **高危冻结审批与未知语义**：切换到本次会话未授权应用、命中高危动作模式（删除、发送、支付/提交、终端高危快捷键）或敏感输入场景时，暂停派发并生成冻结审批（绑定 `owner_id`、`run_id`、`control_generation`、目标应用、归一化坐标及动作摘要，屏幕同步亮出 Overlay 目标框）；批准后在原 Run 消费一次性许可继续执行。动作已下发但在结果确认前断连或超时的，标记 `TOOL_EFFECT_UNKNOWN` 并停止，严禁自动重发点击。
 
 ### 3.5 轨 B：实时流式 Skydive（双协议 WS 中继）
@@ -181,6 +181,7 @@ _迁移协调_：新增数据库迁移时须遵守仓库不可修改旧迁移红
 
 ### 明确留后项（Deferred）
 
+- **回合制 `WSS /v1/responses` 长连接传输**：需先具备与 `outboundFetch` 同等级的出站 WS 固定地址校验及 attempt 级连接生命周期复用后再开启，Phase 1 统一走既有 HTTP SSE 安全传输。
 - **macOS 底层驱动适配**（`ScreenCaptureKit` / `CGEvent` / `AXUIElement` / 系统签名与公证）：待 Windows Phase 3 全链路稳定后，沿同一驱动接口补齐。
 - **WebRTC 上游直连**：待实测 WS 中继延迟成为瓶颈时作为可选传输增补。
 - **Windows UI Automation 深度控件树**：待纯视觉定位在复杂专业软件上出现明确准确率证据缺口时增补。
