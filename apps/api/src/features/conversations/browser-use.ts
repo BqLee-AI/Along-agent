@@ -104,7 +104,7 @@ const runnerReply = z
     result: z.unknown().optional(),
     image: z
       .string()
-      .max(4 * Math.ceil((700 * 1024) / 3))
+      .max(4 * Math.ceil((1024 * 1024) / 3))
       .optional(),
     artifact: artifact.optional(),
   })

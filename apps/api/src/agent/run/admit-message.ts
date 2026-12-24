@@ -97,6 +97,21 @@ import {
 import { initializeRun, policyForSelectedModel } from './initialize-run.js';
 import { readWechatResultTask } from './wechat-result-request.js';
 
+export const DEFAULT_BROWSER_MAX_ITERATIONS = 40;
+
+/**
+ * Resolves the step budget for `browser_use` Runs (default >= 40, overridable via
+ * `HARNESS_BROWSER_MAX_ITERATIONS`), reusing `agent_runs.budget_max_iterations` with 0 migrations.
+ */
+export function resolveBrowserMaxIterations(
+  defaultMaxIterations: number,
+  environment: NodeJS.ProcessEnv = process.env,
+): number {
+  const configured = Number(environment.HARNESS_BROWSER_MAX_ITERATIONS);
+  if (Number.isSafeInteger(configured) && configured >= 1) return configured;
+  return Math.max(defaultMaxIterations, DEFAULT_BROWSER_MAX_ITERATIONS);
+}
+
 export {
   hasExplicitPositiveReminderDirective,
   EXTENSION_MINIMAL_TOOL_ALLOWLIST,
@@ -477,10 +492,12 @@ export async function startConversationRun(
         confirmedTimezone = reminderDate.timezone ?? confirmedTimezone;
         const runId = candidateRunId;
         const attemptId = randomUUID();
-        const maxIterations = deps.harness.maxIterations;
         const maxTokens = deps.harness.maxTokens;
         const serverOwned = !!ownership;
         const browserUse = input.browser_use;
+        const maxIterations = browserUse
+          ? resolveBrowserMaxIterations(deps.harness.maxIterations)
+          : deps.harness.maxIterations;
         if (browserUse) {
           if (fromExtension)
             throw forbidden('interactive browser permission is not enabled for browser extension');

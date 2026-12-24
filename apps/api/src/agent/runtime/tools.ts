@@ -192,12 +192,22 @@ export function createToolHandlers(
       assertActionsUnblocked(states, initial.snapshot?.tool_refs, request.invocation_id, batch);
     });
     const iterationsBefore = attemptState.cumulative.iterations;
+    if (request.tool_id === 'browser_use') {
+      attemptState.ephemeralBrowserImage = null;
+    }
     const outcome = await invokeTool(
       pool,
       {
         ...context,
         signal: batchSignal ? AbortSignal.any([sessionSignal, batchSignal]) : sessionSignal,
         ...(initial.approval?.kind === 'browser' ? { browserApproval: initial.approval } : {}),
+        ...(request.tool_id === 'browser_use'
+          ? {
+              onEphemeralBrowserImage: (image) => {
+                attemptState.ephemeralBrowserImage = image;
+              },
+            }
+          : {}),
         ...(request.tool_id === 'learn_docs_search'
           ? { formLearnQuery: (signal: AbortSignal) => formLearnQuery(environment, signal) }
           : {}),

@@ -34,6 +34,13 @@ export interface InMemoryChartImagePart extends InMemoryImagePart {
   invocationId: string;
 }
 
+/** Single-use ephemeral redacted browser screenshot for the current model step only (never saved to DB/snapshot). */
+export interface InMemoryBrowserImagePart extends InMemoryImagePart {
+  invocationId: string;
+  redacted?: boolean;
+  som?: boolean;
+}
+
 // The trusted runtime computes parallel_tool_calls from the final offered catalog.
 // Non-agent consumers (e.g. compact and probe) keep the single-call default.
 type ProviderOptions = {
@@ -42,6 +49,7 @@ type ProviderOptions = {
   turnImages?: readonly InMemoryImagePart[];
   turnImagesMessageIndex?: number;
   chartImage?: InMemoryChartImagePart;
+  browserImage?: InMemoryBrowserImagePart;
 };
 
 export type ModelStepTransport = (

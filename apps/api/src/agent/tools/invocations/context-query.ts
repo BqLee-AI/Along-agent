@@ -46,8 +46,10 @@ export async function readRunContextObservations(
       row.kind === 'attachment_slice'
         ? ctx.allowlist.includes('read_attachment_slice') ||
           ctx.allowlist.includes('read_run_observation')
-        : ctx.allowlist.includes('read_run_observation') &&
-          ['read', 'list', 'search', 'context_slice'].includes(row.kind ?? '');
+        : row.kind === 'browser_use'
+          ? ctx.allowlist.includes('browser_use') && row.source !== null
+          : ctx.allowlist.includes('read_run_observation') &&
+            ['read', 'list', 'search', 'context_slice'].includes(row.kind ?? '');
     if (options.project && row.result_status === 'ok' && canProjectKind) {
       if (row.outcome_kind !== 'success') throw contextSourceCorrupt();
       const view = HarnessObservationSchema.safeParse({

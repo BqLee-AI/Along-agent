@@ -73,6 +73,31 @@ export async function readContextSourceMetadata(
            'failures_total',CASE WHEN jsonb_typeof(p->'failures')='array' THEN jsonb_array_length(p->'failures') END)
          WHEN 'context_slice' THEN p-ARRAY['content','items']
          WHEN 'attachment_slice' THEN p-'content'
+         WHEN 'browser_use' THEN
+           CASE p->'result'->>'kind'
+             WHEN 'snapshot' THEN jsonb_build_object(
+               'kind', 'browser_use',
+               'result_kind', 'snapshot',
+               'url', coalesce(p->'result'->>'url', ''),
+               'title', coalesce(p->'result'->>'title', ''),
+               'summary', left(coalesce(p->'result'->>'text', ''), 240),
+               'elements_total', CASE WHEN jsonb_typeof(p->'result'->'elements')='array' THEN jsonb_array_length(p->'result'->'elements') ELSE 0 END,
+               'text_length', char_length(coalesce(p->'result'->>'text', ''))
+             ) || CASE WHEN (p->'result'->>'screenshot_captured')='true' THEN jsonb_build_object('screenshot_captured', true) ELSE '{}'::jsonb END
+             WHEN 'extract' THEN jsonb_build_object(
+               'kind', 'browser_use',
+               'result_kind', 'extract',
+               'url', coalesce(p->'result'->>'url', ''),
+               'title', coalesce(p->'result'->>'title', ''),
+               'summary', concat('extract:', coalesce(p->'result'->>'extract_kind', '')),
+               'extract_kind', p->'result'->>'extract_kind',
+               'items_total', CASE
+                 WHEN jsonb_typeof(p->'result'->'tables')='array' THEN jsonb_array_length(p->'result'->'tables')
+                 WHEN jsonb_typeof(p->'result'->'links')='array' THEN jsonb_array_length(p->'result'->'links')
+                 WHEN jsonb_typeof(p->'result'->'lists')='array' THEN jsonb_array_length(p->'result'->'lists')
+                 ELSE 0 END
+             )
+             ELSE NULL END
          ELSE NULL END AS source,
        CASE WHEN coalesce(accepted_result->>'encoding','') NOT IN ('feishu-aead/1','feishu-aead/2')
          AND (accepted_result ? 'encoding' OR accepted_result ? 'data')
@@ -104,6 +129,11 @@ export async function readContextSourceMetadata(
            ELSE p->>'unit'='items' AND jsonb_typeof(p->'items')='array' AND NOT (p ? 'content') END
          WHEN 'attachment_slice' THEN
            jsonb_typeof(p->'content')='string' AND jsonb_typeof(p->'attachment_id')='string' AND jsonb_typeof(p->'sha256')='string'
+         WHEN 'browser_use' THEN
+           CASE p->'result'->>'kind'
+             WHEN 'snapshot' THEN jsonb_typeof(p->'result'->'url')='string' AND jsonb_typeof(p->'result'->'title')='string' AND jsonb_typeof(p->'result'->'elements')='array' AND jsonb_typeof(p->'result'->'text')='string'
+             WHEN 'extract' THEN jsonb_typeof(p->'result'->'url')='string' AND jsonb_typeof(p->'result'->'title')='string' AND p->'result'->>'extract_kind' IN ('tables','links','lists')
+             ELSE true END
          ELSE true END,false) AS shape_valid
      FROM tool_invocations CROSS JOIN LATERAL (SELECT accepted_result->'result' AS p) AS payload
      WHERE invocation_id=ANY($1::uuid[]) AND owner_id=$2 AND conversation_id=$3 AND run_id=$4`,
@@ -144,6 +174,34 @@ export async function readContextSourceMetadata(
         const { content, ...source } = payload;
         void content;
         row.source = source;
+      } else if (payload.kind === 'browser_use') {
+        if (payload.result.kind === 'snapshot') {
+          row.source = {
+            kind: 'browser_use',
+            result_kind: 'snapshot',
+            url: payload.result.url,
+            title: payload.result.title,
+            summary: payload.result.text.slice(0, 240),
+            elements_total: payload.result.elements.length,
+            text_length: payload.result.text.length,
+            ...(payload.result.screenshot_captured ? { screenshot_captured: true } : {}),
+          };
+        } else if (payload.result.kind === 'extract') {
+          const itemsTotal =
+            payload.result.tables?.length ??
+            payload.result.links?.length ??
+            payload.result.lists?.length ??
+            0;
+          row.source = {
+            kind: 'browser_use',
+            result_kind: 'extract',
+            url: payload.result.url,
+            title: payload.result.title,
+            summary: `extract:${payload.result.extract_kind}`,
+            extract_kind: payload.result.extract_kind,
+            items_total: itemsTotal,
+          };
+        }
       }
     } catch {
       row.shape_valid = false;

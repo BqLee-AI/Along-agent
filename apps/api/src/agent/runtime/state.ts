@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import type { HarnessApprovalDecision, HarnessR3ContextStart } from '@along/contracts';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import type { LockedRun } from '../../features/conversations/public.js';
+import type { InMemoryBrowserImagePart } from '../../features/model-providers/public.js';
 import type { ModelDeltaBatcher } from './delta-batch.js';
 import type { LoadedAttempt } from './load.js';
 import { stateConflict } from '../../platform/errors.js';
@@ -60,6 +61,8 @@ export interface AttemptState {
   nextPermit: boolean;
   lastModelInputTokens: number | null;
   measuredForCompact: boolean;
+  /** Single-turn redacted browser screenshot kept strictly in memory (never written to PG/snapshot v4). */
+  ephemeralBrowserImage?: InMemoryBrowserImagePart | null;
   modelStream: {
     ref: string;
     batcher: ModelDeltaBatcher;

@@ -60,7 +60,8 @@ export function createSnapshotValidator(context: RunContext, state: SnapshotStat
     const observations = await readRunContextObservations(client, context, snapshot.tool_refs, {
       project:
         context.allowlist.includes('read_run_observation') ||
-        context.allowlist.includes('read_attachment_slice'),
+        context.allowlist.includes('read_attachment_slice') ||
+        context.allowlist.includes('browser_use'),
     });
     if (snapshot.native_state.units.length !== snapshot.tool_refs.length)
       throw stateConflict('snapshot must retain each accepted observation');

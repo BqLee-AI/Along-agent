@@ -38,6 +38,38 @@ function protocolError(message: string): never {
   throw new ApplicationError(502, 'HARNESS_PROTOCOL_ERROR', message);
 }
 
+const BROWSER_LOOP_REPEAT_THRESHOLD = 4;
+
+/** Deterministic fingerprint of a browser_use action + observed result for loop detection. */
+export function browserLoopFingerprint(
+  args: Record<string, unknown>,
+  outcome: ToolOutcome,
+): string {
+  const sortedArgs = JSON.stringify(
+    Object.fromEntries(Object.entries(args).sort(([a], [b]) => a.localeCompare(b))),
+  );
+  if (outcome.status !== 'ok') {
+    return `${sortedArgs}|${outcome.status}:${outcome.error.code}:${outcome.error.message}`;
+  }
+  if (outcome.result.kind !== 'browser_use') {
+    return `${sortedArgs}|ok:${outcome.result.kind}`;
+  }
+  const inner = outcome.result.result;
+  if (inner.kind === 'snapshot') {
+    return `${sortedArgs}|snapshot:${inner.url}|${inner.title}|${inner.elements.length}|${inner.text.slice(0, 200)}|${inner.dialog?.type ?? ''}`;
+  }
+  if (inner.kind === 'extract') {
+    return `${sortedArgs}|extract:${inner.extract_kind}|${inner.url}|${inner.total}`;
+  }
+  if (inner.kind === 'batch') {
+    return `${sortedArgs}|batch:${inner.completed}/${inner.total}|${inner.stopped_reason ?? ''}`;
+  }
+  if (inner.kind === 'action') {
+    return `${sortedArgs}|action:${inner.matched ?? ''}|${inner.dialog?.type ?? ''}`;
+  }
+  return `${sortedArgs}|${inner.kind}`;
+}
+
 function parseObject(text: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(text);
@@ -171,6 +203,8 @@ export async function executeRuntimeLoop(
   const research = new RuntimeResearch(toolPolicyContext);
   let searchedPublicWeb = false;
   let bootstrapFailure: string | null = null;
+  let lastBrowserLoopKey: string | null = null;
+  let browserLoopRepeats = 0;
   for (const observation of state.observations) {
     const { tool_id, invocation_id } = observation;
     if (tool_id === 'browser_search_public_web') {
@@ -576,6 +610,22 @@ export async function executeRuntimeLoop(
     if (deferFailure) {
       await checkpoint();
       return finish(outcome.error.code);
+    }
+    if (name === 'browser_use' && toolNames.has('browser_use')) {
+      const fingerprint = browserLoopFingerprint(args, outcome);
+      if (fingerprint === lastBrowserLoopKey) {
+        browserLoopRepeats++;
+      } else {
+        lastBrowserLoopKey = fingerprint;
+        browserLoopRepeats = 1;
+      }
+      if (browserLoopRepeats >= BROWSER_LOOP_REPEAT_THRESHOLD) {
+        browserLoopRepeats = 0;
+        message(
+          'system',
+          'Repeated identical browser_use actions produced no observable progress. Stop retrying the same step: try an alternative page action/navigation, call browser_use {"type":"wait_for_user"} to request manual takeover, or call finish_goal to report the blocker truthfully.',
+        );
+      }
     }
   }
 }

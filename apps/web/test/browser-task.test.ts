@@ -416,3 +416,24 @@ it('omits the duplicate standalone blockedOrigin block when blockedOrigin is alr
     },
   );
 });
+
+it('accepts a 1280x800 human takeover screenshot up to 1 MiB (e.g. 800 KiB raw PNG)', async () => {
+  // 800 KiB raw PNG base64 starts with PNG header and exceeds the old 700 KiB cap (~1.09M base64 chars).
+  const png800KiB = `iVBORw0KGgo${'A'.repeat(4 * Math.ceil((800 * 1024) / 3) - 12)}=`;
+  const state: BrowserTaskState = {
+    ...model,
+    state: 'human',
+    generation: 9,
+    image: png800KiB,
+  };
+  await mount(
+    () => state,
+    async ({ container, render }) => {
+      await render(createElement(BrowserTaskPanel, { runId, task: controls() }));
+      const img = container.querySelector('img');
+      expect(img?.getAttribute('width')).toBe('1280');
+      expect(img?.getAttribute('height')).toBe('800');
+      expect(img?.getAttribute('src')).toBe(`data:image/png;base64,${png800KiB}`);
+    },
+  );
+});

@@ -132,8 +132,8 @@ function PrivateViewport({
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src={`data:image/png;base64,${image}`}
-          width={960}
-          height={640}
+          width={1280}
+          height={800}
           draggable={false}
           className="block h-auto w-full"
           alt="任务浏览器的当前页面"

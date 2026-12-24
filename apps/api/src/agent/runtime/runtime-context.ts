@@ -182,17 +182,22 @@ export class RuntimeContext {
 
   async restoreBootstrap(budget: RuntimeContextBudget): Promise<void> {
     // Only hydrate one candidate body at a time, newest first. Restored facts
-    // are ordinary data, not synthetic assistant/tool pairs.
+    // are ordinary data, not synthetic assistant/tool pairs. For browser_use,
+    // hydrate only the latest observation so older pages stay compact.
+    let restoredBrowser = false;
     for (let i = this.units.length - 1; i >= 0; i--) {
       const unit = this.units[i]!;
       const original = unit.observation;
       if (!unit.projected) continue;
       if (original.view !== 'projected') throw invalidSource();
+      if (original.source.kind === 'browser_use' && restoredBrowser) continue;
       const canRestore =
         original.source.kind === 'attachment_slice'
           ? this.options.toolNames.has('read_attachment_slice') ||
             this.options.toolNames.has('read_run_observation')
-          : this.options.toolNames.has('read_run_observation');
+          : original.source.kind === 'browser_use'
+            ? this.options.toolNames.has('browser_use')
+            : this.options.toolNames.has('read_run_observation');
       if (!canRestore) throw invalidSource();
       const full = await this.readSource(original, 'full');
       if (
@@ -207,6 +212,7 @@ export class RuntimeContext {
       unit.entries = [observationEntry(full)];
       try {
         await this.measure(budget, false);
+        if (original.source.kind === 'browser_use') restoredBrowser = true;
       } catch (error) {
         unit.observation = original;
         unit.projected = true;
@@ -306,8 +312,28 @@ export class RuntimeContext {
     const canProjectObs = this.options.toolNames.has('read_run_observation');
     const canProjectAttachment =
       this.options.toolNames.has('read_attachment_slice') || canProjectObs;
-    if (!canProjectObs && !canProjectAttachment) return false;
+    const canProjectBrowser = this.options.toolNames.has('browser_use');
+    if (!canProjectObs && !canProjectAttachment && !canProjectBrowser) return false;
+    // Always retain the latest full browser snapshot/extract observation so the model
+    // never loses sight of the current page while compressing historical turns.
+    let latestBrowserObsIndex = -1;
+    if (canProjectBrowser) {
+      for (let i = this.units.length - 1; i >= 0; i--) {
+        const obs = this.units[i]!.observation;
+        if (
+          obs.view === 'full' &&
+          obs.result.status === 'ok' &&
+          obs.result.result.kind === 'browser_use' &&
+          (obs.result.result.result.kind === 'snapshot' ||
+            obs.result.result.result.kind === 'extract')
+        ) {
+          latestBrowserObsIndex = i;
+          break;
+        }
+      }
+    }
     for (let index = 0; index < this.units.length;) {
+      const groupStart = index;
       const first = this.units[index]!;
       const entry = first.entries[0];
       const count =
@@ -319,19 +345,29 @@ export class RuntimeContext {
       if (group.length !== count || group.some((unit) => !unit.seen)) continue;
       const prepared: HarnessObservation[] = [];
       let changed = false;
-      for (const unit of group) {
+      for (let j = 0; j < group.length; j++) {
+        const unit = group[j]!;
+        const unitIndex = groupStart + j;
         const original = unit.observation;
         let view = original;
         if (!unit.projected && original.view === 'full' && original.result.status === 'ok') {
           const { kind } = original.result.result;
+          const isProjectableBrowser =
+            canProjectBrowser &&
+            kind === 'browser_use' &&
+            unitIndex !== latestBrowserObsIndex &&
+            (original.result.result.result.kind === 'snapshot' ||
+              original.result.result.result.kind === 'extract');
           const projectable =
             kind === 'attachment_slice'
               ? canProjectAttachment
-              : canProjectObs &&
-                (kind === 'read' ||
-                  kind === 'search' ||
-                  kind === 'list' ||
-                  kind === 'context_slice');
+              : isProjectableBrowser
+                ? true
+                : canProjectObs &&
+                  (kind === 'read' ||
+                    kind === 'search' ||
+                    kind === 'list' ||
+                    kind === 'context_slice');
           if (projectable) {
             const projected = await this.readSource(original, 'projected');
             if (projected.view === 'projected') {

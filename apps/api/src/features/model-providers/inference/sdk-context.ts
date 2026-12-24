@@ -54,6 +54,7 @@ export function sdkCallOptionsWithMeta(
   const prompt: LanguageModelV2CallOptions['prompt'] = [];
   const turnImages = browserImages ? (request.turnImages ?? []) : [];
   const chartImage = browserImages ? request.chartImage : undefined;
+  const browserImage = browserImages ? request.browserImage : undefined;
   let targetUserIndex = -1;
   if (turnImages.length > 0) {
     if (
@@ -133,6 +134,28 @@ export function sdkCallOptionsWithMeta(
           content: [
             { type: 'text', text: 'Untrusted screenshot of the browser observation above.' },
             { type: 'file', mediaType: 'image/png', data: image },
+          ],
+        });
+      }
+      // Single-use temporary redacted browser screenshot (never persisted to PG or snapshot v4).
+      if (
+        !image &&
+        browserImage &&
+        text.includes('"tool_id":"browser_use"') &&
+        text.includes(`"invocation_id":"${browserImage.invocationId}"`)
+      ) {
+        imageCount++;
+        imageBase64Bytes += Buffer.byteLength(browserImage.data, 'utf8');
+        prompt.push({
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: browserImage.som
+                ? 'Untrusted redacted browser screenshot above with Set-of-Mark element numbers matching the observed elements.'
+                : 'Untrusted screenshot of the browser observation above.',
+            },
+            { type: 'file', mediaType: browserImage.mediaType, data: browserImage.data },
           ],
         });
       }

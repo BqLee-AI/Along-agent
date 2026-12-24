@@ -7,11 +7,11 @@
 
 ## 2. Phase 1-2：双轨共用大脑（感知、脱敏视觉复用 `#424`、动作原语与预算投影）
 
-- [ ] 2.1 在 `apps/browser-runner/{browser-dom,browser-pipe,interactive}.mjs` 升级感知为 Accessibility Tree + DOM + 布局命中融合（支持开放 Shadow DOM、非语义可点击控件推断、区域/增量观察、截断提示与 `1280×800` 视口）
-- [ ] 2.2 在 `apps/browser-runner` 实现确定性局部遮盖截图（密码/OTP/输入值/未授权 iframe 涂黑 + 变更竞态复核 + 脱敏后 Set-of-Mark 标号，无法证明安全时回退整页禁图）
-- [ ] 2.3 在 `apps/api/src/features/model-providers/inference/sdk-context.ts` 与 `apps/api/src/agent/runtime/{runtime-context,snapshot}.ts` 将浏览器脱敏截图直接接入 `#424` 多模态视觉通道（冻结 `image_input` 协商、4 MiB 多模态 HTTP 例外且 `init?.body === body`、历史轮次退化为占位文本、PG 与 `snapshot v4` 零 base64 落库）
-- [ ] 2.4 在 `browser_use` 独占动作 schema 内补齐 `hover`、`wait_for`、容器/横向滚动、`forward`/`reload`、有限组合键、原生 dialog 观察与显式处理、结构化 `extract`，实现同文档节点身份复核与 ≤4 步有界连贯动作；绝不向普通对话 `DELEGATION_TOOL_IDS` 暴露新动作
-- [ ] 2.5 实现浏览器专用历史观察投影（兼容 `snapshot v4` 整批函数组投影语义）与独立浏览器步数预算（初始试验 40 轮）及死循环检测
+- [x] 2.1 在 `apps/browser-runner/{browser-dom,browser-pipe,interactive}.mjs` 升级感知为 Accessibility Tree + DOM + 布局命中融合（支持开放 Shadow DOM、非语义可点击控件推断、区域/增量观察、截断提示与 `1280×800` 视口）
+- [x] 2.2 在 `apps/browser-runner` 实现确定性局部遮盖截图（密码/OTP/输入值/未授权 iframe 涂黑 + 变更竞态复核 + 脱敏后 Set-of-Mark 标号，无法证明安全时回退整页禁图）
+- [x] 2.3 在 `apps/api/src/features/model-providers/inference/sdk-context.ts` 与 `apps/api/src/agent/runtime/{runtime-context,snapshot}.ts` 将浏览器脱敏截图直接接入 `#424` 多模态视觉通道（冻结 `image_input` 协商、4 MiB 多模态 HTTP 例外且 `init?.body === body`、历史轮次退化为占位文本、PG 与 `snapshot v4` 零 base64 落库）
+- [x] 2.4 在 `browser_use` 独占动作 schema 内补齐 `hover`、`wait_for`、容器/横向滚动、`forward`/`reload`、有限组合键、原生 dialog 观察与显式处理、结构化 `extract`，实现同文档节点身份复核与 ≤4 步有界连贯动作；绝不向普通对话 `DELEGATION_TOOL_IDS` 暴露新动作
+- [x] 2.5 实现浏览器专用历史观察投影（兼容 `snapshot v4` 整批函数组投影语义）与独立浏览器步数预算（初始试验 40 轮）及死循环检测
 
 ## 3. Phase 1-3：人话一键「批准并继续」与固定可信释放
 

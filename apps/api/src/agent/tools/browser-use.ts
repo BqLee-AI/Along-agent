@@ -23,6 +23,61 @@ import { executeReadOnlyInvocation } from './invocations/invocations.js';
 import { TOOL_INPUT_SCHEMAS } from './schemas.js';
 
 const toolId = 'browser_use';
+const MAX_EPHEMERAL_BROWSER_IMAGE_BYTES = 800 * 1024;
+const PNG_BASE64_RE = /^iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/u;
+const JPEG_BASE64_RE = /^\/9j\/[A-Za-z0-9+/]+={0,2}$/u;
+
+type EphemeralBrowserImage = {
+  invocationId: string;
+  mediaType: 'image/png' | 'image/jpeg';
+  data: string;
+  redacted: boolean;
+  som: boolean;
+};
+
+/**
+ * Strips raw screenshot bytes from a runner snapshot before PG/snapshot persistence so
+ * `tool_invocations.accepted_result` and `snapshot v4` store zero base64 while handing
+ * validated bytes to the single-turn multimodal channel in memory.
+ */
+export function stripBrowserSnapshotImage(
+  rawResult: unknown,
+  invocationId: string,
+): { sanitizedResult: unknown; ephemeralImage: EphemeralBrowserImage | null } {
+  if (!rawResult || typeof rawResult !== 'object' || Array.isArray(rawResult)) {
+    return { sanitizedResult: rawResult, ephemeralImage: null };
+  }
+  const obj = rawResult as Record<string, unknown>;
+  if (obj.kind !== 'snapshot') return { sanitizedResult: rawResult, ephemeralImage: null };
+  const { screenshot, screenshot_media_type, ...rest } = obj;
+  if (typeof screenshot !== 'string' || screenshot.length === 0) {
+    return { sanitizedResult: rest, ephemeralImage: null };
+  }
+  const mediaType: 'image/png' | 'image/jpeg' | null =
+    screenshot_media_type === 'image/jpeg' && JPEG_BASE64_RE.test(screenshot)
+      ? 'image/jpeg'
+      : (screenshot_media_type === undefined || screenshot_media_type === 'image/png') &&
+          PNG_BASE64_RE.test(screenshot)
+        ? 'image/png'
+        : null;
+  if (!mediaType || Buffer.byteLength(screenshot, 'base64') > MAX_EPHEMERAL_BROWSER_IMAGE_BYTES) {
+    return { sanitizedResult: rest, ephemeralImage: null };
+  }
+  return {
+    sanitizedResult: {
+      ...rest,
+      screenshot_captured: true,
+    },
+    ephemeralImage: {
+      invocationId,
+      mediaType,
+      data: screenshot,
+      redacted: obj.screenshot_redacted === true,
+      som: obj.screenshot_som === true,
+    },
+  };
+}
+
 const denied: ToolResult = {
   status: 'denied',
   error: { code: 'TOOL_FORBIDDEN', message: '本轮没有通用浏览器操作权限。' },
@@ -38,6 +93,7 @@ export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: Invo
   let reply: Exclude<BrowserRunnerResult, { error: string }> | undefined;
   let command: BrowserRunnerCommand | undefined;
   let permit: BrowserActionClaim | undefined;
+  let capturedImage: EphemeralBrowserImage | null = null;
   async function authorized(client: PoolClient) {
     return (
       browserRunnerConfigured() &&
@@ -53,7 +109,7 @@ export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: Invo
       (await currentSkillAllows(client, ctx, toolId))
     );
   }
-  return executeReadOnlyInvocation(
+  const outcome = await executeReadOnlyInvocation(
     pool,
     ctx,
     input,
@@ -136,9 +192,14 @@ export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: Invo
             },
           },
         };
+      const { sanitizedResult, ephemeralImage } = stripBrowserSnapshotImage(
+        reply.result ?? { kind: 'action' },
+        input.invocationId,
+      );
+      capturedImage = ephemeralImage;
       const result = BrowserUsePayloadSchema.parse({
         kind: toolId,
-        result: reply.result ?? { kind: 'action' },
+        result: sanitizedResult,
         ...(reply.blockedOrigin ? { blocked_origin: reply.blockedOrigin } : {}),
       });
       if (action.data.type === 'release') {
@@ -192,4 +253,15 @@ export async function invokeBrowserUse(pool: Pool, ctx: ToolContext, input: Invo
     if (permit !== 'claimed') throw error;
     return { ...unknown, invocationId: input.invocationId, replayed: false };
   });
+  if (
+    capturedImage &&
+    outcome.status === 'ok' &&
+    !outcome.replayed &&
+    outcome.result.kind === toolId &&
+    outcome.result.result.kind === 'snapshot' &&
+    outcome.result.result.screenshot_captured === true
+  ) {
+    ctx.onEphemeralBrowserImage?.(capturedImage);
+  }
+  return outcome;
 }

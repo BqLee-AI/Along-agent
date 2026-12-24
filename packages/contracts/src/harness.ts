@@ -749,6 +749,22 @@ const projectedSource = z
         note: z.string().max(512).optional(),
       })
       .strict(),
+    z
+      .object({
+        result_version: z.literal(1),
+        omitted: z.literal(true),
+        kind: z.literal('browser_use'),
+        result_kind: z.enum(['snapshot', 'extract']),
+        url: z.string().max(2048),
+        title: z.string().max(1024),
+        summary: z.string().max(512),
+        elements_total: safe.optional(),
+        text_length: safe.optional(),
+        extract_kind: z.enum(['tables', 'links', 'lists']).optional(),
+        items_total: safe.optional(),
+        screenshot_captured: z.boolean().optional(),
+      })
+      .strict(),
   ])
   .refine(
     (value) => {

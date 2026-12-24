@@ -240,7 +240,8 @@ export function readSnapshotObservations(
   return readRunContextObservations(client, context, snapshot.tool_refs, {
     project:
       context.allowlist.includes('read_run_observation') ||
-      context.allowlist.includes('read_attachment_slice'),
+      context.allowlist.includes('read_attachment_slice') ||
+      context.allowlist.includes('browser_use'),
     ...options,
   });
 }
