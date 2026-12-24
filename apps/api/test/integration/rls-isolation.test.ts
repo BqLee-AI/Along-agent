@@ -32,7 +32,6 @@ interface Tenant {
   conversationId: string;
   providerId: string;
   modelId: string;
-  tokenHash: string;
 }
 
 async function seedTenant(pool: Pool, label: string): Promise<Tenant> {
@@ -40,7 +39,6 @@ async function seedTenant(pool: Pool, label: string): Promise<Tenant> {
   const conversationId = randomUUID();
   const providerId = randomUUID();
   const versionId = randomUUID();
-  const tokenHash = randomUUID().replaceAll('-', '').repeat(2);
   const modelId = `model-${label}`;
   await withTransaction(pool, async (client) => {
     await client.query('INSERT INTO users (id, auth_email) VALUES ($1, $2)', [
@@ -65,12 +63,8 @@ async function seedTenant(pool: Pool, label: string): Promise<Tenant> {
       'INSERT INTO search_budget_reservations (invocation_id, owner_id, budget_day, baidu_reserved) VALUES ($1, $2, $3, true)',
       [randomUUID(), ownerId, budgetDay],
     );
-    await client.query(
-      'INSERT INTO browser_extension_tokens (owner_id, name, token_hash, token_prefix) VALUES ($1, $2, $3, $4)',
-      [ownerId, label, tokenHash, tokenHash.slice(0, 8)],
-    );
   });
-  return { ownerId, conversationId, providerId, modelId, tokenHash };
+  return { ownerId, conversationId, providerId, modelId };
 }
 
 async function expectVisible(db: Pool | PoolClient, tenant?: Tenant): Promise<void> {
@@ -387,7 +381,7 @@ maybe('PostgreSQL tenant row-level security', () => {
         });
       }
       // The narrow pre-auth/application-wide functions may access just what they
-      // promise despite forced RLS, without exposing tenant reservation/token rows.
+      // promise despite forced RLS, without exposing tenant reservation rows.
       expect(
         (await appPool.query('SELECT installation_search_usage($1::date) AS total', [budgetDay]))
           .rows,
@@ -395,17 +389,6 @@ maybe('PostgreSQL tenant row-level security', () => {
       expect((await appPool.query('SELECT owner_id FROM search_budget_reservations')).rows).toEqual(
         [],
       );
-      expect((await appPool.query('SELECT owner_id FROM browser_extension_tokens')).rows).toEqual(
-        [],
-      );
-      expect(
-        (await appPool.query('SELECT resolve_extension_token_owner($1) AS owner', [b.tokenHash]))
-          .rows,
-      ).toEqual([{ owner: b.ownerId }]);
-      expect(
-        (await appPool.query('SELECT resolve_extension_token_owner($1) AS owner', ['0'.repeat(64)]))
-          .rows,
-      ).toEqual([{ owner: null }]);
       expect((await appPool.query('SELECT has_orphan_history() AS orphan')).rows).toEqual([
         { orphan: false },
       ]);
@@ -529,16 +512,6 @@ maybe('PostgreSQL tenant row-level security', () => {
         ]);
       });
       await expectVisible(appPool);
-      await withOwnerTransaction(appPool, b.ownerId, async (client) => {
-        await client.query(
-          'UPDATE browser_extension_tokens SET revoked_at = now() WHERE token_hash = $1',
-          [b.tokenHash],
-        );
-      });
-      expect(
-        (await appPool.query('SELECT resolve_extension_token_owner($1) AS owner', [b.tokenHash]))
-          .rows,
-      ).toEqual([{ owner: null }]);
       await createFixtureConversation(pool, randomUUID());
       expect((await appPool.query('SELECT has_orphan_history() AS orphan')).rows).toEqual([
         { orphan: true },

@@ -5,7 +5,6 @@ import type { PoolClient } from 'pg';
 import {
   CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   chatMessageLimit,
-  decodeChatMessage,
   encodeChatMessage,
   TrustedExecutionContextSchema,
 } from '@along/contracts';
@@ -24,7 +23,6 @@ import {
   insertImConversation,
   insertMessage,
   insertMessageAttachments,
-  insertMessagePageContext,
   isDocumentAttachmentKind,
   listRunEvents,
   materializeClaimedAttachments,
@@ -64,7 +62,6 @@ import { freezeBotMcpToolsForRun } from '../../features/remote-mcp/public.js';
 import { freezeAssignedSkillCatalog, lockAdmittedSkill } from '../../features/skills/public.js';
 import { utcSecondIso } from '../../features/time/public.js';
 import { resolveAvailableWorkspaceGrants } from '../../features/workspaces/public.js';
-import { bindLeaseToRun } from '../../features/local-browser/public.js';
 import { browserRunnerConfigured } from '../../platform/browser-runner-client.js';
 import { interactiveBrowserQualified } from '../../platform/browser-qualification.js';
 import {
@@ -73,7 +70,6 @@ import {
   notFound,
   notReady,
   stateConflict,
-  unauthorized,
   validationError,
 } from '../../platform/errors.js';
 import { executeRuntimeCompact } from '../compact/runtime-compact.js';
@@ -91,13 +87,10 @@ import {
   appendDelegationAndMemoryTools,
   buildInitialAllowlist,
   hasExplicitPositiveReminderDirective,
-  narrowExtensionAllowlist,
   narrowImAllowlist,
   narrowPrivateSourceAllowlist,
   resolveBrowserAndSearchAllowlist,
-  EXTENSION_MINIMAL_TOOL_ALLOWLIST,
   IM_MINIMAL_TOOL_ALLOWLIST,
-  PAGE_CONTEXT_SAFE_TOOL_IDS,
 } from './admission/allowlist.js';
 import { resolveAdmissionContinuation } from './admission/continuation.js';
 import { resolveNaturalBrowserUse } from './admission/browser-trigger.js';
@@ -128,14 +121,7 @@ export function resolveBrowserMaxIterations(
   return Math.max(defaultMaxIterations, DEFAULT_BROWSER_MAX_ITERATIONS);
 }
 
-export {
-  hasExplicitPositiveReminderDirective,
-  EXTENSION_MINIMAL_TOOL_ALLOWLIST,
-  IM_MINIMAL_TOOL_ALLOWLIST,
-  PAGE_CONTEXT_SAFE_TOOL_IDS,
-  narrowExtensionAllowlist,
-  narrowImAllowlist,
-};
+export { hasExplicitPositiveReminderDirective, IM_MINIMAL_TOOL_ALLOWLIST, narrowImAllowlist };
 
 export interface AdmitChannelSource {
   channelKind: 'wechat_ilink';
@@ -173,7 +159,6 @@ export async function startConversationRun(
   sessionId: string | null = null,
   signal?: AbortSignal,
   viewer?: {
-    extensionTokenId?: string | null;
     authKind?: ViewerAuthKind;
     /** Optional IM admission origin so WeChat-admitted Runs merge into im_run_reply (#401). */
     channelOrigin?: {
@@ -186,9 +171,6 @@ export async function startConversationRun(
     channelSource?: AdmitChannelSource;
   },
 ): Promise<StartResult> {
-  const extensionTokenId = viewer?.extensionTokenId ?? null;
-  const authKind = viewer?.authKind;
-  const fromExtension = authKind === 'extension_token';
   const channelSource = viewer?.channelSource;
   const isImOrigin =
     Boolean(channelSource) ||
@@ -216,8 +198,6 @@ export async function startConversationRun(
     ...(input.news_edition_id ? { newsEditionId: input.news_edition_id } : {}),
     ...(input.skill ? { skill: input.skill } : {}),
     ...(input.browser_use ? { browserUse: input.browser_use } : {}),
-    ...(input.local_browser_lease_id ? { localBrowserLeaseId: input.local_browser_lease_id } : {}),
-    ...(input.page_context ? { pageContext: input.page_context } : {}),
     ...(input.clarification_of_run_id
       ? { clarificationOfRunId: input.clarification_of_run_id }
       : {}),
@@ -225,7 +205,7 @@ export async function startConversationRun(
   const payloadHash = payloadHashOf(requestHash, input.card_ref);
   const pool = requirePool(deps);
   if (input.attachment_ids?.length) {
-    if (fromExtension || isImOrigin) {
+    if (isImOrigin) {
       throw forbidden('this channel cannot submit binary attachments');
     }
     if (!storageEnabled()) {
@@ -235,10 +215,8 @@ export async function startConversationRun(
   if (
     isImOrigin &&
     (input.files ||
-      input.page_context ||
       input.workspace_ids ||
       input.browser_use ||
-      input.local_browser_lease_id ||
       input.skill ||
       input.news_edition_id)
   ) {
@@ -318,10 +296,7 @@ export async function startConversationRun(
   try {
     started = await runWithDbOwner(ownerId, () =>
       withRunTransaction(pool, ownership, async (client: PoolClient) => {
-        if (fromExtension || extensionTokenId !== null) {
-          if (!(await lockViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind)))
-            throw unauthorized();
-        } else if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) {
+        if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) {
           throw forbidden('owner authorization revoked');
         }
         // Serialize the owner/key before selection resolution so a concurrent
@@ -353,7 +328,6 @@ export async function startConversationRun(
         }
         if (!conversation) throw notFound('conversation not found');
         if (conversation.owner_id !== ownerId) {
-          if (fromExtension) throw notFound('conversation not found');
           throw forbidden('conversation not found');
         }
         assertWritableHistory(conversation.read_only);
@@ -387,11 +361,10 @@ export async function startConversationRun(
         const requestedWorkspaces = input.workspace_ids ?? [];
         if (requestedWorkspaces.some((id) => !allowedWorkspaces.has(id)))
           throw forbidden('workspace outside Bot scope');
-        // Extension-originated and IM-originated runs never implicitly inherit Bot workspace grants.
-        let workspaceSet =
-          !fromExtension && !isImOrigin
-            ? await resolveAvailableWorkspaceGrants(client, ownerId, input.workspace_ids)
-            : { grants: [], summaries: [] };
+        // IM-originated runs never implicitly inherit Bot workspace grants.
+        let workspaceSet = !isImOrigin
+          ? await resolveAvailableWorkspaceGrants(client, ownerId, input.workspace_ids)
+          : { grants: [], summaries: [] };
         workspaceSet = {
           grants: workspaceSet.grants.filter((grant) => allowedWorkspaces.has(grant.workspace_id)),
           summaries: workspaceSet.summaries.filter((item) =>
@@ -507,14 +480,6 @@ export async function startConversationRun(
             attachments: claimedAttachments,
           });
         }
-        if (input.page_context) {
-          await insertMessagePageContext(client, {
-            ownerId,
-            conversationId: conversation.id,
-            messageId: userMessageId,
-            pageContext: input.page_context,
-          });
-        }
 
         if (isImOrigin && input.clarification_of_run_id && channelSource) {
           // Locked Contract #4: IM clarification continuation may only reference a safe
@@ -551,7 +516,7 @@ export async function startConversationRun(
           receivedAtUtc,
           confirmedTimezone,
           input,
-          fromExtension: fromExtension || isImOrigin,
+          excludeWorkspace: isImOrigin,
           allowedWorkspaces: isImOrigin ? new Set<string>() : allowedWorkspaces,
           workspaceSet,
           allowlist,
@@ -564,9 +529,7 @@ export async function startConversationRun(
         });
 
         const suppliedFeishuUrl =
-          !input.files && !input.attachment_ids?.length && !input.page_context
-            ? suppliedFeishuDocxUrl(text)
-            : null;
+          !input.files && !input.attachment_ids?.length ? suppliedFeishuDocxUrl(text) : null;
         if (
           input.clarification_of_run_id &&
           !targetContinuation &&
@@ -581,10 +544,7 @@ export async function startConversationRun(
         const maxTokens = deps.harness.maxTokens;
         const serverOwned = !!ownership;
         const explicitBrowserUse = input.browser_use;
-        const localBrowserLeaseId = input.local_browser_lease_id;
         if (explicitBrowserUse) {
-          if (fromExtension)
-            throw forbidden('interactive browser permission is not enabled for browser extension');
           if (!serverOwned) throw unavailable();
           if (!allowedTools.has('browser_use'))
             throw forbidden('interactive browser permission is not enabled for this Bot', {
@@ -593,18 +553,9 @@ export async function startConversationRun(
             });
           if (!(await interactiveBrowserQualified({ ownerId, runId }))) throw unavailable();
         }
-        if (localBrowserLeaseId) {
-          if (!serverOwned) throw unavailable();
-          if (!allowedTools.has('browser_use'))
-            throw forbidden('interactive browser permission is not enabled for this Bot', {
-              reason: 'BOT_TOOL_PERMISSION_REQUIRED',
-              missing_permissions: [{ tool_id: 'browser_use', label: '交互式操作网页' }],
-            });
-        }
         const preliminaryWechatTask =
           serverOwned &&
           !explicitBrowserUse &&
-          !localBrowserLeaseId &&
           !input.news_edition_id &&
           !input.card_ref &&
           !input.clarification_of_run_id &&
@@ -613,14 +564,11 @@ export async function startConversationRun(
             ? readWechatResultTask(text)
             : null;
         const preliminaryDownloadRequested =
-          !fromExtension &&
           serverOwned &&
           !explicitBrowserUse &&
-          !localBrowserLeaseId &&
           !suppliedFeishuUrl &&
           !input.files &&
           !input.attachment_ids?.length &&
-          !input.page_context &&
           !input.workspace_ids &&
           !input.news_edition_id &&
           !input.card_ref &&
@@ -631,28 +579,25 @@ export async function startConversationRun(
           preliminaryWechatTask === null &&
           requestsBrowserDownload(text);
         const browserConfigured = isImOrigin ? false : browserRunnerConfigured();
-        const naturalBrowserMatch =
-          isImOrigin || localBrowserLeaseId
-            ? null
-            : resolveNaturalBrowserUse({
-                text,
-                fromExtension,
-                hasExplicitBrowserUse: Boolean(explicitBrowserUse),
-                hasPageContext: Boolean(input.page_context),
-                hasFiles: Boolean(input.files),
-                hasAttachments: claimedAttachments.length > 0,
-                hasNewsEdition: Boolean(input.news_edition_id),
-                hasCardRef: Boolean(input.card_ref),
-                hasClarification: Boolean(input.clarification_of_run_id),
-                hasTargetContinuation: Boolean(targetContinuation),
-                hasWorkspaceIds: Boolean(input.workspace_ids?.length),
-                suppliedFeishuUrl,
-                downloadRequested: preliminaryDownloadRequested,
-                hasSkill: Boolean(skill),
-                hasWechatTask: preliminaryWechatTask !== null,
-                serverOwned,
-                allowedTools,
-              });
+        const naturalBrowserMatch = isImOrigin
+          ? null
+          : resolveNaturalBrowserUse({
+              text,
+              hasExplicitBrowserUse: Boolean(explicitBrowserUse),
+              hasFiles: Boolean(input.files),
+              hasAttachments: claimedAttachments.length > 0,
+              hasNewsEdition: Boolean(input.news_edition_id),
+              hasCardRef: Boolean(input.card_ref),
+              hasClarification: Boolean(input.clarification_of_run_id),
+              hasTargetContinuation: Boolean(targetContinuation),
+              hasWorkspaceIds: Boolean(input.workspace_ids?.length),
+              suppliedFeishuUrl,
+              downloadRequested: preliminaryDownloadRequested,
+              hasSkill: Boolean(skill),
+              hasWechatTask: preliminaryWechatTask !== null,
+              serverOwned,
+              allowedTools,
+            });
         // Naturally triggered interactive browsing only engages when the isolated runner is
         // configured and qualified; otherwise ordinary chat proceeds without a 503 failure.
         const effectiveBrowserUse =
@@ -669,10 +614,8 @@ export async function startConversationRun(
           !suppliedFeishuUrl &&
           !input.files &&
           !input.attachment_ids?.length &&
-          !input.page_context &&
           !input.news_edition_id &&
           !effectiveBrowserUse &&
-          !localBrowserLeaseId &&
           !input.card_ref &&
           !input.skill &&
           !input.clarification_of_run_id
@@ -684,12 +627,7 @@ export async function startConversationRun(
           });
         }
         const feishuUrl =
-          !fromExtension &&
-          !isImOrigin &&
-          !effectiveBrowserUse &&
-          !localBrowserLeaseId &&
-          allowedTools.has('feishu_docx_read') &&
-          sessionId
+          !isImOrigin && !effectiveBrowserUse && allowedTools.has('feishu_docx_read') && sessionId
             ? suppliedFeishuUrl
             : null;
         const feishuConfig = feishuUrl ? loadFeishuBotDocxConfiguration() : null;
@@ -707,7 +645,6 @@ export async function startConversationRun(
               )
             : null;
         const allowSandboxRun =
-          !fromExtension &&
           !isImOrigin &&
           Boolean(ownership) &&
           !feishuDocx &&
@@ -721,18 +658,8 @@ export async function startConversationRun(
           hasDocumentAttachments,
           allowSandboxRun,
         });
-        const explicitReminderIntent = Boolean(
-          input.page_context &&
-          (hasExplicitPositiveReminderDirective(text) ||
-            (reminderDate.source.kind === 'clarification' &&
-              reminderDate.originalText &&
-              hasExplicitPositiveReminderDirective(
-                decodeChatMessage(reminderDate.originalText)?.instruction ??
-                  reminderDate.originalText,
-              ))),
-        );
         const browserUse = effectiveBrowserUse;
-        const interactiveBrowser = Boolean(browserUse || localBrowserLeaseId);
+        const interactiveBrowser = Boolean(browserUse);
         const maxIterations = interactiveBrowser
           ? resolveBrowserMaxIterations(deps.harness.maxIterations)
           : deps.harness.maxIterations;
@@ -745,10 +672,7 @@ export async function startConversationRun(
           text,
           input,
           ...(browserUse ? { browserUse } : {}),
-          ...(localBrowserLeaseId ? { localBrowserLeaseId } : {}),
           serverOwned,
-          fromExtension,
-          explicitReminderIntent,
           suppliedFeishuUrl,
           hasFeishuDocx: Boolean(feishuDocx),
           hasTargetContinuation: Boolean(targetContinuation),
@@ -768,36 +692,30 @@ export async function startConversationRun(
           browserDownloadBlock,
           browserSearch,
         } = browserAndSearch;
-        const missingPermissions = localBrowserLeaseId
-          ? []
-          : detectMissingBotPermissions({
-              text,
-              fromExtension,
-              hasPageContext: Boolean(input.page_context),
-              hasFiles: Boolean(input.files),
-              hasAttachments: claimedAttachments.length > 0,
-              hasNewsEdition: Boolean(input.news_edition_id),
-              hasCardRef: Boolean(input.card_ref),
-              hasClarification: Boolean(input.clarification_of_run_id),
-              hasTargetContinuation: Boolean(targetContinuation),
-              suppliedFeishuUrl,
-              hasSkill: Boolean(skill),
-              hasWechatTask: wechatTask !== null,
-              downloadRequested,
-              explicitBrowserUse: Boolean(explicitBrowserUse),
-              effectiveBrowserUse: Boolean(browserUse),
-              allowedTools,
-              allowedWorkspaces,
-              browserEnabled: browserConfigured,
-            });
+        const missingPermissions = detectMissingBotPermissions({
+          text,
+          hasFiles: Boolean(input.files),
+          hasAttachments: claimedAttachments.length > 0,
+          hasNewsEdition: Boolean(input.news_edition_id),
+          hasCardRef: Boolean(input.card_ref),
+          hasClarification: Boolean(input.clarification_of_run_id),
+          hasTargetContinuation: Boolean(targetContinuation),
+          suppliedFeishuUrl,
+          hasSkill: Boolean(skill),
+          hasWechatTask: wechatTask !== null,
+          downloadRequested,
+          explicitBrowserUse: Boolean(explicitBrowserUse),
+          effectiveBrowserUse: Boolean(browserUse),
+          allowedTools,
+          allowedWorkspaces,
+          browserEnabled: browserConfigured,
+        });
 
         // Eligible ordinary turns discover skill metadata only. Parent skill locks
         // precede all MCP locks; no selection is restored from a later live revision.
         const skillCatalog =
           !isImOrigin &&
           !skill &&
-          !fromExtension &&
-          !input.page_context &&
           !suppliedFeishuUrl &&
           !feishuDocx &&
           !input.files &&
@@ -818,12 +736,10 @@ export async function startConversationRun(
           : ('compact-memory/1' as const);
 
         // Freeze eligible managed MCP bindings under the already-held Bot FOR SHARE lock
-        // (locking mcp_servers in sorted id order). Hard-exclude extension, IM, page_context,
+        // (locking mcp_servers in sorted id order). Hard-exclude IM,
         // feishuDocx, attached files/binary attachments, browser_use, and browser_download runs.
         const mcpEligible =
-          !fromExtension &&
           !isImOrigin &&
-          !input.page_context &&
           !feishuDocx &&
           !input.files &&
           !input.attachment_ids?.length &&
@@ -837,7 +753,7 @@ export async function startConversationRun(
           allowlist = [...allowlist, ...frozenMcpTools.map((tool) => tool.model_name)];
         }
         // Dynamic PG grant gate for external action tools: zero bytes added to Runs
-        // without matching active grants, Bot tool_ids, and !isImOrigin/!browser_use/!fromExtension.
+        // without matching active grants, Bot tool_ids, and !isImOrigin/!browser_use.
         // Freeze exact active read folders/revisions/caps and write targets (P0-02, P1-03).
         // Placed before explicit skill narrowing and insertRun so it freezes accurately.
         let emailReadScope: FrozenEmailReadScopeEntry[] | undefined;
@@ -845,13 +761,7 @@ export async function startConversationRun(
         let frozenMaxMessages: number | undefined;
         let emailWriteTargets: ActiveEmailWriteGrantOption[] | undefined;
         let calendarWriteTarget: ActiveCalendarWriteGrantOption | undefined;
-        if (
-          !isImOrigin &&
-          !fromExtension &&
-          !browserUse &&
-          !downloadRequested &&
-          !input.page_context
-        ) {
+        if (!isImOrigin && !browserUse && !downloadRequested) {
           const emailStanding = deps.emailConnector?.standing;
           if (emailStanding && allowedTools.has('email_search_read')) {
             const frozen = await emailStanding.freezeActiveReadScope(client, ownerId);
@@ -969,7 +879,6 @@ export async function startConversationRun(
             : {}),
           ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
           ...(browserUse ? { browserUse } : {}),
-          ...(localBrowserLeaseId ? { localBrowserLeaseId } : {}),
           ...(missingPermissions.length ? { missingPermissions } : {}),
           ...(frozenMcpTools.length > 0 ? { mcpTools: frozenMcpTools } : {}),
           ...((!targetContinuation || targetContinuation.createdArtifactReadAllowed) &&
@@ -1041,16 +950,6 @@ export async function startConversationRun(
             ...(wechatTask === null ? {} : { executionInputText }),
           },
         );
-        // Bind the active single-tab lease to the freshly inserted agent_runs row inside
-        // the same admission transaction (local_browser_leases.run_id references agent_runs.id).
-        if (localBrowserLeaseId) {
-          await bindLeaseToRun(client, {
-            ownerId,
-            leaseId: localBrowserLeaseId,
-            runId,
-            extensionTokenId: fromExtension ? extensionTokenId : null,
-          });
-        }
         // Route from the accepted request, before consulting memory. A Bot-role
         // match must never suppress actionable grants. A read-only Bot already has
         // a compatible tool set. On a tool-capable Bot, full private account memory
@@ -1063,7 +962,6 @@ export async function startConversationRun(
           wechatTask === null &&
           !input.files &&
           !input.attachment_ids?.length &&
-          !input.page_context &&
           !input.card_ref &&
           !input.news_edition_id &&
           !input.clarification_of_run_id &&
@@ -1172,7 +1070,6 @@ export async function startConversationRun(
           contextPolicy,
           workspaceGrants: workspaceSet.grants,
           ...(feishuDocx ? { feishuDocx } : {}),
-          ...(localBrowserLeaseId ? { localBrowserLeaseId } : {}),
           ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
           ...(frozenMcpTools.length > 0 ? { mcpTools: frozenMcpTools } : {}),
           ...(frozenToolPolicies ? { frozenToolPolicies } : {}),

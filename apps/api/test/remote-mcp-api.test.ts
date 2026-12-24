@@ -466,19 +466,19 @@ describe('/api/v1/mcp-servers CRUD, S+C+O, credential binding, quota, audit and 
     return req;
   }
 
-  test('enforces signed session, excludes extension_token (403), checks Origin, CSRF, and secure connection', async () => {
+  test('enforces signed session, excludes dev actor (403), checks Origin, CSRF, and secure connection', async () => {
     const db = createInMemoryMcpPool();
     let actor: {
       ownerId: string;
       sessionId: string | null;
-      authKind: 'session' | 'extension_token' | 'dev';
+      authKind: 'session' | 'dev';
       displayName: string;
       timezoneId: null;
     } | null = {
       ownerId: ownerA,
       sessionId: null,
-      authKind: 'extension_token',
-      displayName: 'Ext',
+      authKind: 'dev',
+      displayName: 'Dev',
       timezoneId: null,
     };
 
@@ -488,7 +488,7 @@ describe('/api/v1/mcp-servers CRUD, S+C+O, credential binding, quota, audit and 
       resolveActor: async () => actor,
     });
 
-    // Extension token denied on both GET and POST with 403.
+    // Non-session actor denied on both GET and POST with 403.
     expect((await app.handle(makeRequest('/api/v1/mcp-servers'))).status).toBe(403);
     expect(
       (

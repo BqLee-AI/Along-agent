@@ -1,6 +1,5 @@
 import type { PoolClient } from 'pg';
 import { notifyAuthRevoked } from '../../../db/signal-hub.js';
-import { setTransactionOwner } from '../../../db/transaction.js';
 
 /** `condition` is a trusted SQL fragment built by identity code, never from input. */
 export async function revokeChallenges(client: PoolClient, condition: string, args: unknown[]) {
@@ -14,18 +13,7 @@ export async function revokeChallenges(client: PoolClient, condition: string, ar
   );
 }
 
-/** Revoke all paired browser extension tokens for this user. */
-export async function revokeUserExtensionTokens(client: PoolClient, userId: string) {
-  // Password resets and admin revocations run without an actor; scope this write to the target.
-  await setTransactionOwner(client, userId);
-  await client.query(
-    'UPDATE browser_extension_tokens SET revoked_at=COALESCE(revoked_at,clock_timestamp()) WHERE owner_id=$1 AND revoked_at IS NULL',
-    [userId],
-  );
-  await notifyAuthRevoked(client, { ownerId: userId, allExtensionTokens: true });
-}
-
-/** Revoke this user's sessions, optionally keeping the current session. Global revocation also voids extension tokens. */
+/** Revoke this user's sessions, optionally keeping the current session. */
 export async function revokeUserSessions(
   client: PoolClient,
   userId: string,
@@ -35,9 +23,6 @@ export async function revokeUserSessions(
     'UPDATE sessions SET revoked_at=COALESCE(revoked_at,clock_timestamp()) WHERE user_id=$1 AND id IS DISTINCT FROM $2::uuid',
     [userId, keepSessionId ?? null],
   );
-  if (!keepSessionId) {
-    await revokeUserExtensionTokens(client, userId);
-  }
   await notifyAuthRevoked(client, {
     ownerId: userId,
     ...(keepSessionId ? { keepSessionId } : {}),

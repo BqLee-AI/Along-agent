@@ -114,16 +114,15 @@
 
 0069 的 `standing-tasks` 不把重复工作伪装成一组固定提醒。
 
-| 表                                    | 键及不变量                                                                                                                                               |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `standing_tasks`                      | `(owner_id,id)`，固定节律定义与冻结委托、revision/generation、`active/paused/stopped`；active 只允许下一触发时间或调度错误之一，其他状态均无下一触发时间 |
-| `standing_task_receipts`              | `(owner_id,request_id)`，32 字节请求摘要及原响应，与用户请求效果原子提交，包括受限试跑                                                                   |
-| `standing_task_runs`                  | `(owner_id,id)`，冻结任务 revision/generation、计划槽位或独立 trial；`(standing_task_id,slot_at)` 唯一                                                   |
-| `standing_task_handoffs`              | 每次 Run 一次 durable handoff，lease 到期仅可收尾而非再次接单                                                                                            |
-| `standing_task_results`               | 每次 Run 一个终结事实（silent/draft/blocked/budget/failed/interrupted/missed）及可选依据 SHA-256                                                         |
-| `standing_task_drafts`                | 与结果同 owner/Run 绑定，私密字节（1..65536）、32 字节摘要、授权及证据                                                                                   |
-| `standing_task_deliveries`            | 每次有草稿的 Run 至多一个投递，channel 为 conversation/brief/wechat，分别记录应投、发出许可、最近状态与时间；不以投递成功替代 Run 结果                   |
-| `extension_standing_prefills`（0071） | 本人、Bot、唯一 SHA-256 引用、标题/URL/目标输出、15min 到期；仅供预填，不代表创建或授权常事                                                              |
+| 表                         | 键及不变量                                                                                                                                               |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `standing_tasks`           | `(owner_id,id)`，固定节律定义与冻结委托、revision/generation、`active/paused/stopped`；active 只允许下一触发时间或调度错误之一，其他状态均无下一触发时间 |
+| `standing_task_receipts`   | `(owner_id,request_id)`，32 字节请求摘要及原响应，与用户请求效果原子提交，包括受限试跑                                                                   |
+| `standing_task_runs`       | `(owner_id,id)`，冻结任务 revision/generation、计划槽位或独立 trial；`(standing_task_id,slot_at)` 唯一                                                   |
+| `standing_task_handoffs`   | 每次 Run 一次 durable handoff，lease 到期仅可收尾而非再次接单                                                                                            |
+| `standing_task_results`    | 每次 Run 一个终结事实（silent/draft/blocked/budget/failed/interrupted/missed）及可选依据 SHA-256                                                         |
+| `standing_task_drafts`     | 与结果同 owner/Run 绑定，私密字节（1..65536）、32 字节摘要、授权及证据                                                                                   |
+| `standing_task_deliveries` | 每次有草稿的 Run 至多一个投递，channel 为 conversation/brief/wechat，分别记录应投、发出许可、最近状态与时间；不以投递成功替代 Run 结果                   |
 
 常事定义可更新；收据、Run、handoff、结果、草稿由 0069 触发器禁止更新和直接删除，任务禁止直接删除，声明的账号级联保留例外。投递状态单独维护。暂停、更新、停止、授权代次改变等均须由领域用例裁决后续执行与披露资格；旧 Run 和草稿不能因此恢复授权。模型移除重加由 `grant_revision` 区分，邮箱连接及各文件夹也有独立代次。
 

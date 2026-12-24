@@ -8,13 +8,11 @@ import { withSystemClient } from '../db/transaction.js';
 import {
   deriveCsrfToken,
   hashSessionTokenCandidates,
-  resolveBrowserExtensionToken,
   verifyCsrfToken,
   verifySignedCookieValue,
 } from '../features/identity/public.js';
-import { ApplicationError, notReady } from '../platform/errors.js';
+import { notReady } from '../platform/errors.js';
 import type { Actor } from '../features/identity/public.js';
-import { isAllowedExtensionOrigin, isSameAppOrigin } from './extension-policy.js';
 
 // Actor resolution for HTTP routes (issue #27). Production posture is
 // deny-by-default: the resolver returns null (-> 401 UNAUTHENTICATED) unless
@@ -110,60 +108,10 @@ async function resolveSession(
   return rows[0] ?? null;
 }
 
-function bearerTokenOf(req: ActorRequest): { present: boolean; token: string | null } {
-  const raw = req.headers.authorization;
-  const header = Array.isArray(raw) ? raw[0] : raw;
-  if (header === undefined) return { present: false, token: null };
-  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
-  return { present: true, token: match?.[1] ?? null };
-}
-
-function originOf(req: ActorRequest): string | null {
-  const raw = req.headers.origin;
-  const header = Array.isArray(raw) ? raw[0] : raw;
-  return header ? header.trim() : null;
-}
-
 export function createActorResolver(deps: ResolverDeps = { pool: null }): ActorResolver {
   const allowDevAuth = process.env.ALLOW_DEV_AUTH === '1';
   const devOwnerId = process.env.DEV_OWNER_ID;
   return async (req: ActorRequest, context?: ActorResolutionContext) => {
-    const origin = originOf(req);
-    const bearer = bearerTokenOf(req);
-    if (bearer.present) {
-      // Cross-origin Bearer requests are restricted to explicitly allowed extension origins.
-      if (
-        origin &&
-        !isAllowedExtensionOrigin(origin) &&
-        !isSameAppOrigin(origin, req.url ?? 'http://localhost')
-      ) {
-        throw new ApplicationError(403, 'FORBIDDEN', 'origin not allowed', {
-          reason: 'ORIGIN_NOT_ALLOWED',
-        });
-      }
-      if (!bearer.token) return null;
-      if (!deps.pool) throw notReady('session dependency unavailable');
-      let resolved;
-      try {
-        resolved = await resolveBrowserExtensionToken(deps.pool, bearer.token);
-      } catch {
-        throw notReady('session dependency unavailable');
-      }
-      if (!resolved) return null;
-      return {
-        ownerId: resolved.userId,
-        sessionId: null,
-        extensionTokenId: resolved.tokenId,
-        authKind: 'extension_token',
-        displayName: resolved.displayName,
-        timezoneId: resolved.timezoneId,
-        avatar: null,
-      };
-    }
-    // Never accept ambient session cookies from browser extension origins.
-    if (origin && origin.startsWith('chrome-extension://')) {
-      return null;
-    }
     if (allowDevAuth && devOwnerId) {
       if (!deps.pool) throw notReady('session dependency unavailable');
       // Local dev bridge still reads the admitted user's identity from storage.
@@ -185,7 +133,6 @@ export function createActorResolver(deps: ResolverDeps = { pool: null }): ActorR
       return {
         ownerId: devOwnerId,
         sessionId: null,
-        extensionTokenId: null,
         authKind: 'dev',
         displayName: row.display_name,
         timezoneId: row.timezone_id,
@@ -210,7 +157,6 @@ export function createActorResolver(deps: ResolverDeps = { pool: null }): ActorR
     return {
       ownerId: row.user_id,
       sessionId: row.session_id,
-      extensionTokenId: null,
       authKind: 'session',
       displayName: row.display_name,
       timezoneId: row.timezone_id,

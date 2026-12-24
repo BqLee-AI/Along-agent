@@ -38,14 +38,3 @@ export {
 export { runIdentityMailTick } from './delivery/mail.js';
 export { readOwnerDisplayName } from './profile/owner-display.js';
 export { parseIdentityKeyring } from './security/email-security.js';
-export {
-  countExtensionTokens,
-  createBrowserExtensionToken,
-  hashExtensionToken,
-  listBrowserExtensionTokens,
-  readBrowserExtensionBoundary,
-  resolveBrowserExtensionToken,
-  revokeBrowserExtensionToken,
-  touchBrowserExtensionToken,
-} from './extension/tokens.js';
-export type { ExtensionBoundaryItem, ResolvedExtensionToken } from './extension/tokens.js';

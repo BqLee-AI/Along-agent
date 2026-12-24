@@ -1,5 +1,5 @@
-// Zero-dependency shared browser DOM core consumed by both `apps/browser-runner`
-// (Node.js / Docker isolated world) and `apps/extension` (Chrome MV3 bundled via Bun.build).
+// Zero-dependency browser DOM core consumed by `apps/browser-runner`
+// (Node.js / Docker isolated world).
 //
 // Invariants:
 // 1. Zero outgoing imports (enforced by `.dependency-cruiser.cjs` `browser-dom-core-zero-deps`).

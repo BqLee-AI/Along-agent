@@ -57,8 +57,7 @@ JSON 之外有探针、SSE、OAuth 回调 303 及授权的文件附件下载。�
 
 - Better Auth credential 签名 Cookie 会话要求 active、已准入的账户，原身份转正拥有窄例外。`GET /me` 必须有有效身份，不匿名预览。认证依赖不可用不是会话失效。管理员资格不授予其他 owner 业务资源读取权；详情路由按各自合同返回 403 或隐藏为 404。
 - `/auth/status`、`/auth/initialize`、`/auth/sign-in`、`/auth/invitations/accept`、`/auth/password/forgot`、`/auth/password/reset` 为精确匿名入口；公开注册模式另有 `/auth/sign-up`、`/auth/sign-up/verify`。账户 POST 校验真实 Origin，签名会话写入还校验 CSRF。飞书 OAuth 回调无有效原会话时不能完成绑定，而是跳回连接设置的失效状态。
-- 签名会话通过 `/me` 获得 `csrf_token`，状态修改在 `X-CSRF-Token` 回传。缺失或不匹配返回 403 `FORBIDDEN`、`details.reason:"CSRF_MISMATCH"`。GET 不需 CSRF；显式本机开发身份与配对扩展令牌无 session CSRF，不得因此降低真实签名会话要求。详情见 [auth](auth/auth_routes.md) 与 [access.ts](../../apps/api/src/http/access.ts)。
-- 扩展使用 Bearer 令牌。入口先解析 Authorization，再按真实方法和路径限制范围；只开放必要的会话、Bot、账号记忆设置读取/手动创建以及常事临时预填，不开放账户和凭据管理、确认、工作区、模型接入及交互浏览器。准确名单及受控 Chrome extension Origin/CORS 规则见 [extension-policy.ts](../../apps/api/src/http/extension-policy.ts)。合法预检返回 204，不使用通配 Origin 或跨域 Cookie；吊销后不再授权新读取和动作。
+- 签名会话通过 `/me` 获得 `csrf_token`，状态修改在 `X-CSRF-Token` 回传。缺失或不匹配返回 403 `FORBIDDEN`、`details.reason:"CSRF_MISMATCH"`。GET 不需 CSRF；显式本机开发身份无 session CSRF，不得因此降低真实签名会话要求。详情见 [auth](auth/auth_routes.md) 与 [access.ts](../../apps/api/src/http/access.ts)。
 - 受保护写入先验身份和适用 CSRF，再收集业务 JSON；原始累计字节上限 128 KiB（131072），含 chunked。空/畸形 JSON 为 400，超限 413；未消费上传的有限响应与关闭、合法连接复用见 [design/10 §1.1](../design/10-api-and-stream-design.md)。凭据敏感入口还会核验安全连接边界，非一律 Origin 校验即可。
 
 ## 4. 幂等与并发
@@ -184,7 +183,7 @@ JSON 之外有探针、SSE、OAuth 回调 303 及授权的文件附件下载。�
 
 ## 18. 常事
 
-`/standing-tasks` 下 GET 列表、详情、options、brief、`/{id}/runs` 与 `/{id}/runs/{runId}/draft` 提供本人设置、下一槽位、来源和报告。POST `/prefill` 准备表单，根路径创建、`/{id}/edit` 修改，`/{id}/{action}` 支持 pause/resume/stop/trial；提交 requestId，修改另验 revision，试跑不移动下一槽位。扩展专用 `POST /extension-prefill` 只生成临时预填引用，Web 签名会话 `GET /extension-prefill/{ref}` 读取后由本人显式确认创建。恢复不补跑暂停期间槽位，渠道 unknown 不自动重发。
+`/standing-tasks` 下 GET 列表、详情、options、brief、`/{id}/runs` 与 `/{id}/runs/{runId}/draft` 提供本人设置、下一槽位、来源和报告。POST `/prefill` 准备表单，根路径创建、`/{id}/edit` 修改，`/{id}/{action}` 支持 pause/resume/stop/trial；提交 requestId，修改另验 revision，试跑不移动下一槽位。恢复不补跑暂停期间槽位，渠道 unknown 不自动重发。
 
 ## 19. 个人邮箱连接器（只读 IMAP）
 

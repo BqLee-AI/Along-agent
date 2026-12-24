@@ -9,10 +9,7 @@ import {
 import { PNG } from 'pngjs';
 import { validateSandboxArtifact } from '../src/features/conversations/artifacts/validate.js';
 import { uploadSchema } from '../src/features/storage/public.js';
-import {
-  EXTENSION_MINIMAL_TOOL_ALLOWLIST,
-  narrowPrivateSourceAllowlist,
-} from '../src/agent/run/admission/allowlist.js';
+import { narrowPrivateSourceAllowlist } from '../src/agent/run/admission/allowlist.js';
 import { selectDelegationToolDefinitions } from '../src/agent/tools/catalog.js';
 import { toolDefinition } from '../src/agent/tools/definitions.js';
 import { classifyToolOutcome } from '../src/agent/tools/outcome-policy.js';
@@ -211,8 +208,7 @@ describe('sandbox_run policy, taint propagation, token budget, and eligibility',
     expect(classifyToolOutcome('sandbox_run', 'failed')).toBe('failed');
   });
 
-  it('never leaks sandbox_run into extension allowlist or default bot token catalogs', async () => {
-    expect(EXTENSION_MINIMAL_TOOL_ALLOWLIST.has('sandbox_run')).toBe(false);
+  it('never leaks sandbox_run into default bot token catalogs', async () => {
     const defaultTools = selectDelegationToolDefinitions(['list_tasks'], []);
     const enabledTools = selectDelegationToolDefinitions(['list_tasks', 'sandbox_run'], []);
     expect(defaultTools.some((t) => t.name === 'sandbox_run')).toBe(false);

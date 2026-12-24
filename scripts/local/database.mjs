@@ -590,7 +590,22 @@ export class DeploymentDatabase {
               (verify.alter_columns !== undefined && !Array.isArray(verify.alter_columns)) ||
               (verify.alter_constraints !== undefined &&
                 !Array.isArray(verify.alter_constraints)) ||
-              (verify.alter_triggers !== undefined && !Array.isArray(verify.alter_triggers))
+              (verify.alter_triggers !== undefined && !Array.isArray(verify.alter_triggers)) ||
+              (verify.drop_tables !== undefined &&
+                (!Array.isArray(verify.drop_tables) ||
+                  !verify.drop_tables.every(
+                    (table) => typeof table === 'string' && table.length > 0,
+                  ))) ||
+              (verify.drop_functions !== undefined &&
+                (!Array.isArray(verify.drop_functions) ||
+                  !verify.drop_functions.every(
+                    (fn) =>
+                      fn &&
+                      typeof fn === 'object' &&
+                      typeof fn.name === 'string' &&
+                      fn.name.length > 0 &&
+                      typeof fn.arguments === 'string',
+                  )))
             )
               fail('migration_inventory_invalid');
             if (version === ROW_SECURITY || verify.row_security !== undefined) {
@@ -791,37 +806,58 @@ export class DeploymentDatabase {
           }
           const later = applied.slice(index + 1).map((item) => item.verify);
           const manifests = later.filter((item) => typeof item === 'object' && item !== null);
-          const columns = migration.verify.columns.map((column) =>
-            manifests.reduce(
-              (current, manifest) =>
-                (manifest.alter_columns ?? []).find(
-                  (change) => change.table === current.table && change.name === current.name,
-                ) ?? current,
-              column,
+          const droppedTables = new Set(
+            manifests.flatMap((manifest) => manifest.drop_tables ?? []),
+          );
+          const droppedFunctions = new Set(
+            manifests.flatMap((manifest) =>
+              (manifest.drop_functions ?? []).map((fn) => `${fn.name}(${fn.arguments})`),
             ),
           );
-          const constraints = migration.verify.constraints.map((constraint) =>
-            manifests.reduce(
-              (current, manifest) =>
-                (manifest.alter_constraints ?? []).find(
-                  (change) => change.table === current.table && change.name === current.name,
-                ) ?? current,
-              constraint,
-            ),
-          );
+          const tables = migration.verify.tables.filter((table) => !droppedTables.has(table));
+          const columns = migration.verify.columns
+            .filter((column) => !droppedTables.has(column.table))
+            .map((column) =>
+              manifests.reduce(
+                (current, manifest) =>
+                  (manifest.alter_columns ?? []).find(
+                    (change) => change.table === current.table && change.name === current.name,
+                  ) ?? current,
+                column,
+              ),
+            );
+          const constraints = migration.verify.constraints
+            .filter((constraint) => !droppedTables.has(constraint.table))
+            .map((constraint) =>
+              manifests.reduce(
+                (current, manifest) =>
+                  (manifest.alter_constraints ?? []).find(
+                    (change) => change.table === current.table && change.name === current.name,
+                  ) ?? current,
+                constraint,
+              ),
+            );
           // A later migration may broaden a trigger's event/column coverage while
           // retaining its identity. Validate the definition applicable to the ledger.
-          const triggers = (migration.verify.triggers ?? []).map((trigger) =>
-            manifests.reduce(
-              (current, manifest) =>
-                (manifest.alter_triggers ?? []).find(
-                  (change) => change.table === current.table && change.name === current.name,
-                ) ?? current,
-              trigger,
-            ),
+          const triggers = (migration.verify.triggers ?? [])
+            .filter((trigger) => !droppedTables.has(trigger.table))
+            .map((trigger) =>
+              manifests.reduce(
+                (current, manifest) =>
+                  (manifest.alter_triggers ?? []).find(
+                    (change) => change.table === current.table && change.name === current.name,
+                  ) ?? current,
+                trigger,
+              ),
+            );
+          const indexes = (migration.verify.indexes ?? []).filter(
+            (idx) => !droppedTables.has(idx.table),
+          );
+          const functions = (migration.verify.functions ?? []).filter(
+            (fn) => !droppedFunctions.has(`${fn.name}(${fn.arguments})`),
           );
           await this.#verifyAdditional(
-            { ...migration.verify, columns, constraints, triggers },
+            { ...migration.verify, tables, columns, constraints, triggers, indexes, functions },
             later,
             last,
           );
@@ -906,13 +942,19 @@ export class DeploymentDatabase {
     for (const migration of migrations) {
       if (migration.version > version) break;
       const rls = migration.verify?.row_security;
-      if (!rls) continue;
-      // PG emits one row per policy, or one null row for an exempt table.
-      // Audit SELECT (r) and INSERT (a) intentionally have distinct predicates.
-      for (const table of rls.exempt) expected.set(`${table}:`, null);
-      for (const policy of rls.policies)
-        for (const table of policy.tables)
-          expected.set(`${table}:${policy.command ?? '*'}`, policy);
+      if (rls) {
+        // PG emits one row per policy, or one null row for an exempt table.
+        // Audit SELECT (r) and INSERT (a) intentionally have distinct predicates.
+        for (const table of rls.exempt) expected.set(`${table}:`, null);
+        for (const policy of rls.policies)
+          for (const table of policy.tables)
+            expected.set(`${table}:${policy.command ?? '*'}`, policy);
+      }
+      for (const table of migration.verify?.drop_tables ?? []) {
+        for (const key of [...expected.keys()]) {
+          if (key.startsWith(`${table}:`)) expected.delete(key);
+        }
+      }
     }
     for (const row of actual) {
       const key = `${row.table_name}:${row.command ?? ''}`;
@@ -1149,6 +1191,20 @@ export class DeploymentDatabase {
         actual.predicate !== expected.predicate
       )
         fail('baseline_additional_indexes_mismatch');
+    }
+    if (manifest.drop_tables?.length) {
+      const remaining = await this.#query(
+        `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+         WHERE n.nspname='public' AND c.relname=ANY($1::text[])`,
+        [manifest.drop_tables],
+      );
+      if (remaining.rows.length) fail('baseline_dropped_tables_present');
+    }
+    for (const dropped of manifest.drop_functions ?? []) {
+      const remaining = await this.#query('SELECT to_regprocedure($1) AS proc', [
+        `public.${dropped.name}(${dropped.arguments})`,
+      ]);
+      if (remaining.rows[0]?.proc) fail('baseline_dropped_functions_present');
     }
   }
   async #verifyLegacyHistory() {

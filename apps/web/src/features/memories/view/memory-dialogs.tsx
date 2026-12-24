@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { isAllowedPageContextUrl, type MessageHistoryItem } from '@along/contracts';
+import type { MessageHistoryItem } from '@along/contracts';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { Label } from '@lorelum/lumen-ui/components/label';
@@ -149,14 +149,26 @@ export function MemoryCreateDialog({
   );
 }
 
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
 function EvidenceItem({
   source,
 }: {
   source: AccountMemoryDetail['revisions'][number]['evidence'][number];
 }) {
   const sourceUrl = source.kind === 'office' ? safeHttpsUrl(source.document?.url) : null;
-  const webpageUrl =
-    source.kind === 'webpage' && isAllowedPageContextUrl(source.url) ? source.url : null;
+  const webpageUrl = source.kind === 'webpage' && isSafeHttpUrl(source.url) ? source.url : null;
   const officeTitle = source.kind === 'office' ? source.document?.title || '飞书资料' : '';
 
   return (

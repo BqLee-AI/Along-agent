@@ -577,17 +577,17 @@ TS SHALL 从可信接受账生成投影元数据，不把省略字段伪装为�
 
 ### Requirement: 默认关闭、无外网隔离的代码与文件处理沙箱工具
 
-网关 SHALL 注册默认关闭的 `sandbox_run` 工具（`execution_kind = 'non_transactional'`、`parallelSafe: false`），仅在部署启用独立 `apps/code-runner` 服务、当前 Bot 获本人显式开启该能力、请求非浏览器扩展来源且本 Run 冻结名单包含该工具时开放；服务未部署或不可用时 SHALL 返回类型化不可用错误，绝不回落到 API 宿主机进程执行代码。`sandbox_run` 的输入文件 SHALL 仅允许引用本 Run 冻结的 `attachment_id` 或本 Run 冻结 `workspaceGrants` 内当前仍具读权的文件（服务端核验 SHA-256 后挂载至只读 `/work/in`，单次输入总上限 ≤ 32 MiB），严禁接受宿主路径、任意 `object_id` 或其他 Run 引用。对齐 `#402` 多来源集合模型，当 Run 来源集合含 `revocable_private`（R）时 SHALL 禁止 `sandbox_run` 生成或持久化任何 `sandbox_artifact`；沙箱全部输出（stdout/stderr/产物）SHALL 继承全部可信输入来源集合并叠加 `external_untrusted`（E）。执行顺序 SHALL **先取得按 owner 有界并发槽（默认并发 1），再进入派发前短事务**按全局锁序 `attempt → Run → invocation` 执行最终授权复验并提交 `reserved → unknown` 一次许可与 `dispatch` 审计后方可事务外调用沙箱（避免消耗不可重派许可后长期排队制造虚假 `unknown`）。产物上传 SHALL 经 `features/storage` 原生事务外 pending 预约接口完成（不把 S3 上传塞进持锁接受事务），再于接受短事务（锁序 `attempt → Run → invocation`）内经 `commitStoredBytes` 绑定并转正式用量、写 `run_artifacts` 与 `unknown → completed`；明确未提交时释放业务锁后经 `features/storage` 显式释放 pending 预约，COMMIT 响应不明时重读持久 `tool_invocations` 账裁决并由既有存储 GC 兜底。沙箱容器 SHALL 固定 `network_mode: none`（零外网/内网/回环/云元数据/DNS 出口），通过专用 Unix socket + HMAC-SHA256 防重放鉴权通信，单次作业独立临时目录即毁，受硬超时（默认 30s、上限 60s）、内存/CPU/进程数限额与单 Run 调用次数上限（默认 6）约束。设计见 [design/28](../../../docs/design/28-multimodal-attachments-and-code-sandbox.md) §4.4、§4.5、§6。
+网关 SHALL 注册默认关闭的 `sandbox_run` 工具（`execution_kind = 'non_transactional'`、`parallelSafe: false`），仅在部署启用独立 `apps/code-runner` 服务、当前 Bot 获本人显式开启该能力且本 Run 冻结名单包含该工具时开放；服务未部署或不可用时 SHALL 返回类型化不可用错误，绝不回落到 API 宿主机进程执行代码。`sandbox_run` 的输入文件 SHALL 仅允许引用本 Run 冻结的 `attachment_id` 或本 Run 冻结 `workspaceGrants` 内当前仍具读权的文件（服务端核验 SHA-256 后挂载至只读 `/work/in`，单次输入总上限 ≤ 32 MiB），严禁接受宿主路径、任意 `object_id` 或其他 Run 引用。对齐 `#402` 多来源集合模型，当 Run 来源集合含 `revocable_private`（R）时 SHALL 禁止 `sandbox_run` 生成或持久化任何 `sandbox_artifact`；沙箱全部输出（stdout/stderr/产物）SHALL 继承全部可信输入来源集合并叠加 `external_untrusted`（E）。执行顺序 SHALL **先取得按 owner 有界并发槽（默认并发 1），再进入派发前短事务**按全局锁序 `attempt → Run → invocation` 执行最终授权复验并提交 `reserved → unknown` 一次许可与 `dispatch` 审计后方可事务外调用沙箱（避免消耗不可重派许可后长期排队制造虚假 `unknown`）。产物上传 SHALL 经 `features/storage` 原生事务外 pending 预约接口完成（不把 S3 上传塞进持锁接受事务），再于接受短事务（锁序 `attempt → Run → invocation`）内经 `commitStoredBytes` 绑定并转正式用量、写 `run_artifacts` 与 `unknown → completed`；明确未提交时释放业务锁后经 `features/storage` 显式释放 pending 预约，COMMIT 响应不明时重读持久 `tool_invocations` 账裁决并由既有存储 GC 兜底。沙箱容器 SHALL 固定 `network_mode: none`（零外网/内网/回环/云元数据/DNS 出口），通过专用 Unix socket + HMAC-SHA256 防重放鉴权通信，单次作业独立临时目录即毁，受硬超时（默认 30s、上限 60s）、内存/CPU/进程数限额与单 Run 调用次数上限（默认 6）约束。设计见 [design/28](../../../docs/design/28-multimodal-attachments-and-code-sandbox.md) §4.4、§4.5、§6。
 
 #### Scenario: 容器隔离、防逃逸与鉴权边界（D7/D8）
 
 - **WHEN** 沙箱内代码尝试访问公网 HTTPS、容器内网、宿主机回环、`169.254.169.254` 或 DNS，尝试写入 `/work/in` 或只读根文件系统，尝试用 symlink 逃逸出 `/work/out`，触发 fork 炸弹/超内存/死循环，或外部向 socket 发送未签名、过期或重放 nonce 的请求
 - **THEN** 所有网络与 DNS 尝试均确定失败；写 `/work/in` 或根文件系统失败；symlink 逃逸产物被拒绝；资源超限与超时由内核限额或进程组 `SIGKILL` 终结并在清理后保持服务可承接后续作业；非法或重放 socket 请求返回 401 且沙箱子进程环境不含任何 API 密钥或 `SANDBOX_RUNNER_AUTH_SECRET`
 
-#### Scenario: 未授权、扩展来源、R 来源阻断导出与拒绝回落宿主机（D8/D10）
+#### Scenario: 未授权、R 来源阻断导出与拒绝回落宿主机（D8/D10）
 
-- **WHEN** 未启用 `sandbox_run` 的 Bot、浏览器扩展来源请求、历史旧 Run 或未配置 `apps/code-runner` 的部署尝试调用 `sandbox_run`，或来源集合含 `revocable_private`（R）的 Run 尝试借 `sandbox_run` 产生持久 `sandbox_artifact`，或模型试图将 `sandbox_run` 混入并行只读批次
-- **THEN** 未授权/扩展/未部署请求被确定拒绝或报类型化不可用且绝不回落宿主机；含 R 来源的 Run 被禁止生成持久 `sandbox_artifact`；混入并行批次因 `parallelSafe: false` 零预约零执行
+- **WHEN** 未启用 `sandbox_run` 的 Bot、历史旧 Run 或未配置 `apps/code-runner` 的部署尝试调用 `sandbox_run`，或来源集合含 `revocable_private`（R）的 Run 尝试借 `sandbox_run` 产生持久 `sandbox_artifact`，或模型试图将 `sandbox_run` 混入并行只读批次
+- **THEN** 未授权或未部署请求被确定拒绝或报类型化不可用且绝不回落宿主机；含 R 来源的 Run 被禁止生成持久 `sandbox_artifact`；混入并行批次因 `parallelSafe: false` 零预约零执行
 
 #### Scenario: 并发槽先行、一次许可、原生 Pending 存储生命周期与取消/不明裁决（A3/D6/D8/D9）
 
@@ -715,19 +715,5 @@ TS SHALL 从可信接受账生成投影元数据，不把省略字段伪装为�
 
 #### Scenario: 出站前出现私有来源（D8/D9）
 
-- **WHEN** Run 含 `feishuDocx`、`files`、`page_context`，或已经获得 `private_local`、`revocable_private` 污点，模型仍提交自由参数的 `mcp__*`
+- **WHEN** Run 含 `feishuDocx`、`files`，或已经获得 `private_local`、`revocable_private` 污点，模型仍提交自由参数的 `mcp__*`
 - **THEN** 即使技能允许或模型先前看过工具，也拒绝预约或后续派发，零新出站，不借固定公开检索的独立取词例外放行
-
-### Requirement: 通用浏览器工具双后端路由并共用安全大脑
-
-`browser_use` 工具网关 SHALL 根据当前 Run 冻结的绑定类型透明路由至「云端隔离 runner」或「本机单标签页租约（`local_browser_lease_id`）」执行后端，且两条轨道共用同一 `browser_use` 独占动作 schema、40 轮步数预算、历史观察投影、内存态多模态脱敏视觉通道（PG 与 `snapshot v4` 零 base64 落库）及可信 Runtime 审批恢复直发机制。本机标签页模式同样强制收敛 `allowlist = ['browser_use']`，严禁将本机网页观察与工作区写入、办公连接器、提醒写入或跨 Run 记忆写入混在同一 Run 内；普通对话 `DELEGATION_TOOL_IDS` 与固定系统提示词字节数保持零增长。
-
-#### Scenario: 本机单页模式复用 Phase 1 视觉感知与动作能力且零 base64 落库
-
-- **WHEN** 绑定 `local_browser_lease_id` 的浏览器 Run 在支持 `image_input` 的模型下执行 `observe`（含截图）与 `batch` 动作
-- **THEN** 网关经 `local_browser_commands` 派发至扩展执行，入库前剥离截图原始字节仅将脱敏 SoM 截图送入当轮内存态 `#424` 多模态通道，PostgreSQL 与 `snapshot v4` 保持零 base64
-
-#### Scenario: 本机单页模式隔离其他业务工具并保持云端模式兼容
-
-- **WHEN** Run 绑定了本机 `local_browser_lease_id`；或普通聊天未绑定本机租约而触发云端隔离浏览器
-- **THEN** 本机模式 Run 的冻结工具白名单仅包含 `['browser_use']`（即使 Bot 同时拥有工作区、提醒或 MCP 权限），且既有云端隔离浏览器路径与普通对话上下文预算不受任何影响

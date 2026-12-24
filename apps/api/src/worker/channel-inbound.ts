@@ -507,8 +507,6 @@ async function handleStopCommand(
     { idempotency_key: claim.id, reason: 'im_stop_command' },
     undefined,
     null,
-    null,
-    undefined,
     {
       channelKind: 'wechat_ilink',
       bindingId: claim.bindingId,

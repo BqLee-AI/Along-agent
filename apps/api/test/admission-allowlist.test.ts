@@ -99,8 +99,6 @@ async function admission(options: {
       text: options.text,
       input,
       serverOwned: true,
-      fromExtension: false,
-      explicitReminderIntent: true,
       suppliedFeishuUrl: options.feishu ? 'https://example.com/document' : null,
       hasFeishuDocx: Boolean(options.feishu),
       hasTargetContinuation: false,

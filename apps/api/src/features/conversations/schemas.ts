@@ -7,7 +7,6 @@ import {
   chatMessageLimit,
   encodeChatMessage,
   ModelSelectionSchema,
-  PageContextSchema,
   SkillSelectionSchema,
   workspaceSummarySchema,
 } from '@along/contracts';
@@ -33,9 +32,7 @@ export const SendMessageBodySchema = z
         message: 'attachment_ids must not contain duplicate IDs',
       })
       .optional(),
-    page_context: PageContextSchema.optional(),
     browser_use: z.object({ url: BrowserUseUrlSchema }).strict().optional(),
-    local_browser_lease_id: z.string().uuid().optional(),
     news_edition_id: z.string().uuid().optional(),
     skill: SkillSelectionSchema.transform(({ id, revision }) => ({
       id: id.toLowerCase(),
@@ -83,46 +80,14 @@ export const SendMessageBodySchema = z
       !input.attachment_ids ||
       (!input.files &&
         !input.browser_use &&
-        !input.page_context &&
         !input.news_edition_id &&
         !input.workspace_ids &&
         !input.clarification_of_run_id &&
         Boolean(input.raw_text.trim())),
     {
       message:
-        'attachment_ids cannot be combined with files, browser_use, page_context, news_edition_id, workspaces, or clarification replies and requires non-empty raw_text',
+        'attachment_ids cannot be combined with files, browser_use, news_edition_id, workspaces, or clarification replies and requires non-empty raw_text',
       path: ['attachment_ids'],
-    },
-  )
-  .refine(
-    (input) =>
-      !input.page_context ||
-      (!input.browser_use &&
-        !input.files &&
-        !input.attachment_ids &&
-        !input.news_edition_id &&
-        !input.workspace_ids),
-    {
-      message:
-        'page_context cannot be combined with files, attachments, workspaces, news editions, or browser_use',
-      path: ['page_context'],
-    },
-  )
-  .refine(
-    (input) =>
-      !input.local_browser_lease_id ||
-      (!input.browser_use &&
-        !input.page_context &&
-        !input.files &&
-        !input.attachment_ids &&
-        !input.workspace_ids &&
-        !input.news_edition_id &&
-        !input.skill &&
-        !input.card_ref &&
-        !input.clarification_of_run_id),
-    {
-      message: 'local_browser_lease_id requires a standalone controlled browser chat request',
-      path: ['local_browser_lease_id'],
     },
   );
 

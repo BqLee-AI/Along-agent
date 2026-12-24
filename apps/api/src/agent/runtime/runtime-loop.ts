@@ -67,9 +67,6 @@ export function browserLoopFingerprint(
   if (inner.kind === 'action') {
     return `${sortedArgs}|action:${inner.matched ?? ''}|${inner.dialog?.type ?? ''}`;
   }
-  if (inner.kind === 'origin_changed') {
-    return `${sortedArgs}|origin_changed:${inner.origin}|${inner.url}`;
-  }
   return `${sortedArgs}|${inner.kind}`;
 }
 

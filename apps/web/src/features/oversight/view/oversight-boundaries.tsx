@@ -37,7 +37,6 @@ function classifyBoundary(item: BoundaryItem): BoundaryCategoryKey {
     id.startsWith('office-connection') ||
     id.startsWith('email-connector') ||
     id === 'wechat' ||
-    id.startsWith('browser-extension') ||
     id === 'workspace' ||
     href.startsWith('/connectors') ||
     href.startsWith('/channels') ||

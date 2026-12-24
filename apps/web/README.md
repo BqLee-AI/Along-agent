@@ -8,7 +8,7 @@ Next.js App Router、React 19、LumenUI、Tailwind CSS v4 构成 Along 的 Web �
 - 在「设置 → 模型服务」保存个人接入与默认模型；在左侧创建或编辑 Bot，按需要授予工具与资料权限。「设置 → 技能」可保存预置技能或导入文本 `SKILL.md` 再分配给 Bot；技能不增加工具权限。
 - 在 `/conversations` 发送消息、选择登记的工作区、查看历史及 Run 结果。确认提醒可在对话或 `/approvals` 中完成；文档校样从原 Run 打开 `/document-approvals/{id}`，批准后返回原 Run 显式继续。
 - 概览、提醒、记忆、助理、每日简报以及主动事项、常事、行迹与边界提供对应的工作区视图；`/tasks` 是提醒任务入口。
-- 「设置 → 连接应用」管理飞书、腾讯文档、邮箱及[浏览器侧栏扩展](../extension/README.md)；微信连接在聊天工具设置中。公开网页和通用浏览器任务须分别授权并启用 [浏览器服务](../browser-runner/README.md)。
+- 「设置 → 连接应用」管理飞书、腾讯文档与邮箱；微信连接在聊天工具设置中。公开网页和通用浏览器任务须分别授权并启用 [浏览器服务](../browser-runner/README.md)。
 
 ## 本地开发
 

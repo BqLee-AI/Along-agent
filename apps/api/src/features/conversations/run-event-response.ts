@@ -173,7 +173,6 @@ export async function subscribeRun(
     runId,
     false,
     actor.sessionId,
-    actor.extensionTokenId,
     actor.authKind,
   );
   return eventStreamResponse(
@@ -222,7 +221,6 @@ export async function produceRunEvents(
     {
       ownerId: actor.ownerId,
       sessionId: actor.sessionId,
-      extensionTokenId: actor.extensionTokenId,
     },
     () => {
       needsAuthRecheck = true;
@@ -241,15 +239,7 @@ export async function produceRunEvents(
 
   async function assertViewerStillAuthorized(): Promise<void> {
     await withOwnerTransaction(pool, actor.ownerId, async (client) => {
-      if (
-        !(await lockViewerAccess(
-          client,
-          actor.ownerId,
-          actor.sessionId,
-          actor.extensionTokenId,
-          actor.authKind,
-        ))
-      )
+      if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId, actor.authKind)))
         throw unauthorized();
     });
   }
@@ -336,7 +326,6 @@ export async function produceRunEvents(
           handoffBatch,
           batch,
           actor.sessionId,
-          actor.extensionTokenId,
           actor.authKind,
         );
         if (!delivered) return;
@@ -353,7 +342,6 @@ export async function produceRunEvents(
         runId,
         false,
         actor.sessionId,
-        actor.extensionTokenId,
         actor.authKind,
       );
       if (view.status !== 'running') {
@@ -429,7 +417,6 @@ export async function streamRun(
             handoffBatch,
             batch,
             actor.sessionId,
-            actor.extensionTokenId,
             actor.authKind,
           );
           if (!delivered) return;
@@ -440,15 +427,7 @@ export async function streamRun(
       const write = Object.assign(async (event: ThreadEvent) => sink.write(event), {
         ready: sink.ready,
       });
-      await executeRun(
-        deps,
-        started.context,
-        write,
-        sink.signal,
-        actor.sessionId,
-        actor.extensionTokenId,
-        actor.authKind,
-      );
+      await executeRun(deps, started.context, write, sink.signal, actor.sessionId, actor.authKind);
     },
     extraHeaders,
   );

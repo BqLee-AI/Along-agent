@@ -291,13 +291,9 @@ describe('CI checks same-job source-first deduplication', () => {
     const webSteps = planLaneSteps('web', env);
     expect(webSteps.map((s) => s.kind)).toEqual([
       'lint',
-      'lint',
       'typecheck',
-      'typecheck',
-      'unit',
       'unit',
       'boundaries',
-      'app-build',
       'app-build',
     ]);
   });
@@ -381,12 +377,7 @@ describe('CI checks same-job source-first deduplication', () => {
         CI_SOURCE_FIRST_RECEIPT: receiptPath,
       };
       expect(isSourceFirstReceiptValid(env)).toBe(true);
-      expect(planLaneSteps('web', env).map((s) => s.kind)).toEqual([
-        'typecheck',
-        'typecheck',
-        'app-build',
-        'app-build',
-      ]);
+      expect(planLaneSteps('web', env).map((s) => s.kind)).toEqual(['typecheck', 'app-build']);
       expect(planLaneSteps('api', env).map((s) => s.kind)).toEqual(['typecheck']);
       expect(planLaneSteps('packages', env).map((s) => s.kind)).toEqual(['typecheck']);
       const toolingSteps = planLaneSteps('tooling', env);
@@ -661,7 +652,7 @@ describe('Playwright E2E and Bun unit discovery isolation', () => {
 
     const webSteps = planLaneSteps('web', {});
     const webUnitSteps = webSteps.filter((step) => step.kind === 'unit');
-    expect(webUnitSteps.length).toBeGreaterThanOrEqual(2);
+    expect(webUnitSteps.length).toBeGreaterThanOrEqual(1);
     for (const step of webUnitSteps) {
       expect(step.args).toContain('**/e2e/**');
     }

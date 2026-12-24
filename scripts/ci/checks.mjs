@@ -41,14 +41,10 @@ export const lanes = {
   web: [
     step('build', ['run', 'build:api']),
     step('lint', lint('apps/web')),
-    step('lint', lint('apps/extension')),
     step('typecheck', workspace('web', 'typecheck')),
-    step('typecheck', workspace('extension', 'typecheck')),
     step('unit', [...unit, './apps/web']),
-    step('unit', [...unit, './apps/extension']),
     step('boundaries', boundaries(['apps/web'], 'apps/web/')),
     step('app-build', workspace('web', 'build')),
-    step('app-build', workspace('extension', 'build')),
   ],
   api: [
     step('build', ['run', 'build:api']),

@@ -29,23 +29,18 @@ export function StandingTasksScreen({
   runId,
   reminderStatus,
   prefillReference,
-  prefillRef,
 }: {
   taskId?: string;
   runId?: string;
   reminderStatus?: string;
   prefillReference?: ReplyReference;
-  prefillRef?: string;
 }) {
   const router = useRouter();
   const workspaceHref = useContext(WorkspaceNavigationContext);
   const tasks = useStandingResource(listStandingTasks);
-  const [creating, setCreating] = useState(() => Boolean(prefillReference || prefillRef));
+  const [creating, setCreating] = useState(() => Boolean(prefillReference));
   const [activePrefillRef, setActivePrefillRef] = useState<ReplyReference | undefined>(
     prefillReference,
-  );
-  const [activeOpaquePrefillRef, setActiveOpaquePrefillRef] = useState<string | undefined>(
-    prefillRef,
   );
   const [notice, setNotice] = useState<string | null>(null);
   const selected = tasks.value?.find((item) => item.id === taskId);
@@ -107,17 +102,14 @@ export function StandingTasksScreen({
         <div className="along-panel-switch">
           <StandingEditorLoader
             reference={activePrefillRef}
-            prefillRef={activeOpaquePrefillRef}
             onCancel={() => {
               setCreating(false);
               setActivePrefillRef(undefined);
-              setActiveOpaquePrefillRef(undefined);
               requestAnimationFrame(() => document.getElementById('new-standing-task')?.focus());
             }}
             onSaved={(task) => {
               setCreating(false);
               setActivePrefillRef(undefined);
-              setActiveOpaquePrefillRef(undefined);
               setNotice('常事已启用。');
               tasks.reload();
               openTask(task.id);

@@ -155,12 +155,12 @@
 
 ### Requirement: 面向用户目标的确定入口
 
-系统 SHALL 统一所有普通对话入站（Web 全部四类入口 `chat`/`reminder`/`document`/`browser`、浏览器扩展与 HTTP API）按 `execution: 'harness'` 与 `authorization_revision: 'delegation/1'` 接纳（HTTP 省略 `execution` 或 `authorization_revision` 时默认同上），直接拒绝已退役的 `execution: 'business'`、非 `delegation/1` 修订与单数 `workspace_id`（返回 `400 VALIDATION_ERROR`）。各入口继续遵守各自最小权限边界（例如浏览器扩展不隐式继承 Bot 工作区且保持扩展最小工具白名单，澄清接续不扩大原范围）。选择与填写本身不执行；显式选择已读取真实资料登记、不可用失败、独立 `/approvals` 页面与 `db/legacy-history.ts` 只读保护保持不变。见 `docs/design/20-goal-scoped-delegation.md` §1、§3、§7。
+系统 SHALL 统一所有普通对话入站（Web 全部四类入口 `chat`/`reminder`/`document`/`browser` 与 HTTP API）按 `execution: 'harness'` 与 `authorization_revision: 'delegation/1'` 接纳（HTTP 省略 `execution` 或 `authorization_revision` 时默认同上），直接拒绝已退役的 `execution: 'business'`、非 `delegation/1` 修订与单数 `workspace_id`（返回 `400 VALIDATION_ERROR`）。各入口继续遵守各自最小权限边界（例如澄清接续不扩大原范围）。选择与填写本身不执行；显式选择已读取真实资料登记、不可用失败、独立 `/approvals` 页面与 `db/legacy-history.ts` 只读保护保持不变。见 `docs/design/20-goal-scoped-delegation.md` §1、§3、§7。
 
 #### Scenario: 统一目标委托入口、入口最小权限与退役参数拒绝（D6/D8/D10）
 
-- **WHEN** 用户经 Web 四类入口、浏览器扩展或 HTTP API 发送消息，或调用方提交已退役的 `execution: 'business'`、非法 `authorization_revision` 或单数 `workspace_id`
-- **THEN** 合法发送统一按 `execution: 'harness'` + `authorization_revision: 'delegation/1'` + `SSE v2` 接纳；提醒快捷入口按 `create_reminder` 判定可见性与发送资格；资料入口显式选择已读取登记并以 `workspace_ids: [workspaceId]` 提交且前置拦截本地文件附件，同时展示 `readable_paths`/`writable_paths`/`output_directories`；浏览器扩展来源即使省略 `workspace_ids` 仍冻结空工作区集合与扩展最小工具白名单；已退役参数被 HTTP 入口直接返回 `400 VALIDATION_ERROR` 且零 Run 创建
+- **WHEN** 用户经 Web 四类入口或 HTTP API 发送消息，或调用方提交已退役的 `execution: 'business'`、非法 `authorization_revision` 或单数 `workspace_id`
+- **THEN** 合法发送统一按 `execution: 'harness'` + `authorization_revision: 'delegation/1'` + `SSE v2` 接纳；提醒快捷入口按 `create_reminder` 判定可见性与发送资格；资料入口显式选择已读取登记并以 `workspace_ids: [workspaceId]` 提交且前置拦截本地文件附件，同时展示 `readable_paths`/`writable_paths`/`output_directories`；已退役参数被 HTTP 入口直接返回 `400 VALIDATION_ERROR` 且零 Run 创建
 
 #### Scenario: 普通时间澄清显式接续与 DST 歧义重提（D1/D8/D10、A4）
 
@@ -628,87 +628,6 @@ Along SHALL 在本人可访问的 Bot 回复旁提供「按这个节奏定期办
 - **WHEN** 另一账号提交原回复引用，或预填后本人失去所选来源的资格再确认
 - **THEN** 不泄露他人的回复，不启用不具备资格的委托；预填内容、旧成功记录和确认动作均不能替代当前资格
 
-### Requirement: 浏览器扩展侧栏采用原生侧栏并严守零静默采集
-
-Chrome / Edge 浏览器扩展侧栏 SHALL 作为独立工作区（`apps/extension/`）基于 Manifest V3 原生 `Side Panel` 形态交付，仅声明侧栏展示、按需读取当前活动标签页与本地扩展配置所需的最小权限；禁止声明浏览历史（`history`）或常驻全站后台自动读取权限。打开侧栏、切换标签页、刷新网页、划选文字或浏览任意站点期间，扩展 SHALL 保持零静默采集，不得向 Along 服务端上传任何页面 URL、标题、正文、选区或浏览记录。见 `docs/design/02-modular-monolith-and-split-triggers.md` §1、`docs/design/20-goal-scoped-delegation.md` §1–§2。
-
-#### Scenario: 最小权限清单与原生侧栏加载（D1/D7/D8）
-
-- **WHEN** 在真实 Chrome / Edge 中加载未打包构建产物并打开扩展侧栏
-- **THEN** 扩展以原生 `Side Panel` 运行，清单不含浏览历史或常驻全站内容脚本采集权限，仅连接用户配置的 Along 实例地址
-
-#### Scenario: 打开侧栏与切换网页零静默上报（D8/D10）
-
-- **WHEN** 用户已完成配对并打开浏览器扩展侧栏，连续切换多个标签页、刷新页面、选中网页文本或发送不附带网页上下文的普通消息
-- **THEN** 发往 Along 服务端的所有网络请求均不含未显式附加的页面 URL、标题、正文、选区或浏览历史，服务端也不产生任何隐式网页记录
-
-#### Scenario: 关闭重开或切换标签页不隐式绑定页面（D8）
-
-- **WHEN** 用户未点击附加按钮而切换活动标签页或关闭再打开侧栏
-- **THEN** 侧栏保持未附加状态，不静默抓取旧页面或新页面内容，也不在后台排队发送页面上下文
-
-### Requirement: 显式附加当前页或选区并在发送前可预览移除
-
-浏览器扩展侧栏 SHALL 仅在用户主动点击「带上当前页」或「带上选中内容」后，一次性读取当前活动标签页的标题、规范化 URL 及可见正文或用户当前选区。发送前侧栏 SHALL 清晰展示已附加来源的标题、URL、正文/选区预览与截断标识，并支持一键移除。对 `chrome://`、`edge://`、`about:`、`file://` 及扩展内置页等特权或不可读页面，扩展 SHALL 明确拒绝并说明原因；客户端与服务端 SHALL 共同对附带正文施加严格字符与字节上限截断并保留既有 128 KiB 原始 JSON 请求体边界，防止大页面撑爆上下文或绕过预算。见 `docs/design/10-api-and-stream-design.md` §1.1、`docs/design/17-r1-conversation-history.md` §4。
-
-#### Scenario: 显式附加并支持发送前预览与移除（A1/D8）
-
-- **WHEN** 用户在可读网页主动点击「带上当前页」或划词后点击「带上选中内容」，审阅预览后发送或点击一键移除再发送
-- **THEN** 仅本次显式点击触发读取；保留预览发送时请求仅携带所见预览对应的规范化来源与正文/选区；一键移除后再发送的普通消息不携带任何网页上下文
-
-#### Scenario: 特权页与不可读页面明确拒绝（D8/D10）
-
-- **WHEN** 用户在 `chrome://`、`edge://`、`about:`、`file://`、扩展内置页或当前无有效选区的页面点击附加操作
-- **THEN** 侧栏明确阻止附加并给出可读拒绝原因，不伪造空上下文或报错页文本发送，同时用户仍可发送不附带网页的普通对话
-
-#### Scenario: 大页面严格截断并守住请求体上限（D8/D10）
-
-- **WHEN** 用户在超长网页点击「带上当前页」，或向服务端直接提交超过附带上下文上限/128 KiB 原始 JSON 字节上限的载荷
-- **THEN** 侧栏按字符与字节上限安全截断并在发送前预览明确标注已截断；服务端独立校验上限并按既有合同以 `400`/`413` 拒绝超限输入，零新 Run 写入
-
-#### Scenario: 附加后切换标签页不混淆来源（D8）
-
-- **WHEN** 用户在 A 页面点击「带上当前页」后切换到 B 页面但未再次点击附加
-- **THEN** 发送前预览仍固定显示 A 页面快照，不静默替换或混入 B 页面正文；只有用户再次显式点击附加才更新为 B 页面快照
-
-### Requirement: 侧栏个人 Bot 流式协作并归入真实会话
-
-浏览器扩展侧栏 SHALL 允许本人选择任一有效个人 Bot 发起或续聊普通流式对话（SSE），可选附带显式勾选的当前页或选区上下文；沿用既有个人 Bot 配置冻结、Run 预算、入站幂等与显式停止取消合同。侧栏产生的对话与回复 SHALL 持久化为本人真实的 Bot 会话历史，可在 Along Web 发现、回看与继续对话；通过侧栏对话创建提醒时仍严格遵守既有 `time-core` 与安全内核规则。见 `docs/design/05-time-core.md` §1–§5、`docs/design/10-api-and-stream-design.md` §4、`docs/design/17-r1-conversation-history.md` §1–§6、`docs/design/20-goal-scoped-delegation.md` §1–§4。
-
-#### Scenario: 选定个人 Bot 流式对话并在 Web 续聊（A1/D8）
-
-- **WHEN** 本人在侧栏选择有效个人 Bot，附带当前页上下文发送消息并接收流式回复，随后在 Along Web 打开历史继续追问
-- **THEN** 侧栏逐次展示真实 SSE 增量，会话与回复持久归入该 Bot 的真实历史；Along Web 刷新即可只读回看原消息、附带来源事实与完整回复，并可沿原会话继续发起新 Run
-
-#### Scenario: 停止生成、预算上限与同键重放边界（D8/D9）
-
-- **WHEN** 侧栏流式生成中用户点击停止，或同一入站幂等键重放、Run 触发既有预算上限
-- **THEN** 停止与取消按既有 Run 取消合同处理且不宣称回滚既成效果，重放不新建第二个 Run，预算上限不被网页上下文绕过
-
-#### Scenario: 侧栏对话创建提醒遵循时间安全内核（A4/D2/D8/D10）
-
-- **WHEN** 本人在侧栏结合当前网页内容要求建立提醒，分别输入明确时间、缺少关键时区/时段或含模糊词的表达
-- **THEN** 明确时间经 `time-core` 归一化并仅展示服务端冻结时间与已记录阶段（不把创建宣称为已排期，也不承诺必达）；缺关键字段先追问，模糊词明确拒绝且零提醒写入
-
-### Requirement: 侧栏显式保存个人记忆与跳转预填常事草稿
-
-浏览器扩展侧栏 SHALL 支持本人一键将显式附带的当前页要点或侧栏助手回复保存至本人个人记忆，遵循既有个人记忆的 owner 隔离、修订（revision）、来源追溯与可更正/停止召回合同；不得在未点击保存时静默写入记忆。侧栏 SHALL 支持从当前页或助手回复一键打开 Along Web 并预填可编辑的「常事」草稿；扩展侧栏不得静默创建或直接启用常事，完整委托须在 Along Web 经本人审阅并明确确认后才生效。见 `docs/design/20-goal-scoped-delegation.md` §1–§2、§4、`docs/design/23-r3-short-term-memory-and-compact.md` §6。
-
-#### Scenario: 一键保存要点至本人个人记忆并可追溯修订（D6/D8）
-
-- **WHEN** 本人在侧栏点击将当前页要点或助手回复保存至个人记忆，随后在 Along Web 记忆页查看、更正或停止召回
-- **THEN** 服务端以本人 owner 持久化该条记忆、记录可追溯来源与修订版本并返回保存回执，同键重复点击不产生重复条目；Along Web 可查看来源、形成新修订或停止召回且不回写历史事实
-
-#### Scenario: 一键跳转 Along Web 预填常事草稿（A1/A2/D8）
-
-- **WHEN** 本人从侧栏助手回复或附带的当前页点击「转为常事」并跳转到 Along Web，再于 Web 补齐节律并明确确认
-- **THEN** 跳转后仅打开预填了原 Bot 与可核对内容的可编辑草稿，确认前不创建、不排期也不试跑常事；本人在有效 Web 会话中明确确认后才生成唯一常事
-
-#### Scenario: 未确认、放弃跳转或引用失效不创建常事（D8/D9）
-
-- **WHEN** 本人打开预填草稿页后直接关闭、未登录 Along Web、或原 Bot 与引用已失去当前资格
-- **THEN** 不自动启用或保存任何常事，也不向未授权用户披露预填来源内容，失败返回可理解提示
-
 ### Requirement: 跨进程可达单游标唤醒订阅与慢消费者隔离
 
 所有新增可见持久事件及改变订阅结束条件的状态事务（包括正常完成、失败、取消、批准挂起、安全点暂停与孤儿收尾）SHALL 在对应业务事务内发出跨进程可达的轻量 PostgreSQL `pg_notify` 唤醒（并在事务成功提交后同步唤醒本进程 `RunEventHub`）。SSE 订阅建立 SHALL 遵循「先向 `RunEventHub` 注册唤醒句柄 → 再按 `after_seq` 从 PostgreSQL 读取持久事件并核对 Run 状态直至追平 → 随后等待唤醒或控制连接断线时的有界兜底核对」的顺序；到达的唤醒信号可合并，但 SHALL 不得因订阅循环尚未进入等待而丢失。`RunEventHub` 仅传递轻量唤醒信号，不向订阅者提前复制未授权私有内容，也不为慢消费者维护无界分片缓冲队列；订阅关闭、撤权或异常退出时 SHALL 立即注销其句柄。慢订阅者按既有拉取背压（`highWaterMark: 0`）受控推进，超限或断开后仅通过只读 `after_seq` 恢复，不阻塞 Run 执行。见 `docs/design/09-agent-runtime-and-checkpoint.md` §8 与 `docs/design/10-api-and-stream-design.md` §4。
@@ -806,12 +725,7 @@ Chrome / Edge 浏览器扩展侧栏 SHALL 作为独立工作区（`apps/extensio
 
 ### Requirement: Bot 仅绑定获准且在容量内的只读候选
 
-系统 SHALL 仅允许本人通过完整 Web 会话按 Bot 配置修订勾选指定服务及目录版本中的只读工具，在保存前检查完整目录容量。扩展令牌只能创建零权限 Bot。
-
-#### Scenario: 扩展创建不能携带绑定（D8）
-
-- **WHEN** `extension_token` 向 `POST /api/v1/bots` 提交非空 `mcp_bindings`，无论服务属于本人、属于他人、不存在或目录修订过期
-- **THEN** 在绑定项校验、幂等回读和资源查询之前统一返回 `403 FORBIDDEN`，不以 404、409、422 或错误详情泄露服务和修订，不建 Bot、不外发；省略或空数组仍按原零权限规则处理
+系统 SHALL 仅允许本人通过完整 Web 会话按 Bot 配置修订勾选指定服务及目录版本中的只读工具，在保存前检查完整目录容量。
 
 #### Scenario: 选择范围与冲突（D6/D8）
 
@@ -888,17 +802,3 @@ Web 新建 Bot 表单 SHALL 为新 Bot 默认预选日常常用权限（包含�
 
 - **WHEN** 用户在聊天中明确要求未开启 `browser_use`（或其他常见受控能力）的 Bot 执行对应任务
 - **THEN** 系统不以无引导的生硬错误或静默失败结束，而是明确告知当前 Bot 尚未开启该权限并说明用途，同时在对话界面提供直达该 Bot 权限设置的快捷入口；未获授权前绝不执行该工具
-
-### Requirement: 侧栏与 Web 发起并控制本机单标签页浏览器任务
-
-会话 SHALL 允许本人通过已配对 Chrome/Edge 扩展侧栏或正式 Web 会话，将本人显式授权的单个活跃本机标签页租约（`local_browser_lease_id`）绑定至支持 `browser_use` 的个人 Bot 发起受控浏览器任务；任务期间展示实时接管站点与动作状态、跨站显式放行入口、高风险动作可读摘要与一键「批准并继续」以及「停止控制」急停按钮。无有效本机租约的扩展消息继续严格沿用既有网页上下文隔离与最小工具白名单，不得借本机接管入口突破非本机浏览器 Run、文档/提醒审批或 Bot 权限管理限制。
-
-#### Scenario: 侧栏一键接管当前标签页并直接下达任务
-
-- **WHEN** 用户在 Chrome/Edge 侧栏对当前网页开启单页接管租约，选择已开启 `browser_use` 的 Bot 并发送操作指令
-- **THEN** 服务端核验该租约归属本人与当前 `extension_token_id` 且处于活跃未绑定状态，创建绑定该租约的独占 `browser_use` Run 并在侧栏流式展示进展；任务结束或用户点击「停止控制」后释放租约
-
-#### Scenario: 扩展令牌仅可恢复本人绑定的本机浏览器等待点
-
-- **WHEN** 本机浏览器任务因高风险动作挂起，用户在侧栏点击「批准并继续」；或扩展尝试调用任意非本机浏览器 Run（如文档批准、提醒批准或云端隔离浏览器 Run）的恢复端点
-- **THEN** 仅当目标 Run 绑定了属于同一 `owner_id` 与 `extension_token_id` 的活跃本机租约时才允许提交该动作决议并恢复原等待点；针对其他 Run 或其他类型审批的请求一律返回 403 拒绝

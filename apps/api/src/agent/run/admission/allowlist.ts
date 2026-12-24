@@ -38,7 +38,7 @@ const TRAILING_REFUSAL_RE =
 const TRAILING_META_RE = /(?:是什么|什么|啥)意思(?:啊|呢|吗)?\s*$/u;
 
 /**
- * Strict positive reminder intent check used when untrusted webpage context is attached.
+ * Strict positive reminder intent check used when untrusted material is attached.
  * Splits each clause at the reminder directive verb so leading prohibitions/meta-verbs and
  * trailing refusals are rejected, while legitimate reminder subjects (such as "总结这篇网页")
  * after the directive remain allowed.
@@ -65,41 +65,6 @@ export function hasExplicitPositiveReminderDirective(text: string): boolean {
   });
 }
 
-// Default-deny minimal tool whitelist for browser-extension-originated runs.
-// Applied as a final pass after all tool-selection branches so neither workspace tools,
-// private connectors, interactive browser/download grants, nor future branches can bypass it.
-export const EXTENSION_MINIMAL_TOOL_ALLOWLIST: ReadonlySet<string> = new Set<string>([
-  'get_user_prefs',
-  'set_user_timezone',
-  'create_reminder',
-  'cancel_reminder',
-  'create_recurring_reminder',
-  'update_recurring_reminder',
-  'cancel_recurring_reminder',
-  'list_tasks',
-  'get_task',
-  'list_recurring_reminders',
-  'list_followups',
-  'read_brief_cards',
-  'read_run_observation',
-  ...MEMORY_TOOL_IDS,
-  MEMORY_SOURCE_TOOL_ID,
-  'learn_docs_search',
-  'browser_search_public_web',
-  'browser_research_public_web',
-]);
-
-export const PAGE_CONTEXT_SAFE_TOOL_IDS: ReadonlySet<string> = new Set<string>([
-  'list_tasks',
-  'get_task',
-  'list_recurring_reminders',
-  'list_followups',
-  'read_brief_cards',
-  'get_user_prefs',
-  'read_run_observation',
-  'learn_docs_search',
-]);
-
 /**
  * Q5 positive capability allowlist for WeChat iLink IM-originated Runs.
  * Excludes remote MCP, workspaces, Feishu private docs, memory read/write/source,
@@ -121,34 +86,6 @@ export const IM_MINIMAL_TOOL_ALLOWLIST: ReadonlySet<string> = new Set<string>([
 
 export function narrowImAllowlist(allowlist: readonly string[]): string[] {
   return allowlist.filter((tool) => IM_MINIMAL_TOOL_ALLOWLIST.has(tool));
-}
-
-export function narrowExtensionAllowlist(
-  allowlist: readonly string[],
-  options: {
-    fromExtension: boolean;
-    hasPageContext: boolean;
-    explicitReminderIntent: boolean;
-    /** Explicit bound local single-tab lease exclusively narrows to `browser_use` without relaxing ordinary extension runs. */
-    hasLocalBrowserLease?: boolean;
-  },
-): string[] {
-  if (options.hasLocalBrowserLease && !options.hasPageContext) {
-    return allowlist.filter((tool) => tool === 'browser_use');
-  }
-  let next = [...allowlist];
-  if (options.fromExtension) {
-    next = next.filter((tool) => EXTENSION_MINIMAL_TOOL_ALLOWLIST.has(tool));
-  }
-  if (options.hasPageContext) {
-    next = next.filter(
-      (tool) =>
-        PAGE_CONTEXT_SAFE_TOOL_IDS.has(tool) ||
-        (options.explicitReminderIntent &&
-          (tool === 'create_reminder' || tool === 'create_recurring_reminder')),
-    );
-  }
-  return next;
 }
 
 export interface WorkspaceGrantSet {
@@ -243,11 +180,7 @@ export function resolveBrowserAndSearchAllowlist(
     input: SendMessageBody;
     /** Effective interactive browser target (explicit `input.browser_use` or naturally triggered). */
     browserUse?: { url: string };
-    /** Active local Chrome/Edge single-tab lease bound to this Run. */
-    localBrowserLeaseId?: string;
     serverOwned: boolean;
-    fromExtension: boolean;
-    explicitReminderIntent: boolean;
     suppliedFeishuUrl: string | null;
     hasFeishuDocx: boolean;
     hasTargetContinuation: boolean;
@@ -266,21 +199,17 @@ export function resolveBrowserAndSearchAllowlist(
   browserSearch: boolean;
 } {
   let allowlist = [...currentAllowlist];
-  const { input, text, serverOwned, fromExtension, allowedTools } = options;
+  const { input, text, serverOwned, allowedTools } = options;
   const browserUse = options.browserUse ?? input.browser_use;
-  const localBrowserLeaseId = options.localBrowserLeaseId ?? input.local_browser_lease_id;
-  const interactiveBrowser = Boolean(browserUse || localBrowserLeaseId);
+  const interactiveBrowser = Boolean(browserUse);
   if (allowedTools.has(MEMORY_SOURCE_TOOL_ID)) allowlist = [...allowlist, MEMORY_SOURCE_TOOL_ID];
-  const hasBrowserLink =
-    !interactiveBrowser && !input.page_context && serverOwned && !browserLinks(text).next().done;
+  const hasBrowserLink = !interactiveBrowser && serverOwned && !browserLinks(text).next().done;
   const downloadRequested =
-    !fromExtension &&
     serverOwned &&
     !interactiveBrowser &&
     !options.suppliedFeishuUrl &&
     !input.files &&
     !input.attachment_ids?.length &&
-    !input.page_context &&
     !input.workspace_ids &&
     !input.news_edition_id &&
     !input.card_ref &&
@@ -303,7 +232,6 @@ export function resolveBrowserAndSearchAllowlist(
   const browserDownload = browserDownloadBlock ? null : downloadArgs;
   if (downloadRequested) allowlist = browserDownload ? ['browser_download_public_csv'] : [];
   const browserRead =
-    !fromExtension &&
     hasBrowserLink &&
     !downloadRequested &&
     !options.hasFeishuDocx &&
@@ -323,7 +251,6 @@ export function resolveBrowserAndSearchAllowlist(
     !options.suppliedFeishuUrl &&
     !input.files &&
     !input.attachment_ids?.length &&
-    !input.page_context &&
     !input.news_edition_id &&
     !input.card_ref &&
     !input.clarification_of_run_id &&
@@ -342,10 +269,9 @@ export function resolveBrowserAndSearchAllowlist(
     ];
   // Untrusted interactive pages cannot drive other Bot capabilities in this Run.
   if (interactiveBrowser) allowlist = ['browser_use'];
-  // Drop sandbox_run if the runner service is not configured, request came from extension,
+  // Drop sandbox_run if the runner service is not configured,
   // Run is not server-owned, or Feishu private document is attached.
   if (
-    fromExtension ||
     !serverOwned ||
     options.hasFeishuDocx ||
     !codeRunnerConfigured() ||
@@ -353,16 +279,6 @@ export function resolveBrowserAndSearchAllowlist(
     !allowedTools.has('sandbox_run')
   ) {
     allowlist = allowlist.filter((tool) => tool !== 'sandbox_run');
-  }
-  // Final authoritative narrowing pass after all tool-selection branches so neither
-  // browser download/read/use grants nor future branches can bypass extension or page_context bounds.
-  if (fromExtension || input.page_context) {
-    allowlist = narrowExtensionAllowlist(allowlist, {
-      fromExtension,
-      hasPageContext: Boolean(input.page_context),
-      explicitReminderIntent: options.explicitReminderIntent,
-      hasLocalBrowserLease: Boolean(localBrowserLeaseId),
-    });
   }
   return {
     allowlist,

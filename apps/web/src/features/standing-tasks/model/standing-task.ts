@@ -175,8 +175,6 @@ export const draftHref = (id: string, runId: string) =>
   `${path(id)}/runs/${encodeURIComponent(runId)}/draft`;
 export const getStandingPrefill = async (reference: ReplyReference, signal?: AbortSignal) =>
   prefill.parse(await postWithCsrf(`${base}/prefill`, reference, signal));
-export const getExtensionStandingPrefill = (ref: string, signal?: AbortSignal) =>
-  get(`${base}/extension-prefill/${encodeURIComponent(ref)}`, prefill, signal);
 export async function saveStandingTask(
   input: StandingDefinition,
   requestId: string,

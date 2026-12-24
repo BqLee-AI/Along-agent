@@ -213,7 +213,6 @@ function Quotas({ usage, limits }: Entitlements) {
     ['飞书学习目录', usage.feishuLearningRoots, limits.maxFeishuLearningRoots],
     ['邮箱连接', usage.emailConnections, limits.maxEmailConnections],
     ['同时运行上限', usage.concurrentRuns, limits.maxConcurrentRuns],
-    ['扩展令牌', usage.extensionTokens, limits.maxExtensionTokens],
   ] as const;
 
   return (
@@ -271,13 +270,13 @@ function Quotas({ usage, limits }: Entitlements) {
         {/* Low-frequency technical limits tucked neatly into a disclosure */}
         <details className="along-disclosure group border-t border-separator/75">
           <summary className="flex cursor-pointer items-center justify-between px-4 py-2.5 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
-            <span>其他配额明细（连接、令牌与并发上限）</span>
+            <span>其他配额明细（连接与并发上限）</span>
             <ChevronDown
               className="size-3.5 transition-transform duration-150 group-open:rotate-180"
               aria-hidden="true"
             />
           </summary>
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 border-t border-separator/60 px-4 py-3 sm:grid-cols-4">
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 border-t border-separator/60 px-4 py-3 sm:grid-cols-3">
             {extraCounts.map(([label, used, limit]) => (
               <div key={label} className="space-y-0.5">
                 <dt className="text-[11px] text-muted-foreground">{label}</dt>

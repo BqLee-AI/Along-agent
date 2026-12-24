@@ -11,7 +11,6 @@ import {
 } from '../model-providers/public.js';
 import { readInboundAuthorizationState } from '../channels/public.js';
 import { readStandingTaskBoundary } from '../standing-tasks/public.js';
-import { readBrowserExtensionBoundary } from '../identity/public.js';
 import { readCurrentWorkspaceBoundary } from '../workspaces/public.js';
 import { readAvailable } from './timeline.js';
 
@@ -47,21 +46,19 @@ export async function readBoundaries(
   pool: Pool,
   ownerId: string,
 ): Promise<Oversight['boundaries']> {
-  const [office, email, memory, proactive, workspace, wechat, standing, extensions] =
-    await Promise.all([
-      readAvailable('办公连接与范围', () => readOfficeBoundary(pool, ownerId)),
-      readAvailable('个人邮箱', () => readEmailBoundary(pool, ownerId)),
-      readAvailable('记忆学习', () => readMemoryBoundary(pool, ownerId)),
-      readAvailable('主动服务', () => readProactiveBoundary(pool, ownerId)),
-      readAvailable('工作区登记', () =>
-        withOwnerRead(pool, ownerId, (client) => readCurrentWorkspaceBoundary(client, ownerId)),
-      ),
-      readAvailable('微信连接', () => readInboundAuthorizationState(pool, ownerId)),
-      readAvailable('常事委托', () =>
-        withOwnerRead(pool, ownerId, (client) => readStandingTaskBoundary(client, ownerId)),
-      ),
-      readAvailable('浏览器扩展配对', () => readBrowserExtensionBoundary(pool, ownerId)),
-    ]);
+  const [office, email, memory, proactive, workspace, wechat, standing] = await Promise.all([
+    readAvailable('办公连接与范围', () => readOfficeBoundary(pool, ownerId)),
+    readAvailable('个人邮箱', () => readEmailBoundary(pool, ownerId)),
+    readAvailable('记忆学习', () => readMemoryBoundary(pool, ownerId)),
+    readAvailable('主动服务', () => readProactiveBoundary(pool, ownerId)),
+    readAvailable('工作区登记', () =>
+      withOwnerRead(pool, ownerId, (client) => readCurrentWorkspaceBoundary(client, ownerId)),
+    ),
+    readAvailable('微信连接', () => readInboundAuthorizationState(pool, ownerId)),
+    readAvailable('常事委托', () =>
+      withOwnerRead(pool, ownerId, (client) => readStandingTaskBoundary(client, ownerId)),
+    ),
+  ]);
   const items: BoundaryItem[] = [];
   const unavailable: string[] = [];
   if (office) {
@@ -185,33 +182,6 @@ export async function readBoundaries(
             : '未登记',
     });
   else unavailable.push('工作区登记');
-  if (extensions) {
-    if (extensions.items.length === 0) {
-      items.push({
-        id: 'browser-extension',
-        label: '浏览器扩展',
-        href: '/connectors?app=extension',
-        state: '未配对',
-      });
-    } else {
-      for (const item of extensions.items) {
-        const lastUsed = item.lastUsedAt
-          ? `最近使用 ${item.lastUsedAt.slice(0, 16).replace('T', ' ')} UTC`
-          : '尚未使用';
-        items.push({
-          id: `browser-extension-${item.id}`,
-          label: `浏览器扩展 · ${item.name}`,
-          href: '/connectors?app=extension',
-          state:
-            item.status === 'active'
-              ? `已配对有效 · ${lastUsed}`
-              : item.lastUsedAt
-                ? `已吊销 · ${lastUsed}`
-                : '已吊销',
-        });
-      }
-    }
-  } else unavailable.push('浏览器扩展配对');
 
   const [memoryModel, proactiveModel] = await Promise.all([
     memory &&

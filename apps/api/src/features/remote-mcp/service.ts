@@ -252,7 +252,7 @@ export function createRemoteMcpService(
   options: RemoteMcpServiceOptions = {},
 ): RemoteMcpService {
   const assertSession = async (client: PoolClient, actor: McpActor) => {
-    if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId, null, 'session'))) {
+    if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId, 'session'))) {
       throw unauthorized();
     }
   };

@@ -2,14 +2,6 @@ import { Elysia } from 'elysia';
 import { runWithDbOwner } from '../db/rls-context.js';
 import { createAccess, type HttpAccess } from './access.js';
 import { createErrorHandler, failEnvelope, jsonResponse } from './errors.js';
-import {
-  extensionCorsHeaders,
-  isAllowedExtensionOrigin,
-  isExtensionPreflightPathAllowed,
-  isExtensionRouteAllowed,
-  isSameAppOrigin,
-} from './extension-policy.js';
-import { ApplicationError, unauthorized } from '../platform/errors.js';
 import { unmatchedError } from './routing/fallback-controller.js';
 import { httpStatusForError } from '@along/contracts';
 import { createHealthController } from './health/controller.js';
@@ -90,10 +82,6 @@ import {
   createConversationController,
   conversationWriteScopes,
 } from '../features/conversations/controller.js';
-import {
-  createLocalBrowserController,
-  localBrowserWriteScope,
-} from '../features/local-browser/controller.js';
 import { loadTimeContext } from '../features/time/public.js';
 import type { AppDeps } from './contracts.js';
 import { configuredCaptchaVerifier, createSignupService } from '../features/identity/public.js';
@@ -141,7 +129,6 @@ export function createApp(deps: AppDeps) {
     ...memoryWriteScopes,
     ...oversightWriteScopes,
     ...conversationWriteScopes,
-    localBrowserWriteScope,
     ...botWriteScopes,
     ...skillWriteScopes,
   ];
@@ -157,73 +144,6 @@ export function createApp(deps: AppDeps) {
         // Only provider callbacks authenticate the raw request instead of a session.
         if (request.method === 'POST' && /^\/api\/v1\/webhooks\/billing\/[^/]+$/.test(pathname))
           return;
-        const origin = request.headers.get('origin')?.trim() || null;
-        if (request.method === 'OPTIONS') {
-          if (
-            origin &&
-            isAllowedExtensionOrigin(origin) &&
-            isExtensionPreflightPathAllowed(pathname)
-          ) {
-            return new Response(null, {
-              status: 204,
-              headers: {
-                'x-request-id': access.requestId(request),
-                'cache-control': 'no-store',
-                ...extensionCorsHeaders(origin, true),
-              },
-            });
-          }
-          const id = access.requestId(request);
-          return jsonResponse(
-            403,
-            failEnvelope(
-              new ApplicationError(403, 'FORBIDDEN', 'origin not allowed', {
-                reason: 'ORIGIN_NOT_ALLOWED',
-              }),
-              id,
-            ),
-            id,
-            { vary: 'Origin' },
-          );
-        }
-        if (
-          origin &&
-          isAllowedExtensionOrigin(origin) &&
-          isExtensionRouteAllowed(request.method, pathname)
-        ) {
-          for (const [k, v] of Object.entries(extensionCorsHeaders(origin))) set.headers[k] = v;
-        } else if (origin && !isSameAppOrigin(origin, request.url)) {
-          set.headers['vary'] = 'Origin';
-          // Extension origins hitting non-whitelisted endpoints are rejected before route matching.
-          if (isAllowedExtensionOrigin(origin)) {
-            const actor = await access.actor(request);
-            if (!actor) {
-              const id = access.requestId(request);
-              return jsonResponse(401, failEnvelope(unauthorized(), id), id, { vary: 'Origin' });
-            }
-            const id = access.requestId(request);
-            return jsonResponse(
-              403,
-              failEnvelope(
-                new ApplicationError(
-                  403,
-                  'FORBIDDEN',
-                  'extension token is not permitted for this endpoint',
-                  { reason: 'EXTENSION_SCOPE_DENIED' },
-                ),
-                id,
-              ),
-              id,
-              { vary: 'Origin' },
-            );
-          }
-        }
-        // Any request carrying Authorization is authenticated and scope-checked upfront
-        // so revoked extension tokens get 401 on every endpoint and non-whitelisted
-        // endpoints get 403 with zero side effects before body parsing or routing.
-        if (request.headers.has('authorization')) {
-          await access.requireActor(request);
-        }
         const newsWrite =
           (request.method === 'PUT' && pathname === '/api/v1/news/subscription') ||
           (request.method === 'DELETE' && pathname === '/api/v1/channels/wechat');
@@ -370,7 +290,6 @@ export function createApp(deps: AppDeps) {
       .use(createTencentDocsController(deps.pool, access))
       .use(createNewsController(deps.pool, access))
       .use(createChannelsController(deps.pool, access))
-      .use(createLocalBrowserController(deps.pool, access))
       .use(
         createConversationController(
           {

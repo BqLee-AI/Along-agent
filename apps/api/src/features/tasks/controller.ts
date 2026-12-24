@@ -37,7 +37,7 @@ export function createTaskController(
   const parse = access.parser();
   function viewer(actor: Actor) {
     const { ownerId, sessionId } = actor;
-    if (!sessionId || actor.authKind === 'extension_token') throw forbidden('请先登录 Along。');
+    if (!sessionId) throw forbidden('请先登录 Along。');
     const { pool } = deps;
     if (!pool) throw notReady('database unavailable');
     return <T>(work: (client: PoolClient) => Promise<T>) =>

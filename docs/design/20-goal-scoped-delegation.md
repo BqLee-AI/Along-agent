@@ -6,9 +6,9 @@
 
 普通对话及后台复查采用 `execution:'harness'`、`authorization_revision:'delegation/1'`、`execution_profile:'compact-memory/1'`、`harness/v8`、`snapshot v4`、`SSE v2`。HTTP 省略 execution 或 authorization_revision 时规范化为现役值。空闲压缩控制 Run 没有 user message 和业务工具。退役 `business`、非委托修订及单数 `workspace_id` 不接纳。`propose_task`、`request_cancel_task` 不再注册；独立 `/api/v1/approvals/*` 单事务确认/修改/拒绝仍保留。
 
-授权修订、实际能力与执行生命周期分别冻结。`execution_lifecycle:'request-bound'|'server-owned'` 由 conversations 保存并返回，只在实际具备 server-owned 执行占有和 driver 时开启 auto compact；既有执行不因当前开关、部署升级或批准恢复改变生命周期。可选 `workspace_ids` 收窄本人登记集合（浏览器扩展来源冻结空工作区），空集合仍可使用其他实际授予的能力。Bot 残留的退役任务提议工具名在白名单交集时忽略，不为旧配置重启旧工具。每个动作复核冻结范围、当前 Bot 配置、实际用户和资源资格；新权限仅进入新 Run。
+授权修订、实际能力与执行生命周期分别冻结。`execution_lifecycle:'request-bound'|'server-owned'` 由 conversations 保存并返回，只在实际具备 server-owned 执行占有和 driver 时开启 auto compact；既有执行不因当前开关、部署升级或批准恢复改变生命周期。可选 `workspace_ids` 收窄本人登记集合，空集合仍可使用其他实际授予的能力。Bot 残留的退役任务提议工具名在白名单交集时忽略，不为旧配置重启旧工具。每个动作复核冻结范围、当前 Bot 配置、实际用户和资源资格；新权限仅进入新 Run。
 
-候选工具按入口冻结。仅登记工作区不等于已读私有资料，不能单凭登记剥夺合格公开搜索或研究；原消息链接的直接读页按资格追加，不替换整份目录。扩展来源最终仍与 `EXTENSION_MINIMAL_TOOL_ALLOWLIST` 取交集，附页只扩展合格只读协作，创建提醒仍须原指令明确肯定。交互浏览器和固定 CSV 下载各自独占，飞书私有读取不因此获得公开搜索工具。
+候选工具按入口冻结。仅登记工作区不等于已读私有资料，不能单凭登记剥夺合格公开搜索或研究；原消息链接的直接读页按资格追加，不替换整份目录。交互浏览器和固定 CSV 下载各自独占，飞书私有读取不因此获得公开搜索工具。
 
 ## 2. 规则的唯一所有者
 

@@ -1,6 +1,6 @@
 # Along-agent
 
-Along-agent 是自托管的个人 AI 助理。你可以在 Web 工作台或 Chrome 侧边栏里发起对话，让助理安排提醒、整理获准的资料，或通过隔离浏览器查阅网页。
+Along-agent 是自托管的个人 AI 助理。你可以在 Web 工作台里发起对话，让助理安排提醒、整理获准的资料，或通过隔离浏览器查阅网页。
 
 试试「10 分钟后提醒我检查构建结果」。明确的本人委托可以直接执行，时间有歧义时先澄清。回到「提醒」或「行迹」核对结果：**创建、排期、触发和生成通知是四件不同的事**。
 
@@ -11,7 +11,7 @@ Along-agent 是自托管的个人 AI 助理。你可以在 Web 工作台或 Chro
 - **对话**：通过 SSE 查看进展，按会话查阅消息和运行记录；配置个人 Bot、文本技能、本人记忆和模型服务。Bot 可指定模型，也可继承账户默认模型。
 - **提醒与后台事项**：查看今日安排、创建或取消提醒；管理常事、主动事项与后台暂停，在行迹里核对操作。订阅每日新闻简报，绑定微信后可按配置投递。
 - **资料与连接**：在登记的工作区检索、校样和回读文件；处理纪要与任务表。按需连接飞书、腾讯文档空间或只读 IMAP 邮箱。授权一种来源不会自动开放其他资料。
-- **网页**：在侧边栏附上当前页面或选区；按授权搜索公开资料、读取网页、下载任务表或进行浏览器操作。服务端浏览器与本机标签页分离，见[隔离部署](docs/guides/browser-runner.md)。
+- **网页**：按授权搜索公开资料、读取网页、下载任务表或通过云端隔离浏览器进行操作，见[隔离部署](docs/guides/browser-runner.md)。
 - **账户**：首次建号创建管理员，其他用户受邀加入。各账户独立管理模型、资料授权和历史。对外开放注册与恢复前请核对[部署条件](docs/design/21-invited-account-access.md)。
 
 ## 快速开始
@@ -48,7 +48,7 @@ bash scripts/db/apply.sh
 bun run dev
 ```
 
-确认迁移成功后再启动。`dev` 构建共享包并启动 API（3000，`ROLE=all`）和 Web（3100）。访问与 `APP_ORIGIN` 一致的地址；时间资源缺失或版本不匹配时 `/readyz` 返回 `503 TZDB_UNAVAILABLE`。扩展配对与浏览器服务需要单独配置。
+确认迁移成功后再启动。`dev` 构建共享包并启动 API（3000，`ROLE=all`）和 Web（3100）。访问与 `APP_ORIGIN` 一致的地址；时间资源缺失或版本不匹配时 `/readyz` 返回 `503 TZDB_UNAVAILABLE`。浏览器服务需要单独配置。
 
 ### 可选：BYOK 订阅
 
@@ -65,7 +65,6 @@ bun run dev
 ```mermaid
 flowchart LR
   W[Web 工作台] -->|同源代理| A[Bun API 与进程内 Harness]
-  X[Chrome 侧边栏] -->|配对令牌| A
   A --> P[(PostgreSQL 16)]
   K[Worker] <--> P
   A -->|获准工具| M[工作区和连接器]
@@ -85,7 +84,6 @@ flowchart LR
 apps/
   api/             HTTP、SSE、Agent、业务功能与 Worker
   web/             Next.js 工作台
-  extension/       Chrome MV3 侧边栏
   browser-runner/  Chromium 沙箱与独立出口
 packages/
   contracts/       共享数据契约
@@ -98,7 +96,7 @@ openspec/          行为规范与变更提案
 docs/              使用指南、设计、API、数据与决策
 ```
 
-从 [API](apps/api/README.md)、[Web](apps/web/README.md)、[扩展](apps/extension/README.md)或[浏览器](apps/browser-runner/README.md)进入；跨模块协作先读[架构边界](docs/design/02-modular-monolith-and-split-triggers.md)。
+从 [API](apps/api/README.md)、[Web](apps/web/README.md)或[浏览器](apps/browser-runner/README.md)进入；跨模块协作先读[架构边界](docs/design/02-modular-monolith-and-split-triggers.md)。
 
 ## 验证速查
 

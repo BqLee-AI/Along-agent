@@ -6,7 +6,6 @@ import { createServer, type Server } from 'node:http';
 import { createApp, type App } from '../../src/http/app.js';
 import { createActorResolver, type ActorResolver } from '../../src/http/auth.js';
 import { serve } from '../../src/http/server.js';
-import { createBrowserExtensionToken } from '../../src/features/identity/public.js';
 import { lockOwner } from '../../src/features/model-providers/public.js';
 import {
   createIntegrationDatabase,
@@ -142,20 +141,6 @@ for (const mode of ['local', 'http'] as const) {
       ).status,
     ).toBe(403);
     const signed = { ...headers, origin, 'x-csrf-token': session.csrfToken };
-    const extension = await createBrowserExtensionToken(
-      db.pool,
-      {
-        ownerId: fixture.ownerId,
-        sessionId: session.sessionId,
-        authKind: 'session',
-        displayName: 'Fixture',
-        timezoneId: null,
-      },
-      { name: 'Approval boundary fixture' },
-    );
-    const extensionHeaders = { authorization: `Bearer ${extension.token}`, origin };
-    expect((await send(path, { headers: extensionHeaders })).status).toBe(403);
-    expect((await post(extensionHeaders)).status).toBe(403);
 
     // Real dev actor resolver, captured with the bridge enabled only for this app.
     const oldAllow = process.env.ALLOW_DEV_AUTH;

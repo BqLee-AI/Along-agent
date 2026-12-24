@@ -2,13 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withOwnerTransaction } from '../../db/transaction.js';
-import {
-  ApplicationError,
-  forbidden,
-  notFound,
-  stateConflict,
-  unauthorized,
-} from '../../platform/errors.js';
+import { ApplicationError, forbidden, notFound, stateConflict } from '../../platform/errors.js';
 import { assertWritableBot, lockPersonalBot } from '../bots/public.js';
 import {
   assertFeatureEnabled,
@@ -19,7 +13,7 @@ import {
   readAccountLearningSource,
   readOwnedChatMemorySource,
 } from '../conversations/account-learning-source.js';
-import { isActiveOwner, lockViewerAccess, type ViewerAuthKind } from '../identity/public.js';
+import { isActiveOwner, type ViewerAuthKind } from '../identity/public.js';
 import {
   lockOwner,
   resolveSelection,
@@ -546,7 +540,6 @@ export async function appendRevision(
 
 export interface SharedMemoryViewer {
   sessionId: string | null;
-  extensionTokenId: string | null;
   authKind: ViewerAuthKind;
 }
 
@@ -566,20 +559,7 @@ export async function createSharedMemory(
     options?.disclosureScope ?? 'private_readonly';
   const triggerHints = normalizeTriggerHints(options?.triggerHints);
   return withOwnerTransaction(pool, ownerId, async (client) => {
-    const viewer = options?.viewer;
-    if (viewer && (viewer.authKind === 'extension_token' || viewer.extensionTokenId !== null)) {
-      if (
-        !(await lockViewerAccess(
-          client,
-          ownerId,
-          viewer.sessionId,
-          viewer.extensionTokenId,
-          viewer.authKind,
-        ))
-      ) {
-        throw unauthorized();
-      }
-    } else if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) {
+    if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) {
       throw forbidden();
     }
     await lockOwner(client, ownerId);

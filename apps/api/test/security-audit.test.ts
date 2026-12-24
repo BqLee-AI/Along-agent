@@ -70,17 +70,6 @@ describe('security audit', () => {
   test('owner audit route requires authentication and rejects caller-selected owner, invalid pagination and duplicate parameters', async () => {
     const anonymous = createApp({ pool: null, resolveActor: async () => null });
     expect((await anonymous.handle(new Request(path))).status).toBe(401);
-    const extension = createApp({
-      pool: null,
-      resolveActor: async () => ({
-        ownerId,
-        displayName: 'Test',
-        sessionId: null,
-        authKind: 'extension_token',
-        timezoneId: null,
-      }),
-    });
-    expect((await extension.handle(new Request(path))).status).toBe(403);
     const app = createApp({
       pool: {} as Pool,
       resolveActor: async () => ({

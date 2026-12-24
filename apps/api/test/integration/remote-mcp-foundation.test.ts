@@ -8,10 +8,7 @@ import { rotateCredentials } from '../../src/bin/rotate-credentials.js';
 import { withOwnerTransaction, withTransaction } from '../../src/db/transaction.js';
 import { createApp } from '../../src/http/app.js';
 import { attachConnection } from '../../src/http/transport/metadata.js';
-import {
-  createBrowserExtensionToken,
-  deriveCsrfToken,
-} from '../../src/features/identity/public.js';
+import { deriveCsrfToken } from '../../src/features/identity/public.js';
 import { openMcpCredential, sealMcpCredential } from '../../src/features/remote-mcp/crypto.js';
 import { createRemoteMcpService } from '../../src/features/remote-mcp/public.js';
 import { createIsolatedSchemaDatabase, createRlsTestDatabase } from '../helpers/pg.js';
@@ -281,20 +278,9 @@ suite(
       }
     });
 
-    test('verifies full PG16 CRUD, cross-owner 404, extension 403, concurrent quota, uppercase UUID update, credential audit, rotation, stale sync, and capacity failures', async () => {
+    test('verifies full PG16 CRUD, cross-owner 404, concurrent quota, uppercase UUID update, credential audit, rotation, stale sync, and capacity failures', async () => {
       const user = await seedAdmittedSession(db.pool);
       const other = await seedAdmittedSession(db.pool);
-      const extToken = await createBrowserExtensionToken(
-        db.pool,
-        {
-          ownerId: user.userId,
-          sessionId: user.sessionId,
-          authKind: 'session',
-          displayName: 'User',
-          timezoneId: null,
-        },
-        { name: 'MCP Ext Test' },
-      );
 
       let syncMode: 'ok' | 'paginate' | 'too-many-tools' | 'desc-8193' | 'sse-overflow' | 'hold' =
         'ok';
@@ -409,41 +395,6 @@ suite(
       };
 
       try {
-        // Extension token denied (403) on both GET and POST with zero rows persisted.
-        const extGet = new Request('https://app.along.test/api/v1/mcp-servers', {
-          method: 'GET',
-          headers: { authorization: `Bearer ${extToken.token}` },
-        });
-        attachConnection(extGet, { encrypted: true, remoteAddress: null, localAddress: null });
-        expect((await app.handle(extGet)).status).toBe(403);
-
-        const extPost = new Request('https://app.along.test/api/v1/mcp-servers', {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${extToken.token}`,
-            origin: 'https://app.along.test',
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify({
-            slug: 'ext-blocked',
-            display_name: 'Ext Blocked',
-            endpoint_url: 'https://ext.example.com/mcp',
-            auth_kind: 'none',
-          }),
-        });
-        attachConnection(extPost, { encrypted: true, remoteAddress: null, localAddress: null });
-        expect((await app.handle(extPost)).status).toBe(403);
-        expect(
-          Number(
-            (
-              await db.pool.query<{ count: string }>(
-                'SELECT count(*) FROM mcp_servers WHERE owner_id = $1',
-                [user.userId],
-              )
-            ).rows[0]!.count,
-          ),
-        ).toBe(0);
-
         // Create 1st server with credential -> 200 & writes credential.mcp_server (create).
         const s1Res = await sendAs(user, '/api/v1/mcp-servers', 'POST', {
           slug: 'pg-one',

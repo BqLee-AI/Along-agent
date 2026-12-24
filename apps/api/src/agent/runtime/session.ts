@@ -142,7 +142,6 @@ export async function createHarnessSession(
   privateDelivery: 'inline' | 'subscription' = 'inline',
   beforeDirectOperation?: () => Promise<void>,
   viewerSessionId?: string | null,
-  viewerExtensionTokenId?: string | null,
   viewerAuthKind?: ViewerAuthKind,
 ): Promise<HarnessSession> {
   const pool = requirePool(deps);
@@ -223,7 +222,6 @@ export async function createHarnessSession(
               client,
               context.ownerId,
               viewerSessionId ?? null,
-              viewerExtensionTokenId,
               viewerAuthKind,
             ))
           )

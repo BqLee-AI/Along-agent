@@ -20,7 +20,6 @@ import {
   MissingBotPermissionSchema,
   TrustedExecutionContextSchema,
 } from './goals.js';
-import { MessagePageContextSchema, PageContextSchema } from './page-context.js';
 import {
   McpModelToolNameSchema,
   McpOriginalToolNameSchema,
@@ -905,7 +904,6 @@ const r3Message = z
     message_id: uuid,
     role: z.enum(['user', 'assistant']),
     content: text,
-    page_context: MessagePageContextSchema.optional(),
     attachments: z.array(R3HistoryAttachmentSchema).max(5).optional(),
   })
   .strict();
@@ -921,7 +919,6 @@ export const HarnessR3ContextSchema = z
           type: z.literal('user'),
           message_id: uuid,
           content: text,
-          page_context: PageContextSchema.optional(),
           attachments: z.array(R3InputAttachmentSchema).max(5).optional(),
         })
         .strict(),
@@ -1277,7 +1274,6 @@ export const RunViewSchema = z
     status: RunStatusSchema,
     browser_report: BrowserReportSchema.optional(),
     browser_use: z.literal(true).optional(),
-    local_browser_lease_id: uuid.optional(),
     missing_permissions: z.array(MissingBotPermissionSchema).min(1).max(8).optional(),
     sandbox_artifacts: z.array(SandboxArtifactViewSchema).max(64).optional(),
     wechat_delivery: z

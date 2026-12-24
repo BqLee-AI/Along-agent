@@ -71,7 +71,6 @@ test('fixed-window policies match exact anonymous paths and share owner buckets 
     ['auth/sign-up/verify', 'ip', 20, 900],
     ['auth/initialize', 'ip', 10, 900],
     ['auth/claim', 'ip', 10, 900],
-    ['auth/extension-tokens', 'owner', 10, 900],
     ['conversations/messages', 'owner', 30, 60],
     ['conversations/id/messages', 'owner', 30, 60],
     ['model-providers/id/actions/probe', 'owner', 30, 60],

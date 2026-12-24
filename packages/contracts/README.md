@@ -1,6 +1,6 @@
 # @along/contracts
 
-Along-agent 的共享 TypeScript 数据契约。使用 Zod 定义 HTTP 请求与响应、会话数据、Agent 协议和能力输入输出的结构，由 API、Web 和浏览器扩展共同消费。
+Along-agent 的共享 TypeScript 数据契约。使用 Zod 定义 HTTP 请求与响应、会话数据、Agent 协议和能力输入输出的结构，由 API 和 Web 共同消费。
 
 ## 代表性导出
 
@@ -8,7 +8,7 @@ Along-agent 的共享 TypeScript 数据契约。使用 Zod 定义 HTTP 请求与
 - `authSignInSchema`、`authAccountProfileSchema`：账户认证与个人资料契约。
 - `ConversationListPageSchema`、`ConversationRunPageSchema`：会话历史分页；`RunViewSchema`：Run 状态视图。
 - `HarnessToolSchema`、`HarnessModelInputSchema`、`HarnessToolResultSchema`：Agent 运行与工具交互；`RunModelSelectionSchema`：模型绑定。
-- 浏览器扩展、审批、目标、工作区等其余领域的契约以统一的 [导出入口](src/index.ts) 为准。
+- 审批、目标、工作区等其余领域的契约以统一的 [导出入口](src/index.ts) 为准。
 
 ## 使用方式
 
@@ -40,4 +40,4 @@ bun run --filter @along/contracts test:contracts
 bun run --filter @along/contracts build
 ```
 
-`test:unit` 运行 [包内测试](test/)，覆盖错误、认证、模型选择、委托、Harness 和扩展等契约；此包的 `test:contracts` 专测错误码与信封。Bun 通过条件导出读取源码，构建产物 `dist/` 提供 JavaScript 和类型声明。
+`test:unit` 运行 [包内测试](test/)，覆盖错误、认证、模型选择、委托和 Harness 等契约；此包的 `test:contracts` 专测错误码与信封。Bun 通过条件导出读取源码，构建产物 `dist/` 提供 JavaScript 和类型声明。

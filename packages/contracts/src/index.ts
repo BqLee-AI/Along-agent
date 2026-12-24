@@ -1,5 +1,4 @@
 export * from './browser-use.js';
-export * from './local-browser.js';
 export * from './entitlements.js';
 export { ERROR_CODES, httpStatusForError } from './errors.js';
 export type { ErrorEntry, ErrorName } from './errors.js';
@@ -172,8 +171,6 @@ export * from './model-providers.js';
 export * from './remote-mcp.js';
 export * from './skills.js';
 export * from './oversight.js';
-export * from './extension.js';
-export * from './page-context.js';
 export * from './attachments.js';
 export * from './sandbox.js';
 export {

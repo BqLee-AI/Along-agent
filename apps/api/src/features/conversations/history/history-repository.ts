@@ -32,20 +32,13 @@ export interface ConversationHistoryRow extends HistoryBoundary {
   title_content: string | null;
 }
 export interface MessageHistoryRow
-  extends
-    Omit<MessageHistoryItem, 'source_run_id' | 'reply_run_id' | 'skill' | 'page_context'>,
-    HistoryBoundary {
+  extends Omit<MessageHistoryItem, 'source_run_id' | 'reply_run_id' | 'skill'>, HistoryBoundary {
   source_run_id: string | null;
   reply_run_id: string | null;
   skill: MessageHistoryItem['skill'] | null;
-  page_context: MessageHistoryItem['page_context'] | null;
 }
 export interface RunHistoryRow
-  extends
-    Omit<ConversationRunHistoryItem, 'model_selection' | 'local_browser_lease_id'>,
-    HistoryBoundary {
-  local_browser_lease_id: string | null;
-}
+  extends Omit<ConversationRunHistoryItem, 'model_selection'>, HistoryBoundary {}
 
 function utc(column: string): string {
   return `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
@@ -134,13 +127,8 @@ export async function listMessageHistory(
     `${pageSql('messages')}
     SELECT p.id AS message_id,p.role,COALESCE(p.opening_display_content,p.content) AS content,
       p.source_run_id,p.reply_run_id,p.skill,
-      CASE WHEN pc.message_id IS NOT NULL THEN
-        jsonb_build_object('mode', pc.mode, 'title', pc.title, 'url', pc.url, 'truncated', pc.truncated)
-      END AS page_context,
       ${utc('p.created_at')} AS created_at,${boundaryColumns}
     FROM page p CROSS JOIN boundary b
-    LEFT JOIN message_page_contexts pc
-      ON pc.message_id=p.id AND pc.owner_id=p.owner_id AND pc.conversation_id=p.conversation_id
     ORDER BY p.created_at ASC,p.id ASC`,
     values(args),
   );
@@ -157,7 +145,6 @@ export async function listRunHistory(
       ${utc('p.created_at')} AS created_at,${utc('p.ended_at')} AS ended_at,${boundaryColumns},
       report.metadata AS browser_report,
       p.frozen_context ? 'browserUse' AS browser_use,
-      p.frozen_context->>'localBrowserLeaseId' AS local_browser_lease_id,
       CASE
         WHEN original_message.id IS NOT NULL THEN jsonb_build_object(
           'state','available','source',CASE WHEN p.input_message_id IS NOT NULL THEN 'input_message' ELSE 'idempotency_reference' END,

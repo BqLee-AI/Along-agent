@@ -544,7 +544,7 @@ export async function viewerTransaction<T>(
 ) {
   const ownerId = viewer.ownerId.toLowerCase();
   return withOwnerTransaction(deps.pool, ownerId, async (client) => {
-    if (!(await lockViewerAccess(client, ownerId, viewer.sessionId, null, 'session')))
+    if (!(await lockViewerAccess(client, ownerId, viewer.sessionId, 'session')))
       throw unauthorized();
     await lockOwner(client, ownerId);
     return work(client);
@@ -565,7 +565,7 @@ export async function prepareViewerDisclosure(
     if (!row) throw notFound();
     assertFrozenPresentation(row);
     if (!(await lockAuthority(client, deps.config, row, 'disclosure'))) return null;
-    if (!(await readViewerAccess(client, ownerId, viewer.sessionId, null, 'session')))
+    if (!(await readViewerAccess(client, ownerId, viewer.sessionId, 'session')))
       throw unauthorized();
     return row;
   });
@@ -701,7 +701,7 @@ export async function decideExternalAction(
           )!;
     // Re-check session expiry after waiting on business locks. This acquires no
     // new lock, so the identity-first lock order stays intact.
-    if (!(await readViewerAccess(client, ownerId, normalizedViewer.sessionId, null, 'session')))
+    if (!(await readViewerAccess(client, ownerId, normalizedViewer.sessionId, 'session')))
       throw unauthorized();
     let successor: string | null = null;
     let basis: Record<string, unknown> | null = null;

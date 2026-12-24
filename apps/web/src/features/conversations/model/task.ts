@@ -87,18 +87,15 @@ export function clarificationContinuationSourceId({
   filesCount,
   selectedRunId,
   run,
-  localBrowserLeaseId = null,
 }: {
   intent: TaskIntent;
   filesCount: number;
   selectedRunId: string | null | undefined;
   run: Pick<RunView, 'run_id' | 'status' | 'authorization_revision' | 'goal_result'> | null;
-  localBrowserLeaseId?: string | null;
 }): string | null {
   const kind = run?.goal_result?.clarification?.kind;
   return filesCount === 0 &&
     intent !== 'browser' &&
-    !localBrowserLeaseId &&
     Boolean(selectedRunId) &&
     selectedRunId === run?.run_id &&
     run?.status === 'done' &&
@@ -135,7 +132,6 @@ export function buildAdmissionMessageBody({
   pendingNewsEditionId = null,
   workspaceId = '',
   browserUrl = null,
-  localBrowserLeaseId = null,
   ambiguousProposal = null,
   foldChoice = '',
   clarificationReply = false,
@@ -151,23 +147,11 @@ export function buildAdmissionMessageBody({
   pendingNewsEditionId?: string | null;
   workspaceId?: string;
   browserUrl?: string | null;
-  localBrowserLeaseId?: string | null;
   ambiguousProposal?: { timezone_id: string; source_run_id: string } | null;
   foldChoice?: 'first' | 'second' | '';
   clarificationReply?: boolean;
   clarificationSourceId?: string | null;
 }): Record<string, unknown> {
-  if (localBrowserLeaseId) {
-    // Local single-tab lease runs are mutually exclusive with cloud browser_use, files,
-    // attachments, skills, news editions, workspaces, and clarification continuations.
-    return {
-      raw_text: text,
-      conversation_id: conversationId,
-      ...taskAdmission('browser'),
-      local_browser_lease_id: localBrowserLeaseId,
-      idempotency_key: idempotencyKey,
-    };
-  }
   return {
     raw_text: text,
     ...(attachmentIds.length

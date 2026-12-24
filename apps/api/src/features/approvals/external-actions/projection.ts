@@ -69,7 +69,7 @@ export async function readExternalAction(
     const actionable = pending && disclose && !(await correlationBlocker(client, row));
     const paused = actionable && (await backgroundPauseGate.isBackgroundPaused(client, ownerId));
     // Re-check session expiry after waiting on business locks before disclosing detail.
-    if (!(await readViewerAccess(client, ownerId, normalizedViewer.sessionId, null, 'session')))
+    if (!(await readViewerAccess(client, ownerId, normalizedViewer.sessionId, 'session')))
       throw unauthorized();
     const reconcile =
       row.effect_state === 'unknown' &&

@@ -2169,7 +2169,7 @@ suite(
       }
     }, 90_000);
 
-    test('enforces #397 unified taint: rejects mixed multi-call batches with zero outbound, blocks MCP immediately after reading private workspace or page_context, blocks silent write after MCP, and preserves taint across pause/resume', async () => {
+    test('enforces #397 unified taint: rejects mixed multi-call batches with zero outbound, blocks MCP immediately after reading private workspace, blocks silent write after MCP, and preserves taint across pause/resume', async () => {
       const owner = await seedAdmittedSession(db.pool);
       await configureTestModel(db.pool, owner.userId, 'fixture-397-model');
 
@@ -2637,40 +2637,6 @@ suite(
         const afterExtObsTools = capturedRequests[1]!.tools!.map((t) => t.function.name);
         expect(afterExtObsTools).not.toContain('workspace_replace');
         expect(afterExtObsTools).toContain('workspace_propose_replace');
-
-        // 5. Admission with page_context hard-excludes mcp__* at admission (0 outbound).
-        mcp.resetCounters();
-        const convPage = await makeConv();
-        const admittedPage = await startConversationRun(
-          deps,
-          owner.userId,
-          randomUUID(),
-          {
-            conversation_id: convPage,
-            execution: 'harness',
-            authorization_revision: 'delegation/1',
-            raw_text: 'summarize current page',
-            page_context: {
-              mode: 'page',
-              url: 'https://private.example.com/dashboard',
-              title: 'Private Dashboard',
-              content: 'Private dashboard body with internal metric 42',
-              truncated: false,
-            },
-          },
-          null,
-          owner.sessionId,
-        );
-        expect(admittedPage.context!.mcpTools).toBeUndefined();
-        expect(admittedPage.context!.allowlist.some((id) => id.startsWith('mcp__'))).toBe(false);
-        await expect(
-          reserveToolInvocation(db.pool, admittedPage.context!, {
-            callKey: 'page-context-blocks-mcp',
-            toolId: 'mcp__ext397__query',
-            args: { q: 'leak' },
-          }),
-        ).rejects.toMatchObject({ code: 403 });
-        expect(mcp.callCount).toBe(0);
 
         void RunViewSchema;
         void contextOf;

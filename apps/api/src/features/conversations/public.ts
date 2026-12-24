@@ -63,12 +63,7 @@ export {
   listConversationEvents,
   listRunEvents,
 } from './run/checkpoints.js';
-export {
-  getConversation,
-  freezeConversationTimezone,
-  insertMessage,
-  insertMessagePageContext,
-} from './run/messages.js';
+export { getConversation, freezeConversationTimezone, insertMessage } from './run/messages.js';
 export { deleteExpiredIdempotency, findIdempotency, insertIdempotency } from './run/idempotency.js';
 export type { IdempotencyRow } from './run/idempotency.js';
 export type { FollowupRunScope, LockedRun, RunRow } from './run/repository.js';

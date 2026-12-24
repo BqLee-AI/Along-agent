@@ -8,7 +8,6 @@ import {
 } from './harness.js';
 import { SkillMetadataSchema, SkillSelectionSchema } from './skills.js';
 import { McpModelToolNameSchema } from './remote-mcp.js';
-import { MessagePageContextSchema } from './page-context.js';
 import { MessageAttachmentViewSchema } from './attachments.js';
 import { ExternalActionKindSchema } from './external-action-approvals.js';
 
@@ -62,7 +61,6 @@ export const MessageHistoryItemSchema = z
     source_run_id: uuid.optional(),
     reply_run_id: uuid.optional(),
     skill: SkillSelectionSchema.extend({ name: SkillMetadataSchema.shape.name }).optional(),
-    page_context: MessagePageContextSchema.optional(),
     attachments: z.array(MessageAttachmentViewSchema).max(5).optional(),
   })
   .strict();
@@ -136,7 +134,6 @@ export const ConversationRunHistoryItemSchema = z
     wechat_delivery: RunViewSchema.shape.wechat_delivery,
     browser_report: RunViewSchema.shape.browser_report,
     browser_use: RunViewSchema.shape.browser_use,
-    local_browser_lease_id: RunViewSchema.shape.local_browser_lease_id,
     public_web_research: PublicWebResearchReceiptSchema.optional(),
     tool_usage: z.array(acceptedToolUsage).optional(),
     original: z.discriminatedUnion('state', [

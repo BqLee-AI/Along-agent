@@ -3,7 +3,6 @@
 import { memo, useMemo, type ReactNode } from 'react';
 import {
   decodeChatMessage,
-  isAllowedPageContextUrl,
   type MessageAttachmentView,
   type MessageHistoryItem,
   type PublicWebResearchReceipt,
@@ -59,7 +58,6 @@ function attachmentSubtitle(attachment: MessageAttachmentView): string {
 function UserMessage({
   content,
   skill,
-  pageContext,
   attachments,
   stagedAttachments,
   conversationId,
@@ -67,14 +65,12 @@ function UserMessage({
 }: {
   content: string;
   skill?: MessageHistoryItem['skill'];
-  pageContext?: MessageHistoryItem['page_context'];
   attachments?: readonly MessageAttachmentView[];
   stagedAttachments?: readonly StagedChatAttachment[];
   conversationId?: string;
   messageId?: string;
 }) {
   const attached = decodeChatMessage(content);
-  const safeUrl = pageContext && isAllowedPageContextUrl(pageContext.url) ? pageContext.url : null;
   return (
     <>
       {skill ? (
@@ -84,30 +80,6 @@ function UserMessage({
         >
           技能 · {skill.name} · 版本 {skill.revision}
         </Badge>
-      ) : null}
-      {pageContext ? (
-        <div
-          className="mb-2 rounded-lg border border-separator bg-background/60 px-2.5 py-1.5 text-xs"
-          data-testid="message-page-context"
-        >
-          <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
-            <span>{pageContext.mode === 'selection' ? '附带选中内容' : '附带当前页'}</span>
-            {pageContext.truncated ? <Badge variant="glass">已截断</Badge> : null}
-          </div>
-          {safeUrl ? (
-            <a
-              href={safeUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-0.5 block font-medium text-brand-ink underline [overflow-wrap:anywhere]"
-            >
-              {pageContext.title}
-            </a>
-          ) : (
-            <p className="mt-0.5 font-medium [overflow-wrap:anywhere]">{pageContext.title}</p>
-          )}
-          <p className="truncate text-[11px] text-muted-foreground">{pageContext.url}</p>
-        </div>
       ) : null}
       {attachments?.length ? (
         <ul
@@ -496,7 +468,6 @@ function ReplyActions({
 function UserBubble({
   content,
   skill,
-  pageContext,
   attachments,
   stagedAttachments,
   conversationId,
@@ -505,7 +476,6 @@ function UserBubble({
 }: {
   content: string;
   skill?: MessageHistoryItem['skill'];
-  pageContext?: MessageHistoryItem['page_context'];
   attachments?: readonly MessageAttachmentView[];
   stagedAttachments?: readonly StagedChatAttachment[];
   conversationId?: string;
@@ -518,7 +488,6 @@ function UserBubble({
         <UserMessage
           content={content}
           skill={skill}
-          pageContext={pageContext}
           attachments={attachments}
           stagedAttachments={stagedAttachments}
           conversationId={conversationId}
@@ -600,7 +569,6 @@ export const MessageRow = memo(function MessageRow({
           <UserBubble
             content={message.content}
             skill={message.skill}
-            pageContext={message.page_context}
             attachments={message.attachments}
             conversationId={conversationId ?? standingConversationId}
             messageId={message.message_id}

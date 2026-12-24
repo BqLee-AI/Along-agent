@@ -1862,8 +1862,7 @@ a.along-workspace-card:hover {
 [data-testid='bot-settings-panel'] {
   --along-dialog-background: var(--popover);
 }
-[data-testid='email-onboarding-dialog'],
-[data-testid='extension-onboarding-dialog'] {
+[data-testid='email-onboarding-dialog'] {
   background-color: var(--surface) !important;
 }
 :is(
