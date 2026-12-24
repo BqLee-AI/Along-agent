@@ -14,6 +14,9 @@ const ALLOWED_GET_PATTERNS: readonly RegExp[] = [
   new RegExp(`^/api/v1/conversations/${UUID_SEGMENT}/runs/${UUID_SEGMENT}$`, 'i'),
   new RegExp(`^/api/v1/conversations/${UUID_SEGMENT}/runs/${UUID_SEGMENT}/events$`, 'i'),
   /^\/api\/v1\/memories\/account\/settings$/,
+  /^\/api\/v1\/local-browser\/leases$/,
+  new RegExp(`^/api/v1/local-browser/leases/${UUID_SEGMENT}$`, 'i'),
+  new RegExp(`^/api/v1/local-browser/leases/${UUID_SEGMENT}/next-command$`, 'i'),
 ];
 
 const ALLOWED_POST_PATTERNS: readonly RegExp[] = [
@@ -23,6 +26,13 @@ const ALLOWED_POST_PATTERNS: readonly RegExp[] = [
   new RegExp(`^/api/v1/conversations/${UUID_SEGMENT}/runs/${UUID_SEGMENT}/actions/cancel$`, 'i'),
   /^\/api\/v1\/memories\/account$/,
   /^\/api\/v1\/standing-tasks\/extension-prefill$/,
+  /^\/api\/v1\/local-browser\/leases$/,
+  new RegExp(`^/api/v1/local-browser/leases/${UUID_SEGMENT}/(heartbeat|grant-origin|revoke)$`, 'i'),
+  new RegExp(`^/api/v1/local-browser/leases/${UUID_SEGMENT}/commands/${UUID_SEGMENT}/result$`, 'i'),
+  new RegExp(
+    `^/api/v1/local-browser/leases/${UUID_SEGMENT}/approvals/${UUID_SEGMENT}/decide$`,
+    'i',
+  ),
 ];
 
 /**

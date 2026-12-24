@@ -163,17 +163,17 @@ export function createAccess(
     if (!peer.encrypted && !local && !proxy)
       throw new ApplicationError(403, 'FORBIDDEN', 'secure connection required');
   }
-  async function json(request: Request): Promise<unknown> {
-    checkDeclaredBodySize(request.headers.get('content-length') ?? undefined);
-    const parsed = await readBody(request);
+  async function json(request: Request, maxBytes?: number): Promise<unknown> {
+    checkDeclaredBodySize(request.headers.get('content-length') ?? undefined, maxBytes);
+    const parsed = await readBody(request, maxBytes);
     if (!parsed) throw validationError('request interrupted');
     return parsed.body;
   }
-  function parser(options: { model?: boolean; ready?: () => void } = {}) {
+  function parser(options: { model?: boolean; maxBytes?: number; ready?: () => void } = {}) {
     return async ({ request }: { request: Request }) => {
       await csrf(request, await requireActor(request));
       if (options.model) modelConnection(request);
-      const body = await json(request);
+      const body = await json(request, options.maxBytes);
       options.ready?.();
       return body;
     };

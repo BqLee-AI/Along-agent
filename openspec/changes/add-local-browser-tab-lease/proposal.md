@@ -9,7 +9,7 @@ Phase 2 引入**显式单标签页租约（Tab Lease）+ 服务端一次性动�
 ## What Changes
 
 - **新增 `local-browser-control` 能力规范**：
-  - 引入 1 个最小数据库迁移（`0094_local_browser_leases.sql`，含 RLS 与 `app_runtime` 窄权限）：新增 `local_browser_leases`（单标签页租约，绑定 `owner_id`、`extension_token_id`、`allowed_origins`、单次 `run_id` 与短心跳 TTL）与 `local_browser_commands`（一次性动作账本，`UNIQUE(invocation_id)`）。
+  - 引入 1 个最小数据库迁移（`0095_local_browser_leases.sql`，含 RLS 与 `app_runtime` 窄权限）：新增 `local_browser_leases`（单标签页租约，绑定 `owner_id`、`extension_token_id`、`allowed_origins`、单次 `run_id` 与短心跳 TTL）与 `local_browser_commands`（一次性动作账本，`UNIQUE(invocation_id)`）。
   - 复用 `apps/api/src/db/signal-hub.ts`（PostgreSQL `LISTEN/NOTIFY`，不引入 Redis）驱动跨进程（`ROLE=api|worker|all`）HTTPS 长轮询派发与即时取消/吊销唤醒。
   - 在 `apps/extension/` 通过 `optional_permissions: ["debugger"]` 实现单标签页 CDP 执行器，复用 Phase 1 融合感知（Shadow DOM + 非语义控件）、局部涂黑遮盖与 Set-of-Mark、动作原语与 ≤4 步 `batch`；新增高影响提交/不可逆动作执行前拦截与三路即时熔断。
 - **扩展 `tool-gateway` 与 `conversations` 规范**：
@@ -21,5 +21,5 @@ Phase 2 引入**显式单标签页租约（Tab Lease）+ 服务端一次性动�
 
 - 关联 Issue：`Refs #426`（Phase 2；Phase 3 受控个人助理闭环留后单独变更）
 - 影响规范：`openspec/specs/local-browser-control/spec.md`（新增）、`openspec/specs/tool-gateway/spec.md`、`openspec/specs/conversations/spec.md`
-- 影响模块：`infra/migrations/0094_local_browser_leases.sql`、`infra/db/init-roles.sql`、`packages/contracts/`、`apps/api/src/{db/signal-hub.ts,http/extension-policy.ts,features/local-browser/,agent/run/,agent/tools/browser-use.ts}`、`apps/extension/`、`apps/web/`、`docs/design/{browser-extension,26-general-browser-use}.md`
-- 分阶段实施计划：拆分为 3 个独立叠栈 PR（P2-1 后端租约/命令账本底座与迁移 `0094` → P2-2 MV3 扩展单页 CDP 执行器与侧栏 UI → P2-3 共用大脑双后端接入、Web 入口与文档收口）。
+- 影响模块：`infra/migrations/0095_local_browser_leases.sql`、`infra/db/init-roles.sql`、`packages/contracts/`、`apps/api/src/{db/signal-hub.ts,http/extension-policy.ts,features/local-browser/,agent/run/,agent/tools/browser-use.ts}`、`apps/extension/`、`apps/web/`、`docs/design/{browser-extension,26-general-browser-use}.md`
+- 分阶段实施计划：拆分为 3 个独立叠栈 PR（P2-1 后端租约/命令账本底座与迁移 `0095` → P2-2 MV3 扩展单页 CDP 执行器与侧栏 UI → P2-3 共用大脑双后端接入、Web 入口与文档收口）。

@@ -2,7 +2,10 @@ import { MAX_HTTP_BODY_BYTES as MAX_BODY_BYTES } from '@along/contracts';
 import { ApplicationError, validationError } from '../../platform/errors.js';
 
 /** Signed webhooks must authenticate the exact bytes, with the same streaming cap as JSON. */
-export async function readRawBody(request: Request): Promise<Buffer | null> {
+export async function readRawBody(
+  request: Request,
+  maxBytes: number = MAX_BODY_BYTES,
+): Promise<Buffer | null> {
   if (!request.body) return null;
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -12,7 +15,7 @@ export async function readRawBody(request: Request): Promise<Buffer | null> {
       const chunk = await reader.read();
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
-      if (bytes > MAX_BODY_BYTES) {
+      if (bytes > maxBytes) {
         throw new ApplicationError(413, 'PAYLOAD_TOO_LARGE', 'request body too large');
       }
       chunks.push(chunk.value);
@@ -26,8 +29,11 @@ export async function readRawBody(request: Request): Promise<Buffer | null> {
   }
 }
 
-export async function readBody(request: Request): Promise<{ body: unknown } | null> {
-  const bytes = await readRawBody(request);
+export async function readBody(
+  request: Request,
+  maxBytes: number = MAX_BODY_BYTES,
+): Promise<{ body: unknown } | null> {
+  const bytes = await readRawBody(request, maxBytes);
   if (!bytes) return null;
   try {
     return { body: JSON.parse(bytes.toString('utf8')) as unknown };
@@ -36,7 +42,10 @@ export async function readBody(request: Request): Promise<{ body: unknown } | nu
   }
 }
 
-export function checkDeclaredBodySize(length: string | string[] | undefined): void {
-  if (typeof length === 'string' && Number(length) > MAX_BODY_BYTES)
+export function checkDeclaredBodySize(
+  length: string | string[] | undefined,
+  maxBytes: number = MAX_BODY_BYTES,
+): void {
+  if (typeof length === 'string' && Number(length) > maxBytes)
     throw new ApplicationError(413, 'PAYLOAD_TOO_LARGE', 'request body too large');
 }
