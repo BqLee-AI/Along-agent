@@ -224,6 +224,24 @@ export async function assertCurrentWorkspaceGrant(
   selected(ownerId, grant);
 }
 
+/**
+ * Revalidate current workspace grant and writable paths.
+ * For cloud workspaces, acquires the same lockCloudWorkspace FOR UPDATE lock used by
+ * archiveCloudWorkspace and deleteCloudFile BEFORE reading current grant/paths so
+ * concurrent archival or deletion serializes cleanly. Host workspaces validate via
+ * registry checks only (PG row locks do not serialize external filesystem mutations).
+ */
+export async function lockCurrentWorkspaceGrant(
+  client: PoolClient,
+  ownerId: string,
+  grant: WorkspaceGrant,
+): Promise<WorkspaceSummary> {
+  if (isCloudGrant(grant)) {
+    await lockCloudWorkspace(client, ownerId, grant);
+  }
+  return validateCurrentWorkspaceGrant(client, ownerId, grant);
+}
+
 export async function resolveCurrentFrozenWorkspaceGrant(
   client: PoolClient,
   ownerId: string,

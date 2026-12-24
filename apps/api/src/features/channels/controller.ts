@@ -5,8 +5,33 @@ import type { HttpAccess } from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { forbidden, notReady, validationError } from '../../platform/errors.js';
 import { createChannelBindings } from './bindings.js';
+import { readNotificationPreferences, upsertNotificationPreference } from './preferences.js';
 
 const base = '/api/v1/channels/wechat';
+export const channelPreferenceWritePath = `${base}/preferences`;
+const preferenceBody = z.discriminatedUnion('enabled', [
+  z
+    .object({
+      source_kind: z.enum(['reminder', 'approval_notice']),
+      enabled: z.literal(true),
+      binding_id: z
+        .string()
+        .uuid()
+        .transform((id) => id.toLowerCase()),
+    })
+    .strict(),
+  z
+    .object({
+      source_kind: z.enum(['reminder', 'approval_notice']),
+      enabled: z.literal(false),
+      binding_id: z
+        .string()
+        .uuid()
+        .transform((id) => id.toLowerCase())
+        .optional(),
+    })
+    .strict(),
+]);
 const pollBody = z
   .object({
     pair_id: z
@@ -42,6 +67,29 @@ export function createChannelsController(pool: Pool | null, access: HttpAccess) 
       const { owner, bindings } = await admitted(request);
       return okEnvelope(await bindings.status(owner), access.requestId(request));
     })
+    .get(channelPreferenceWritePath, async ({ request, set }) => {
+      set.headers['cache-control'] = 'no-store';
+      const { owner } = await admitted(request);
+      return okEnvelope(await readNotificationPreferences(pool!, owner), access.requestId(request));
+    })
+    .put(
+      channelPreferenceWritePath,
+      async ({ request, set }) => {
+        set.headers['cache-control'] = 'no-store';
+        const { owner } = await admitted(request, true);
+        const body = preferenceBody.safeParse(await access.json(request));
+        if (!body.success) throw validationError('Invalid channel preference request');
+        return okEnvelope(
+          await upsertNotificationPreference(pool!, owner, {
+            sourceKind: body.data.source_kind,
+            enabled: body.data.enabled,
+            ...(body.data.enabled ? { expectedBindingId: body.data.binding_id } : {}),
+          }),
+          access.requestId(request),
+        );
+      },
+      { parse: 'none' },
+    )
     .post(
       `${base}/pair`,
       async ({ request, set }) => {

@@ -30,17 +30,31 @@ export {
 export {
   deliverOneChannelItem,
   enqueueChannelDelivery,
+  listChannelDeliveryDetailsForSource,
   listChannelDeliveryStatuses,
+  listReminderChannelActivity,
   readChannelDeliveryStatus,
   recoverTimedOutChannelDeliveries,
   runChannelDeliveryTick,
   type ChannelDeliveryCandidate,
+  type ChannelDeliveryDetail,
   type ChannelDeliveryRow,
+  type ChannelSendAuditSubject,
   type DeliverChannelOptions,
   type EnqueueChannelDeliveryInput,
   type PrePermitResult,
+  type ReminderChannelActivityRow,
   type SourceFenceResult,
 } from './deliveries.js';
+export {
+  listActiveChannelPreferencesForEnqueue,
+  lockNotificationPreference,
+  readNotificationPreferences,
+  upsertNotificationPreference,
+  type ActiveNotificationPreference,
+  type ChannelNotificationPreferencesState,
+  type LockedNotificationPreference,
+} from './preferences.js';
 export {
   WECHAT_ILINK_CAPABILITIES,
   createWechatIlinkProvider,

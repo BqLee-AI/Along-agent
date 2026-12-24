@@ -8,7 +8,7 @@ import { withOwnerTransaction } from '../../../db/transaction.js';
 import { ApplicationError, notFound, unauthorized } from '../../../platform/errors.js';
 import { isActiveOwner, readViewerAccess } from '../../identity/public.js';
 import { lockOwner } from '../../model-providers/public.js';
-import { backgroundPauseGate } from '../../oversight/public.js';
+import { backgroundPauseGate, isBackgroundOpportunitySkipped } from '../../oversight/public.js';
 import { assertFrozenPresentation } from './presentation.js';
 import {
   correlationBlocker,
@@ -191,7 +191,7 @@ export function createExternalActionApprovalProjection(deps: ExternalActionDeps)
       !isValidFrozenPresentation(row) ||
       row.presentation_hash !== preparation.presentation_hash ||
       !(await eligible(client, row)) ||
-      (await backgroundPauseGate.isBackgroundPaused(client, ownerId))
+      (await isBackgroundOpportunitySkipped(client, ownerId, row.created_at))
     )
       return skipped;
     const title =

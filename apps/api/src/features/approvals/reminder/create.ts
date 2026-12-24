@@ -3,9 +3,10 @@
 // approval(pending); they never touch tasks/outbox. Task creation stays in
 // confirm.ts (single sanctioned cross-module transaction).
 import { randomUUID } from 'node:crypto';
-import type { Pool, PoolClient } from 'pg';
+import type { PoolClient } from 'pg';
 import { readCancelTaskCandidate } from '../../tasks/public.js';
 import { notFound, stateConflict } from '../../../platform/errors.js';
+import { enqueueApprovalNoticesIfEnabled } from '../notice.js';
 import {
   computePresentationHash,
   PRESENTATION_VERSION_FIRST_V2,
@@ -70,7 +71,7 @@ export function wallTextOf(wallIso: string): string {
 }
 
 export async function createTaskApproval(
-  client: Pick<Pool | PoolClient, 'query'>,
+  client: PoolClient,
   input: CreateTaskApprovalInput,
 ): Promise<CreatedApproval> {
   return insertTaskApproval(
@@ -84,13 +85,16 @@ export async function createTaskApproval(
 }
 
 async function insertTaskApproval(
-  client: Pick<Pool | PoolClient, 'query'>,
+  client: PoolClient,
   input: FrozenTaskApproval,
   presentationVersion: string,
   operation:
     | { kind: 'create_task'; supersedes: string | null }
     | { kind: 'cancel_task'; target: string; version: number },
 ): Promise<CreatedApproval> {
+  if (!('release' in client)) {
+    throw new TypeError('reminder approval creation requires a transaction PoolClient');
+  }
   const approvalId = randomUUID();
   const presentationHash = computePresentationHash(snapshotOf(input, presentationVersion));
   const { rows } = await client.query<{ expires_at: Date }>(
@@ -124,6 +128,16 @@ async function insertTaskApproval(
   );
   const expiresAt = rows[0]?.expires_at;
   if (!expiresAt) throw new Error('approval insert returned no row');
+  const fireAtDate = new Date(input.fireAtUtc);
+  const noticeExpiresAt =
+    Number.isFinite(fireAtDate.getTime()) && fireAtDate.getTime() < expiresAt.getTime()
+      ? fireAtDate
+      : expiresAt;
+  await enqueueApprovalNoticesIfEnabled(client, input.ownerId, {
+    approvalKind: 'reminder',
+    approvalId,
+    expiresAt: noticeExpiresAt,
+  });
   return {
     approvalId,
     originalText: input.originalText,
@@ -142,9 +156,12 @@ async function insertTaskApproval(
 // same conversation returns the existing pending row instead of stacking
 // duplicates (the approve button must point at one card).
 export async function createCancelTaskApproval(
-  client: Pick<Pool | PoolClient, 'query'>,
+  client: PoolClient,
   input: CancelTaskApprovalInput,
 ): Promise<CreatedApproval> {
+  if (!('release' in client)) {
+    throw new TypeError('cancel approval creation requires a transaction PoolClient');
+  }
   // Series identity is frozen; do not issue or replay a legacy approval
   // for a series occurrence, nor route it from under an approval row lock.
   const target = await readCancelTaskCandidate(client, input.ownerId, input.targetTaskId);

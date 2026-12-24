@@ -29,7 +29,7 @@ import {
 } from '../../tasks/public.js';
 import { botScopeAllows, lockRunBotScope } from '../../bots/public.js';
 
-async function assertReminderBotScope(client: PoolClient, row: ApprovalRow): Promise<void> {
+export async function assertReminderBotScope(client: PoolClient, row: ApprovalRow): Promise<void> {
   // A revised draft inherits the durable source of its original proposal.
   const { rows } = await client.query<{ conversation_id: string; run_id: string; tool_id: string }>(
     `WITH RECURSIVE predecessors AS (

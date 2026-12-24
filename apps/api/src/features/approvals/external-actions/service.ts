@@ -23,6 +23,7 @@ import { isActiveOwner, lockViewerAccess, readViewerAccess } from '../../identit
 import { lockOwner } from '../../model-providers/public.js';
 import { requireBackgroundRunning } from '../../oversight/public.js';
 import { assertFrozenPresentation, digest, freezePresentation } from './presentation.js';
+import { enqueueApprovalNoticesIfEnabled } from '../notice.js';
 import {
   correlationBlocker,
   loadApproval,
@@ -99,6 +100,11 @@ async function insertApproval(client: PoolClient, row: FrozenFields) {
       row.seen_content,
     ],
   );
+  await enqueueApprovalNoticesIfEnabled(client, row.owner_id, {
+    approvalKind: 'external_action',
+    approvalId: row.id,
+    expiresAt: row.expires_at,
+  });
 }
 async function databaseNow(client: PoolClient): Promise<Date> {
   const { rows } = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');

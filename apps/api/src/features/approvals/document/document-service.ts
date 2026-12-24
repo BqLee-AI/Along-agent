@@ -24,6 +24,7 @@ import {
   listDocumentApprovals,
   type DocumentApprovalRow,
 } from './document-query.js';
+import { enqueueApprovalNoticesIfEnabled } from '../notice.js';
 import {
   assertExactDocumentText,
   buildDocumentPresentation,
@@ -190,6 +191,10 @@ export async function createDocumentApproval(
       row.replaces_approval_id,
     ],
   );
+  await enqueueApprovalNoticesIfEnabled(client, row.owner_id, {
+    approvalKind: 'document',
+    approvalId: row.id,
+  });
   return receipt;
 }
 

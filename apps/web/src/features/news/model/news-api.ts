@@ -18,6 +18,18 @@ const poll = z.discriminatedUnion('status', [
   }),
 ]);
 const test = z.object({ status: z.enum(['accepted', 'failed', 'unknown']) });
+const channelPreferences = z.object({
+  binding_id: uuid.nullable(),
+  reminder: z.boolean(),
+  approval_notice: z.boolean(),
+});
+const channelPreferenceWrite = z.object({
+  channel_kind: z.enum(['wechat_ilink', 'feishu_bot']),
+  source_kind: z.enum(['reminder', 'approval_notice']),
+  enabled: z.boolean(),
+  binding_id: uuid.nullable(),
+  revision: z.number().int().positive(),
+});
 const preferences = z.object({
   topics: z.array(z.string().min(1).max(80)).max(12),
   region: z.string().min(1).max(80).nullable(),
@@ -57,6 +69,7 @@ export type EditionDetail = z.infer<typeof detail>;
 export type WechatPair = z.infer<typeof pair>;
 export type WechatPoll = z.infer<typeof poll>;
 export type WechatTestStatus = z.infer<typeof test>['status'];
+export type WechatChannelPreferences = z.infer<typeof channelPreferences>;
 
 async function read<T>(path: string, schema: z.ZodType<T>, signal: AbortSignal) {
   return schema.parse(await readEnvelope(await fetch(path, { signal, cache: 'no-store' })));
@@ -98,6 +111,15 @@ export const testWechat = (csrf: string, signal: AbortSignal) =>
   write(`${wechat}/test`, test, 'POST', csrf, signal);
 export const unbindWechat = (csrf: string, signal: AbortSignal) =>
   write(wechat, binding, 'DELETE', csrf, signal);
+export const readWechatPreferences = (signal: AbortSignal) =>
+  read(`${wechat}/preferences`, channelPreferences, signal);
+export const writeWechatPreference = (
+  body:
+    | { source_kind: 'reminder' | 'approval_notice'; enabled: true; binding_id: string }
+    | { source_kind: 'reminder' | 'approval_notice'; enabled: false; binding_id?: string },
+  csrf: string,
+  signal: AbortSignal,
+) => write(`${wechat}/preferences`, channelPreferenceWrite, 'PUT', csrf, signal, body);
 export const readSubscription = (signal: AbortSignal) =>
   read(`${news}/subscription`, subscription, signal);
 export const writeSubscription = (body: NewsPreferences, csrf: string, signal: AbortSignal) =>

@@ -129,16 +129,16 @@ function validReceiptMessageId(messageId: string | number | undefined): string |
 
 function classifyHttp429(bodyText: string): ChannelSendResult {
   if (bodyText.trim().length === 0) {
-    return { status: 'failed', failureCode: 'http_429', retryable: true };
+    return { status: 'failed', failureCode: 'http_429', retryable: true, transportInvoked: true };
   }
   let raw: unknown;
   try {
     raw = JSON.parse(bodyText);
   } catch {
-    return { status: 'unknown', failureCode: 'ambiguous_http_429' };
+    return { status: 'unknown', failureCode: 'ambiguous_http_429', transportInvoked: true };
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { status: 'unknown', failureCode: 'ambiguous_http_429' };
+    return { status: 'unknown', failureCode: 'ambiguous_http_429', transportInvoked: true };
   }
   const record = raw as Record<string, unknown>;
   // Any non-empty message_id (even opaque non-numeric strings) or success code on 429 is ambiguous.
@@ -150,7 +150,7 @@ function classifyHttp429(bodyText: string): ChannelSendResult {
       record.message_id !== undefined &&
       record.message_id !== '')
   ) {
-    return { status: 'unknown', failureCode: 'ambiguous_http_429' };
+    return { status: 'unknown', failureCode: 'ambiguous_http_429', transportInvoked: true };
   }
   const parsed = receiptSchema.safeParse(raw);
   if (
@@ -158,9 +158,9 @@ function classifyHttp429(bodyText: string): ChannelSendResult {
     ((parsed.data.ret === undefined || parsed.data.ret === 0) &&
       (parsed.data.errcode === undefined || parsed.data.errcode === 0))
   ) {
-    return { status: 'unknown', failureCode: 'ambiguous_http_429' };
+    return { status: 'unknown', failureCode: 'ambiguous_http_429', transportInvoked: true };
   }
-  return { status: 'failed', failureCode: 'http_429', retryable: true };
+  return { status: 'failed', failureCode: 'http_429', retryable: true, transportInvoked: true };
 }
 
 /** Reuse the legacy purpose strings so migrated ciphertext keeps identical AAD. */
@@ -235,7 +235,12 @@ export function createWechatIlinkProvider(
         openSecret('binding', ownerId, bindingId, ciphertext),
       );
       if (credential.recipient !== recipient) {
-        return { status: 'failed', failureCode: 'recipient_mismatch', retryable: false };
+        return {
+          status: 'failed',
+          failureCode: 'recipient_mismatch',
+          retryable: false,
+          transportInvoked: false,
+        };
       }
       url = new URL('/ilink/bot/sendmessage', trustedOrigin(credential.origin));
       init = post(
@@ -254,7 +259,12 @@ export function createWechatIlinkProvider(
         credential.token,
       );
     } catch {
-      return { status: 'failed', failureCode: 'credential_unavailable', retryable: false };
+      return {
+        status: 'failed',
+        failureCode: 'credential_unavailable',
+        retryable: false,
+        transportInvoked: false,
+      };
     }
 
     // Final deadline check immediately before invoking the HTTP transport.
@@ -273,34 +283,54 @@ export function createWechatIlinkProvider(
         try {
           bodyText = await response.text();
         } catch {
-          return { status: 'unknown', failureCode: 'ambiguous_http_429' };
+          return { status: 'unknown', failureCode: 'ambiguous_http_429', transportInvoked: true };
         }
         return classifyHttp429(bodyText);
       }
       if (response.status === 408 || response.status >= 500) {
-        return { status: 'unknown', failureCode: `http_${response.status}` };
+        return {
+          status: 'unknown',
+          failureCode: `http_${response.status}`,
+          transportInvoked: true,
+        };
       }
       if (response.status >= 400) {
-        return { status: 'failed', failureCode: `http_${response.status}`, retryable: false };
+        return {
+          status: 'failed',
+          failureCode: `http_${response.status}`,
+          retryable: false,
+          transportInvoked: true,
+        };
       }
-      if (!response.ok) return { status: 'unknown', failureCode: `http_${response.status}` };
+      if (!response.ok) {
+        return {
+          status: 'unknown',
+          failureCode: `http_${response.status}`,
+          transportInvoked: true,
+        };
+      }
       const receipt = receiptSchema.safeParse(await response.json());
-      if (!receipt.success) return { status: 'unknown', failureCode: 'invalid_receipt' };
+      if (!receipt.success) {
+        return { status: 'unknown', failureCode: 'invalid_receipt', transportInvoked: true };
+      }
       const { ret, errcode, message_id: messageId } = receipt.data;
       if ((ret !== undefined && ret !== 0) || (errcode !== undefined && errcode !== 0)) {
         return {
           status: 'failed',
           failureCode: `ilink_${errcode ?? ret}`,
           retryable: false,
+          transportInvoked: true,
         };
       }
       const receiptId = validReceiptMessageId(messageId);
       if (ret === 0 || errcode === 0 || receiptId) {
-        return receiptId ? { status: 'accepted', receiptId } : { status: 'accepted' };
+        return receiptId
+          ? { status: 'accepted', receiptId, transportInvoked: true }
+          : { status: 'accepted', transportInvoked: true };
       }
-      return { status: 'unknown', failureCode: 'missing_receipt' };
+      return { status: 'unknown', failureCode: 'missing_receipt', transportInvoked: true };
     } catch {
-      return { status: 'unknown', failureCode: 'transport_error' };
+      return { status: 'unknown', failureCode: 'transport_error', transportInvoked: true };
     }
   };
 

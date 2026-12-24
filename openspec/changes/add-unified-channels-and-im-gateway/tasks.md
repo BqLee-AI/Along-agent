@@ -24,10 +24,10 @@
 
 ## 增量 3：提醒可选外推与类型化审批通知
 
-- [ ] 3.1 在 `tasks/public.ts` 提供提醒外推公共栅栏函数（`FOR NO KEY UPDATE` 复验 `fired`、版本、冻结 `fire_at_utc`、15 分钟窗口与非 `cancel_pending/cancelled`，违例记录 `security_events.cancel_breach`），在 `reconcileReceivedSend` 提交 `fired` 同事务按偏好经 `channels/public.ts` 入队外推（不阻塞本地 `inapp` 接收），并在提交 `sending` 后、实际 HTTP 发送前复查 15 分钟截止窗（超窗零出站直接终结 `skipped`、绝不回退 `pending`）。
-- [ ] 3.2 在 Web 设置、任务详情与行迹提供本人提醒外推开关与通道外推只读投影，与本地 `inapp` 通知分开呈现，严守 D10 文案口径。
-- [ ] 3.3 实现类型化审批通知（`approval_notice:<approval_kind>:<approval_id>:<channel_kind>`）：摘要由 `approvals/public.ts` 公共投影生成，按类型输出 `/approvals/{id}`、`/document-approvals/{id}`、`/external-action-approvals/{id}` 深链，在出站一次许可前复核批准仍 `pending` 未过期且底层来源权限/披露资格未撤销（任一失效无条件置 `skipped` 零发送）。
-- [ ] 3.4 **增量 3 验收（D9/D10/A3）**：提醒外推故障注入覆盖 `cancel_pending` 提交后本地与外部调用均为 0；许可前及许可后实际发前越过 15 分钟窗口零出站终结 `skipped`；已发后强杀转 `unknown` 且最多 1 次调用；异常取消态记 `security_events.cancel_breach`；审批通知发前失权一律 `skipped` 零发送；`scan-copy-claims.mjs` 通过；如 #400 已合入，同步覆盖重复提醒物化实例单次取消/停止零外推。
+- [x] 3.1 在 `tasks/public.ts` 提供提醒外推公共栅栏函数（`FOR NO KEY UPDATE` 复验 `fired`、版本、冻结 `fire_at_utc`、15 分钟窗口与非 `cancel_pending/cancelled`，违例记录 `security_events.cancel_breach`），在 `reconcileReceivedSend` 提交 `fired` 同事务按偏好经 `channels/public.ts` 入队外推（不阻塞本地 `inapp` 接收），并在提交 `sending` 后、实际 HTTP 发送前复查 15 分钟截止窗（超窗零出站直接终结 `skipped`、绝不回退 `pending`）。
+- [x] 3.2 在 Web 设置、任务详情与行迹提供本人提醒外推开关与通道外推只读投影，与本地 `inapp` 通知分开呈现，严守 D10 文案口径。
+- [x] 3.3 实现类型化审批通知（`approval_notice:<approval_kind>:<approval_id>:<channel_kind>`）：摘要由 `approvals/public.ts` 公共投影生成，按类型输出 `/approvals/{id}`、`/document-approvals/{id}`、`/external-action-approvals/{id}` 深链，在出站一次许可前复核批准仍 `pending` 未过期且底层来源权限/披露资格未撤销（任一失效无条件置 `skipped` 零发送）。
+- [x] 3.4 **增量 3 验收（D9/D10/A3）**：提醒外推故障注入覆盖 `cancel_pending` 提交后本地与外部调用均为 0；许可前及许可后实际发前越过 15 分钟窗口零出站终结 `skipped`；已发后强杀转 `unknown` 且最多 1 次调用；异常取消态记 `security_events.cancel_breach`；审批通知发前失权一律 `skipped` 零发送；`scan-copy-claims.mjs` 通过；如 #400 已合入，同步覆盖重复提醒物化实例单次取消/停止零外推。
 
 ## 增量 4：显式开启的微信 iLink 双向入站、真实接收端证据与归档收口
 

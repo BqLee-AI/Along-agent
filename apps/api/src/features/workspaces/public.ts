@@ -47,6 +47,7 @@ export {
   cloudDirectoryIdentity,
   listAvailableWorkspaces,
   resolveAvailableWorkspaceGrants,
+  lockCurrentWorkspaceGrant,
   validateCurrentWorkspaceGrant,
   currentReadableWorkspaceLabel,
   resolveCurrentFrozenWorkspaceGrant,

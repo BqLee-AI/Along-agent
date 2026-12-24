@@ -1,7 +1,12 @@
 // One fence and one receipt-only finalizer for send, ack, and missed.
 import { channel } from 'node:diagnostics_channel';
-import { sendKeyFor } from './policy.js';
+import { FIRE_WINDOW_MS, sendKeyFor } from './policy.js';
 import type { PoolClient } from 'pg';
+import {
+  buildDeliveryIdempotencyKey,
+  enqueueChannelDelivery,
+  listActiveChannelPreferencesForEnqueue,
+} from '../../channels/public.js';
 import { getReceivedInApp } from '../../notifications/public.js';
 import { appendTaskEvent } from '../task-event-ledger.js';
 import {
@@ -125,6 +130,44 @@ export async function reconcileReceivedSend(
      WHERE id = $1`,
     [row.id, received.receiptId],
   );
+  // Enqueue optional outbound reminder deliveries in the same local transaction as
+  // fired commit, reusing the frozen in-app copy without touching external networks.
+  // Adopt the conservative channel deadline (expires_at > now) so missed/late ack
+  // reconciliation never inserts an already-expired pending delivery.
+  const expiresAt = new Date(task.fire_at_utc.getTime() + FIRE_WINDOW_MS);
+  const {
+    rows: [clock],
+  } = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+  if (expiresAt.getTime() > clock!.now.getTime()) {
+    const prefs = await listActiveChannelPreferencesForEnqueue(client, binding.ownerId, 'reminder');
+    if (prefs.length > 0) {
+      const payloadText = received.title ? `${received.title}\n${received.body}` : received.body;
+      const firedVersion = binding.expectedStateVersion + 1;
+      for (const pref of prefs) {
+        await enqueueChannelDelivery(client, {
+          ownerId: binding.ownerId,
+          channelKind: pref.channel_kind,
+          bindingId: pref.binding_id,
+          sourceKind: 'reminder',
+          sourceId: binding.taskId,
+          idempotencyKey: buildDeliveryIdempotencyKey({
+            sourceKind: 'reminder',
+            taskId: binding.taskId,
+            fireAtUtc: binding.fireAtIso,
+            channelKind: pref.channel_kind,
+          }),
+          payloadText,
+          expiresAt,
+          metadata: {
+            expected_state_version: firedVersion,
+            fire_at_utc: binding.fireAtIso,
+            pref_revision: pref.revision,
+            notification_id: received.notificationId,
+          },
+        });
+      }
+    }
+  }
   publishDeliveryCheckpoint('result_before_commit', binding.taskId);
   return 'fired';
 }

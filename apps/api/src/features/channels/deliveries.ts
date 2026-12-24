@@ -6,6 +6,7 @@ import { ownerRankSql } from '../../platform/scheduling/fairness.js';
 import { isActiveOwner } from '../identity/public.js';
 import { lockActiveChannelBinding } from './bindings.js';
 import { deriveClientId } from './idempotency.js';
+import { lockNotificationPreference } from './preferences.js';
 import { sendWechatIlink } from './providers/wechat-ilink.js';
 import type {
   ChannelKind,
@@ -53,7 +54,7 @@ export interface ChannelDeliveryRow extends ChannelDeliveryCandidate {
 }
 
 export type PrePermitResult =
-  | { ok: true }
+  | { ok: true; context?: unknown }
   | { ok: false; failureCode: string }
   | { ok: 'defer'; retryAfterSeconds: number; failureCode?: string };
 
@@ -61,6 +62,37 @@ export type SourceFenceResult =
   | { ok: true; payloadText?: string }
   | { ok: false; failureCode: string }
   | { ok: 'defer'; retryAfterSeconds: number; failureCode?: string };
+
+export interface ChannelSendAuditSubject {
+  id: string;
+  owner_id: string;
+  source_kind: DeliverySourceKind;
+  source_id: string;
+  client_id: string;
+}
+
+export interface ChannelDeliveryDetail {
+  id: string;
+  channel_kind: ChannelKind;
+  status: DeliveryStatus;
+  failure_code: string | null;
+  client_id: string;
+  provider_receipt_id: string | null;
+  attempt_count: number;
+  permitted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReminderChannelActivityRow {
+  id: string;
+  source_id: string;
+  channel_kind: ChannelKind;
+  status: DeliveryStatus;
+  failure_code: string | null;
+  attempt_count: number;
+  recorded_at: Date;
+}
 
 export interface DeliverChannelOptions {
   send?: (
@@ -95,7 +127,19 @@ export interface DeliverChannelOptions {
   verifySource: (
     client: PoolClient,
     candidate: ChannelDeliveryCandidate,
+    context?: unknown,
   ) => Promise<SourceFenceResult>;
+  /**
+   * Optional post-send audit hook invoked ONLY after an actual outbound transport
+   * attempt (never on Step 2 deadline skip or local preflight failure). Failures
+   * are isolated and logged so Step 4 always converges the delivery row without
+   * triggering extra retries.
+   */
+  onSendResult?: (
+    pool: Pool,
+    subject: ChannelSendAuditSubject,
+    result: ChannelSendResult,
+  ) => Promise<void>;
 }
 
 /**
@@ -201,6 +245,72 @@ export async function listChannelDeliveryStatuses(
 }
 
 /**
+ * Full read-only projection for source detail views (e.g. HTTP TaskDetail).
+ * Intentionally separate from listChannelDeliveryStatuses so status-only callers
+ * do not over-fetch receipts or failure metadata.
+ */
+export async function listChannelDeliveryDetailsForSource(
+  db: Pool | PoolClient,
+  ownerId: string,
+  sourceKind: DeliverySourceKind,
+  sourceId: string,
+): Promise<ChannelDeliveryDetail[]> {
+  const query = (client: PoolClient) =>
+    client.query<{
+      id: string;
+      channel_kind: ChannelKind;
+      status: DeliveryStatus;
+      failure_code: string | null;
+      client_id: string;
+      provider_receipt_id: string | null;
+      attempt_count: number;
+      permitted_at: Date | null;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `SELECT id, channel_kind, status, failure_code, client_id, provider_receipt_id,
+              attempt_count, permitted_at, created_at, updated_at
+         FROM channel_deliveries
+        WHERE owner_id = $1
+          AND source_kind = $2
+          AND source_id = $3
+        ORDER BY created_at ASC, id ASC`,
+      [ownerId, sourceKind, sourceId],
+    );
+  const { rows } = await ('release' in db ? query(db) : withOwnerRead(db, ownerId, query));
+  return rows.map((row) => ({
+    id: row.id,
+    channel_kind: row.channel_kind,
+    status: row.status,
+    failure_code: row.failure_code,
+    client_id: row.client_id,
+    provider_receipt_id: row.provider_receipt_id,
+    attempt_count: row.attempt_count,
+    permitted_at: row.permitted_at?.toISOString() ?? null,
+    created_at: row.created_at.toISOString(),
+    updated_at: row.updated_at.toISOString(),
+  }));
+}
+
+export async function listReminderChannelActivity(
+  client: PoolClient,
+  ownerId: string,
+  limit: number,
+): Promise<ReminderChannelActivityRow[]> {
+  const { rows } = await client.query<ReminderChannelActivityRow>(
+    `SELECT id, source_id, channel_kind, status, failure_code, attempt_count,
+            coalesce(permitted_at, updated_at, created_at) AS recorded_at
+       FROM channel_deliveries
+      WHERE owner_id = $1
+        AND source_kind = 'reminder'
+      ORDER BY recorded_at DESC, id DESC
+      LIMIT $2`,
+    [ownerId, limit],
+  );
+  return rows;
+}
+
+/**
  * Converge crashed/stuck sending permits past the 5-minute threshold to unknown.
  * Never re-queues or triggers upstream receipt polling for unsupported protocols.
  */
@@ -231,6 +341,8 @@ interface PermitOutcome {
   owner_id: string;
   channel_kind: ChannelKind;
   binding_id: string;
+  source_kind: DeliverySourceKind;
+  source_id: string;
   client_id: string;
   payload_text: string;
   expires_at: Date | null;
@@ -255,6 +367,7 @@ export async function deliverOneChannelItem(
   // Optional out-of-transaction pre-permit check (e.g. live remote source authorization).
   // Never hold DB row locks while calling external services.
   let preDeniedFailureCode: string | null = null;
+  let preContext: unknown = undefined;
   if (options.prepareCandidate) {
     const preCheck = await options.prepareCandidate(pool, candidate);
     if (preCheck.ok === 'defer') {
@@ -277,12 +390,15 @@ export async function deliverOneChannelItem(
     }
     if (!preCheck.ok) {
       preDeniedFailureCode = preCheck.failureCode;
+    } else {
+      preContext = preCheck.context;
     }
   }
 
-  // Step 1: Short atomic permit transaction. Global lock order matches oversight/pause.ts:
+  // Step 1: Short atomic permit transaction. Tail lock order is strictly:
   // (0) users FOR SHARE (isActiveOwner) -> (1) verifySource business aggregate lock ->
-  // (2) channel_deliveries row (FOR UPDATE SKIP LOCKED) -> (3) channel_bindings FOR SHARE.
+  // (2) channel_deliveries row (FOR UPDATE SKIP LOCKED) ->
+  // (3) channel_bindings FOR SHARE -> channel_notification_preferences FOR SHARE.
   const permitted = await withOwnerTransaction<PermitOutcome | null>(
     pool,
     candidate.owner_id,
@@ -292,7 +408,7 @@ export async function deliverOneChannelItem(
         ? { ok: false, failureCode: 'owner_inactive' }
         : preDeniedFailureCode !== null
           ? { ok: false, failureCode: preDeniedFailureCode }
-          : await options.verifySource(client, candidate);
+          : await options.verifySource(client, candidate, preContext);
 
       const {
         rows: [row],
@@ -363,6 +479,31 @@ export async function deliverOneChannelItem(
       if (!binding) return skip('binding_revoked');
       if (binding.status !== 'active') return skip('binding_needs_rebind');
 
+      // Acquire preference FOR SHARE strictly AFTER channel_bindings FOR SHARE to keep
+      // Layer-3 lock ordering identical to bind/unbind/preference mutations (requires 0094).
+      if (row.source_kind === 'reminder' || row.source_kind === 'approval_notice') {
+        const frozenRevision = row.metadata_json.pref_revision;
+        if (
+          typeof frozenRevision !== 'number' ||
+          !Number.isSafeInteger(frozenRevision) ||
+          frozenRevision < 1
+        ) {
+          return skip('invalid_preference_metadata');
+        }
+        const pref = await lockNotificationPreference(
+          client,
+          row.owner_id,
+          row.source_kind,
+          row.channel_kind,
+        );
+        if (!pref || !pref.enabled || pref.binding_id !== row.binding_id) {
+          return skip('preference_disabled');
+        }
+        if (pref.revision !== frozenRevision) {
+          return skip('preference_revision_changed');
+        }
+      }
+
       const {
         rows: [updated],
       } =
@@ -395,6 +536,8 @@ export async function deliverOneChannelItem(
         owner_id: row.owner_id,
         channel_kind: row.channel_kind,
         binding_id: row.binding_id,
+        source_kind: row.source_kind,
+        source_id: row.source_id,
         client_id: row.client_id,
         payload_text: resolvedText,
         expires_at: row.expires_at,
@@ -426,7 +569,12 @@ export async function deliverOneChannelItem(
   // Step 3: External HTTP call outside any database lock, dispatching on the locked row's channel_kind.
   let result: ChannelSendResult;
   if (permitted.channel_kind !== 'wechat_ilink') {
-    result = { status: 'failed', failureCode: 'channel_unsupported', retryable: false };
+    result = {
+      status: 'failed',
+      failureCode: 'channel_unsupported',
+      retryable: false,
+      transportInvoked: false,
+    };
   } else {
     result = await send(
       permitted.credential_ciphertext,
@@ -437,6 +585,30 @@ export async function deliverOneChannelItem(
       permitted.client_id,
       { expiresAt: permitted.expires_at, now },
     );
+  }
+
+  // Defensive post-send audit hook (e.g. reminder cancel_breach). Only fire when
+  // transport was actually invoked; isolate errors so Step 4 always converges
+  // without causing extra retries.
+  const transportInvoked = result.status !== 'skipped' && result.transportInvoked !== false;
+  if (options.onSendResult && transportInvoked) {
+    try {
+      await options.onSendResult(
+        pool,
+        {
+          id: permitted.id,
+          owner_id: permitted.owner_id,
+          source_kind: permitted.source_kind,
+          source_id: permitted.source_id,
+          client_id: permitted.client_id,
+        },
+        result,
+      );
+    } catch (error) {
+      console.warn('[channels] onSendResult audit failed', {
+        kind: error instanceof Error ? error.name : 'UNKNOWN',
+      });
+    }
   }
 
   // Step 4: Conditional update guarded by status='sending' so late responses
@@ -455,25 +627,74 @@ export async function deliverOneChannelItem(
     return rowCount ? 'skipped' : null;
   }
 
-  if (
-    result.status === 'failed' &&
-    result.retryable &&
-    permitted.attempt_count < maxAttempts &&
-    (!permitted.expires_at || permitted.expires_at.getTime() > now().getTime())
-  ) {
+  if (result.status === 'failed' && result.retryable && permitted.attempt_count < maxAttempts) {
+    const rawCode = result.failureCode ?? 'retryable_failure';
+    const pastWindowCode = `${rawCode}_past_fire_window`;
     const delaySeconds = backoffSeconds(permitted.attempt_count);
-    const { rowCount } = await withOwnerTransaction(pool, permitted.owner_id, (client) =>
-      client.query(
-        `UPDATE channel_deliveries
-         SET status = 'pending',
-             failure_code = $2,
-             eligible_at = clock_timestamp() + make_interval(secs => $3),
-             updated_at = clock_timestamp()
-         WHERE id = $1 AND status = 'sending'`,
-        [permitted.id, result.failureCode ?? 'retryable_failure', delaySeconds],
-      ),
-    );
-    return rowCount ? 'pending' : null;
+    const currentMs = now().getTime();
+    // Respect injected/local clocks before writing so an already-expired 429 or
+    // backoff crossing expires_at terminates as skipped while keeping failure evidence.
+    if (
+      permitted.expires_at &&
+      (currentMs >= permitted.expires_at.getTime() ||
+        currentMs + delaySeconds * 1000 >= permitted.expires_at.getTime())
+    ) {
+      const { rowCount } = await withOwnerTransaction(pool, permitted.owner_id, (client) =>
+        client.query(
+          `UPDATE channel_deliveries
+           SET status = 'skipped',
+               failure_code = $2,
+               updated_at = clock_timestamp()
+           WHERE id = $1 AND status = 'sending'`,
+          [permitted.id, pastWindowCode],
+        ),
+      );
+      return rowCount ? 'skipped' : null;
+    }
+    // Lock the sending row BEFORE sampling DB clock_timestamp() so waiting on a row lock
+    // cannot sample an earlier timestamp and re-queue a retry past expires_at.
+    const { rows } = await withOwnerTransaction(pool, permitted.owner_id, async (client) => {
+      const {
+        rows: [locked],
+      } = await client.query<{ id: string; expires_at: Date | null }>(
+        `SELECT id, expires_at
+           FROM channel_deliveries
+          WHERE id = $1 AND status = 'sending'
+          FOR UPDATE`,
+        [permitted.id],
+      );
+      if (!locked) return { rows: [] as Array<{ status: DeliveryStatus }> };
+      return client.query<{ status: DeliveryStatus }>(
+        `WITH decision AS MATERIALIZED (
+           SELECT clock_timestamp() AS ts
+         )
+         UPDATE channel_deliveries d
+            SET status = CASE
+                  WHEN d.expires_at IS NULL
+                       OR (decision.ts < d.expires_at AND decision.ts + make_interval(secs => $3) < d.expires_at)
+                    THEN 'pending'
+                  ELSE 'skipped'
+                END,
+                failure_code = CASE
+                  WHEN d.expires_at IS NULL
+                       OR (decision.ts < d.expires_at AND decision.ts + make_interval(secs => $3) < d.expires_at)
+                    THEN $2
+                  ELSE $4
+                END,
+                eligible_at = CASE
+                  WHEN d.expires_at IS NULL
+                       OR (decision.ts < d.expires_at AND decision.ts + make_interval(secs => $3) < d.expires_at)
+                    THEN decision.ts + make_interval(secs => $3)
+                  ELSE d.eligible_at
+                END,
+                updated_at = decision.ts
+           FROM decision
+          WHERE d.id = $1 AND d.status = 'sending'
+          RETURNING d.status`,
+        [permitted.id, rawCode, delaySeconds, pastWindowCode],
+      );
+    });
+    return rows[0]?.status ?? null;
   }
 
   const nextStatus = result.status;

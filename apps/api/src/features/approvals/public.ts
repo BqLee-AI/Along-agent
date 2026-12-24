@@ -63,6 +63,14 @@ export {
   acceptExternalActionReceipt,
 } from './external-actions/execution.js';
 export { createExecutorIdentity } from './external-actions/process-identity.js';
+export {
+  enqueueApprovalNoticesIfEnabled,
+  formatExternalActionNoticePayload,
+  verifyDocumentApprovalForNotice,
+  verifyReminderApprovalForNotice,
+  type ApprovalNoticeKind,
+  type DocumentRunAuthorityCheck,
+} from './notice.js';
 export type { ExternalActionApprovalSummary } from '@along/contracts';
 export type {
   ExternalActionDisclosurePreparation,

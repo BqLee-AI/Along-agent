@@ -34,6 +34,10 @@ export { runSendPhase } from './scheduler/send.js';
 export { runAckPhase } from './scheduler/ack.js';
 export { runMissedPhase } from './scheduler/missed.js';
 export {
+  recordReminderCancelBreachIfCancelled,
+  verifyReminderDeliverySource,
+} from './scheduler/reminder-delivery.js';
+export {
   applyRecurringReminder,
   listRecurringReminders,
   advanceRecurringReminders,

@@ -16,6 +16,7 @@ import {
 } from '../../src/features/approvals/reminder/revise.js';
 import { ReviseBodySchema } from '../../src/features/approvals/reminder/schemas.js';
 import { getApprovalDetail } from '../../src/features/approvals/reminder/service.js';
+import { withOwnerTransaction } from '../../src/db/transaction.js';
 import { loadTimeContext, createTimeContext } from '../../src/features/time/context.js';
 import {
   createIntegrationDatabase,
@@ -421,19 +422,21 @@ maybe('approval revise durable PostgreSQL behavior', () => {
       old.id,
       await confirmBody(pool, old.ownerId, old.id),
     );
-    const cancel = await createCancelTaskApproval(pool, {
-      ownerId: old.ownerId,
-      conversationId: randomUUID(),
-      originalText: '取消喝水',
-      targetTaskId: confirmed.task_id,
-      expectedStateVersion: 1,
-      wallTime: '2026-11-02 09:20',
-      timezoneId: 'Asia/Shanghai',
-      fold: 0,
-      offsetSeconds: 28800,
-      fireAtUtc: '2026-11-02T01:20:00Z',
-      tzdbVersion: 'fixture-v1',
-    });
+    const cancel = await withOwnerTransaction(pool, old.ownerId, (client) =>
+      createCancelTaskApproval(client, {
+        ownerId: old.ownerId,
+        conversationId: randomUUID(),
+        originalText: '取消喝水',
+        targetTaskId: confirmed.task_id,
+        expectedStateVersion: 1,
+        wallTime: '2026-11-02 09:20',
+        timezoneId: 'Asia/Shanghai',
+        fold: 0,
+        offsetSeconds: 28800,
+        fireAtUtc: '2026-11-02T01:20:00Z',
+        tzdbVersion: 'fixture-v1',
+      }),
+    );
     const before = await counts(pool, old.ownerId);
     await expectApplicationRejection(revise(old.ownerId, cancel.approvalId, body()), {
       status: 409,
@@ -586,18 +589,20 @@ maybe('approval revise durable PostgreSQL behavior', () => {
 
   it('same presentation is legal; new details confirm twice to exactly one task', async () => {
     const ownerId = randomUUID();
-    const old = await createTaskApproval(pool, {
-      ownerId,
-      conversationId: null,
-      originalText: raw,
-      wallTime: '2027-11-02 09:20',
-      timezoneId: 'Asia/Shanghai',
-      fold: 0,
-      foldChoice: 'none',
-      offsetSeconds: 28800,
-      fireAtUtc: '2027-11-02T01:20:00Z',
-      tzdbVersion: 'fixture-v1',
-    });
+    const old = await withOwnerTransaction(pool, ownerId, (client) =>
+      createTaskApproval(client, {
+        ownerId,
+        conversationId: null,
+        originalText: raw,
+        wallTime: '2027-11-02 09:20',
+        timezoneId: 'Asia/Shanghai',
+        fold: 0,
+        foldChoice: 'none',
+        offsetSeconds: 28800,
+        fireAtUtc: '2027-11-02T01:20:00Z',
+        tzdbVersion: 'fixture-v1',
+      }),
+    );
     const oldBody = await confirmBody(pool, ownerId, old.approvalId);
     const result = await revise(ownerId, old.approvalId, body());
     const { detail } = await getApprovalDetail({ pool }, ownerId, result.successor_approval_id);
