@@ -3,43 +3,43 @@ import {
   BrowserApprovalDecisionSchema,
   BrowserApprovalPayloadSchema,
   BrowserUsePayloadSchema,
-} from './browser-use.js';
+} from './browser-use';
 import {
   DesktopApprovalDecisionSchema,
   DesktopApprovalPayloadSchema,
   DesktopUsePayloadSchema,
-} from './desktop.js';
-import { workspaceSummarySchema, workspaceResultSchema } from './workspaces.js';
+} from './desktop';
+import { workspaceSummarySchema, workspaceResultSchema } from './workspaces';
 import {
   DocumentApprovalDecisionSchema,
   DocumentApprovalReceiptSchema,
-} from './document-approvals.js';
+} from './document-approvals';
 import {
   EmailSearchReadPayloadSchema,
   ExternalActionProposalReceiptSchema,
-} from './external-action-approvals.js';
+} from './external-action-approvals';
 import {
   ExecutionLifecycleSchema,
   ElapsedTimeBasisSchema,
   GoalResultSchema,
   MissingBotPermissionSchema,
   TrustedExecutionContextSchema,
-} from './goals.js';
+} from './goals';
 import {
   McpModelToolNameSchema,
   McpOriginalToolNameSchema,
   McpServerSlugSchema,
-} from './remote-mcp.js';
+} from './remote-mcp';
 import {
   AttachmentSliceCoverageSchema,
   AttachmentSlicePayloadSchema,
   DocumentAttachmentKindSchema,
   R3HistoryAttachmentSchema,
   R3InputAttachmentSchema,
-} from './attachments.js';
-import { RecurringReminderSchema } from './recurring-reminders.js';
-import { SandboxArtifactViewSchema, SandboxRunPayloadSchema } from './sandbox.js';
-import { SkillDetailSchema } from './skills.js';
+} from './attachments';
+import { RecurringReminderSchema } from './recurring-reminders';
+import { SandboxArtifactViewSchema, SandboxRunPayloadSchema } from './sandbox';
+import { SkillDetailSchema } from './skills';
 
 export const HARNESS_CONTEXT_PROTOCOL_VERSION = 'harness/v8' as const;
 export const HARNESS_MAX_FRAME_BYTES = 1024 * 1024;

@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isSourceFirstReceiptValid, planLaneSteps } from '../ci/checks.mjs';
+import { planLaneSteps } from '../ci/checks.mjs';
 import { REQUIRED_WEB_E2E_JOURNEYS, verifyWebE2eJunit } from '../ci/verify-web-e2e-report.mjs';
 import {
   createIdempotentShutdown,
@@ -269,136 +269,53 @@ describe('governance scripts', () => {
   });
 });
 
-describe('CI checks same-job source-first deduplication', () => {
+describe('CI checks lanes run directly from source without dist builds or receipts', () => {
   const workflowPath = join(root, '.github', 'workflows', 'ci.yml');
-  const validIdentity = {
-    GITHUB_SHA: 'a'.repeat(40),
-    GITHUB_JOB: 'checks',
-    GITHUB_RUN_ID: '123456789',
-    GITHUB_RUN_ATTEMPT: '1',
-  };
-  const validReceipt = {
-    sha: validIdentity.GITHUB_SHA,
-    job: validIdentity.GITHUB_JOB,
-    runId: validIdentity.GITHUB_RUN_ID,
-    runAttempt: validIdentity.GITHUB_RUN_ATTEMPT,
-    verified: true,
-  };
 
-  it('keeps full Web checks when source-first did not run (Web-only or ancestor reuse leaving Web-only)', () => {
-    const env = { ...validIdentity, CI_CHECK_INPUTS_BUILT: '1' };
-    expect(isSourceFirstReceiptValid(env)).toBe(false);
-    const webSteps = planLaneSteps('web', env);
-    expect(webSteps.map((s) => s.kind)).toEqual([
+  it('keeps each lane scoped strictly to lint, typecheck, unit, boundaries, governance, and app builds', () => {
+    expect(planLaneSteps('web').map((s) => s.kind)).toEqual([
       'lint',
       'typecheck',
       'unit',
       'boundaries',
       'app-build',
     ]);
+    expect(planLaneSteps('api').map((s) => s.kind)).toEqual([
+      'lint',
+      'typecheck',
+      'unit',
+      'boundaries',
+    ]);
+    expect(planLaneSteps('packages').map((s) => s.kind)).toEqual([
+      'lint',
+      'typecheck',
+      'unit',
+      'boundaries',
+    ]);
+    const toolingSteps = planLaneSteps('tooling');
+    expect(toolingSteps.map((s) => s.kind)).toEqual(['lint', 'unit', 'governance', 'governance']);
+    expect(toolingSteps.map((s) => s.args[0])).toEqual([
+      'x',
+      'test',
+      'scripts/check-gate-manifest.mjs',
+      'scripts/check-gates-executable.mjs',
+    ]);
+    const common = planLaneSteps('common');
+    expect(common).toHaveLength(5);
+    expect(common.map((s) => s.args[0])).toContain('scripts/check-docs-links.mjs');
   });
 
-  it.each([
-    { label: 'missing receipt path', payload: null, envOverrides: {} },
-    { label: 'non-existent receipt file', payload: undefined, envOverrides: {} },
-    { label: 'malformed JSON receipt', payload: '{not-json', envOverrides: {} },
-    {
-      label: 'unverified receipt',
-      payload: JSON.stringify({ ...validReceipt, verified: false }),
-      envOverrides: {},
-    },
-    {
-      label: 'missing current GITHUB_SHA',
-      payload: JSON.stringify(validReceipt),
-      envOverrides: { GITHUB_SHA: '' },
-    },
-    {
-      label: 'wrong current GITHUB_JOB',
-      payload: JSON.stringify(validReceipt),
-      envOverrides: { GITHUB_JOB: 'database' },
-    },
-    {
-      label: 'SHA mismatch (cross-commit receipt)',
-      payload: JSON.stringify({ ...validReceipt, sha: 'b'.repeat(40) }),
-      envOverrides: {},
-    },
-    {
-      label: 'same SHA different GITHUB_RUN_ID',
-      payload: JSON.stringify({ ...validReceipt, runId: '999999999' }),
-      envOverrides: {},
-    },
-    {
-      label: 'same run different GITHUB_RUN_ATTEMPT (rerun)',
-      payload: JSON.stringify({ ...validReceipt, runAttempt: '2' }),
-      envOverrides: {},
-    },
-    {
-      label: 'missing GITHUB_RUN_ID in environment',
-      payload: JSON.stringify(validReceipt),
-      envOverrides: { GITHUB_RUN_ID: '' },
-    },
-  ])('fails closed and runs full lane on $label', ({ payload, envOverrides }) => {
-    const dir = mkdtempSync(join(tmpdir(), 'along-checks-receipt-'));
-    try {
-      const receiptPath = join(dir, 'receipt.json');
-      if (typeof payload === 'string') writeFileSync(receiptPath, payload);
-      const env = {
-        ...validIdentity,
-        ...envOverrides,
-        CI_CHECK_INPUTS_BUILT: '1',
-        ...(payload === null ? {} : { CI_SOURCE_FIRST_RECEIPT: receiptPath }),
-      };
-      expect(isSourceFirstReceiptValid(env)).toBe(false);
-      expect(planLaneSteps('api', env).map((s) => s.kind)).toEqual([
-        'lint',
-        'typecheck',
-        'unit',
-        'boundaries',
-      ]);
-      expect(planLaneSteps('tooling', env).map((s) => s.kind)).toEqual([
-        'lint',
-        'unit',
-        'governance',
-        'governance',
-      ]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('deduplicates only equivalent lint/unit/boundaries when same-job same-run receipt is valid and never empties tooling', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'along-checks-valid-receipt-'));
-    try {
-      const receiptPath = join(dir, 'along-source-first-verified.json');
-      writeFileSync(receiptPath, JSON.stringify(validReceipt));
-      const env = {
-        ...validIdentity,
-        CI_CHECK_INPUTS_BUILT: '1',
-        CI_SOURCE_FIRST_RECEIPT: receiptPath,
-      };
-      expect(isSourceFirstReceiptValid(env)).toBe(true);
-      expect(planLaneSteps('web', env).map((s) => s.kind)).toEqual(['typecheck', 'app-build']);
-      expect(planLaneSteps('api', env).map((s) => s.kind)).toEqual(['typecheck']);
-      expect(planLaneSteps('packages', env).map((s) => s.kind)).toEqual(['typecheck']);
-      const toolingSteps = planLaneSteps('tooling', env);
-      expect(toolingSteps.map((s) => s.kind)).toEqual(['governance', 'governance']);
-      expect(toolingSteps.map((s) => s.args[0])).toEqual([
-        'scripts/check-gate-manifest.mjs',
-        'scripts/check-gates-executable.mjs',
-      ]);
-      const common = planLaneSteps('common', env);
-      expect(common).toHaveLength(5);
-      expect(common.map((s) => s.args[0])).toContain('scripts/check-docs-links.mjs');
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('workflow enforces unconditional common gates, api/packages/tooling-only source-first trigger, pre/post no-dist ordering before receipt, and no duplicate third verify', () => {
+  it('workflow runs unconditional common gates and lane checks directly without dist build or receipt steps', () => {
     const ciYaml = readFileSync(workflowPath, 'utf8');
     const checksJob = ciYaml.match(/  checks:\r?\n([\s\S]*?)\r?\n  database:/)?.[1];
     expect(checksJob).toBeDefined();
     expect(checksJob).not.toContain('Verify full local gate chain');
+    expect(checksJob).not.toContain('Verify source-first unit and gates without dist');
+    expect(checksJob).not.toContain('Build shared check inputs once');
+    expect(checksJob).not.toContain('CI_SOURCE_FIRST_RECEIPT');
+    expect(checksJob).not.toContain('CI_CHECK_INPUTS_BUILT');
+    expect(checksJob).not.toContain('build:api');
+    expect(checksJob).not.toContain('build:packages');
 
     const commonBlock = checksJob!.match(
       /- name: Check common gates\r?\n([\s\S]*?)(?=\r?\n      - name:)/,
@@ -407,32 +324,6 @@ describe('CI checks same-job source-first deduplication', () => {
     // Common gates must stay unconditional even when all lanes are reused (`checks: []`).
     expect(commonBlock).not.toMatch(/^\s*if:/m);
     expect(commonBlock).toContain('bun scripts/ci/checks.mjs common');
-
-    const sourceFirstBlock = checksJob!.match(
-      /- name: Verify source-first unit and gates without dist\r?\n([\s\S]*?)(?=\r?\n      - name:)/,
-    )?.[1];
-    expect(sourceFirstBlock).toBeDefined();
-    const ifLine = sourceFirstBlock!.match(/^\s*if:\s*(.+)$/m)?.[1] ?? '';
-    expect(ifLine).toContain("'api'");
-    expect(ifLine).toContain("'packages'");
-    expect(ifLine).toContain("'tooling'");
-    expect(ifLine).not.toContain("'web'");
-
-    const distAssertion =
-      'for dir in apps/api/dist packages/contracts/dist packages/stream-protocol/dist packages/time-core/dist packages/office-materials/dist;';
-    const firstDistIndex = sourceFirstBlock!.indexOf(distAssertion);
-    const verifyIndex = sourceFirstBlock!.indexOf('bun run verify -- --skip typecheck');
-    const secondDistIndex = sourceFirstBlock!.indexOf(distAssertion, verifyIndex);
-    const receiptWriteIndex = sourceFirstBlock!.indexOf('CI_SOURCE_FIRST_RECEIPT=');
-    expect(firstDistIndex).toBeGreaterThan(-1);
-    expect(verifyIndex).toBeGreaterThan(firstDistIndex);
-    expect(secondDistIndex).toBeGreaterThan(verifyIndex);
-    expect(receiptWriteIndex).toBeGreaterThan(secondDistIndex);
-    expect(sourceFirstBlock).toContain('test ! -d "$dir"');
-    expect(sourceFirstBlock).toContain('${{ github.sha }}');
-    expect(sourceFirstBlock).toContain('${{ github.job }}');
-    expect(sourceFirstBlock).toContain('${{ github.run_id }}');
-    expect(sourceFirstBlock).toContain('${{ github.run_attempt }}');
   });
 });
 
@@ -650,7 +541,7 @@ describe('Playwright E2E and Bun unit discovery isolation', () => {
     const unitScript = readFileSync(join(root, 'scripts/test-unit.mjs'), 'utf8');
     expect(unitScript).toContain('--path-ignore-patterns "**/e2e/**"');
 
-    const webSteps = planLaneSteps('web', {});
+    const webSteps = planLaneSteps('web');
     const webUnitSteps = webSteps.filter((step) => step.kind === 'unit');
     expect(webUnitSteps.length).toBeGreaterThanOrEqual(1);
     for (const step of webUnitSteps) {

@@ -1,7 +1,7 @@
-import { FIXTURE_V1 } from './fixtures/fixture-v1.js';
-import { sameValue } from './immutable.js';
-import { parseUtcEpoch } from './civil.js';
-import type { TimeRuleset } from './types.js';
+import { FIXTURE_V1 } from './fixtures/fixture-v1';
+import { sameValue } from './immutable';
+import { parseUtcEpoch } from './civil';
+import type { TimeRuleset } from './types';
 
 // A version identifies content, not merely a label. Never repair a damaged pack.
 export function isSupportedRuleset(value: unknown): value is TimeRuleset {

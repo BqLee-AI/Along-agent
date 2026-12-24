@@ -100,15 +100,15 @@ docs/              使用指南、设计、API、数据与决策
 
 ## 验证速查
 
-| 目标                       | 根目录命令                                                                     |
-| -------------------------- | ------------------------------------------------------------------------------ |
-| 构建共享包、API 或全部应用 | `bun run build:packages`、`bun run build:api`、`bun run build`                 |
-| 静态检查                   | `bun run lint`、`bun run typecheck`、`bun run depcruise`                       |
-| 格式修复与检查             | `bun run format`、`bun run format:check`                                       |
-| 单元与统一门禁             | `bun run test:unit`、`bun run verify`                                          |
-| 真实契约与数据库           | `bun run test:contracts`、`bun run test:integration`、`bun run test:scheduler` |
-| Web 端到端                 | `bun run test:e2e`                                                             |
-| 行为规范                   | `bunx --bun --no-install openspec validate --all --strict`                     |
+| 目标                           | 根目录命令                                                                     |
+| ------------------------------ | ------------------------------------------------------------------------------ |
+| 构建需打包的应用（Web 与扩展） | `bun run build`                                                                |
+| 静态检查                       | `bun run lint`、`bun run typecheck`、`bun run depcruise`                       |
+| 格式修复与检查                 | `bun run format`、`bun run format:check`                                       |
+| 单元与统一门禁                 | `bun run test:unit`、`bun run verify`                                          |
+| 真实契约与数据库               | `bun run test:contracts`、`bun run test:integration`、`bun run test:scheduler` |
+| Web 端到端                     | `bun run test:e2e`                                                             |
+| 行为规范                       | `bunx --bun --no-install openspec validate --all --strict`                     |
 
 环境前提、证据和提交规范见[贡献指南](CONTRIBUTING.md)。进度与建议请查 [Issues](https://github.com/BqLee-AI/Along-agent/issues)，待决边界见[产品清单](docs/prd/04-acceptance-open-questions.md)。
 

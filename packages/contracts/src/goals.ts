@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { workspaceSummarySchema } from './workspaces.js';
+import { workspaceSummarySchema } from './workspaces';
 
 const uuid = z.string().uuid();
 const text = z.string().min(1).max(8192);

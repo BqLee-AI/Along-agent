@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { McpModelToolNameSchema } from './remote-mcp.js';
+import { McpModelToolNameSchema } from './remote-mcp';
 
 export const SKILL_FILE_MAX_BYTES = 64 * 1024;
 export const SKILL_BODY_MAX_BYTES = 16 * 1024;

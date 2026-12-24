@@ -1,11 +1,11 @@
-export * from './browser-use.js';
-export * from './entitlements.js';
-export { ERROR_CODES, httpStatusForError } from './errors.js';
-export type { ErrorEntry, ErrorName } from './errors.js';
-export { EnvelopeSchema, ErrorBodySchema } from './envelope.js';
-export type { Envelope, ErrorBody } from './envelope.js';
-export { HealthSchema } from './health.js';
-export type { Health } from './health.js';
+export * from './browser-use';
+export * from './entitlements';
+export { ERROR_CODES, httpStatusForError } from './errors';
+export type { ErrorEntry, ErrorName } from './errors';
+export { EnvelopeSchema, ErrorBodySchema } from './envelope';
+export type { Envelope, ErrorBody } from './envelope';
+export { HealthSchema } from './health';
+export type { Health } from './health';
 export {
   HARNESS_CONTEXT_PROTOCOL_VERSION,
   HARNESS_MAX_FRAME_BYTES,
@@ -50,7 +50,7 @@ export {
   HarnessApprovalDecisionSchema,
   RunModelSelectionSchema,
   RunViewSchema,
-} from './harness.js';
+} from './harness';
 export type {
   ExecutionKind,
   HarnessUsage,
@@ -79,10 +79,10 @@ export type {
   HarnessModelReply,
   HarnessApprovalDecision,
   RunView,
-} from './harness.js';
-export * from './workspaces.js';
-export * from './document-approvals.js';
-export { AvatarDataUrlSchema } from './avatar.js';
+} from './harness';
+export * from './workspaces';
+export * from './document-approvals';
+export { AvatarDataUrlSchema } from './avatar';
 export {
   authInitializeSchema,
   authClaimSchema,
@@ -130,7 +130,7 @@ export {
   authInvitationsSchema,
   authSessionsSchema,
   authUsersSchema,
-} from './auth.js';
+} from './auth';
 export type {
   AuthInitializeInput,
   AuthClaimInput,
@@ -158,25 +158,25 @@ export type {
   AuthDisableUserInput,
   AuthDeletionRequestInput,
   AuthListQuery,
-} from './auth.js';
-export * from './conversations.js';
-export * from './followup-notices.js';
-export * from './chat-files.js';
-export * from './approvals.js';
-export * from './external-action-approvals.js';
-export * from './connector-write-grants.js';
-export * from './recurring-reminders.js';
-export * from './goals.js';
-export * from './model-providers.js';
-export * from './remote-mcp.js';
-export * from './skills.js';
-export * from './oversight.js';
-export * from './desktop.js';
-export * from './attachments.js';
-export * from './sandbox.js';
+} from './auth';
+export * from './conversations';
+export * from './followup-notices';
+export * from './chat-files';
+export * from './approvals';
+export * from './external-action-approvals';
+export * from './connector-write-grants';
+export * from './recurring-reminders';
+export * from './goals';
+export * from './model-providers';
+export * from './remote-mcp';
+export * from './skills';
+export * from './oversight';
+export * from './desktop';
+export * from './attachments';
+export * from './sandbox';
 export {
   SEARCH_BUDGET_MAX_SETTING,
   SearchBudgetSettingsSchema,
   SearchBudgetViewSchema,
-} from './search-budget.js';
-export type { SearchBudgetSettings, SearchBudgetView } from './search-budget.js';
+} from './search-budget';
+export type { SearchBudgetSettings, SearchBudgetView } from './search-budget';

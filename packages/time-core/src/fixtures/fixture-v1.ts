@@ -1,7 +1,7 @@
 // FIXTURE_V1 frozen ruleset content (docs/demo/time-core-golden-cases.md 前置).
 // Covers design/05 §4 2027 dates and golden-doc 2026 dates (both spring sets).
-import type { TimeRuleset } from '../types.js';
-import { freezeValue } from '../immutable.js';
+import type { TimeRuleset } from '../types';
+import { freezeValue } from '../immutable';
 
 export const FIXTURE_V1: TimeRuleset = freezeValue({
   ruleset_id: 'FIXTURE_V1',

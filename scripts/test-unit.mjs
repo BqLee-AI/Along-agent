@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// 共享包通过 `"bun": "./src/index.ts"` 条件导出直接提供源码，单测不前置 build:packages。
+// 共享包直接从 src/index.ts 导出源码，单测不前置任何构建步骤。
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';

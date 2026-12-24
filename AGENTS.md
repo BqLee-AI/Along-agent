@@ -14,7 +14,7 @@ TypeScript + Next.js（App Router）+ PostgreSQL 16 的云端个人助理；包�
 > 以根 `package.json` scripts 为准，禁止自创。
 
 - 安装依赖：`bun install --frozen-lockfile`
-- 构建：`bun run build:packages`；`bun run build` 先包后应用，`bun run build:api` 构建 API 及依赖；其他需要产物的入口先构建依赖包。
+- 构建：`bun run build` 构建需要打包的应用（`apps/web`）；共享包和 `apps/api` 直接从源码运行与类型检查，无 `dist/` 构建链。
 - 本地启动：`bun run dev`（`apps/api` 3000 `ROLE=all`、`apps/web` 3100；需 `DATABASE_URL`、`TZDB_VERSION`）
 - 类型检查：`bun run typecheck`；Lint：`bun run lint`（Oxlint 1.89.0）
 - 测试：`bun run test:unit`、`bun run test:contracts`（API 进程内/HTTP 双跑及契约包）、`bun run test:integration`（全部 DB 集成文件）、`bun run test:scheduler`（D9 指定集）；使用 `bun:test`，保持文件级隔离，不以文件内 concurrent 替代。
@@ -44,7 +44,7 @@ TypeScript + Next.js（App Router）+ PostgreSQL 16 的云端个人助理；包�
 - 测试保护合同和可观察结果；测试先行须实际观察目标行为缺失导致的 Red，再最小实现 Green、绿色下重构。环境失败、事后补测或变异证据不得冒充 TDD。
 - 在现有 PR Verification 中如实记录策略、Red/Green 或替代依据及真实路径验证；不要求红色 commit，不以测试通过替代真实验收。详细规则见 [CONTRIBUTING §6.1](CONTRIBUTING.md#61-测试策略与测试先行)。
 - D1–D10 是合并门槛（见 `docs/design/13-p0-bootstrap-and-ci-rules.md` §3）：time-core 零依赖、展示禁算时间、唯一约束、只追加、空环境冒烟、契约双跑、取消后触发数=0、口径天花板，每条必有变红测试。
-- 编写或修改 PG 集成测试夹具前先核对目标表最新迁移 DDL 的 `NOT NULL`/`CHECK` 约束；改动共享契约或 ViewModel 必填字段/方法后，先全仓检索同步所有测试夹具，再本地跑完 `format:check`、`build:packages`、全仓 `typecheck`、`lint`、`depcruise` 及相关单测后再推送。
+- 编写或修改 PG 集成测试夹具前先核对目标表最新迁移 DDL 的 `NOT NULL`/`CHECK` 约束；改动共享契约或 ViewModel 必填字段/方法后，先全仓检索同步所有测试夹具，再本地跑完 `format:check`、全仓 `typecheck`、`lint`、`depcruise` 及相关单测后再推送。
 - 提交前类型检查和测试必须全部通过；任一红即合并不通过。
 
 ## 文档索引

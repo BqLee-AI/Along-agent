@@ -36,6 +36,19 @@ export function envelope<T extends z.ZodTypeAny>(data: T) {
     request_id: z.string(),
   });
 }
-export function responses<T extends z.ZodTypeAny>(data: T) {
-  return { 200: envelope(data), ...errorResponses };
+/**
+ * Spread `errorResponses` while preserving numeric status-code keys in TypeScript.
+ * Without the intersection return type, object spread widens numeric keys to strings
+ * (`"422"`), which collides with Elysia's numeric `422` key and collapses Eden's
+ * `TreatyResponse` error branch to `unknown` when consuming `client-type.ts` from source.
+ */
+export function withErrorResponses<R extends Record<number, z.ZodTypeAny>>(
+  success: R,
+): R & typeof errorResponses {
+  return { ...success, ...errorResponses };
+}
+export function responses<T extends z.ZodTypeAny>(
+  data: T,
+): { 200: ReturnType<typeof envelope<T>> } & typeof errorResponses {
+  return withErrorResponses({ 200: envelope(data) });
 }

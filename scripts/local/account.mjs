@@ -57,7 +57,7 @@ export function createAccountTerminalIO() {
 }
 
 const registryProgram = `
-import {configureWorkspaceRegistry,listWorkspaces,getWorkspaceGrant} from './apps/api/dist/features/workspaces/public.js';
+import {configureWorkspaceRegistry,listWorkspaces,getWorkspaceGrant} from './apps/api/src/features/workspaces/public.ts';
 const input=JSON.parse(await Bun.stdin.text());
 const report=await configureWorkspaceRegistry(input);
 const owners=Array.isArray(input)?[...new Set(input.map(v=>v?.owner_id).filter(v=>typeof v==='string'))]:[];

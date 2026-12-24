@@ -5,11 +5,11 @@ import {
   RunModelSelectionSchema,
   RunStatusSchema,
   RunViewSchema,
-} from './harness.js';
-import { SkillMetadataSchema, SkillSelectionSchema } from './skills.js';
-import { McpModelToolNameSchema } from './remote-mcp.js';
-import { MessageAttachmentViewSchema } from './attachments.js';
-import { ExternalActionKindSchema } from './external-action-approvals.js';
+} from './harness';
+import { SkillMetadataSchema, SkillSelectionSchema } from './skills';
+import { McpModelToolNameSchema } from './remote-mcp';
+import { MessageAttachmentViewSchema } from './attachments';
+import { ExternalActionKindSchema } from './external-action-approvals';
 
 // PostgreSQL timestamps are rendered in UTC at their stored microsecond
 // precision. Keep them as strings: Date would discard the keyset's last digits.

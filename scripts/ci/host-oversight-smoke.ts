@@ -91,7 +91,7 @@ try {
   }
   function start(role: 'api' | 'worker') {
     // A Windows bin shim can exit while leaving its Worker child alive.
-    const child = Bun.spawn([process.execPath, '--no-env-file', 'apps/api/dist/main.js'], {
+    const child = Bun.spawn([process.execPath, '--no-env-file', 'apps/api/src/main.ts'], {
       env: {
         ...process.env,
         ROLE: role,

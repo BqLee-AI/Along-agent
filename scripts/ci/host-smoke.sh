@@ -64,7 +64,7 @@ suite() {
       -addext "subjectAltName=DNS:localhost" -keyout "$tls/key.pem" -out "$tls/cert.pem" >/dev/null 2>&1
     export ALONG_HOST_TLS_CERT="$tls/cert.pem" ALONG_HOST_TLS_KEY="$tls/key.pem"
     export NODE_EXTRA_CA_CERTS="$tls/cert.pem"
-    PORT=3001 bun --no-env-file apps/api/dist/main.js &
+    PORT=3001 bun --no-env-file apps/api/src/main.ts &
     pid=$!
     result=0
     bun scripts/ci/host-smoke.mjs https://localhost:3001 || result=$?

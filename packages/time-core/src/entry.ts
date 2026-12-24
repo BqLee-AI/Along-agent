@@ -6,10 +6,10 @@ import {
   parseUtcEpoch,
   parseWall,
   wallPartsToString,
-} from './civil.js';
-import type { AliasTable, FoldChoice, TimeRuleset } from './types.js';
-import { freezeValue, sameValue } from './immutable.js';
-import { isSupportedRuleset, utcInCoverage } from './profile.js';
+} from './civil';
+import type { AliasTable, FoldChoice, TimeRuleset } from './types';
+import { freezeValue, sameValue } from './immutable';
+import { isSupportedRuleset, utcInCoverage } from './profile';
 
 export type EntryClass = 'normalize_ok' | 'clarify' | 'reject' | 'error';
 

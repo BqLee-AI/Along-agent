@@ -11,22 +11,22 @@ export type {
   TimeRuleset,
   ZoneRules,
   ZoneTransition,
-} from './types.js';
-export { FIXTURE_V1 } from './fixtures/fixture-v1.js';
-export { normalize, formatUtc } from './normalize.js';
-export { classifyEntry, findReminderDirective, ALIAS_TABLE_V1 } from './entry.js';
-export type { EntryClass, EntryClassifyResult } from './entry.js';
-export type { EntryInput } from './entry.js';
-export { isSupportedRuleset, utcInCoverage } from './profile.js';
-export { freezeValue, sameValue } from './immutable.js';
-export { reminderDateExpression, reminderTimezoneReply } from './reminder-source.js';
-export { addElapsed, utcToLocal } from './elapsed.js';
-export type { UtcToLocalResult } from './elapsed.js';
-export { isOriginalSlot, nextWallOccurrence, WALL_CLOCK_PATTERN } from './wall-occurrence.js';
+} from './types';
+export { FIXTURE_V1 } from './fixtures/fixture-v1';
+export { normalize, formatUtc } from './normalize';
+export { classifyEntry, findReminderDirective, ALIAS_TABLE_V1 } from './entry';
+export type { EntryClass, EntryClassifyResult } from './entry';
+export type { EntryInput } from './entry';
+export { isSupportedRuleset, utcInCoverage } from './profile';
+export { freezeValue, sameValue } from './immutable';
+export { reminderDateExpression, reminderTimezoneReply } from './reminder-source';
+export { addElapsed, utcToLocal } from './elapsed';
+export type { UtcToLocalResult } from './elapsed';
+export { isOriginalSlot, nextWallOccurrence, WALL_CLOCK_PATTERN } from './wall-occurrence';
 export type {
   RecurringWallOccurrenceResult,
   RecurringWallRule,
   WallCadence,
   WallOccurrenceOptions,
   WallOccurrenceResult,
-} from './wall-occurrence.js';
+} from './wall-occurrence';

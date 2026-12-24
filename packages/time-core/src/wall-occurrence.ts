@@ -1,8 +1,8 @@
-import { civilFromEpoch, daysInMonth, daysSinceEpoch, pad2, parseWall } from './civil.js';
-import { utcToLocal } from './elapsed.js';
-import { normalize } from './normalize.js';
-import { isSupportedRuleset } from './profile.js';
-import type { AmbiguousCandidate, FoldChoice, NormalizeOk, TimeRuleset } from './types.js';
+import { civilFromEpoch, daysInMonth, daysSinceEpoch, pad2, parseWall } from './civil';
+import { utcToLocal } from './elapsed';
+import { normalize } from './normalize';
+import { isSupportedRuleset } from './profile';
+import type { AmbiguousCandidate, FoldChoice, NormalizeOk, TimeRuleset } from './types';
 
 export type WallCadence =
   | { frequency: 'daily'; time: string }
