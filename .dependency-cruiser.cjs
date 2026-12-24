@@ -37,6 +37,7 @@ const featureAdapters = exactPaths([
   'apps/api/src/features/email-connectors/controller.ts',
   'apps/api/src/features/followups/controller.ts',
   'apps/api/src/features/identity/account/controller.ts',
+  'apps/api/src/features/local-browser/controller.ts',
   'apps/api/src/features/memory/controller.ts',
   'apps/api/src/features/news-briefings/controller.ts',
   'apps/api/src/features/news-briefings/wechat-controller.ts',

@@ -129,4 +129,9 @@ BEGIN
     EXECUTE format('GRANT UPDATE (verifier) ON TABLE %I.office_write_oauth TO along_worker', target_schema);
     EXECUTE format('GRANT UPDATE (device_ciphertext) ON TABLE %I.office_write_device_attempts TO along_worker', target_schema);
   END IF;
+  -- 0094: local browser leases & one-shot command ledger (no DELETE for runtime roles).
+  IF to_regclass(format('%I.local_browser_leases', target_schema)) IS NOT NULL THEN
+    EXECUTE format('REVOKE ALL ON TABLE %1$I.local_browser_leases, %1$I.local_browser_commands FROM along_app, along_worker', target_schema);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE ON TABLE %1$I.local_browser_leases, %1$I.local_browser_commands TO along_app, along_worker', target_schema);
+  END IF;
 END $$;

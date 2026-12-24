@@ -1,9 +1,9 @@
 ## 1. Phase 2-1：单标签页租约与一次性命令账本底座（迁移 0094）
 
-- [ ] 1.1 新增迁移 `infra/migrations/0094_local_browser_leases.sql`（新建 `local_browser_leases` 与 `local_browser_commands` 表，启用 `ENABLE/FORCE ROW LEVEL SECURITY`、`UNIQUE(invocation_id)` 一次性派发约束、心跳与状态索引），生成 `scripts/local/baselines/0094-checks.json`，同步 `infra/db/init-roles.sql` 与全部 `scripts/test/local-*.test.ts` 版本基线（超时保持 `90_000`）
-- [ ] 1.2 在 `packages/contracts/` 定义严格校验的本机单页租约、命令、动作前待批摘要与结果 DTO（不破坏任何现有 `.strict()` 夹具）
-- [ ] 1.3 在 `apps/api/src/db/signal-hub.ts` 新增 `local_browser` 跨进程唤醒主题；在 `apps/api/src/features/local-browser/` 实现租约创建、列表、心跳续租、跨站显式授权、即时吊销、长轮询认领（`next-command`）、一次性结果提交与动作前审批决议用例
-- [ ] 1.4 在 `apps/api/src/http/extension-policy.ts` 仅新增 `/api/v1/local-browser/leases/*` 窄路径及本机租约绑定 Run 的受限恢复路径，严守 `POST /api/v1/bots` 前置 403、`EXTENSION_MINIMAL_TOOL_ALLOWLIST` 与既有扩展隔离边界零退化，并补齐 API 单元与 PG16 集成测试
+- [x] 1.1 新增迁移 `infra/migrations/0094_local_browser_leases.sql`（新建 `local_browser_leases` 与 `local_browser_commands` 表，启用 `ENABLE/FORCE ROW LEVEL SECURITY`、`UNIQUE(invocation_id)` 一次性派发约束、心跳与状态索引），生成 `scripts/local/baselines/0094-checks.json`，同步 `infra/db/init-roles.sql` 与全部 `scripts/test/local-*.test.ts` 版本基线（超时保持 `90_000`）
+- [x] 1.2 在 `packages/contracts/` 定义严格校验的本机单页租约、命令、动作前待批摘要与结果 DTO（不破坏任何现有 `.strict()` 夹具）
+- [x] 1.3 在 `apps/api/src/db/signal-hub.ts` 新增 `local_browser` 跨进程唤醒主题；在 `apps/api/src/features/local-browser/` 实现租约创建、列表、心跳续租、跨站显式授权、即时吊销、长轮询认领（`next-command`）、一次性结果提交与动作前审批决议用例
+- [x] 1.4 在 `apps/api/src/http/extension-policy.ts` 仅新增 `/api/v1/local-browser/leases/*` 窄路径及本机租约绑定 Run 的受限恢复路径，严守 `POST /api/v1/bots` 前置 403、`EXTENSION_MINIMAL_TOOL_ALLOWLIST` 与既有扩展隔离边界零退化，并补齐 API 单元与 PG16 集成测试
 
 ## 2. Phase 2-2：Chrome/Edge MV3 单页 CDP 执行器与侧栏接管 UI
 
