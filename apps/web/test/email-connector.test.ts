@@ -223,17 +223,17 @@ describe('personal email connector web experience', () => {
     expect(container.querySelector('[aria-label="个人邮箱 alice@qq.com"]')).not.toBeNull();
     expect(container.textContent).not.toContain('qq-auth-code-16');
 
-    // Two-step disconnect confirmation
+    // Two-step full disconnect confirmation (B2 distinguishes 停用读取 / 撤销发信 / 断开整个连接)
     await act(async () => {
-      findButton('断开连接', container)!.click();
+      findButton('断开整个连接', container)!.click();
     });
     expect(
-      container.querySelector('[role="alertdialog"][aria-label="确认断开个人邮箱"]'),
+      container.querySelector('[role="alertdialog"][aria-label="确认断开整个邮箱连接"]'),
     ).not.toBeNull();
     expect(calls.some((c) => c.url.endsWith('/disconnect'))).toBe(false);
 
     await act(async () => {
-      findButton('确认断开并撤销授权', container)!.click();
+      findButton('确认断开并撤销全部授权', container)!.click();
     });
     expect(calls.some((c) => c.url.endsWith('/disconnect') && c.csrf === 'csrf-email')).toBe(true);
   });

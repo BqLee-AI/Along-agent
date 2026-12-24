@@ -26,8 +26,14 @@ import {
   createExternalActionWorker,
   type ExternalActionConfig,
 } from '../features/approvals/public.js';
-import { createOfficeLearning } from '../features/office-connectors/public.js';
-import { createEmailConnectorService } from '../features/email-connectors/public.js';
+import {
+  createOfficeLearning,
+  createOfficeWriteService,
+} from '../features/office-connectors/public.js';
+import {
+  createEmailConnectorService,
+  createEmailSendActionCapability,
+} from '../features/email-connectors/public.js';
 import { startAccountWork } from '../worker/account-work.js';
 import { createUserModelTransport } from '../features/model-providers/public.js';
 import { loadTimeContext } from '../features/time/public.js';
@@ -89,9 +95,6 @@ export async function startApplication(
     const registry = await loadWorkspaceRegistry();
     const timeContext = loadTimeContext(process.env.TZDB_VERSION);
     const harness = loadHarnessServices();
-    // Part-2A intentionally registers no writer. A learning/read grant is not
-    // external write authority; Part-2B must supply both explicit authority and executor.
-    const externalActionConfig: ExternalActionConfig = {};
     function services(pool: Pool | null) {
       const officeLearning = pool
         ? createOfficeLearning(pool, undefined, undefined, async (ownerId, purpose) => {
@@ -116,7 +119,21 @@ export async function startApplication(
             }
           })
         : undefined;
+      const officeWrite = pool ? createOfficeWriteService(pool) : undefined;
       const emailConnector = pool ? createEmailConnectorService(pool) : undefined;
+      // Sub-PR 1 registers only explicit write targets (SMTP + Feishu write grants).
+      // SourceAuthority stays intentionally undefined until Sub-PR 2 so proposal creation
+      // remains fail-closed until Agent/standing source verification lands.
+      const externalActionConfig: ExternalActionConfig =
+        pool && officeWrite
+          ? {
+              targets: {
+                email_send: createEmailSendActionCapability(pool),
+                feishu_calendar_upsert: officeWrite.calendarCapability,
+                feishu_doc_write: officeWrite.docCapability,
+              },
+            }
+          : {};
       const proactiveService = pool
         ? createProactiveService(pool, officeLearning, { time: timeContext })
         : undefined;
@@ -142,6 +159,7 @@ export async function startApplication(
         // Programmatic fixture DI only; production main supplies no outbound exceptions.
         remoteMcpOptions: options.remoteMcpOptions,
         officeLearning,
+        officeWrite,
         emailConnector,
         proactiveService,
         standingTasks,
@@ -205,7 +223,10 @@ export async function startApplication(
       if (pool && officeLearning) {
         let standingExecution: Promise<void> | undefined;
         let externalActionExecution: Promise<void> | undefined;
-        const externalActions = createExternalActionWorker({ pool, config: externalActionConfig });
+        const externalActions = createExternalActionWorker({
+          pool,
+          config: background.externalActionConfig,
+        });
         const stopPhases = startAccountWork([
           {
             name: 'external-actions',

@@ -6,6 +6,22 @@ import { MeSchema } from '@/shared/session/identity';
 const base = '/api/v1/connectors/email';
 
 const tlsMode = z.enum(['imaps', 'starttls']);
+const smtpTlsMode = z.enum(['smtps', 'starttls']);
+const emailWriteGrantView = z.object({
+  connectionId: z.string().uuid(),
+  purpose: z.literal('email_send'),
+  senderAddress: z.string(),
+  smtpHost: z.string(),
+  smtpPort: z.number().int(),
+  tlsMode: smtpTlsMode,
+  hasCredential: z.boolean(),
+  status: z.enum(['connected', 'revoked']),
+  revision: z.string(),
+  writeGrantRevision: z.string(),
+  lastVerifiedAt: z.string().nullable(),
+  lastErrorCode: z.string().nullable(),
+  updatedAt: z.string(),
+});
 const folderView = z.object({
   id: z.string(),
   name: z.string(),
@@ -29,7 +45,8 @@ const connectionView = z.object({
   folders: z.array(folderView),
   lookbackDays: z.number().int(),
   maxMessagesPerRead: z.number().int(),
-  status: z.literal('connected'),
+  status: z.enum(['connected', 'revoked']),
+  writeGrant: emailWriteGrantView.nullable().optional(),
   revision: z.string(),
   lastVerifiedAt: z.string().nullable(),
   lastErrorCode: z.string().nullable(),
@@ -43,12 +60,25 @@ const probeResponse = z.object({
   ok: z.literal(true),
   folders: z.array(discoveredFolder),
 });
+const disableReadResponse = z.object({
+  disabled: z.literal(true),
+  id: z.string(),
+});
+const revokeWriteResponse = z.object({
+  revoked: z.literal(true),
+  connectionId: z.string(),
+});
+const smtpProbeResponse = z.object({
+  ok: z.literal(true),
+});
 const disconnectResponse = z.object({
   disconnected: z.literal(true),
   id: z.string(),
 });
 
 export type EmailTlsMode = z.infer<typeof tlsMode>;
+export type EmailWriteTlsMode = z.infer<typeof smtpTlsMode>;
+export type EmailWriteGrantView = z.infer<typeof emailWriteGrantView>;
 export type EmailFolderView = z.infer<typeof folderView>;
 export type EmailDiscoveredFolder = z.infer<typeof discoveredFolder>;
 export type EmailConnectionView = z.infer<typeof connectionView>;
@@ -269,6 +299,14 @@ export function emailConnectorError(error: unknown, fallback: string): string {
       return '修改邮箱地址、主机、端口或加密模式时，必须显式提供新的授权码。';
     if (reason === 'EMAIL_CONNECTION_CHANGED')
       return '邮箱连接配置已变更，请刷新当前状态后再操作。';
+    if (reason === 'EMAIL_WRITE_GRANT_CHANGED')
+      return 'SMTP 发信配置已变更，请刷新当前状态后再操作。';
+    if (reason === 'SMTP_IDENTITY_MISMATCH') return '发件身份必须与所属邮箱连接的地址一致。';
+    if (reason === 'SMTP_AUTH_FAILED') return 'SMTP 认证失败，请检查发件身份和授权码。';
+    if (reason === 'SMTP_TLS_FAILED') return 'SMTP TLS 证书或加密升级校验失败，已拒绝明文降级。';
+    if (reason === 'SMTP_TIMEOUT')
+      return '连接 SMTP 服务器超时，请检查主机、端口或网络状态后重试。';
+    if (reason === 'SMTP_CONNECTION_FAILED') return '无法连接到 SMTP 服务器，请检查配置后重试。';
     if (error.publicMessage) return error.publicMessage;
   }
   return fallback;
@@ -364,6 +402,64 @@ export const emailConnectorApi = {
   ) {
     return connectionView.parse(
       await postJson(`${base}/${encodeURIComponent(id)}/update`, input, csrf, signal),
+    );
+  },
+  async disableRead(id: string, revision: string, csrf: string, signal?: AbortSignal) {
+    return disableReadResponse.parse(
+      await postJson(`${base}/${encodeURIComponent(id)}/disable-read`, { revision }, csrf, signal),
+    );
+  },
+  async probeWriteCredentials(
+    id: string,
+    input: {
+      senderAddress: string;
+      smtpHost: string;
+      smtpPort: number;
+      tlsMode: EmailWriteTlsMode;
+      password: string;
+    },
+    csrf: string,
+    signal?: AbortSignal,
+  ) {
+    return smtpProbeResponse.parse(
+      await postJson(
+        `${base}/${encodeURIComponent(id)}/write/probe`,
+        { mode: 'credentials', ...input },
+        csrf,
+        signal,
+      ),
+    );
+  },
+  async probeWriteSaved(id: string, revision: string, csrf: string, signal?: AbortSignal) {
+    return smtpProbeResponse.parse(
+      await postJson(
+        `${base}/${encodeURIComponent(id)}/write/probe`,
+        { mode: 'saved', revision },
+        csrf,
+        signal,
+      ),
+    );
+  },
+  async saveWrite(
+    id: string,
+    input: {
+      revision?: string;
+      senderAddress: string;
+      smtpHost: string;
+      smtpPort: number;
+      tlsMode: EmailWriteTlsMode;
+      credential: { action: 'keep' } | { action: 'replace'; password: string };
+    },
+    csrf: string,
+    signal?: AbortSignal,
+  ) {
+    return emailWriteGrantView.parse(
+      await postJson(`${base}/${encodeURIComponent(id)}/write`, input, csrf, signal),
+    );
+  },
+  async revokeWrite(id: string, revision: string, csrf: string, signal?: AbortSignal) {
+    return revokeWriteResponse.parse(
+      await postJson(`${base}/${encodeURIComponent(id)}/write/revoke`, { revision }, csrf, signal),
     );
   },
   async disconnect(id: string, revision: string, csrf: string, signal?: AbortSignal) {

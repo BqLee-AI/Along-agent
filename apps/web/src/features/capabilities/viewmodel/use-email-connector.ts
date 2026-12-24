@@ -11,7 +11,15 @@ import {
   type EmailTlsMode,
 } from '../model/email-connector';
 
-export type EmailPendingAction = null | 'load' | 'probe' | 'save' | 'update' | 'disconnect';
+export type EmailPendingAction =
+  | null
+  | 'load'
+  | 'probe'
+  | 'save'
+  | 'update'
+  | 'disableRead'
+  | 'revokeWrite'
+  | 'disconnect';
 
 export interface EmailCreateFormState {
   presetId: EmailProviderPresetId;
@@ -77,6 +85,8 @@ export function useEmailConnector() {
   const [addingAnother, setAddingAnother] = useState(false);
 
   const [editing, setEditing] = useState<EmailEditFormState | null>(null);
+  const [confirmDisableReadId, setConfirmDisableReadId] = useState<string | null>(null);
+  const [confirmRevokeWriteId, setConfirmRevokeWriteId] = useState<string | null>(null);
   const [confirmDisconnectId, setConfirmDisconnectId] = useState<string | null>(null);
 
   const probeAbortRef = useRef<AbortController | null>(null);
@@ -547,6 +557,51 @@ export function useEmailConnector() {
     }
   }, [ownerId, editing, items, handleSessionResetIfNeeded]);
 
+  const disableRead = useCallback(
+    async (conn: EmailConnectionView) => {
+      if (!ownerId) return;
+      setPending('disableRead');
+      setError(null);
+      setNotice(null);
+      try {
+        const csrf = await emailConnectorApi.csrfForOwner(ownerId);
+        await emailConnectorApi.disableRead(conn.id, conn.revision, csrf);
+        setConfirmDisableReadId(null);
+        if (editing?.id === conn.id) setEditing(null);
+        await load();
+        setNotice('已停用只读读取并撤销 IMAP 文件夹范围；独立的 SMTP 发信授权未受影响。');
+      } catch (err) {
+        handleSessionResetIfNeeded(err);
+        setError(emailConnectorError(err, '停用邮箱读取失败。'));
+      } finally {
+        setPending(null);
+      }
+    },
+    [ownerId, editing, handleSessionResetIfNeeded, load],
+  );
+
+  const revokeWrite = useCallback(
+    async (conn: EmailConnectionView) => {
+      if (!ownerId || !conn.writeGrant || conn.writeGrant.status !== 'connected') return;
+      setPending('revokeWrite');
+      setError(null);
+      setNotice(null);
+      try {
+        const csrf = await emailConnectorApi.csrfForOwner(ownerId);
+        await emailConnectorApi.revokeWrite(conn.id, conn.writeGrant.revision, csrf);
+        setConfirmRevokeWriteId(null);
+        await load();
+        setNotice('已独立撤销 SMTP 发信授权；原有的只读 IMAP 范围仍可继续使用。');
+      } catch (err) {
+        handleSessionResetIfNeeded(err);
+        setError(emailConnectorError(err, '撤销 SMTP 发信授权失败。'));
+      } finally {
+        setPending(null);
+      }
+    },
+    [ownerId, handleSessionResetIfNeeded, load],
+  );
+
   const disconnect = useCallback(
     async (conn: EmailConnectionView) => {
       if (!ownerId) return;
@@ -558,8 +613,10 @@ export function useEmailConnector() {
         await emailConnectorApi.disconnect(conn.id, conn.revision, csrf);
         setItems((prev) => (prev ?? []).filter((item) => item.id !== conn.id));
         setConfirmDisconnectId(null);
+        setConfirmDisableReadId(null);
+        setConfirmRevokeWriteId(null);
         if (editing?.id === conn.id) setEditing(null);
-        setNotice('已断开该个人邮箱连接并撤销授权。相关常事与历史草稿已停止访问。');
+        setNotice('已断开整个邮箱连接并撤销读取与发信全部授权。');
       } catch (err) {
         handleSessionResetIfNeeded(err);
         setError(emailConnectorError(err, '断开个人邮箱连接失败。'));
@@ -588,6 +645,10 @@ export function useEmailConnector() {
     setEditing,
     cancelEdit,
     updateEditTargetField,
+    confirmDisableReadId,
+    setConfirmDisableReadId,
+    confirmRevokeWriteId,
+    setConfirmRevokeWriteId,
     confirmDisconnectId,
     setConfirmDisconnectId,
     clearSecrets,
@@ -600,6 +661,8 @@ export function useEmailConnector() {
     startEdit,
     refreshEditFolders,
     saveEdit,
+    disableRead,
+    revokeWrite,
     disconnect,
   };
 }
