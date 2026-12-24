@@ -86,6 +86,10 @@ import {
   createConversationController,
   conversationWriteScopes,
 } from '../features/conversations/controller.js';
+import {
+  createLocalBrowserController,
+  localBrowserWriteScope,
+} from '../features/local-browser/controller.js';
 import { loadTimeContext } from '../features/time/public.js';
 import type { AppDeps } from './contracts.js';
 import { configuredCaptchaVerifier, createSignupService } from '../features/identity/public.js';
@@ -133,6 +137,7 @@ export function createApp(deps: AppDeps) {
     ...memoryWriteScopes,
     ...oversightWriteScopes,
     ...conversationWriteScopes,
+    localBrowserWriteScope,
     ...botWriteScopes,
     ...skillWriteScopes,
   ];
@@ -353,6 +358,7 @@ export function createApp(deps: AppDeps) {
       .use(createTencentDocsController(deps.pool, access))
       .use(createNewsController(deps.pool, access))
       .use(createChannelsController(deps.pool, access))
+      .use(createLocalBrowserController(deps.pool, access))
       .use(
         createConversationController(
           {

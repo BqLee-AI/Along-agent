@@ -1,4 +1,5 @@
 export * from './browser-use.js';
+export * from './local-browser.js';
 export * from './entitlements.js';
 export { ERROR_CODES, httpStatusForError } from './errors.js';
 export type { ErrorEntry, ErrorName } from './errors.js';
