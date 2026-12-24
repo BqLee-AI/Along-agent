@@ -29,7 +29,7 @@
 ## 本机单标签页接管（Tab Lease）
 
 - **最小权限与显式启动：**扩展固定 `permissions` 保持为 `sidePanel`、`activeTab`、`scripting`、`storage`，`background.ts` 零被动页面监听；仅在 `optional_permissions` 声明 `debugger`，且只在用户点击「接管当前标签页」手势内按需申请并附加到单个 `http(s)` 标签页（拒绝 `chrome://`、`edge://`、`chrome-extension://`、`file://` 与无痕页）。
-- **租约账本与一次性派发：**[本机租约服务](../../apps/api/src/features/local-browser/service.ts)通过[迁移 0094](../../infra/migrations/0094_local_browser_leases.sql) 维护启用 RLS 的 `local_browser_leases` 与 `local_browser_commands` 表。租约以心跳续租（90 秒超时自动失效），每条工具调用按 `UNIQUE(invocation_id)` 最多入队并认领一次；已认领命令在超时、断连或吊销时标记为效果未知且绝不自动重发。
+- **租约账本与一次性派发：**[本机租约服务](../../apps/api/src/features/local-browser/service.ts)通过[迁移 0095](../../infra/migrations/0095_local_browser_leases.sql) 维护启用 RLS 的 `local_browser_leases` 与 `local_browser_commands` 表。租约以心跳续租（90 秒超时自动失效），每条工具调用按 `UNIQUE(invocation_id)` 最多入队并认领一次；已认领命令在超时、断连或吊销时标记为效果未知且绝不自动重发。
 - **同源锁、动作前确认与三路熔断：**执行器默认只允许操作初始 origin，跨站跳转立即停下返回 `origin_changed` 等待本人显式放行；高影响提交或「每步确认」模式在触发点击/提交前冻结动作摘要与 SHA-256 校验值并暂停，用户点击侧栏或 Web「批准并继续」后先提交审批决议，再恢复绑定同一令牌与租约的原 Run，由可信 Runtime 直发一次性 `release` 命令释放。Chrome 原生调试条「取消」、关闭受控标签页或点击「停止控制」均立即脱离调试器并吊销租约，取消关联 Run 时也会联动吊销。
 
 ## 网页内容如何进入消息
