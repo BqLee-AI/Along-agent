@@ -723,6 +723,12 @@ describe.skipIf(!databaseUrl)('local browser leases and command ledger on Postgr
             JSON.stringify(frozen),
           ],
         );
+        // `withLatest` requires a matching run_attempts row for /actions/cancel and /actions/resume.
+        await client.query(
+          `INSERT INTO run_attempts (id, owner_id, run_id, attempt_no, status)
+           VALUES ($1, $2, $3, 1, 'running')`,
+          [randomUUID(), ownerA.userId, id],
+        );
       }
       await bindLeaseToRun(client, {
         ownerId: ownerA.userId,
