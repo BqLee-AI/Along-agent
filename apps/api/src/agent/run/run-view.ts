@@ -182,6 +182,9 @@ export async function viewOf(
     status: run.status,
     ...(browserReport ? { browser_report: browserReport } : {}),
     ...(run.frozen_context?.browserUse ? { browser_use: true as const } : {}),
+    ...(run.frozen_context?.missingPermissions?.length
+      ? { missing_permissions: run.frozen_context.missingPermissions }
+      : {}),
     attempt_id: attempt.id,
     pause: pause
       ? { pause_id: pause.id, reason: pause.reason, purpose: pause.purpose, status: pause.state }

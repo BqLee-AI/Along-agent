@@ -13,6 +13,7 @@ import {
   ExecutionLifecycleSchema,
   ElapsedTimeBasisSchema,
   GoalResultSchema,
+  MissingBotPermissionSchema,
   TrustedExecutionContextSchema,
 } from './goals.js';
 import { MessagePageContextSchema, PageContextSchema } from './page-context.js';
@@ -1270,6 +1271,7 @@ export const RunViewSchema = z
     status: RunStatusSchema,
     browser_report: BrowserReportSchema.optional(),
     browser_use: z.literal(true).optional(),
+    missing_permissions: z.array(MissingBotPermissionSchema).min(1).max(8).optional(),
     sandbox_artifacts: z.array(SandboxArtifactViewSchema).max(64).optional(),
     wechat_delivery: z
       .enum(['pending', 'unbound', 'sending', 'accepted', 'failed', 'unknown', 'skipped'])

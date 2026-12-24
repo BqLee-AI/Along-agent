@@ -23,6 +23,10 @@ import { useConversationPresentation } from '../viewmodel/use-conversation-prese
 import { useConversationScroll } from '../viewmodel/use-conversation-scroll';
 import { useComposerFocus } from '../viewmodel/use-composer-display';
 import { AccountModelGuideBanner } from '@/features/model-settings/view/model-setup-guide';
+import {
+  BotPermissionGuideBanner,
+  filterUnresolvedMissingPermissions,
+} from './bot-permission-guide';
 import { ConversationReplies } from './conversation-messages';
 import { BrowserTaskPanel } from './browser-task-panel';
 import { RunResults } from './run-results';
@@ -40,6 +44,7 @@ interface ConversationPaneProps {
   creatingConversation: boolean;
   header: (blockNewConversation: boolean) => ReactNode;
   onEditBot?: () => void;
+  onEditBotPermissions?: () => void;
   onMessageAdmitted?: () => void;
 }
 
@@ -76,6 +81,7 @@ function OrdinaryConversation({
   creatingConversation,
   header,
   onEditBot,
+  onEditBotPermissions,
   onMessageAdmitted,
 }: ConversationPaneProps) {
   const readOnly = bot.read_only === true;
@@ -133,6 +139,17 @@ function OrdinaryConversation({
   const toolsBlockedByNews = Boolean(task.pendingNewsEditionId);
 
   const showModelGuide = !readOnly && !task.modelConflictKind;
+  const openBotPermissions = onEditBotPermissions ?? onEditBot;
+  const missingPermissions = useMemo(
+    () =>
+      filterUnresolvedMissingPermissions(
+        task.missingPermissionsRejection ?? task.run?.missing_permissions ?? [],
+        bot.config,
+      ),
+    [task.missingPermissionsRejection, task.run?.missing_permissions, bot.config],
+  );
+  const showPermissionGuide =
+    !readOnly && Boolean(openBotPermissions) && missingPermissions.length > 0;
   const composerBlock = (
     // Keep native disabled propagation, but don't let fieldset's anonymous content box
     // break flex shrinking between the viewport cap and the scrollable notices.
@@ -144,6 +161,23 @@ function OrdinaryConversation({
         className="mx-auto flex min-h-0 w-full min-w-0 max-w-2xl flex-col"
       >
         <TaskComposer task={task} botName={bot.config.name}>
+          <AnimatePresence initial={false}>
+            {showPermissionGuide ? (
+              <motion.div
+                key="composer-permission-guide"
+                initial={reduced ? false : { opacity: 0, y: 8, scale: 0.985 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={reduced ? undefined : { opacity: 0, y: -6, scale: 0.985 }}
+                transition={reduced ? instant : softSpring}
+              >
+                <BotPermissionGuideBanner
+                  permissions={missingPermissions}
+                  compact
+                  onEditBot={openBotPermissions}
+                />
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
           <AnimatePresence initial={false}>
             {showModelGuide ? (
               <motion.div

@@ -21,12 +21,12 @@
 
 ## 4. Phase 1-4：免手切模式自然触发、Bot 默认常用权限与缺权限引导
 
-- [ ] 4.1 在 `apps/api/src/agent/run/{admit-message,admission/allowlist}.ts` 与 `apps/web/src/features/conversations/` 支持普通聊天在包含明确公开 HTTPS 链接或明确交互浏览请求且 Bot 获准时自然进入浏览器链路（保留显式快捷入口兼容，不向普通闲聊注入 `browser_use` schema）
-- [ ] 4.2 在 `apps/web/src/features/conversations/view/personal-bot-settings.tsx` 为新建 Bot 默认预选常用权限（提醒、偏好、记忆、公开搜索与网页读取，浏览器就绪时含 `browser_use`），确保既有旧 Bot 配置不受影响
-- [ ] 4.3 实现缺权限按需清晰回复与界面直达 Bot 设置开启引导（不污染普通对话固定系统提示词预算，保住 `scripts/ci/host-waiting-followup-smoke.ts` 审批恢复 token 余量）
+- [x] 4.1 在 `apps/api/src/agent/run/{admit-message,admission/allowlist}.ts` 与 `apps/web/src/features/conversations/` 支持普通聊天在包含明确公开 HTTPS 链接或明确交互浏览请求且 Bot 获准时自然进入浏览器链路（保留显式快捷入口兼容，不向普通闲聊注入 `browser_use` schema）
+- [x] 4.2 在 `apps/web/src/features/conversations/view/personal-bot-settings.tsx` 为新建 Bot 默认预选常用权限（提醒、偏好、记忆、公开搜索与网页读取，浏览器就绪时含 `browser_use`），确保既有旧 Bot 配置不受影响
+- [x] 4.3 实现缺权限按需清晰回复与界面直达 Bot 设置开启引导（不污染普通对话固定系统提示词预算，保住 `scripts/ci/host-waiting-followup-smoke.ts` 审批恢复 token 余量）
 
 ## 5. 文档同步、真实验收与归档
 
-- [ ] 5.1 原地更新 `docs/design/26-general-browser-use.md` 与 `docs/README.md` 索引，保持长期文档与规范一致
+- [x] 5.1 原地更新 `docs/design/26-general-browser-use.md` 与 `docs/README.md` 索引，保持长期文档与规范一致
 - [ ] 5.2 运行完整门禁与真实路径验收：`bun run verify`、`bun run test:contracts`、`bun run test:integration`、`scripts/ci/host-waiting-followup-smoke.ts`、`apps/api/test/browser-extension-isolation.test.ts` 与真实公网多域站点矩阵验收
 - [ ] 5.3 收口 PR 执行 `openspec archive upgrade-browser-brain-and-cloud-egress`、`bun scripts/check-docs-links.mjs` 与 `openspec validate --all --strict`，并写 `Closes #426` 或对应 Phase 收口引用

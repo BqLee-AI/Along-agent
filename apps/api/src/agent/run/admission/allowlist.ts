@@ -208,6 +208,8 @@ export function resolveBrowserAndSearchAllowlist(
   options: {
     text: string;
     input: SendMessageBody;
+    /** Effective interactive browser target (explicit `input.browser_use` or naturally triggered). */
+    browserUse?: { url: string };
     serverOwned: boolean;
     fromExtension: boolean;
     explicitReminderIntent: boolean;
@@ -230,7 +232,7 @@ export function resolveBrowserAndSearchAllowlist(
 } {
   let allowlist = [...currentAllowlist];
   const { input, text, serverOwned, fromExtension, allowedTools } = options;
-  const browserUse = input.browser_use;
+  const browserUse = options.browserUse ?? input.browser_use;
   if (allowedTools.has(MEMORY_SOURCE_TOOL_ID)) allowlist = [...allowlist, MEMORY_SOURCE_TOOL_ID];
   const hasBrowserLink =
     !browserUse && !input.page_context && serverOwned && !browserLinks(text).next().done;

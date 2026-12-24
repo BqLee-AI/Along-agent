@@ -55,6 +55,7 @@ import { freezeBotMcpToolsForRun } from '../../features/remote-mcp/public.js';
 import { freezeAssignedSkillCatalog, lockAdmittedSkill } from '../../features/skills/public.js';
 import { utcSecondIso } from '../../features/time/public.js';
 import { resolveAvailableWorkspaceGrants } from '../../features/workspaces/public.js';
+import { browserRunnerConfigured } from '../../platform/browser-runner-client.js';
 import { interactiveBrowserQualified } from '../../platform/browser-qualification.js';
 import {
   ApplicationError,
@@ -87,6 +88,9 @@ import {
   PAGE_CONTEXT_SAFE_TOOL_IDS,
 } from './admission/allowlist.js';
 import { resolveAdmissionContinuation } from './admission/continuation.js';
+import { resolveNaturalBrowserUse } from './admission/browser-trigger.js';
+import { detectMissingBotPermissions } from './admission/missing-permissions.js';
+import { requestsBrowserDownload } from '../tools/browser-download-grant.js';
 import { payloadHashOf, pgErrorOf, requestHashOf, textOf } from './admission/request-hash.js';
 import {
   findBlockingRun,
@@ -420,15 +424,96 @@ export async function startConversationRun(
           !input.files && !input.attachment_ids?.length && !input.page_context
             ? suppliedFeishuDocxUrl(text)
             : null;
+        if (
+          input.clarification_of_run_id &&
+          !targetContinuation &&
+          reminderDate.source.kind !== 'clarification'
+        )
+          throw validationError(
+            '无法确认这条补充对应哪个未完成的问题。请说明要处理的目标及其与前一请求的关系。',
+          );
+        confirmedTimezone = reminderDate.timezone ?? confirmedTimezone;
+        const runId = candidateRunId;
+        const attemptId = randomUUID();
+        const maxTokens = deps.harness.maxTokens;
+        const serverOwned = !!ownership;
+        const explicitBrowserUse = input.browser_use;
+        if (explicitBrowserUse) {
+          if (fromExtension)
+            throw forbidden('interactive browser permission is not enabled for browser extension');
+          if (!serverOwned) throw unavailable();
+          if (!allowedTools.has('browser_use'))
+            throw forbidden('interactive browser permission is not enabled for this Bot', {
+              reason: 'BOT_TOOL_PERMISSION_REQUIRED',
+              missing_permissions: [{ tool_id: 'browser_use', label: '交互式操作网页' }],
+            });
+          if (!(await interactiveBrowserQualified({ ownerId, runId }))) throw unavailable();
+        }
+        const preliminaryWechatTask =
+          serverOwned &&
+          !explicitBrowserUse &&
+          !input.news_edition_id &&
+          !input.card_ref &&
+          !input.clarification_of_run_id &&
+          !targetContinuation &&
+          reminderDate.source.kind !== 'clarification'
+            ? readWechatResultTask(text)
+            : null;
+        const preliminaryDownloadRequested =
+          !fromExtension &&
+          serverOwned &&
+          !explicitBrowserUse &&
+          !suppliedFeishuUrl &&
+          !input.files &&
+          !input.attachment_ids?.length &&
+          !input.page_context &&
+          !input.workspace_ids &&
+          !input.news_edition_id &&
+          !input.card_ref &&
+          !input.clarification_of_run_id &&
+          !targetContinuation &&
+          reminderDate.source.kind !== 'clarification' &&
+          !skill &&
+          preliminaryWechatTask === null &&
+          requestsBrowserDownload(text);
+        const browserConfigured = browserRunnerConfigured();
+        const naturalBrowserMatch = resolveNaturalBrowserUse({
+          text,
+          fromExtension,
+          hasExplicitBrowserUse: Boolean(explicitBrowserUse),
+          hasPageContext: Boolean(input.page_context),
+          hasFiles: Boolean(input.files),
+          hasAttachments: claimedAttachments.length > 0,
+          hasNewsEdition: Boolean(input.news_edition_id),
+          hasCardRef: Boolean(input.card_ref),
+          hasClarification: Boolean(input.clarification_of_run_id),
+          hasTargetContinuation: Boolean(targetContinuation),
+          hasWorkspaceIds: Boolean(input.workspace_ids?.length),
+          suppliedFeishuUrl,
+          downloadRequested: preliminaryDownloadRequested,
+          hasSkill: Boolean(skill),
+          hasWechatTask: preliminaryWechatTask !== null,
+          serverOwned,
+          allowedTools,
+        });
+        // Naturally triggered interactive browsing only engages when the isolated runner is
+        // configured and qualified; otherwise ordinary chat proceeds without a 503 failure.
+        const effectiveBrowserUse =
+          explicitBrowserUse ??
+          (naturalBrowserMatch &&
+          browserConfigured &&
+          (await interactiveBrowserQualified({ ownerId, runId }))
+            ? { url: naturalBrowserMatch.url }
+            : undefined);
         // Only an actual new user utterance can become learning evidence. Structured
-        // inputs and binary attachments may contain private or untrusted material.
+        // inputs, binary attachments, and interactive browser runs may contain private or untrusted material.
         if (
           !suppliedFeishuUrl &&
           !input.files &&
           !input.attachment_ids?.length &&
           !input.page_context &&
           !input.news_edition_id &&
-          !input.browser_use &&
+          !effectiveBrowserUse &&
           !input.card_ref &&
           !input.skill &&
           !input.clarification_of_run_id
@@ -440,7 +525,10 @@ export async function startConversationRun(
           });
         }
         const feishuUrl =
-          !fromExtension && !input.browser_use && allowedTools.has('feishu_docx_read') && sessionId
+          !fromExtension &&
+          !effectiveBrowserUse &&
+          allowedTools.has('feishu_docx_read') &&
+          sessionId
             ? suppliedFeishuUrl
             : null;
         const feishuConfig = feishuUrl ? loadFeishuBotDocxConfiguration() : null;
@@ -481,41 +569,11 @@ export async function startConversationRun(
                   reminderDate.originalText,
               ))),
         );
-        if (
-          input.clarification_of_run_id &&
-          !targetContinuation &&
-          reminderDate.source.kind !== 'clarification'
-        )
-          throw validationError(
-            '无法确认这条补充对应哪个未完成的问题。请说明要处理的目标及其与前一请求的关系。',
-          );
-        confirmedTimezone = reminderDate.timezone ?? confirmedTimezone;
-        const runId = candidateRunId;
-        const attemptId = randomUUID();
-        const maxTokens = deps.harness.maxTokens;
-        const serverOwned = !!ownership;
-        const browserUse = input.browser_use;
+        const browserUse = effectiveBrowserUse;
         const maxIterations = browserUse
           ? resolveBrowserMaxIterations(deps.harness.maxIterations)
           : deps.harness.maxIterations;
-        if (browserUse) {
-          if (fromExtension)
-            throw forbidden('interactive browser permission is not enabled for browser extension');
-          if (!serverOwned) throw unavailable();
-          if (!allowedTools.has('browser_use'))
-            throw forbidden('interactive browser permission is not enabled for this Bot');
-          if (!(await interactiveBrowserQualified({ ownerId, runId }))) throw unavailable();
-        }
-        const wechatTask =
-          serverOwned &&
-          !browserUse &&
-          !input.news_edition_id &&
-          !input.card_ref &&
-          !input.clarification_of_run_id &&
-          !targetContinuation &&
-          reminderDate.source.kind !== 'clarification'
-            ? readWechatResultTask(text)
-            : null;
+        const wechatTask = browserUse ? null : preliminaryWechatTask;
         // Keep the submitted message/key intact. Only this Run's execution view
         // loses the delivery clause, and attached data remains in its envelope.
         const executionInputText =
@@ -523,6 +581,7 @@ export async function startConversationRun(
         const browserAndSearch = resolveBrowserAndSearchAllowlist(allowlist, {
           text,
           input,
+          ...(browserUse ? { browserUse } : {}),
           serverOwned,
           fromExtension,
           explicitReminderIntent,
@@ -543,6 +602,26 @@ export async function startConversationRun(
           browserDownloadBlock,
           browserSearch,
         } = browserAndSearch;
+        const missingPermissions = detectMissingBotPermissions({
+          text,
+          fromExtension,
+          hasPageContext: Boolean(input.page_context),
+          hasFiles: Boolean(input.files),
+          hasAttachments: claimedAttachments.length > 0,
+          hasNewsEdition: Boolean(input.news_edition_id),
+          hasCardRef: Boolean(input.card_ref),
+          hasClarification: Boolean(input.clarification_of_run_id),
+          hasTargetContinuation: Boolean(targetContinuation),
+          suppliedFeishuUrl,
+          hasSkill: Boolean(skill),
+          hasWechatTask: wechatTask !== null,
+          downloadRequested,
+          explicitBrowserUse: Boolean(explicitBrowserUse),
+          effectiveBrowserUse: Boolean(browserUse),
+          allowedTools,
+          allowedWorkspaces,
+          browserEnabled: browserConfigured,
+        });
 
         // Eligible ordinary turns discover skill metadata only. Parent skill locks
         // precede all MCP locks; no selection is restored from a later live revision.
@@ -645,6 +724,7 @@ export async function startConversationRun(
               : null,
           },
           workspaces: workspaceSet.summaries,
+          ...(missingPermissions.length ? { missing_permissions: missingPermissions } : {}),
         });
         const frozenContext = {
           ...(wechatTask === null ? {} : { executionInputText }),
@@ -678,6 +758,7 @@ export async function startConversationRun(
             : {}),
           ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
           ...(browserUse ? { browserUse } : {}),
+          ...(missingPermissions.length ? { missingPermissions } : {}),
           ...(frozenMcpTools.length > 0 ? { mcpTools: frozenMcpTools } : {}),
           ...((!targetContinuation || targetContinuation.createdArtifactReadAllowed) &&
           workspaceSet.grants.some((grant) => (grant.output_directories?.length ?? 0) > 0)

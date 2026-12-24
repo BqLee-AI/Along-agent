@@ -94,6 +94,14 @@ const continuationResultSchema = z
   })
   .strict();
 
+export const MissingBotPermissionSchema = z
+  .object({
+    tool_id: z.string().min(1).max(128),
+    label: z.string().min(1).max(64),
+  })
+  .strict();
+export type MissingBotPermission = z.infer<typeof MissingBotPermissionSchema>;
+
 export const TrustedExecutionContextSchema = z
   .object({
     version: z.literal(1),
@@ -141,6 +149,9 @@ export const TrustedExecutionContextSchema = z
       })
       .strict(),
     workspaces: z.array(workspaceSummarySchema),
+    // Present ONLY when admission detected requested capabilities missing on this Bot;
+    // omitted on ordinary runs to keep serialized context and prompt budgets at +0 bytes.
+    missing_permissions: z.array(MissingBotPermissionSchema).min(1).max(8).optional(),
   })
   .strict();
 export type GoalResult = z.infer<typeof GoalResultSchema>;

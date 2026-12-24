@@ -189,6 +189,7 @@ function PermissionSection({
   children,
   countLabel = '已授权',
   nested = false,
+  defaultOpen = false,
 }: {
   title: string;
   Icon: LucideIcon;
@@ -196,9 +197,11 @@ function PermissionSection({
   children: ReactNode;
   countLabel?: string;
   nested?: boolean;
+  defaultOpen?: boolean;
 }) {
   return (
     <details
+      open={defaultOpen || undefined}
       className={`along-disclosure overflow-hidden rounded-xl border transition-colors [&[open]>summary>svg:last-child]:rotate-90 ${
         nested
           ? 'border-separator/60 bg-surface/60'
@@ -225,6 +228,36 @@ function PermissionSection({
       <div className="space-y-2 border-t border-separator/65 p-2.5">{children}</div>
     </details>
   );
+}
+
+/**
+ * Daily-use capabilities pre-selected for newly created Bots only.
+ * Existing saved Bots always keep their persisted `tool_ids` untouched.
+ */
+export const DEFAULT_NEW_BOT_CORE_TOOL_IDS = [
+  'list_tasks',
+  'get_task',
+  'create_reminder',
+  'cancel_reminder',
+  'list_recurring_reminders',
+  'create_recurring_reminder',
+  'update_recurring_reminder',
+  'cancel_recurring_reminder',
+  'get_user_prefs',
+  'set_user_timezone',
+  'read_brief_cards',
+  'recall_memories',
+  'read_memory_source',
+  'remember_memory',
+  'read_run_observation',
+  CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
+  'browser_read_public_page',
+] as const;
+
+export function defaultNewBotToolIds(browserEnabled: boolean): string[] {
+  return browserEnabled
+    ? [...DEFAULT_NEW_BOT_CORE_TOOL_IDS, browserToolId]
+    : [...DEFAULT_NEW_BOT_CORE_TOOL_IDS];
 }
 
 const defaultConfig: PersonalBotConfig = {
@@ -304,17 +337,28 @@ function ScopeChoices({
 export function PersonalBotSettings({
   bot,
   inDialog = true,
+  initialSection = 'identity',
   onClose,
   onSaved,
 }: {
   bot: PersonalBot | null;
   inDialog?: boolean;
+  initialSection?: 'identity' | 'brain' | 'capabilities';
   onClose: () => void;
   onSaved: (bot: SavedPersonalBot) => void;
 }) {
   const formId = useId();
   const botId = bot?.id ?? null;
-  const [draft, setDraft] = useState(bot?.config ?? defaultConfig);
+  const browserEnabled = useBrowserEnabled();
+  const toolIdsTouched = useRef(false);
+  const [draft, setDraft] = useState<PersonalBotConfig>(() =>
+    bot
+      ? bot.config
+      : {
+          ...defaultConfig,
+          tool_ids: defaultNewBotToolIds(browserEnabled),
+        },
+  );
   const [base, setBase] = useState<PersonalBot | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [readRevision, setReadRevision] = useState(0);
@@ -329,17 +373,33 @@ export function PersonalBotSettings({
   const [error, setError] = useState<string | null>(null);
   const [preparingAvatar, setPreparingAvatar] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
-  const [activeNav, setActiveNav] = useState<'identity' | 'brain' | 'capabilities'>('identity');
+  const [activeNav, setActiveNav] = useState<'identity' | 'brain' | 'capabilities'>(initialSection);
   const request = useRef<AbortController | null>(null);
   const createAttempt = useRef<{ draft: PersonalBotConfig; key: string } | null>(null);
   const identityRef = useRef<HTMLElement | null>(null);
   const brainRef = useRef<HTMLElement | null>(null);
   const capabilitiesRef = useRef<HTMLElement | null>(null);
+  const scrolledInitialSection = useRef(false);
   const catalog = useModelCatalog();
-  const browserEnabled = useBrowserEnabled();
   const workspaces = useHistoryPage('bot-workspace-choices', readWorkspaceChoices);
   const skills = useHistoryPage('bot-skill-choices', readSkills);
   useEffect(() => () => request.current?.abort(), []);
+  // When creating a new Bot, automatically append `browser_use` once async browser-readiness
+  // resolves true — unless the user has already manually modified permission checkboxes.
+  useEffect(() => {
+    if (botId || !browserEnabled || toolIdsTouched.current) return;
+    setDraft((current) =>
+      current.tool_ids.includes(browserToolId)
+        ? current
+        : { ...current, tool_ids: [...current.tool_ids, browserToolId] },
+    );
+  }, [botId, browserEnabled]);
+  useEffect(() => {
+    if (loading || scrolledInitialSection.current || initialSection === 'identity') return;
+    scrolledInitialSection.current = true;
+    const target = initialSection === 'brain' ? brainRef.current : capabilitiesRef.current;
+    target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }, [initialSection, loading]);
   const refreshModels = catalog.refresh;
   useEffect(() => {
     void refreshModels();
@@ -755,9 +815,16 @@ export function PersonalBotSettings({
               />
 
               <div className="space-y-2.5">
-                <PermissionSection title="高级权限" Icon={Shield} count={grantedCapabilitiesCount}>
+                <PermissionSection
+                  title="高级权限"
+                  Icon={Shield}
+                  count={grantedCapabilitiesCount}
+                  defaultOpen={initialSection === 'capabilities'}
+                >
                   <p className={`${fieldDescription} px-2 py-1`}>
-                    默认未授权工具和资料。启用后仍受账户权限限制。
+                    {botId
+                      ? '按需开启工具和资料，修改仅作用于当前 Bot 且仍受账户权限限制。'
+                      : '新建 Bot 已默认预选日常常用能力，可按需增减；启用后仍受账户权限限制。'}
                   </p>
                   {visibleToolGroups.map(({ title, Icon, options }) => (
                     <PermissionSection
@@ -781,15 +848,16 @@ export function PersonalBotSettings({
                             : option,
                         )}
                         selected={draft.tool_ids}
-                        onChange={(values) =>
+                        onChange={(values) => {
+                          toolIdsTouched.current = true;
                           setValue(
                             'tool_ids',
                             !contextualWebSearch &&
                               values.includes(CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT)
                               ? values.filter((id) => !isLegacyWebSearch(id))
                               : values,
-                          )
-                        }
+                          );
+                        }}
                       />
                     </PermissionSection>
                   ))}
@@ -807,7 +875,10 @@ export function PersonalBotSettings({
                           label: `${id}（不在当前可选列表）`,
                         }))}
                         selected={draft.tool_ids}
-                        onChange={(values) => setValue('tool_ids', values)}
+                        onChange={(values) => {
+                          toolIdsTouched.current = true;
+                          setValue('tool_ids', values);
+                        }}
                       />
                     </PermissionSection>
                   ) : null}
