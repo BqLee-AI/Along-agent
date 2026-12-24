@@ -333,8 +333,8 @@ try {
   const bindingId = randomUUID();
   const editionId = randomUUID();
   await database.pool.query(
-    `INSERT INTO news_wechat_bindings(id,owner_id,platform_user_id,credential_ciphertext)
-     VALUES ($1,$2,'native-news-fixture','unused')`,
+    `INSERT INTO channel_bindings(id,owner_id,channel_kind,platform_user_id,credential_ciphertext)
+     VALUES ($1,$2,'wechat_ilink','native-news-fixture','unused')`,
     [bindingId, owner.userId],
   );
   await database.pool.query(

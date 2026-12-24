@@ -286,6 +286,155 @@ describe('wechat-ilink adapter deterministic send and classification', () => {
       else process.env.MODEL_PROVIDER_ENCRYPTION_KEY = prevKey;
     }
   });
+
+  test('follows Tencent region redirect, submits PIN only on demand, rejects untrusted hosts, and checks owner/binding/recipient', async () => {
+    const defaultOrigin = 'https://ilinkai.weixin.qq.com';
+    const regionOrigin = 'https://ilinkai-hk.weixin.qq.com';
+    const token = 'test-provider-token';
+    const prevKey = process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
+    process.env.MODEL_PROVIDER_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+    try {
+      const requests: { url: URL; init: RequestInit | undefined }[] = [];
+      const replies: Response[] = [
+        Response.json({ qrcode: 'opaque+qr', qrcode_img_content: 'https://weixin.qq.com/example' }),
+        Response.json({ status: 'scaned_but_redirect', redirect_host: 'ilinkai-hk.weixin.qq.com' }),
+        Response.json({ status: 'confirmed_but_need_verifycode' }),
+        Response.json({
+          status: 'confirmed',
+          bot_token: token,
+          ilink_bot_id: 'bot',
+          ilink_user_id: 'recipient',
+        }),
+        new Response(null, { status: 204 }),
+        Response.json({
+          get_updates_buf: 'next-cursor',
+          msgs: [
+            {
+              from_user_id: 'another-recipient',
+              message_type: 1,
+              context_token: 'foreign',
+              item_list: [{ type: 1, text_item: { text: '绑定' } }],
+            },
+            {
+              from_user_id: 'recipient',
+              message_type: 1,
+              context_token: 'unrelated',
+              item_list: [{ type: 1, text_item: { text: '你好' } }],
+            },
+          ],
+        }),
+        Response.json({
+          msgs: [
+            {
+              from_user_id: 'recipient',
+              message_type: 1,
+              context_token: 'activated',
+              item_list: [{ type: 1, text_item: { text: '绑定' } }],
+            },
+          ],
+        }),
+      ];
+      const provider = createWechatIlinkProvider(async (input, init) => {
+        requests.push({ url: new URL(String(input)), init });
+        return replies.shift()!;
+      });
+      const begun = await provider.begin();
+      expect(begun.qrDataUrl).toMatch(/^data:image\/png;base64,/);
+      const scanned = await provider.poll(begun.pairing);
+      expect(scanned.status).toBe('scanned');
+      if (!('pairing' in scanned)) throw new Error('expected pairing');
+      const pinRequired = await provider.poll(scanned.pairing);
+      expect(pinRequired.status).toBe('pin_required');
+      if (!('pairing' in pinRequired)) throw new Error('expected pairing');
+      const activation = await provider.poll(pinRequired.pairing, '0073');
+      expect(activation.status).toBe('activation_required');
+      if (!('pairing' in activation)) throw new Error('expected pairing');
+      const waiting = await provider.poll(activation.pairing);
+      expect(waiting.status).toBe('activation_required');
+      if (!('pairing' in waiting)) throw new Error('expected pairing');
+      expect(await provider.poll(waiting.pairing)).toEqual({
+        status: 'bound',
+        credential: {
+          origin: regionOrigin,
+          token,
+          botId: 'bot',
+          recipient: 'recipient',
+          contextToken: 'activated',
+        },
+      });
+      expect(requests[0]?.url.href).toBe(`${defaultOrigin}/ilink/bot/get_bot_qrcode?bot_type=3`);
+      expect(requests[2]?.url.origin).toBe(regionOrigin);
+      expect(requests[2]?.url.searchParams.has('verify_code')).toBe(false);
+      expect(requests[3]?.url.searchParams.get('verify_code')).toBe('0073');
+      expect(new Headers(requests[3]?.init?.headers).get('Authorization')).toBeNull();
+      expect(requests[4]?.url.href).toBe(`${regionOrigin}/ilink/bot/msg/notifystart`);
+      expect(JSON.parse(String(requests[6]?.init?.body)).get_updates_buf).toBe('next-cursor');
+
+      // Untrusted redirect host must be ignored (never forward QR secret outside *.weixin.qq.com).
+      const redirectRequests: URL[] = [];
+      const redirectReplies = [
+        Response.json({
+          status: 'scaned_but_redirect',
+          redirect_host: 'weixin.qq.com.example.org',
+        }),
+        Response.json({ status: 'expired' }),
+      ];
+      const safeProvider = createWechatIlinkProvider(async (input) => {
+        redirectRequests.push(new URL(String(input)));
+        return redirectReplies.shift()!;
+      });
+      const first = await safeProvider.poll({
+        qrcode: 'opaque',
+        origin: defaultOrigin,
+        status: 'waiting',
+      });
+      if (!('pairing' in first)) throw new Error('expected pairing');
+      expect(await safeProvider.poll(first.pairing)).toEqual({ status: 'expired' });
+      expect(redirectRequests[1]?.origin).toBe(defaultOrigin);
+
+      // Mismatched owner, binding ID, recipient, or untrusted origin must fail closed with zero HTTP calls.
+      let sendCalls = 0;
+      const sendGuard = createWechatIlinkProvider(async () => {
+        sendCalls++;
+        return Response.json({ ret: 0 });
+      });
+      const credential = {
+        origin: defaultOrigin,
+        token,
+        botId: 'test-bot',
+        recipient: 'recipient',
+        contextToken: 'activated',
+      };
+      const ciphertext = sealWechatIlinkBinding('owner', 'binding', credential);
+      const clientId = deriveClientId(randomUUID());
+      for (const [owner, id, recipient, expectedCode] of [
+        ['other', 'binding', 'recipient', 'credential_unavailable'],
+        ['owner', 'old', 'recipient', 'credential_unavailable'],
+        ['owner', 'binding', 'other', 'recipient_mismatch'],
+      ] as const) {
+        expect(await sendGuard.send(ciphertext, owner, id, recipient, 'News', clientId)).toEqual({
+          status: 'failed',
+          failureCode: expectedCode,
+          retryable: false,
+        });
+      }
+      const untrusted = sealWechatIlinkBinding('owner', 'binding', {
+        ...credential,
+        origin: 'https://weixin.qq.com.example.org',
+      });
+      expect(
+        await sendGuard.send(untrusted, 'owner', 'binding', 'recipient', 'News', clientId),
+      ).toEqual({
+        status: 'failed',
+        failureCode: 'credential_unavailable',
+        retryable: false,
+      });
+      expect(sendCalls).toBe(0);
+    } finally {
+      if (prevKey === undefined) delete process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
+      else process.env.MODEL_PROVIDER_ENCRYPTION_KEY = prevKey;
+    }
+  });
 });
 
 describe('channels HTTP controller mount compatibility', () => {

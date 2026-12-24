@@ -164,8 +164,8 @@ import {
       owners.push(owner);
       await pool.query(
         `WITH binding AS (
-        INSERT INTO news_wechat_bindings(id,owner_id,platform_user_id,credential_ciphertext)
-        VALUES(gen_random_uuid(),$1,gen_random_uuid()::text,'fixture') RETURNING id)
+        INSERT INTO channel_bindings(id,owner_id,channel_kind,platform_user_id,credential_ciphertext)
+        VALUES(gen_random_uuid(),$1,'wechat_ilink',gen_random_uuid()::text,'fixture') RETURNING id)
         INSERT INTO news_subscriptions(owner_id,binding_id,topics,enabled,enabled_at,last_checked_at)
         SELECT $1,id,ARRAY['news'],true,now(),CASE WHEN $2 THEN now() END FROM binding`,
         [owner, i === 10],

@@ -158,7 +158,8 @@ run(
             availability: 'available',
             title: '私人事项',
             draftRevision: 1,
-            delivery: 'pending',
+            // A5: queued unprocessed reply feedback immediately projects pending delivery as skipped.
+            delivery: 'skipped',
             replies: [{ id: queuedReply, state: 'pending' }],
           },
         });

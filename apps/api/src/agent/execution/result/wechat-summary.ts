@@ -128,6 +128,17 @@ async function readPublicEvidence(
   };
 }
 
+/**
+ * Owner-side external reply projection contract.
+ * Keeps disclosure/sanitization decisions inside agent/data owners so features/channels
+ * never inspects or maintains tool-name blacklists.
+ */
+export type ExternalReplyProjection = (
+  client: PoolClient,
+  binding: Binding,
+  botName: string,
+) => Promise<string | null>;
+
 /** Only the accepted delegated terminal answer is eligible for the external sink. */
 export async function prepareRunWechatResult(
   client: PoolClient,

@@ -105,24 +105,46 @@ async function readRuns(
   focusRunId?: string,
 ) {
   const runRecordedAt = 'COALESCE(z.recorded_at,h.started_at,r.created_at)';
+  const deliveryRecordedAt = 'COALESCE(cd.updated_at,q.recorded_at)';
   const order = evidence
     ? `${focusRunId ? '(r.id=$4) DESC,' : ''}r.created_at DESC,r.id DESC`
     : // Keep recent delivery transitions even when the corresponding run is old.
-      `GREATEST(q.recorded_at,${runRecordedAt}) DESC,
-       COALESCE(q.recorded_at >= ${runRecordedAt},false) DESC,r.id`;
+      `GREATEST(${deliveryRecordedAt},${runRecordedAt}) DESC,
+       COALESCE(${deliveryRecordedAt} >= ${runRecordedAt},false) DESC,r.id`;
   return (
     await client.query<ProjectionRow>(
       `SELECT r.standing_task_id AS "taskId",r.id,r.trigger_kind AS trigger,r.slot_at AS "slotAt",
        r.slot_display AS "slotDisplay",COALESCE(h.started_at,r.created_at) AS "startedAt",
        ${runRecordedAt} AS "recordedAt",
        COALESCE(z.status,CASE WHEN h.run_id IS NULL THEN 'queued' ELSE 'running' END) AS status,z.reason,
-       CASE WHEN q.run_id IS NOT NULL THEN jsonb_build_object('channel',q.channel,'status',q.status,
-         'reason',q.reason) END AS delivery,
-       q.due_at AS "dueAt",q.permitted_at AS "permittedAt",q.recorded_at AS "deliveryRecordedAt",
-       ${evidence ? 'q.conversation_id AS "conversationId",d.authority,d.proof' : 'NULL AS "conversationId",NULL AS authority,NULL AS proof'}
+       CASE
+         WHEN cd.id IS NOT NULL THEN jsonb_build_object(
+           'channel','wechat','status',cd.status,'reason',cd.failure_code
+         )
+         WHEN q.run_id IS NOT NULL THEN jsonb_build_object(
+           'channel',q.channel,'status',q.status,'reason',q.reason
+         )
+       END AS delivery,
+       CASE
+         WHEN cd.id IS NOT NULL THEN COALESCE(
+           CASE
+             WHEN jsonb_typeof(cd.metadata_json->'due_at') = 'string'
+              AND cd.metadata_json->>'due_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}'
+             THEN (cd.metadata_json->>'due_at')::timestamptz
+           END,
+           cd.eligible_at
+         )
+         ELSE q.due_at
+       END AS "dueAt",
+       CASE WHEN cd.id IS NOT NULL THEN cd.permitted_at ELSE q.permitted_at END AS "permittedAt",
+       CASE WHEN cd.id IS NOT NULL THEN cd.updated_at ELSE q.recorded_at END AS "deliveryRecordedAt",
+       ${evidence ? 'CASE WHEN cd.id IS NOT NULL THEN NULL::uuid ELSE q.conversation_id END AS "conversationId",d.authority,d.proof' : 'NULL AS "conversationId",NULL AS authority,NULL AS proof'}
      FROM standing_task_runs r LEFT JOIN standing_task_results z ON (z.owner_id,z.run_id)=(r.owner_id,r.id)
      LEFT JOIN standing_task_handoffs h ON (h.owner_id,h.run_id)=(r.owner_id,r.id)
      LEFT JOIN standing_task_deliveries q ON (q.owner_id,q.run_id)=(r.owner_id,r.id)
+     LEFT JOIN channel_deliveries cd
+       ON cd.owner_id=r.owner_id AND cd.channel_kind='wechat_ilink'
+      AND cd.source_kind='standing' AND cd.source_id=r.id::text
      ${evidence ? 'LEFT JOIN standing_task_drafts d ON (d.owner_id,d.run_id)=(r.owner_id,r.id)' : ''}
      WHERE r.owner_id=$1 AND ($2::uuid IS NULL OR r.standing_task_id=$2)
      ORDER BY ${order} LIMIT $3`,

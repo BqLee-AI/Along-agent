@@ -114,7 +114,12 @@ export async function startConversationRun(
   idempotencyKeyHeader: string | null,
   sessionId: string | null = null,
   signal?: AbortSignal,
-  viewer?: { extensionTokenId?: string | null; authKind?: ViewerAuthKind },
+  viewer?: {
+    extensionTokenId?: string | null;
+    authKind?: ViewerAuthKind;
+    /** Optional IM admission origin so WeChat-admitted Runs merge into im_run_reply (#401). */
+    channelOrigin?: { authKind: string; channelKind?: string; bindingId?: string };
+  },
 ): Promise<StartResult> {
   const extensionTokenId = viewer?.extensionTokenId ?? null;
   const authKind = viewer?.authKind;
@@ -750,7 +755,12 @@ export async function startConversationRun(
           }
         }
         if (wechatTask !== null)
-          await freezeRunWechat(client, { ownerId, runId, botName: bot.config.name });
+          await freezeRunWechat(client, {
+            ownerId,
+            runId,
+            botName: bot.config.name,
+            ...(viewer?.channelOrigin ? { channelOrigin: viewer.channelOrigin } : {}),
+          });
         await deleteExpiredIdempotency(client, ownerId, key);
         await insertIdempotency(client, {
           ownerId,

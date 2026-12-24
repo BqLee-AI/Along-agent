@@ -9,7 +9,7 @@ import {
   readBackgroundModelDestination,
   type AccountInferenceBinding,
 } from '../model-providers/public.js';
-import { readActiveWechatBindingId } from '../news-briefings/public.js';
+import { readActiveChannelBindingId } from '../channels/public.js';
 import { readStandingTaskBoundary } from '../standing-tasks/public.js';
 import { readBrowserExtensionBoundary } from '../identity/public.js';
 import { readCurrentWorkspaceBoundary } from '../workspaces/public.js';
@@ -57,7 +57,7 @@ export async function readBoundaries(
         withOwnerRead(pool, ownerId, (client) => readCurrentWorkspaceBoundary(client, ownerId)),
       ),
       readAvailable('微信连接', () =>
-        withOwnerRead(pool, ownerId, (client) => readActiveWechatBindingId(client, ownerId)),
+        withOwnerRead(pool, ownerId, (client) => readActiveChannelBindingId(client, ownerId)),
       ),
       readAvailable('常事委托', () =>
         withOwnerRead(pool, ownerId, (client) => readStandingTaskBoundary(client, ownerId)),

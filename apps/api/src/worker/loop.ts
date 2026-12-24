@@ -7,8 +7,6 @@ import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import { createPool, DEFAULT_RECEIVE_POOL_MAX, type Pool } from '../db/pool.js';
 import { getSignalHub, type SignalHub } from '../db/signal-hub.js';
-import { prepareRunWechatResult } from '../agent/execution/result/wechat-summary.js';
-import { runBotResultWechatTick } from '../features/run-result-wechat/public.js';
 import { OUTBOX_POLL_INTERVAL_MS, runCancelPhase } from '../features/tasks/public.js';
 import { runSchedulePhase } from '../features/tasks/public.js';
 import { runClaimPhase } from '../features/tasks/public.js';
@@ -20,7 +18,10 @@ import { runIdentityMailTick } from '../features/identity/public.js';
 import { runStorageGcTick } from '../features/storage/public.js';
 import { configuredStorage } from '../platform/object-storage/index.js';
 import { runNewsTick } from '../features/news-briefings/worker.js';
+import type { ProactiveService } from '../features/proactive-service/public.js';
+import type { StandingTasksService } from '../features/standing-tasks/public.js';
 import type { TimeContext } from '../features/time/public.js';
+import { runUnifiedChannelDeliveryTick } from './channel-deliveries.js';
 import { FOLLOWUP_POLL_INTERVAL_MS } from './followups.js';
 import {
   startWakeablePoller,
@@ -36,6 +37,8 @@ export interface WorkerLoopOptions {
   workerId?: string;
   onError?: (phase: string, err: unknown) => void;
   timeContext?: TimeContext;
+  standingTasks?: Pick<StandingTasksService, 'prepareWechatDelivery' | 'verifyWechatDelivery'>;
+  proactiveService?: Pick<ProactiveService, 'prepareWechatDelivery' | 'verifyWechatDelivery'>;
   runFollowups?: (reportError: (error: unknown) => void) => Promise<WakeableTickResult | void>;
   /** Optional local wake subscription (e.g. `driver.onSlotReleased`) for followups. */
   subscribeFollowupWake?: (onWake: () => void) => () => void;
@@ -68,7 +71,7 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
   let activeTick: Promise<void> | null = null;
   let activeMailTick: Promise<void> | null = null;
   let activeNewsTick: Promise<void> | null = null;
-  let activeWechatTick: Promise<void> | null = null;
+  let activeChannelDeliveryTick: Promise<void> | null = null;
   const storage = configuredStorage();
   let activeStorageTick: Promise<void> | null = null;
   let stopped = false;
@@ -127,11 +130,15 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
           activeNewsTick = null;
         });
     }
-    if (pool && !activeWechatTick && !stopped) {
-      activeWechatTick = runBotResultWechatTick(pool, prepareRunWechatResult)
-        .catch((error: unknown) => onError('bot-result-wechat', error))
+    if (pool && !activeChannelDeliveryTick && !stopped) {
+      activeChannelDeliveryTick = runUnifiedChannelDeliveryTick(pool, {
+        standingTasks: options.standingTasks,
+        proactiveService: options.proactiveService,
+      })
+        .then(() => undefined)
+        .catch((error: unknown) => onError('channel-deliveries', error))
         .finally(() => {
-          activeWechatTick = null;
+          activeChannelDeliveryTick = null;
         });
     }
   }, intervalMs);
@@ -179,7 +186,7 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
               activeTick,
               activeMailTick,
               activeNewsTick,
-              activeWechatTick,
+              activeChannelDeliveryTick,
               activeStorageTick,
               followupPoller?.stop(),
             ]);

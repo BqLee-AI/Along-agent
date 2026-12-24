@@ -197,6 +197,8 @@ export async function startApplication(
       worker = startWorkerLoop({
         pool,
         timeContext,
+        standingTasks,
+        proactiveService,
         runFollowups: (reportError) => runFollowupTick(background, reportError),
         subscribeFollowupWake: runDriver ? (onWake) => runDriver.onSlotReleased(onWake) : undefined,
       });

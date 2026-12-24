@@ -17,6 +17,7 @@ import {
   createStandingTasksService,
   listStandingTaskRunProjection,
 } from '../../src/features/standing-tasks/public.js';
+import { runUnifiedChannelDeliveryTick } from '../../src/worker/channel-deliveries.js';
 import type { StandingOffice } from '../../src/features/standing-tasks/authority.js';
 import type { Definition } from '../../src/features/standing-tasks/store.js';
 import type { StandingOfficeSource } from '../../src/features/office-connectors/public.js';
@@ -63,8 +64,9 @@ import {
     const wechatId = randomUUID();
     if (delivery === 'wechat')
       await db.pool.query(
-        'INSERT INTO news_wechat_bindings(id,owner_id,platform_user_id,credential_ciphertext) VALUES($1,$2,$3,$4)',
-        [wechatId, ownerId, wechatId, 'test-ciphertext'],
+        `INSERT INTO channel_bindings(id,owner_id,channel_kind,platform_user_id,credential_ciphertext,status)
+         VALUES($1,$2,'wechat_ilink',$3,'test-ciphertext','active')`,
+        [wechatId, ownerId, wechatId],
       );
     const state = {
       now: settings?.now ?? new Date('2026-06-01T00:00:00Z'),
@@ -162,21 +164,31 @@ import {
     });
     const time = loadTimeContext('fixture-v1');
     function workerFor(pool = db.pool, rules = time) {
-      return createStandingTasksService(pool, {
+      const svc = createStandingTasksService(pool, {
         office,
         modelTransport,
         time: rules,
         clock: async () => state.now,
         ...(settings ? {} : { pauseGate: { isBackgroundPaused: async () => state.paused } }),
         origin: 'https://along.example.test',
-        send: async (_ciphertext, owner, binding, recipient, text) => {
-          expect([owner, binding, recipient]).toEqual([ownerId, wechatId, wechatId]);
-          expect(text).toContain('https://along.example.test/tasks?');
-          expect(text).not.toContain(state.text);
-          state.sends++;
-          return { status: state.sendResult };
-        },
       });
+      const origTickDelivery = svc.tickDelivery.bind(svc);
+      return {
+        ...svc,
+        async tickDelivery() {
+          await origTickDelivery();
+          await runUnifiedChannelDeliveryTick(pool, {
+            standingTasks: svc,
+            send: async (_ciphertext, owner, binding, recipient, text) => {
+              expect([owner, binding, recipient]).toEqual([ownerId, wechatId, wechatId]);
+              expect(text).toContain('https://along.example.test/tasks?');
+              expect(text).not.toContain(state.text);
+              state.sends++;
+              return { status: state.sendResult };
+            },
+          });
+        },
+      };
     }
     const service = workerFor();
     const definition: Definition = {
@@ -438,7 +450,8 @@ import {
     await service.tick();
     await withTransaction(db.pool, async (client) => {
       await client.query(
-        'SELECT 1 FROM standing_task_deliveries WHERE owner_id=$1 AND run_id=$2 FOR UPDATE',
+        `SELECT 1 FROM channel_deliveries
+          WHERE owner_id=$1 AND source_kind='standing' AND source_id=$2 FOR UPDATE`,
         [actor.ownerId, id],
       );
       await service.tickDelivery();
@@ -527,13 +540,13 @@ import {
     const rebound = await trial();
     await service.tick();
     await db.pool.query(
-      'UPDATE news_wechat_bindings SET revoked_at=clock_timestamp() WHERE id=$1',
+      `UPDATE channel_bindings SET status='revoked',revoked_at=clock_timestamp() WHERE id=$1`,
       [wechatId],
     );
     await service.tickDelivery();
     expect((await run(rebound))?.delivery).toMatchObject({
       status: 'skipped',
-      reason: 'wechat_binding_changed',
+      reason: 'binding_revoked',
     });
     expect(state.sends).toBe(0);
     expect(await service.draft(actor, task.id, rebound)).toContain(state.text);

@@ -7,7 +7,6 @@ import { sumRotationCounts, type RotationCounts } from '../platform/crypto/rotat
 import { rotateModelProviderCredentials } from '../features/model-providers/public.js';
 import { rotateEmailCredentials } from '../features/email-connectors/public.js';
 import { rotateOfficeCredentials } from '../features/office-connectors/public.js';
-import { rotateWechatCredentials } from '../features/news-briefings/public.js';
 import { rotateChannelCredentials } from '../features/channels/public.js';
 import { rotateMcpServerCredentials } from '../features/remote-mcp/public.js';
 
@@ -61,7 +60,6 @@ export async function rotateCredentials(pool: Pool, options: Options): Promise<R
       await rotateModelProviderCredentials(pool, scan),
       await rotateEmailCredentials(pool, scan),
       await rotateOfficeCredentials(pool, scan),
-      await rotateWechatCredentials(pool, scan),
       await rotateChannelCredentials(pool, scan),
       await rotateMcpServerCredentials(pool, scan),
     ]);

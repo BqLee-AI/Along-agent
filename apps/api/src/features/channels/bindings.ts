@@ -5,11 +5,6 @@ import { recordSecurityAuditEvent } from '../../platform/audit/security-audit.js
 import { notReady, stateConflict } from '../../platform/errors.js';
 import { isActiveOwner } from '../identity/public.js';
 import {
-  lockLegacyWechatOwner,
-  mirrorWechatBindingInTx,
-  revokeLegacyWechatBindingsInTx,
-} from '../news-briefings/public.js';
-import {
   createWechatIlinkProvider,
   openWechatIlinkPairing,
   sealWechatIlinkBinding,
@@ -26,7 +21,6 @@ const PAIRING_TTL_MS = 8 * 60_000;
 const LEASE_TTL_MS = WECHAT_ILINK_POLL_TIMEOUT_MS + 10_000;
 const TEST_TEXT = '这是一条 Along 微信连接测试消息。';
 const ACTIVE_PLATFORM_USER_INDEX = 'channel_bindings_active_platform_user_idx';
-const LEGACY_ACTIVE_RECIPIENT_INDEX = 'news_wechat_active_recipient_idx';
 
 type PollResult =
   | { status: WechatIlinkPairing['status'] | 'expired' }
@@ -40,8 +34,7 @@ const defaultProvider = createWechatIlinkProvider((input, init) => fetch(input, 
 /**
  * Layer-3 leaf advisory lock for channel bind/unbind/pairing mutations.
  * Global lock order: business aggregate locks -> channel_deliveries/channel_inbound_messages
- * row locks -> channel-binding:<owner> -> (transitional) news-wechat:<owner> ->
- * channel_bindings -> channel_inbound_authorizations.
+ * row locks -> channel-binding:<owner> -> channel_bindings -> channel_inbound_authorizations.
  * Callers holding this lock MUST NEVER acquire model-provider, task, bot, or run locks.
  */
 export async function lockChannelBindingOwner(client: PoolClient, ownerId: string): Promise<void> {
@@ -49,6 +42,19 @@ export async function lockChannelBindingOwner(client: PoolClient, ownerId: strin
     "SELECT pg_advisory_xact_lock(hashtextextended('channel-binding:' || $1, 0))",
     [ownerId],
   );
+}
+
+export async function readActiveChannelBindingId(
+  client: Pick<PoolClient, 'query'>,
+  ownerId: string,
+  channelKind: ChannelKind = WECHAT_KIND,
+): Promise<string | null> {
+  const { rows } = await client.query<{ id: string }>(
+    `SELECT id FROM channel_bindings
+     WHERE owner_id = $1 AND channel_kind = $2 AND revoked_at IS NULL`,
+    [ownerId, channelKind],
+  );
+  return rows[0]?.id ?? null;
 }
 
 export async function lockActiveChannelBinding(
@@ -104,11 +110,7 @@ export async function lockActiveInboundAuthorization(
 function isPlatformUserConflict(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const pgErr = error as { code?: string; constraint?: string };
-  return (
-    pgErr.code === '23505' &&
-    (pgErr.constraint === ACTIVE_PLATFORM_USER_INDEX ||
-      pgErr.constraint === LEGACY_ACTIVE_RECIPIENT_INDEX)
-  );
+  return pgErr.code === '23505' && pgErr.constraint === ACTIVE_PLATFORM_USER_INDEX;
 }
 
 async function revokeActiveBindings(
@@ -129,7 +131,6 @@ async function revokeActiveBindings(
      WHERE owner_id = $1 AND channel_kind = $2 AND revoked_at IS NULL`,
     [ownerId, WECHAT_KIND],
   );
-  await revokeLegacyWechatBindingsInTx(client, ownerId);
   return rows[0]?.id;
 }
 
@@ -164,12 +165,6 @@ export function createChannelBindings(pool: Pool, deps: ChannelBindingsDeps = {}
   const send = deps.send ?? sendWechatIlink;
   const provider = deps.provider ?? defaultProvider;
 
-  async function lockBindTx(client: PoolClient, ownerId: string) {
-    // Fixed lock order while transitional legacy mirroring exists: channel-binding:<owner> -> news-wechat:<owner>.
-    await lockChannelBindingOwner(client, ownerId);
-    await lockLegacyWechatOwner(client, ownerId);
-  }
-
   async function finish(
     ownerId: string,
     pairId: string,
@@ -178,7 +173,7 @@ export function createChannelBindings(pool: Pool, deps: ChannelBindingsDeps = {}
   ): Promise<PollResult> {
     try {
       return await withOwnerTransaction(pool, ownerId, async (client) => {
-        await lockBindTx(client, ownerId);
+        await lockChannelBindingOwner(client, ownerId);
         const { rowCount } = await client.query(
           `SELECT 1 FROM channel_pairings
            WHERE owner_id = $1 AND channel_kind = $2 AND id = $3
@@ -196,12 +191,6 @@ export function createChannelBindings(pool: Pool, deps: ChannelBindingsDeps = {}
                VALUES ($1, $2, $3, $4, $5, 'active')`,
               [pairId, ownerId, WECHAT_KIND, result.credential.recipient, ciphertext],
             );
-            await mirrorWechatBindingInTx(client, {
-              ownerId,
-              id: pairId,
-              platformUserId: result.credential.recipient,
-              credentialCiphertext: ciphertext,
-            });
             // Never auto-insert channel_inbound_authorizations on bind/rebind.
             await recordSecurityAuditEvent(client, {
               eventType: 'credential.wechat',
@@ -341,7 +330,7 @@ export function createChannelBindings(pool: Pool, deps: ChannelBindingsDeps = {}
 
     async remove(ownerId: string): Promise<{ binding_id: null }> {
       await withOwnerTransaction(pool, ownerId, async (client) => {
-        await lockBindTx(client, ownerId);
+        await lockChannelBindingOwner(client, ownerId);
         await client.query(
           'DELETE FROM channel_pairings WHERE owner_id = $1 AND channel_kind = $2',
           [ownerId, WECHAT_KIND],

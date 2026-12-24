@@ -24,17 +24,21 @@ export {
   lockActiveChannelBinding,
   lockActiveInboundAuthorization,
   lockChannelBindingOwner,
+  readActiveChannelBindingId,
   type ChannelBindingsDeps,
 } from './bindings.js';
 export {
   deliverOneChannelItem,
   enqueueChannelDelivery,
+  listChannelDeliveryStatuses,
+  readChannelDeliveryStatus,
   recoverTimedOutChannelDeliveries,
   runChannelDeliveryTick,
   type ChannelDeliveryCandidate,
   type ChannelDeliveryRow,
   type DeliverChannelOptions,
   type EnqueueChannelDeliveryInput,
+  type PrePermitResult,
   type SourceFenceResult,
 } from './deliveries.js';
 export {

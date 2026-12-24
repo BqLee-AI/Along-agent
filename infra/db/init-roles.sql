@@ -104,4 +104,18 @@ BEGIN
     EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.personal_skill_revisions TO along_app', target_schema);
     EXECUTE format('GRANT SELECT ON TABLE %I.personal_skill_revisions TO along_worker', target_schema);
   END IF;
+  -- 0092 only: keep retired legacy WeChat binding/pairing tables read-only after cutover.
+  IF EXISTS (
+    SELECT FROM information_schema.columns
+    WHERE table_schema=target_schema AND table_name='proactive_matters' AND column_name='delivery_cancelled_revision'
+  ) THEN
+    IF to_regclass(format('%I.news_wechat_bindings', target_schema)) IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.news_wechat_bindings FROM along_app, along_worker', target_schema);
+      EXECUTE format('GRANT SELECT ON TABLE %I.news_wechat_bindings TO along_app, along_worker', target_schema);
+    END IF;
+    IF to_regclass(format('%I.news_wechat_pairings', target_schema)) IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.news_wechat_pairings FROM along_app, along_worker', target_schema);
+      EXECUTE format('GRANT SELECT ON TABLE %I.news_wechat_pairings TO along_app, along_worker', target_schema);
+    END IF;
+  END IF;
 END $$;

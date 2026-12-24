@@ -1,0 +1,73 @@
+{
+  "version": "0092",
+  "tables": [],
+  "columns": [
+    {
+      "table": "proactive_matters",
+      "name": "delivery_cancelled_revision",
+      "type": "int4",
+      "required": true,
+      "default": "0"
+    }
+  ],
+  "constraints": [
+    {
+      "table": "proactive_matters",
+      "name": "proactive_matters_delivery_cancelled_revision_check",
+      "type": "c",
+      "columns": ["delivery_cancelled_revision"],
+      "expression": "(delivery_cancelled_revision >= 0)"
+    }
+  ],
+  "alter_columns": [
+    {
+      "table": "news_wechat_bindings",
+      "name": "credential_ciphertext",
+      "type": "text",
+      "required": false,
+      "default": ""
+    },
+    {
+      "table": "news_wechat_pairings",
+      "name": "secret_ciphertext",
+      "type": "text",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "alter_constraints": [
+    {
+      "table": "news_subscriptions",
+      "name": "news_subscriptions_owner_id_binding_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "binding_id"],
+      "target": "channel_bindings",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "news_editions",
+      "name": "news_editions_owner_id_binding_id_fkey",
+      "type": "f",
+      "columns": ["owner_id", "binding_id"],
+      "target": "channel_bindings",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    },
+    {
+      "table": "bot_run_wechat_deliveries",
+      "name": "bot_run_wechat_binding_fk",
+      "type": "f",
+      "columns": ["owner_id", "binding_id"],
+      "target": "channel_bindings",
+      "target_columns": ["owner_id", "id"],
+      "delete_action": "a",
+      "update_action": "a",
+      "match_type": "s"
+    }
+  ]
+}

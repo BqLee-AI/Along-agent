@@ -7,8 +7,14 @@ import {
   resolveWorkerConcurrencyBudget,
   runBounded,
 } from '../../platform/scheduling/fairness.js';
+import {
+  buildDeliveryIdempotencyKey,
+  enqueueChannelDelivery,
+  type ChannelDeliveryCandidate,
+  type PrePermitResult,
+  type SourceFenceResult,
+} from '../channels/public.js';
 import { insertMessage, insertProactiveConversation } from '../conversations/public.js';
-import type { sendWechat } from '../news-briefings/public.js';
 import { BackgroundPausedError } from '../oversight/public.js';
 import { readObjectBytes, storageEnabled, storeBytes } from '../storage/public.js';
 import type { TimeContext } from '../time/public.js';
@@ -35,14 +41,20 @@ type DraftDeps = { pool: Pool; authority: StandingAuthority };
 type DeliveryDeps = DraftDeps & {
   clock: Clock;
   gate: BackgroundPauseGate;
-  send: typeof sendWechat;
   origin: string;
 };
 type Candidate = Run & {
   authority: AuthoritySnapshot;
   proof: AuthorityProof;
-  channel: 'conversation' | 'brief' | 'wechat';
+  channel: 'conversation' | 'brief';
   due_at: Date;
+};
+
+type WechatContext = {
+  run: Run;
+  authority: AuthoritySnapshot;
+  proof: AuthorityProof;
+  dueAt: Date;
 };
 
 export function taskLink(taskId: string, runId: string) {
@@ -60,15 +72,17 @@ export async function saveDraft(
   now: Date,
 ) {
   const content = Buffer.from(draft, 'utf8');
-  const due =
+  const dueAt =
     task.definition.delivery === 'brief'
-      ? calculateSlot(
-          time,
-          now,
-          { frequency: 'daily', time: '18:00' },
-          task.definition.timezone,
-          'none',
-        ).fireAt
+      ? new Date(
+          calculateSlot(
+            time,
+            now,
+            { frequency: 'daily', time: '18:00' },
+            task.definition.timezone,
+            'none',
+          ).fireAt,
+        )
       : now;
   const stored = storageEnabled()
     ? await storeBytes(
@@ -92,19 +106,169 @@ export async function saveDraft(
       stored?.id,
     ],
   );
+  if (task.definition.delivery === 'wechat') {
+    if (!task.authority.wechatBindingId) {
+      throw new Error('standing task wechat delivery missing frozen wechatBindingId');
+    }
+    await enqueueChannelDelivery(client, {
+      ownerId: task.owner_id,
+      channelKind: 'wechat_ilink',
+      bindingId: task.authority.wechatBindingId,
+      sourceKind: 'standing',
+      sourceId: run.id,
+      idempotencyKey: buildDeliveryIdempotencyKey({
+        sourceKind: 'standing',
+        runId: run.id,
+        channelKind: 'wechat_ilink',
+      }),
+      payloadText: '',
+      eligibleAt: dueAt,
+      metadata: {
+        standing_task_id: task.id,
+        due_at: dueAt.toISOString(),
+      },
+    });
+    return;
+  }
   await client.query(
     'INSERT INTO standing_task_deliveries(owner_id,run_id,channel,due_at,recorded_at) VALUES($1,$2,$3,$4,$5)',
-    [task.owner_id, run.id, task.definition.delivery, due, now],
+    [task.owner_id, run.id, task.definition.delivery, dueAt, now],
   );
 }
 
-async function disclosurePermit(deps: DeliveryDeps, client: PoolClient, item: Candidate) {
+async function disclosurePermit(
+  deps: Pick<DeliveryDeps, 'authority' | 'gate'>,
+  client: PoolClient,
+  item: {
+    owner_id: string;
+    standing_task_id: string;
+    authority: AuthoritySnapshot;
+    proof: AuthorityProof;
+    due_at: Date;
+    generation: number;
+    slot_at: Date | null;
+    created_at: Date;
+  },
+) {
   const owner = item.owner_id;
   const active = await workerOwner(client, owner);
   const task = await taskById(client, owner, item.standing_task_id, true);
-  await requireBackground(client, task, active, deps.gate, item, item.due_at);
+  await requireBackground(client, task, active, deps.gate, item as unknown as Run, item.due_at);
   await deps.authority.verifyLocal(client, owner, item.authority, item.proof);
   return task;
+}
+
+async function loadWechatContext(
+  client: PoolClient,
+  ownerId: string,
+  runId: string,
+  fallbackDueAt?: string,
+): Promise<WechatContext | null> {
+  const {
+    rows: [row],
+  } = await client.query<Run & { authority: AuthoritySnapshot; proof: AuthorityProof }>(
+    `SELECT r.*, d.authority, d.proof
+       FROM standing_task_runs r
+       JOIN standing_task_drafts d ON (d.owner_id, d.run_id) = (r.owner_id, r.id)
+      WHERE r.owner_id = $1 AND r.id = $2`,
+    [ownerId, runId],
+  );
+  if (!row) return null;
+  const parsedDue = fallbackDueAt ? new Date(fallbackDueAt) : row.created_at;
+  const dueAt = Number.isNaN(parsedDue.getTime()) ? row.created_at : parsedDue;
+  return { run: row, authority: row.authority, proof: row.proof, dueAt };
+}
+
+function classifyStandingError(error: unknown): string | null {
+  if (error instanceof StandingBlock) return error.reason;
+  if (error instanceof BackgroundPausedError) return 'background_paused';
+  if (isAuthorityDenied(error)) return 'authority_changed';
+  return null;
+}
+
+/**
+ * Out-of-transaction pre-permit verification for standing WeChat deliveries.
+ * Checks local authority in a short transaction, releases locks, then runs live remote verification.
+ */
+export async function prepareStandingWechatDelivery(
+  deps: Pick<DeliveryDeps, 'authority' | 'gate'>,
+  pool: Pool,
+  candidate: ChannelDeliveryCandidate,
+): Promise<PrePermitResult> {
+  const owner = candidate.owner_id;
+  const metaDue =
+    typeof candidate.metadata_json?.due_at === 'string'
+      ? candidate.metadata_json.due_at
+      : undefined;
+  const checkLocal = async () =>
+    withOwnerTransaction(pool, owner, async (client) => {
+      const ctx = await loadWechatContext(client, owner, candidate.source_id, metaDue);
+      if (!ctx) throw new StandingBlock('draft_missing');
+      await disclosurePermit(deps, client, {
+        ...ctx.run,
+        authority: ctx.authority,
+        proof: ctx.proof,
+        due_at: ctx.dueAt,
+      });
+      return ctx;
+    });
+  try {
+    const ctx = await checkLocal();
+    await deps.authority.verifyLive(
+      owner,
+      ctx.authority,
+      ctx.proof,
+      async () => {
+        await checkLocal();
+      },
+      'disclosure',
+    );
+    return { ok: true };
+  } catch (error) {
+    const blocked = classifyStandingError(error);
+    if (blocked) return { ok: false, failureCode: blocked };
+    reportFailure('delivery_verify', error);
+    return { ok: 'defer', retryAfterSeconds: 90, failureCode: 'verify_unavailable' };
+  }
+}
+
+/**
+ * Layer-1 fence for unified channel_deliveries(source_kind='standing').
+ * Lock order: users(FOR SHARE) -> lockOwner -> standing_tasks(FOR UPDATE) ->
+ * authority.verifyLocal -> (caller locks channel_deliveries -> channel_bindings FOR SHARE).
+ */
+export async function verifyStandingWechatDeliverySource(
+  deps: Pick<DeliveryDeps, 'authority' | 'gate' | 'origin'>,
+  client: PoolClient,
+  candidate: ChannelDeliveryCandidate,
+): Promise<SourceFenceResult> {
+  const owner = candidate.owner_id;
+  const metaDue =
+    typeof candidate.metadata_json?.due_at === 'string'
+      ? candidate.metadata_json.due_at
+      : undefined;
+  try {
+    const ctx = await loadWechatContext(client, owner, candidate.source_id, metaDue);
+    if (!ctx) return { ok: false, failureCode: 'draft_missing' };
+    if (ctx.authority.wechatBindingId !== candidate.binding_id) {
+      return { ok: false, failureCode: 'wechat_binding_changed' };
+    }
+    await disclosurePermit(deps, client, {
+      ...ctx.run,
+      authority: ctx.authority,
+      proof: ctx.proof,
+      due_at: ctx.dueAt,
+    });
+    const link = new URL(taskLink(ctx.run.standing_task_id, ctx.run.id), deps.origin).href;
+    return {
+      ok: true,
+      payloadText: `Along 已保存一份常事私人草稿。请进入 Along 核对：${link}`,
+    };
+  } catch (error) {
+    const blocked = classifyStandingError(error);
+    if (blocked) return { ok: false, failureCode: blocked };
+    throw error;
+  }
 }
 
 async function recordStandingConversation(client: PoolClient, task: Task, run: Run) {
@@ -138,7 +302,7 @@ async function recordStandingConversation(client: PoolClient, task: Task, run: R
   return conversationId;
 }
 
-async function deliver(deps: DeliveryDeps, item: Candidate) {
+async function deliverLocal(deps: DeliveryDeps, item: Candidate) {
   const { pool, authority, clock } = deps;
   const owner = item.owner_id;
   const keys = [owner, item.id];
@@ -155,10 +319,8 @@ async function deliver(deps: DeliveryDeps, item: Candidate) {
       'disclosure',
     );
   } catch (error) {
-    if (error instanceof StandingBlock) blocked = error.reason;
-    else if (error instanceof BackgroundPausedError) blocked = 'background_paused';
-    else if (isAuthorityDenied(error)) blocked = 'authority_changed';
-    else {
+    blocked = classifyStandingError(error);
+    if (!blocked) {
       reportFailure('delivery_verify', error);
       // Retrying eligibility must leave the original pause opportunity intact.
       const now = await withOwnerRead(pool, owner, clock);
@@ -172,46 +334,32 @@ async function deliver(deps: DeliveryDeps, item: Candidate) {
       return;
     }
   }
-  const permit = await withOwnerTransaction(pool, owner, async (client) => {
+  await withOwnerTransaction(pool, owner, async (client) => {
     let task: Task | undefined;
-    let binding: { credential_ciphertext: string; platform_user_id: string } | null = null;
     if (blocked) await workerOwner(client, owner);
     else {
       try {
         task = await disclosurePermit(deps, client, item);
-        if (item.channel === 'wechat') {
-          binding = await authority.assertWechat(client, owner, item.authority);
-          if (!binding) blocked = 'wechat_binding_changed';
-        }
       } catch (error) {
-        if (error instanceof StandingBlock) blocked = error.reason;
-        else if (isAuthorityDenied(error)) blocked = 'authority_changed';
-        else throw error;
+        blocked = classifyStandingError(error);
+        if (!blocked) throw error;
       }
     }
     const now = await clock(client);
     const claim = await client.query(
       `SELECT 1 FROM standing_task_deliveries WHERE owner_id=$1 AND run_id=$2
-       AND status='pending' AND coalesce(retry_at,due_at)<=$3
+       AND channel IN ('conversation','brief') AND status='pending' AND coalesce(retry_at,due_at)<=$3
        FOR UPDATE SKIP LOCKED`,
       [...keys, now],
     );
     // A locked row is undecided. In particular a competing transaction may roll back.
-    if (!claim.rowCount) return null;
+    if (!claim.rowCount) return;
     if (blocked) {
       await client.query(
         `UPDATE standing_task_deliveries SET status='skipped',reason=$3,recorded_at=$4 WHERE owner_id=$1 AND run_id=$2`,
         [...keys, blocked, now],
       );
-      return null;
-    }
-    if (binding && item.authority.wechatBindingId) {
-      const link = new URL(taskLink(item.standing_task_id, item.id), deps.origin).href;
-      await client.query(
-        `UPDATE standing_task_deliveries SET status='sending',permitted_at=$3,recorded_at=$3 WHERE owner_id=$1 AND run_id=$2`,
-        [...keys, now],
-      );
-      return { binding, link, bindingId: item.authority.wechatBindingId };
+      return;
     }
     if (!task) throw new Error('delivery missing authority');
     const conversation =
@@ -220,47 +368,20 @@ async function deliver(deps: DeliveryDeps, item: Candidate) {
       `UPDATE standing_task_deliveries SET status='recorded',conversation_id=$3,recorded_at=$4 WHERE owner_id=$1 AND run_id=$2`,
       [...keys, conversation, now],
     );
-    return null;
   });
-  if (!permit) return;
-  let status: 'accepted' | 'failed' | 'unknown';
-  try {
-    ({ status } = await deps.send(
-      permit.binding.credential_ciphertext,
-      owner,
-      permit.bindingId,
-      permit.binding.platform_user_id,
-      `Along 已保存一份常事私人草稿。请进入 Along 核对：${permit.link}`,
-    ));
-  } catch (error) {
-    reportFailure('wechat_receipt', error);
-    status = 'unknown';
-  }
-  await withOwnerTransaction(pool, owner, async (client) =>
-    client.query(
-      `UPDATE standing_task_deliveries SET status=$3,recorded_at=$4
-       WHERE owner_id=$1 AND run_id=$2 AND status='sending'`,
-      [...keys, status, await clock(client)],
-    ),
-  );
 }
 
+/** Local-only standing delivery tick (conversation and brief); WeChat runs via features/channels. */
 export async function runStandingDeliveryTick(deps: DeliveryDeps) {
   const { pool, clock } = deps;
   const now = await withSystemClient(pool, clock);
-  await withSystemClient(pool, (client) =>
-    client.query(
-      `UPDATE standing_task_deliveries SET status='unknown',recorded_at=$2
-       WHERE status='sending' AND permitted_at<$1`,
-      [new Date(now.getTime() - 300_000), now],
-    ),
-  );
   const { rows } = await withSystemClient(pool, (client) =>
     client.query<Candidate>(
       `SELECT r.*,d.authority,d.proof,q.channel,q.due_at FROM standing_task_deliveries q
        JOIN standing_task_drafts d USING(owner_id,run_id)
        JOIN standing_task_runs r ON (r.owner_id,r.id)=(d.owner_id,d.run_id)
-       WHERE q.status='pending' AND coalesce(q.retry_at,q.due_at)<=$1
+       WHERE q.channel IN ('conversation','brief')
+         AND q.status='pending' AND coalesce(q.retry_at,q.due_at)<=$1
        ORDER BY ${ownerRankSql('q.owner_id', 'coalesce(q.retry_at,q.due_at),q.run_id')},
                 coalesce(q.retry_at,q.due_at),q.run_id LIMIT 16`,
       [now],
@@ -269,7 +390,7 @@ export async function runStandingDeliveryTick(deps: DeliveryDeps) {
   const settled = await runBounded(
     rows,
     Math.min(4, resolveWorkerConcurrencyBudget(pool.options.max)),
-    (item) => deliver(deps, item),
+    (item) => deliverLocal(deps, item),
   );
   const failures = settled.flatMap((result) =>
     result.status === 'rejected' ? [result.reason] : [],

@@ -5,7 +5,7 @@ import { getConversation } from '../conversations/public.js';
 import { isActiveOwner } from '../identity/public.js';
 import { readAccountMemoryBinding, resolveDefaultBinding } from '../memory/public.js';
 import { lockOwner, type AccountInferenceBinding } from '../model-providers/public.js';
-import { readActiveWechatBindingId } from '../news-briefings/public.js';
+import { readActiveChannelBindingId } from '../channels/public.js';
 import {
   createOfficeLearning,
   type EvidenceEligibility,
@@ -60,7 +60,8 @@ export async function readProactiveBoundary(
     const hasCurrentWechat =
       configuredWechat &&
       settings.wechat_binding_id !== null &&
-      (await readActiveWechatBindingId(client, ownerId)) === settings.wechat_binding_id;
+      (await readActiveChannelBindingId(client, ownerId, 'wechat_ilink')) ===
+        settings.wechat_binding_id;
     return {
       enabled: true,
       binding: bindingMatches ? binding : null,
@@ -172,8 +173,61 @@ export async function readProactiveActivity(
            FROM proactive_drafts d JOIN proactive_matters m ON (m.owner_id,m.id)=(d.owner_id,d.matter_id)
            WHERE d.owner_id=$1 AND d.recorded_at IS NOT NULL
          UNION ALL
-         SELECT concat('delivery:',d.matter_id,':',d.revision),'delivery',m.consent_id,d.recorded_at,d.status,d.matter_id,d.revision,d.binding_id
-           FROM proactive_deliveries d JOIN proactive_matters m ON (m.owner_id,m.id)=(d.owner_id,d.matter_id)
+         SELECT concat('delivery:',d.matter_id,':',d.revision),'delivery',m.consent_id,d.recorded_at,
+                CASE
+                  WHEN d.status = 'pending' AND (
+                    m.status = 'stopped'
+                    OR d.revision <= m.delivery_cancelled_revision
+                    OR EXISTS (
+                      SELECT 1 FROM proactive_feedback f
+                       WHERE f.owner_id = m.owner_id
+                         AND f.matter_id = m.id
+                         AND f.command <> 'continue'
+                         AND f.processed_at IS NULL
+                         AND f.cancelled_at IS NULL
+                    )
+                  ) THEN 'skipped'
+                  ELSE d.status
+                END,
+                d.matter_id,d.revision,d.binding_id
+           FROM (
+             SELECT DISTINCT ON (owner_id, matter_id, revision)
+                    owner_id, matter_id, revision, binding_id, status, recorded_at
+               FROM (
+                 SELECT cd.owner_id,
+                        CASE
+                          WHEN cd.source_kind = 'proactive'
+                           AND cd.source_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9]+$'
+                          THEN split_part(cd.source_id, ':', 1)::uuid
+                        END AS matter_id,
+                        CASE
+                          WHEN cd.source_kind = 'proactive'
+                           AND cd.source_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9]+$'
+                          THEN split_part(cd.source_id, ':', 2)::int
+                        END AS revision,
+                        cd.binding_id,
+                        cd.status,
+                        cd.updated_at AS recorded_at,
+                        1 AS priority
+                   FROM channel_deliveries cd
+                  WHERE cd.owner_id = $1
+                    AND cd.channel_kind = 'wechat_ilink'
+                    AND cd.source_kind = 'proactive'
+                    AND cd.source_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9]+$'
+                 UNION ALL
+                 SELECT pd.owner_id,
+                        pd.matter_id,
+                        pd.revision,
+                        pd.binding_id,
+                        pd.status,
+                        pd.recorded_at,
+                        0 AS priority
+                   FROM proactive_deliveries pd
+                  WHERE pd.owner_id = $1 AND pd.recorded_at IS NOT NULL
+               ) combined
+              ORDER BY owner_id, matter_id, revision, priority DESC, recorded_at DESC
+           ) d
+           JOIN proactive_matters m ON (m.owner_id,m.id)=(d.owner_id,d.matter_id)
            WHERE d.owner_id=$1 AND d.recorded_at IS NOT NULL
        ) SELECT f.*,m.revision AS current_revision,m.draft_revision AS current_draft,
            m.status AS matter_status,m.conversation_id,m.bot_id,
@@ -275,7 +329,7 @@ export async function readProactiveActivity(
           if (row.kind === 'draft' && !settings.policy.draft) throw forbidden();
           if (row.kind === 'delivery') {
             if (activeWechatId === undefined)
-              activeWechatId = await readActiveWechatBindingId(client, owner);
+              activeWechatId = await readActiveChannelBindingId(client, owner, 'wechat_ilink');
             if (
               settings.policy.channel !== 'wechat' ||
               settings.wechat_binding_id !== row.binding_id ||

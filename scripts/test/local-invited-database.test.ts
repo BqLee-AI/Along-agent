@@ -48,7 +48,7 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
     );
   }
   async function isolatedAtLatest(action: (url: string) => Promise<void>) {
-    await isolatedAtRepoVersion(connectionString!, '0091', action, {
+    await isolatedAtRepoVersion(connectionString!, '0092', action, {
       databasePrefix: 'identity_lifecycle',
       useLatestDirectory: true,
     });
@@ -255,7 +255,7 @@ databaseTests('invited account schema explicit local upgrade against isolated PG
         await client.query('DROP EVENT TRIGGER identity_upgrade_failure');
       });
       await deployment(url, async (database) => {
-        expect((await database.upgrade()).version).toBe('0091');
+        expect((await database.upgrade()).version).toBe('0092');
       });
     });
   }, 90_000);
