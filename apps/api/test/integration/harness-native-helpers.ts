@@ -204,10 +204,6 @@ export interface NativeSuiteContext {
     string,
     { observed: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }
   >;
-  browserReleaseGates: Map<
-    string,
-    { reached: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }
-  >;
   actor: (
     options?: { title: string; anchor: string },
     model?: string,
@@ -265,14 +261,6 @@ export function defineNativeSuite(title: string, register: (ctx: NativeSuiteCont
       string,
       { observed: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }
     >();
-    const browserReleaseGates = new Map<
-      string,
-      {
-        reached: PromiseWithResolvers<void>;
-        release: PromiseWithResolvers<void>;
-        sent: boolean;
-      }
-    >();
 
     beforeAll(async () => {
       database = await createIntegrationDatabase();
@@ -297,26 +285,16 @@ export function defineNativeSuite(title: string, register: (ctx: NativeSuiteCont
               interactiveObservation,
             );
             const result = observation?.result.result;
-            const decision = findModelObservation(body.messages, HarnessApprovalDecisionSchema);
-            const gate = browserReleaseGates.get(id);
-            const blocked =
-              gate &&
-              decision?.kind === 'browser' &&
-              !body.tools?.some(({ function: tool }) => tool.name === 'browser_use');
             const privateDocument = result?.result.kind === 'private_document';
+            // After owner approval and resume, the trusted runtime directly executes the
+            // bound release and delivers the `released` observation on the first resumed
+            // model turn — the model never generates `{"type":"release"}`.
             const action =
-              blocked || result?.result.kind === 'released'
+              result?.result.kind === 'released'
                 ? null
-                : decision?.kind === 'browser'
-                  ? { type: 'release' }
-                  : result?.result.kind === 'snapshot'
-                    ? { type: 'click', ref: result.result.elements[0]?.ref }
-                    : { type: privateDocument ? 'wait_for_user' : result ? 'observe' : 'start' };
-            if (gate && action?.type === 'release') {
-              gate.reached.resolve();
-              await gate.release.promise;
-              if (res.destroyed) return;
-            }
+                : result?.result.kind === 'snapshot'
+                  ? { type: 'click', ref: result.result.elements[0]?.ref }
+                  : { type: privateDocument ? 'wait_for_user' : result ? 'observe' : 'start' };
             sendModelSse(res, {
               message: {
                 content: null,
@@ -328,16 +306,16 @@ export function defineNativeSuite(title: string, register: (ctx: NativeSuiteCont
                       name: action ? 'browser_use' : 'finish_goal',
                       arguments: JSON.stringify(
                         action ?? {
-                          status: blocked ? 'blocked' : 'completed',
+                          status: 'completed',
                           outcomes: [
                             {
                               description: '提交并接收回执文件',
-                              status: blocked ? 'blocked' : 'achieved',
-                              receipt_refs: blocked ? [] : [observation?.invocation_id],
+                              status: 'achieved',
+                              receipt_refs: [observation?.invocation_id],
                             },
                           ],
                           clarification: null,
-                          answer: blocked ? '未提交，也未收到文件。' : '已收到文件。',
+                          answer: '已收到文件。',
                         },
                       ),
                     },
@@ -346,7 +324,6 @@ export function defineNativeSuite(title: string, register: (ctx: NativeSuiteCont
               },
               usage: { total_tokens: 5 },
             });
-            if (gate && action?.type === 'release') gate.sent = true;
             return;
           }
           if (['webresearch', 'webresearchsimple', 'webresearchunread'].includes(kind)) {
@@ -1107,7 +1084,6 @@ export function defineNativeSuite(title: string, register: (ctx: NativeSuiteCont
       hold,
       streams,
       downloadCompletionGates,
-      browserReleaseGates,
       actor,
       post,
       view,

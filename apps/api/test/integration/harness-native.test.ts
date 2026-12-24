@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { z } from 'zod';
-import { ConversationRunHistoryItemSchema, HarnessApprovalDecisionSchema } from '@along/contracts';
+import { ConversationRunHistoryItemSchema } from '@along/contracts';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { ThreadEventSchema, type ThreadEvent } from '@along/stream-protocol';
 import { dispatchBrowserRelease } from '../../src/features/conversations/public.js';
@@ -29,17 +29,8 @@ import {
 } from './harness-native-helpers.js';
 
 defineNativeSuite('production native streaming, turns, and browser boundaries', (ctx) => {
-  const {
-    modelCalls,
-    modelRequests,
-    streams,
-    downloadCompletionGates,
-    browserReleaseGates,
-    actor,
-    post,
-    view,
-    input,
-  } = ctx;
+  const { modelCalls, modelRequests, streams, downloadCompletionGates, actor, post, view, input } =
+    ctx;
 
   for (const kind of ['stream', 'streamerror', 'streamcancel'] as const) {
     it(`native accepts and persists content before provider completion: ${kind}`, async () => {
@@ -440,6 +431,8 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
   it.each([
     'accepted',
     'missing receipt',
+    'rejected',
+    'cancelled before release',
     'private cancellation',
     'Bot permission revoked before release',
     'attempt authority lost before release',
@@ -597,16 +590,10 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
       process.env.BROWSER_RUNNER_SOCKET = path;
       ctx.browserRunDriver = createRunDriver(ctx.database.pool);
       const marker = randomUUID();
-      const gate =
+      const triggerTag = marker.replace(/-/gu, '_');
+      const revokesDuringRelease =
         scenario === 'Bot permission revoked before release' ||
-        scenario === 'attempt authority lost before release'
-          ? {
-              reached: Promise.withResolvers<void>(),
-              release: Promise.withResolvers<void>(),
-              sent: false,
-            }
-          : undefined;
-      if (gate) browserReleaseGates.set(marker, gate);
+        scenario === 'attempt authority lost before release';
       try {
         const owner = await actor();
         const foreign = await actor();
@@ -709,61 +696,81 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
         expect(tampered.ok).toBe(false);
         expect((await post(browserPath, decision, foreign.headers)).ok).toBe(false);
         expect(releases).toBe(0);
-        expect((await post(browserPath, decision, headers)).ok).toBe(true);
-        expect(releases).toBe(0);
-        if (gate) {
+        const callsBeforeResume = modelCalls.get(marker) ?? 0;
+        if (scenario === 'rejected') {
+          expect((await post(browserPath, { ...decision, decision: 'deny' }, headers)).ok).toBe(
+            true,
+          );
           const resumed = await post(resumePath, resume, headers);
           expect(resumed.status).toBe(200);
-          const resumedText = resumed.text();
-          await Promise.race([
-            gate.reached.promise,
-            resumedText.then(() => {
-              throw new Error('Run ended before the approved release reached the model gate');
-            }),
-          ]);
-          const releaseRequest = modelRequests.get(marker)!.at(-1)!;
-          expect(
-            findModelObservation(releaseRequest.messages, HarnessApprovalDecisionSchema),
-          ).toMatchObject({
-            kind: 'browser',
-            status: 'approved',
-            approval_id: request.requestId,
-            presentation_hash: request.digest,
+          const terminal = frames(await resumed.text()).at(-1);
+          expect(terminal).toMatchObject({
+            type: 'thread.failed',
+            payload: { error: { code: 'APPROVAL_rejected' } },
           });
-          expect(releaseRequest.tools?.map(({ function: tool }) => tool.name)).toContain(
-            'browser_use',
-          );
-          expect(held).toBe(true);
+          expect(modelCalls.get(marker)).toBe(callsBeforeResume);
           expect(releaseCalls).toBe(0);
-          // Revoke only after the provider has received the approved release
-          // turn, so neither case can pass by failing to start the successor.
-          const { rows: attempts } = await ctx.database.pool.query<{
-            id: string;
-            lease_token: string;
-          }>(
-            `SELECT a.id, a.lease_token FROM run_attempts a
-             JOIN harness_resumes r ON r.attempt_id=a.id
-             WHERE r.run_id=$1 AND r.checkpoint_id=$2 AND a.status='running'`,
-            [runId, resume.checkpoint_id],
+          expect(releases).toBe(0);
+          const { rows: facts } = await ctx.database.pool.query(
+            'SELECT release_invocation_id FROM browser_use_approvals WHERE approval_id=$1',
+            [request.requestId],
           );
-          expect(attempts).toEqual([{ id: expect.any(String), lease_token: expect.any(String) }]);
-          const attempt = attempts[0]!;
-          if (scenario === 'Bot permission revoked before release') {
-            const revoked = await ctx.database.pool.query(
-              `UPDATE personal_bots SET config=jsonb_set(config, '{tool_ids}', (config->'tool_ids') - 'browser_use')
-               WHERE id=(SELECT bot_id FROM conversations WHERE id=$1) AND config->'tool_ids' ? 'browser_use'`,
-              [conversationId],
-            );
-            expect(revoked.rowCount).toBe(1);
-          } else {
-            const fenced = await ctx.database.pool.query(
-              `UPDATE run_attempts SET lease_token=$3 WHERE id=$1 AND lease_token=$2 AND status='running'`,
-              [attempt.id, attempt.lease_token, randomUUID()],
-            );
-            expect(fenced.rowCount).toBe(1);
-          }
-          gate.release.resolve();
-          const resumedEvents = frames(await resumedText);
+          expect(facts).toEqual([{ release_invocation_id: null }]);
+          return;
+        }
+        // Concurrent duplicate approve clicks on the same pending request: only one succeeds.
+        const approvals = await Promise.all([
+          post(browserPath, decision, headers),
+          post(browserPath, decision, headers),
+        ]);
+        expect(approvals.map(({ ok }) => ok).sort()).toEqual([false, true]);
+        expect(releases).toBe(0);
+        if (scenario === 'cancelled before release') {
+          const cancelPath = `/api/v1/conversations/${conversationId}/runs/${runId}/actions/cancel`;
+          expect((await post(cancelPath, { idempotency_key: randomUUID() }, headers)).status).toBe(
+            200,
+          );
+          expect((await post(resumePath, resume, headers)).status).toBe(409);
+          expect(releaseCalls).toBe(0);
+          expect(releases).toBe(0);
+          const { rows: facts } = await ctx.database.pool.query(
+            'SELECT release_invocation_id FROM browser_use_approvals WHERE approval_id=$1',
+            [request.requestId],
+          );
+          expect(facts).toEqual([{ release_invocation_id: null }]);
+          return;
+        }
+        if (revokesDuringRelease) {
+          // Runtime dispatches direct release without a prior model turn; trigger
+          // revocation or lease fencing immediately after the release invocation is
+          // reserved, before invokeBrowserUse/claimBrowserRelease executes.
+          const waitingAttemptId = waiting.attempt_id;
+          const mutationSql =
+            scenario === 'Bot permission revoked before release'
+              ? `UPDATE personal_bots
+                   SET config = jsonb_set(config, '{tool_ids}', (config->'tool_ids') - 'browser_use')
+                 WHERE id = (SELECT bot_id FROM conversations WHERE id = NEW.conversation_id)
+                   AND config->'tool_ids' ? 'browser_use';`
+              : `UPDATE run_attempts
+                   SET lease_token = gen_random_uuid()
+                 WHERE id = NEW.first_attempt_id AND status = 'running';`;
+          await ctx.database.pool.query(`
+            CREATE FUNCTION revoke_before_release_${triggerTag}() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              ${mutationSql}
+              RETURN NEW;
+            END $$;
+            CREATE TRIGGER revoke_before_release_${triggerTag}
+            AFTER INSERT ON tool_invocations
+            FOR EACH ROW WHEN (
+              NEW.run_id = '${runId}'::uuid
+              AND NEW.tool_id = 'browser_use'
+              AND NEW.first_attempt_id <> '${waitingAttemptId}'::uuid
+            ) EXECUTE FUNCTION revoke_before_release_${triggerTag}();
+          `);
+          const resumed = await post(resumePath, resume, headers);
+          expect(resumed.status).toBe(200);
+          const resumedEvents = frames(await resumed.text());
           const terminal = resumedEvents.at(-1);
           const detail = await view(conversationId, runId, headers);
           if (scenario === 'attempt authority lost before release') {
@@ -772,27 +779,32 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
               payload: { error: { code: 'HARNESS_UNAVAILABLE' } },
             });
             expect(detail.status).toBe('failed');
-            const { rows } = await ctx.database.pool.query(
-              'SELECT status FROM run_attempts WHERE id=$1',
-              [attempt.id],
+            const { rows } = await ctx.database.pool.query<{ status: string }>(
+              `SELECT a.status FROM run_attempts a
+               JOIN harness_resumes r ON r.attempt_id=a.id
+               WHERE r.run_id=$1 AND r.checkpoint_id=$2`,
+              [runId, resume.checkpoint_id],
             );
             expect(rows).toEqual([{ status: 'fenced_out' }]);
           } else {
-            expect(gate.sent).toBe(true);
+            expect(terminal).toMatchObject({
+              type: 'thread.failed',
+              payload: { error: { code: 'TOOL_FORBIDDEN' } },
+            });
             expect(detail.goal_result?.status).toBe('blocked');
           }
+          expect(modelCalls.get(marker)).toBe(callsBeforeResume);
           expect(releaseCalls).toBe(0);
 
           // The old key can only replay committed events, never rerun the model
           // or consume the held request. A fresh key cannot reuse the checkpoint.
-          const modelCount = modelCalls.get(marker);
           const replay = await post(resumePath, resume, headers);
           expect(replay.status).toBe(200);
           expect(frames(await replay.text())).toEqual(resumedEvents);
           expect(
             (await post(resumePath, { ...resume, idempotency_key: randomUUID() }, headers)).status,
           ).toBe(409);
-          expect(modelCalls.get(marker)).toBe(modelCount);
+          expect(modelCalls.get(marker)).toBe(callsBeforeResume);
           expect(releaseCalls).toBe(0);
           expect(releases).toBe(0);
           const state = await fetch(`${ctx.base}${browserPath}`, { headers });
@@ -820,6 +832,7 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
         expect(releases).toBe(1);
         expect(dispatchLock).toBe('55P03');
         if (scenario === 'missing receipt') {
+          expect(modelCalls.get(marker)).toBe(callsBeforeResume);
           expect(terminal).toMatchObject({ type: 'thread.failed' });
           expect(await view(conversationId, runId, headers)).toMatchObject({
             status: 'failed',
@@ -833,6 +846,8 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
           expect(releases).toBe(1);
           return;
         }
+        // Only 1 post-resume model call (finish_goal after runtime's direct release): 0 turns spent generating release.
+        expect(modelCalls.get(marker)).toBe(callsBeforeResume + 1);
         expect(terminal).toMatchObject({
           type: 'thread.completed',
           payload: { goal_result: { status: 'completed' } },
@@ -857,8 +872,14 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
         expect((await fetch(artifactPath, { headers: foreign.headers })).ok).toBe(false);
         expect(releases).toBe(1);
       } finally {
-        gate?.release.resolve();
-        browserReleaseGates.delete(marker);
+        if (revokesDuringRelease) {
+          await ctx.database.pool
+            .query(
+              `DROP TRIGGER IF EXISTS revoke_before_release_${triggerTag} ON tool_invocations;
+               DROP FUNCTION IF EXISTS revoke_before_release_${triggerTag}();`,
+            )
+            .catch(() => undefined);
+        }
         site?.stdin.end();
         await ctx.browserRunDriver.shutdown();
         ctx.browserRunDriver = undefined;
