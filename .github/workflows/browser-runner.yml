@@ -21,7 +21,7 @@ jobs:
       - name: Verify sandbox, browser actions and outbound boundaries
         run: |
           docker compose exec -T browser-egress node --test test/egress.test.mjs test/egress-dns-ssrf.test.mjs
-          docker compose exec -T browser-runner node --test test/auth.test.mjs test/session-isolation.test.mjs
+          docker compose exec -T browser-runner node --test test/auth.test.mjs test/session-isolation.test.mjs test/brain-upgrade.test.mjs
           # The test launches its own Chromium. Keep it out of the live runner's
           # shared memory and process budget so the socket smoke tests the service separately.
           docker compose --profile browser run --rm --no-deps -T -e DEBUG=pw:browser browser-runner \

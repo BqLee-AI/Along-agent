@@ -201,6 +201,8 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         )
           throw new ApplicationError(502, 'HARNESS_PROTOCOL_ERROR', 'model usage overflow');
         attemptState.modelStream = null;
+        // Consume the single-turn browser screenshot once this model step finishes.
+        attemptState.ephemeralBrowserImage = null;
         await current.batcher.close();
       }
       return step;
@@ -468,6 +470,20 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         }
       }
     }
+    const candidateBrowserImage =
+      effectiveImageInput === true && !context.compactControl
+        ? attemptState.ephemeralBrowserImage
+        : null;
+    const ephemeralBrowserPart =
+      candidateBrowserImage &&
+      effective.messages.some(
+        (msg) =>
+          msg.role === 'tool' &&
+          msg.content.includes('"tool_id":"browser_use"') &&
+          msg.content.includes(`"invocation_id":"${candidateBrowserImage.invocationId}"`),
+      )
+        ? candidateBrowserImage
+        : undefined;
     const resolveTurnImageIndex = (messages: typeof effective.messages): number | undefined => {
       if (!turnImageParts?.length || !currentInput) return undefined;
       for (let i = messages.length - 1; i >= 0; i--) {
@@ -486,6 +502,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
           }
         : {}),
       ...(ephemeralChartPart ? { chartImage: ephemeralChartPart } : {}),
+      ...(ephemeralBrowserPart ? { browserImage: ephemeralBrowserPart } : {}),
     });
     let measurement = await transport.measure(
       {

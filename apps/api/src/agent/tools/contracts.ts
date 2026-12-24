@@ -150,6 +150,14 @@ export interface ToolContext extends RunToolPolicyContext {
   formLearnQuery?: (signal: AbortSignal) => Promise<string | null>;
   r3Context?: HarnessR3Context;
   browserApproval?: Extract<HarnessApprovalDecision, { kind: 'browser' }>;
+  /** In-memory single-turn handoff for redacted browser screenshots (never written to PG or snapshot v4). */
+  onEphemeralBrowserImage?: (image: {
+    invocationId: string;
+    mediaType: 'image/png' | 'image/jpeg';
+    data: string;
+    redacted: boolean;
+    som: boolean;
+  }) => void;
   documentEdit?: {
     base_read_invocation_id: string;
     relative_path: string;

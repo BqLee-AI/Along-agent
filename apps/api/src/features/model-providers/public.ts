@@ -22,6 +22,7 @@ export {
 } from './run-binding.js';
 export type { ModelSelection, ResolvedSelection, RunSelectionView } from './run-binding.js';
 export type {
+  InMemoryBrowserImagePart,
   ModelContextMeasurement,
   ModelStepTransport,
   ModelTransportFactory,

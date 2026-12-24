@@ -27,7 +27,7 @@ const browserState = z.object({
   generation: z.number().int().positive().optional(),
   image: z
     .string()
-    .max(4 * Math.ceil((700 * 1024) / 3))
+    .max(4 * Math.ceil((1024 * 1024) / 3))
     .regex(/^iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/u)
     .optional(),
   blockedOrigin: trustedOrigin.optional(),

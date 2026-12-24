@@ -161,6 +161,7 @@ export async function createHarnessSession(
     nextPermit: false,
     lastModelInputTokens: null,
     measuredForCompact: false,
+    ephemeralBrowserImage: null,
     modelStream: null,
   };
   const sessionController = new AbortController();
