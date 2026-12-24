@@ -42,8 +42,8 @@ export function createRemoteMcpController(
     request: Request,
   ): Promise<{ service: RemoteMcpService; actor: McpActor }> {
     const actor = await access.requireActor(request);
-    // Managed MCP servers require a real signed session; dev/extension tokens cannot manage them.
-    if (!actor.sessionId || actor.authKind === 'extension_token') {
+    // Managed MCP servers require a real signed session; dev auth cannot manage them.
+    if (!actor.sessionId) {
       throw forbidden('signed session required');
     }
     if (!service) throw notReady('managed MCP service unavailable');

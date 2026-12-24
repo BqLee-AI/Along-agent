@@ -29,7 +29,7 @@ export async function resolveAdmissionContinuation(
     receivedAtUtc: string;
     confirmedTimezone: string | null;
     input: SendMessageBody;
-    fromExtension: boolean;
+    excludeWorkspace: boolean;
     allowedWorkspaces: ReadonlySet<string>;
     workspaceSet: WorkspaceGrantSet;
     allowlist: readonly string[];
@@ -44,7 +44,7 @@ export async function resolveAdmissionContinuation(
     receivedAtUtc,
     confirmedTimezone,
     input,
-    fromExtension,
+    excludeWorkspace,
     allowedWorkspaces,
     timeContext,
   } = options;
@@ -58,7 +58,7 @@ export async function resolveAdmissionContinuation(
     allowlist.includes('get_task') && allowlist.includes('cancel_reminder');
   const canContinueReminderCreate = allowlist.includes('create_reminder');
   const canContinueWorkspace =
-    allowlist.includes('workspace_read') && !fromExtension && workspaceSet.grants.length > 0;
+    allowlist.includes('workspace_read') && !excludeWorkspace && workspaceSet.grants.length > 0;
   const recurringTools = allowlist.filter((tool) =>
     [
       'create_recurring_reminder',
@@ -157,7 +157,7 @@ export async function resolveAdmissionContinuation(
       (await acceptTargetContinuation(client, { ...recurringInput, kind: 'timezone' }));
   }
 
-  if (targetContinuation?.workspaceGrants && !fromExtension) {
+  if (targetContinuation?.workspaceGrants && !excludeWorkspace) {
     const priorById = new Map(
       targetContinuation.workspaceGrants.map((grant) => [grant.workspace_id, grant]),
     );

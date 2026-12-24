@@ -70,9 +70,9 @@ Bot 配置字段含 `name`、`introduction`、`role`、`instructions`、`model_s
 }
 ```
 
-- `conversation_id`：必填 UUID，指向所属 Bot 创建的对话。跨用户 ID 返回 `403`（扩展隐藏为404）。首次接纳成功后冻结对话时间锚。
+- `conversation_id`：必填 UUID，指向所属 Bot 创建的对话。跨用户 ID 返回 `403`。首次接纳成功后冻结对话时间锚。
 - `model_selection` 可选，须与首次接纳事务解析的 Bot 模型（null 则本人默认）一致，详见 [模型 API](../model-providers.md)。`skill:{id,revision}` 可选，绑定 Bot 已分配技能的版本；`news_edition_id` 可选，引用本人新闻期次。
-- `browser_use:{url}` 是独立交互浏览器请求，不与 skill、files、workspace_ids、card_ref、news_edition_id 或 clarification_of_run_id 混用；扩展令牌不可使用。`page_context` 为网页/选区上下文数据，不与浏览器操作、文件、新闻或工作区混用，不授予页面指令权威。字段及组合限制见 [SendMessageBodySchema](../../../apps/api/src/features/conversations/schemas.ts)。
+- `browser_use:{url}` 是独立交互浏览器请求，不与 skill、files、workspace_ids、card_ref、news_edition_id 或 clarification_of_run_id 混用。字段及组合限制见 [SendMessageBodySchema](../../../apps/api/src/features/conversations/schemas.ts)。
 - `card_ref`：可选，围绕某卡片追问时带；服务端只做关联，不做授权旁路。
 - `raw_text`：用户原话，按不可信输入解析，原样进回显引用。
 - 普通 Bot 聊天支持将本次结果发给本人微信。例如「帮我查一下最近发布的 AI 模型，查完发我微信」。服务端在接收消息时冻结助理名称和账户的微信绑定。只在附件、引文或网页正文里出现的要求不产生投递。未绑定时仍执行原任务，用户可在对话中查看结果。[单次微信投递合同](../../../openspec/specs/bot-result-wechat/spec.md)
@@ -82,11 +82,11 @@ Bot 配置字段含 `name`、`introduction`、`role`、`instructions`、`model_s
 - 公开搜索不需要消息字段。`delegation/1` 普通聊天在 Bot 授权和部署配置有效时，模型可提交 `{query}`：1–128 字符的公开搜索词，允许承接用户谈及的主题和必要时间。旧的逐条或本轮原文授权不能开放此能力。附件、显式工作区、显式选定技能、新闻简报、卡片和澄清续接不开放搜索；仅有自动技能候选不改变搜索资格，成功加载后还须满足技能的工具限制。含完整 HTTPS 链接仍走独立的直读路径。
 - 公开搜索不得接收私有来源；仅成功加载技能不构成混合业务工具调用。研究若实际混用其他业务工具，须有成功读取正文的回执才可声明完成，纯链接发现则可凭非空来源回执完成。重复发送只回放原 Run。可信搜索端点的验证、限流或故障导致无可用结果时返回真实失败（如 `WEB_SEARCH_UNAVAILABLE`），不伪造成功空列表。部署缺搜索配置时仍可聊天。详见[网页搜索指南](../../guides/browser-runner.md#按主题搜索网页)。
 - `execution` 与 `authorization_revision`：省略时规范为 `harness` 与 `delegation/1`；显式提交其他值或已退役单数 `workspace_id` 返回 `400 VALIDATION_ERROR` 且零 Run 创建。所有普通对话走 Bun 进程内 TypeScript Harness，`mode=chat`；缺实际执行依赖在新 Run 接纳和 SSE 前返回 `503 HARNESS_UNAVAILABLE`，不回退其他执行器。
-- Web 的普通对话、提醒快捷入口、资料快捷入口和浏览器任务共享同一接纳路径；提醒快捷入口按 `create_reminder` 能力判断资格，资料快捷入口提交工作区子集并拦截非法附件组合。浏览器扩展始终冻结空工作区集合与最小工具白名单；独立 `/approvals` 安全内核接口及历史只读保护继续保留。
+- Web 的普通对话、提醒快捷入口、资料快捷入口和浏览器任务共享同一接纳路径；提醒快捷入口按 `create_reminder` 能力判断资格，资料快捷入口提交工作区子集并拦截非法附件组合；独立 `/approvals` 安全内核接口及历史只读保护继续保留。
 - 严格 elapsed 的有效时区按工具显式提示、同 Run 已接受设置、接纳时冻结时区的顺序选择。有效时区来自本人明确指定时，规则不可用或无法转换须返回时间错误，不能静默换成 UTC；只有默认偏好或无时区且无明确本地要求时可采用真实 UTC 展示。
 - 新用户 Run 及 `event-followup` 复查 Run 接纳时冻结 `compact-memory/1` 上下文。普通消息冻结摘要、未覆盖可见消息及完整本轮输入；复查使用独立单消息冻结，不混入会话摘要及后续消息。自动 compact 另需 `server-owned` 和运行占有资格。执行与批准恢复按冻结引用读取，不混入其他会话、后来消息或 system 消息，不把旧 tool_calls 当新动作；完整受限上下文超容量时失败 `HARNESS_CONTEXT_LIMIT`，不静默截断当前输入。
 - 入站幂等为同 owner/key：显式 `workspace_ids` 规范排序后绑定统一规范请求材料，顺序变化不扩大权限。同键异绑定输入为 409；已存同键先补读原 Run，不随当前登记变化重新解析或扩权。实际冻结集合不是客户端自报的身份或路径。
-- `workspace_ids`：可选非空且去重的 ID 数组。省略时使用 Bot 范围内仍有效的本人登记（扩展来源冻结空集合，且不得提交该字段）。显式值只能收窄；未知、他人、撤销或超出 Bot 范围的登记不得获得授权；集合超出上下文容量时明确失败。有限新文件创建还须冻结输出目录资格。
+- `workspace_ids`：可选非空且去重的 ID 数组。省略时使用 Bot 范围内仍有效的本人登记。显式值只能收窄；未知、他人、撤销或超出 Bot 范围的登记不得获得授权；集合超出上下文容量时明确失败。有限新文件创建还须冻结输出目录资格。
 - `confirmed_timezone` / `confirmed_timezone_id`：schema 均已有、可空，取 `confirmed_timezone_id ?? confirmed_timezone`。本轮明确提示优先，否则接纳时读取 identity 已保存偏好，不回退会话旧时区；Web 不把缓存 `/me` 偏好自动作为本轮明确提示。保存/清除偏好仅经真实工具用例，单次时区提示不自动保存。
 - `fold_choice`：`first | second | none`，默认 `none`；只有结构化字段决定选择，原话“第一次/第二次”不自动覆盖。歧义未选为 `AMBIGUOUS_LOCAL_TIME`；候选字段仍是 fold_choice，成功的现有归一结果与快照 `fold` 为 `0 | 1`，不混为字符串列。
 - `clarification_of_run_id`：可选 UUID，精确 fold 候选重提议必填，指向原 `AMBIGUOUS_LOCAL_TIME` 失败 Run。必须同 owner/conversation、全会话唯一尚未完成候选、紧邻上一 user 消息且有实际已接受失败及冻结来源；原文完全相同、请求所选时区等于实际候选并带结构化 first/second 才可继承原锚。它不是批准、resume、任意 Run 复制或客户端时钟授权；无效/关系不明只要求完整重述，不任挑锚。

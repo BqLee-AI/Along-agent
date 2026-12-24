@@ -76,9 +76,7 @@ function makeOrdinaryStart(missingPermissions?: MissingBotPermission[]): Harness
 function baseNaturalInput(overrides: Partial<Parameters<typeof resolveNaturalBrowserUse>[0]> = {}) {
   return {
     text: '帮我打开 https://example.com/app 并点击登录按钮',
-    fromExtension: false,
     hasExplicitBrowserUse: false,
-    hasPageContext: false,
     hasFiles: false,
     hasAttachments: false,
     hasNewsEdition: false,
@@ -225,11 +223,9 @@ describe('P1-4 natural browser_use trigger (Task 4.1)', () => {
     expect(resolveNaturalBrowserUse(baseNaturalInput({ serverOwned: false }))).toBeNull();
   });
 
-  test('never auto-triggers on excluded scenarios (extension, files, attachments, page_context, skill, feishu, download, wechat, intranet)', () => {
+  test('never auto-triggers on excluded scenarios (files, attachments, skill, feishu, download, wechat, intranet)', () => {
     const excludedCases: Array<Partial<Parameters<typeof resolveNaturalBrowserUse>[0]>> = [
-      { fromExtension: true },
       { hasExplicitBrowserUse: true },
-      { hasPageContext: true },
       { hasFiles: true },
       { hasAttachments: true },
       { hasNewsEdition: true },
@@ -260,8 +256,6 @@ describe('P1-4 natural browser_use trigger (Task 4.1)', () => {
       },
       browserUse: { url: 'https://example.com/app' },
       serverOwned: true,
-      fromExtension: false,
-      explicitReminderIntent: false,
       suppliedFeishuUrl: null,
       hasFeishuDocx: false,
       hasTargetContinuation: false,
@@ -282,8 +276,6 @@ describe('P1-4 missing-permission detection & 0-token overhead prompts (Task 4.3
   function detect(overrides: Partial<Parameters<typeof detectMissingBotPermissions>[0]> = {}) {
     return detectMissingBotPermissions({
       text: '普通闲聊消息',
-      fromExtension: false,
-      hasPageContext: false,
       hasFiles: false,
       hasAttachments: false,
       hasNewsEdition: false,
@@ -347,7 +339,7 @@ describe('P1-4 missing-permission detection & 0-token overhead prompts (Task 4.3
     ).toEqual([]);
   });
 
-  test('produces zero false positives on ordinary chat, coding, idioms, negations, quotes, or extension runs', () => {
+  test('produces zero false positives on ordinary chat, coding, idioms, negations, or quotes', () => {
     const ordinary = [
       '你好，今天天气怎么样？',
       '帮我写一段 TypeScript 快速排序代码',
@@ -361,13 +353,6 @@ describe('P1-4 missing-permission detection & 0-token overhead prompts (Task 4.3
     for (const text of ordinary) {
       expect(detect({ text })).toEqual([]);
     }
-    // Extension-originated runs never emit Bot permission banners
-    expect(
-      detect({
-        text: '帮我打开 https://example.com 并点击登录',
-        fromExtension: true,
-      }),
-    ).toEqual([]);
     // Deployment without browser runner never nudges browser_use
     expect(
       detect({

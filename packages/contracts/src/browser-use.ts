@@ -300,15 +300,6 @@ export const BrowserUsePayloadSchema = z
         .strict(),
       z.object({ kind: z.literal('stale') }).strict(),
       z.object({ kind: z.literal('private_document') }).strict(),
-      // Local single-tab lease stopped because the controlled tab navigated to an unauthorized origin.
-      z
-        .object({
-          kind: z.literal('origin_changed'),
-          origin: z.string().max(512),
-          url: z.string().max(4096),
-          title: z.string().max(1024).optional(),
-        })
-        .strict(),
       z
         .object({ kind: z.literal('released'), status: z.number().int().min(100).max(599) })
         .strict(),

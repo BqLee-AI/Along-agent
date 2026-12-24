@@ -10,7 +10,7 @@ import { idempotencyKeyOf, queryOf, type HttpAccess } from '../../http/access.js
 import { okEnvelope } from '../../http/errors.js';
 import { responses } from '../../http/model.js';
 import { literalUuidAt } from '../../http/request/path.js';
-import { forbidden, notReady, validationError } from '../../platform/errors.js';
+import { notReady, validationError } from '../../platform/errors.js';
 import {
   ActionKeySchema,
   createBotConversation,
@@ -87,26 +87,6 @@ export function createBotController(
     if (!pool) throw notReady();
     return pool;
   }
-  const baseParser = access.parser();
-  // Enforce the extension_token zero-privilege gate on raw parsed JSON BEFORE Elysia runs
-  // PersonalBotConfigSchema member validation, idempotency replay, or any DB resource lookup.
-  const parseBotCreateBody = async ({ request }: { request: Request }) => {
-    const rawBody = await baseParser({ request });
-    const actor = await access.requireActor(request);
-    if (
-      actor.authKind === 'extension_token' &&
-      rawBody !== null &&
-      typeof rawBody === 'object' &&
-      !Array.isArray(rawBody) &&
-      Object.hasOwn(rawBody, 'mcp_bindings')
-    ) {
-      const bindings = (rawBody as Record<string, unknown>).mcp_bindings;
-      if (Array.isArray(bindings) && bindings.length > 0) {
-        throw forbidden('extension tokens can only create zero-privilege personal Bots');
-      }
-    }
-    return rawBody;
-  };
   return new Elysia({ name: 'bots', strictPath: true })
     .resolve({ as: 'local' }, async ({ request }) => ({
       actor: await access.requireActor(request),
@@ -130,19 +110,6 @@ export function createBotController(
         const format = botFormatOf(request);
         if (!format && body.avatar !== undefined)
           throw validationError('Bot avatar requires format=avatars-v1');
-        // Extension pairing tokens may only create zero-privilege personal chat Bots;
-        // attaching tools, skills, workspaces, MCP bindings, or custom model selections requires the full Web session.
-        if (actor.authKind === 'extension_token') {
-          if (
-            body.tool_ids.length > 0 ||
-            body.workspace_ids.length > 0 ||
-            (body.skill_ids && body.skill_ids.length > 0) ||
-            (body.mcp_bindings && body.mcp_bindings.length > 0) ||
-            body.model_selection !== null
-          ) {
-            throw forbidden('extension tokens can only create zero-privilege personal Bots');
-          }
-        }
         const key = idempotencyKeyOf(request);
         if (key !== null && !ActionKeySchema.safeParse(key).success)
           throw validationError('invalid Bot creation idempotency key');
@@ -157,7 +124,7 @@ export function createBotController(
         return okEnvelope(key === null ? reply : { ...reply, opening_conversation_id }, requestId);
       },
       {
-        parse: parseBotCreateBody,
+        parse: access.parser(),
         body: PersonalBotConfigSchema,
         response: botCreatedResponse,
       },

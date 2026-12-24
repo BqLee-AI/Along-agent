@@ -152,8 +152,8 @@ describe('affected CI selection', () => {
 
   it('routes browser, host and contracts changes to their consumers', () => {
     expect(select(['apps/browser-runner/render.mjs'])).toEqual(plan([]));
-    expect(select(['apps/browser-runner/dom-core.mjs'])).toEqual(plan(['web']));
-    expect(select(['apps/browser-runner/dom-core.d.mts'])).toEqual(plan(['web']));
+    expect(select(['apps/browser-runner/dom-core.mjs'])).toEqual(plan([]));
+    expect(select(['apps/browser-runner/dom-core.d.mts'])).toEqual(plan([]));
     for (const path of [
       'apps/web/src/shared/http/eden.ts',
       'apps/web/src/app/api/[...path]/route.ts',
@@ -188,7 +188,6 @@ describe('affected CI selection', () => {
       'THIRD_PARTY_NOTICES.md',
       'AGENTS.md',
       'apps/api/README.md',
-      'apps/extension/README.md',
       'packages/contracts/README.md',
       'infra/migrations/README.md',
       'apps/web/DESIGN.md',

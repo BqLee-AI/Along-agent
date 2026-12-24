@@ -18,7 +18,6 @@ export const SecurityAuditEventType = z.enum([
   'auth.password_reset',
   'auth.session_revoke',
   'auth.invitation',
-  'auth.extension_token',
   'account.status_change',
   'credential.model_provider',
   'credential.feishu',

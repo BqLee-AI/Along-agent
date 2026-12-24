@@ -14,7 +14,6 @@ export async function executeRun(
   write: EventWriter,
   signal?: AbortSignal,
   viewerSessionId?: string | null,
-  viewerExtensionTokenId?: string | null,
   viewerAuthKind?: ViewerAuthKind,
 ): Promise<void> {
   const pool = requirePool(deps);
@@ -27,7 +26,6 @@ export async function executeRun(
       write,
       event,
       viewerSessionId,
-      viewerExtensionTokenId,
       viewerAuthKind,
     );
   };
@@ -42,7 +40,6 @@ export async function executeRun(
     executeAttempt(deps, context, authorizedWrite, {
       signal,
       viewerSessionId,
-      viewerExtensionTokenId,
       viewerAuthKind,
       onDisconnect: () =>
         cancelConversationRun(

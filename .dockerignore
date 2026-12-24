@@ -15,16 +15,12 @@ coverage/
 
 # Exclude docs, specs, and non-API assets not required by API build or container contract checks.
 # Keep apps/web/src (imported by scripts/ci/host-*-smoke.ts inside the release container),
-# apps/web/package.json, apps/web/test/presentation.test.ts, apps/extension/package.json,
+# apps/web/package.json, apps/web/test/presentation.test.ts,
 # apps/browser-runner/test/ (spawned by harness-native.test.ts), and .github/workflows/ci.yml
 # (checked by scripts/check-gates-executable.mjs).
 docs/
 openspec/
 apps/browser-runner/runtime-manifest/
-apps/extension/public/
-apps/extension/scripts/
-apps/extension/src/
-apps/extension/test/
 apps/web/browser-test/
 apps/web/e2e/
 apps/web/public/

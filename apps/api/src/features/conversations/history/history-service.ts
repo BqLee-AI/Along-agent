@@ -227,7 +227,6 @@ export async function getConversationMessages(
       ...(row.source_run_id ? { source_run_id: row.source_run_id } : {}),
       ...(row.reply_run_id ? { reply_run_id: row.reply_run_id } : {}),
       ...(row.skill ? { skill: row.skill } : {}),
-      ...(row.page_context ? { page_context: row.page_context } : {}),
       ...(attachments?.length ? { attachments: attachments.map(toAttachmentView) } : {}),
     };
   });
@@ -252,7 +251,6 @@ export async function getConversationRuns(
   conversationId: string,
   query: HistoryQuery,
   sessionId: string | null = null,
-  extensionTokenId: string | null = null,
   authKind?: ViewerAuthKind,
   hideForeignExistence = false,
 ): Promise<ConversationRunPage> {
@@ -267,8 +265,7 @@ export async function getConversationRuns(
     pool,
     ownerId,
     async (client) => {
-      if (!(await readViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind)))
-        throw unauthorized();
+      if (!(await readViewerAccess(client, ownerId, sessionId, authKind))) throw unauthorized();
       const rows = await listRunHistory(client, { ownerId, conversationId, cursor, limit, runId });
       const toolUsage =
         parsed.data.format === 'tools-v1'
@@ -342,7 +339,6 @@ export async function getConversationRuns(
     ...(wechat?.has(row.run_id) ? { wechat_delivery: wechat.get(row.run_id)! } : {}),
     ...(row.browser_report ? { browser_report: row.browser_report } : {}),
     ...(row.browser_use ? { browser_use: true as const } : {}),
-    ...(row.local_browser_lease_id ? { local_browser_lease_id: row.local_browser_lease_id } : {}),
     ...(research?.has(row.run_id) ? { public_web_research: research.get(row.run_id)! } : {}),
     ...(filteredToolUsage?.has(row.run_id)
       ? { tool_usage: filteredToolUsage.get(row.run_id)! }

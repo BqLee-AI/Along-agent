@@ -3,7 +3,6 @@ import { Elysia } from 'elysia';
 import type { Pool } from 'pg';
 import { workspaceSummarySchema } from '@along/contracts';
 import type { HttpAccess } from '../../../http/access.js';
-import { isSameAppOrigin } from '../../../http/extension-policy.js';
 import { okEnvelope } from '../../../http/errors.js';
 import { responses } from '../../../http/model.js';
 import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
@@ -41,6 +40,13 @@ import {
 export const workspaceWriteScope = '/api/v1/workspaces';
 const base = workspaceWriteScope;
 const files = `${base}/:workspaceId/files`;
+
+function isSameAppOrigin(origin: string, requestUrl: string): boolean {
+  const configured = URL.parse(process.env.APP_ORIGIN ?? 'http://localhost:3000')?.origin;
+  if (configured && origin === configured) return true;
+  const target = URL.parse(requestUrl)?.origin;
+  return Boolean(target && origin === target);
+}
 
 function fileMetadata(row: CloudFileRow) {
   return { ...row, byte_size: Number(row.byte_size) };

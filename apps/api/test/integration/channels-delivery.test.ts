@@ -808,10 +808,10 @@ maybe('channels delivery engine, bindings, rate limit and rotation (PG16)', () =
       apiRateLimitEnabled: false,
       resolveActor: async () => ({
         ownerId: session.userId,
-        sessionId: '',
-        displayName: 'ext',
+        sessionId: null,
+        displayName: 'dev',
         timezoneId: 'Asia/Shanghai',
-        authKind: 'extension_token',
+        authKind: 'dev',
       }),
     });
     const nonSessionRes = await noSessionApp.handle(

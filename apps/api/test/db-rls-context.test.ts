@@ -276,18 +276,23 @@ test('Elysia isolates concurrent requests through eager authentication and lazy 
         },
       };
     },
-  }).get('/owner-probe', async () => {
-    await Promise.resolve();
-    return getDbOwner() ?? 'anonymous';
-  });
-  const get = (path: string, headers: Record<string, string> = {}) =>
-    app.handle(new Request('http://localhost' + path, { headers }));
+  })
+    .post('/api/v1/bots/owner-probe', async () => {
+      await Promise.resolve();
+      return getDbOwner() ?? 'anonymous';
+    })
+    .get('/owner-probe', async () => {
+      await Promise.resolve();
+      return getDbOwner() ?? 'anonymous';
+    });
+  const send = (path: string, init: RequestInit = {}) =>
+    app.handle(new Request('http://localhost' + path, init));
   await runWithDbOwner(bob, async () => {
     const [first, second, lazy, anonymous] = await Promise.all([
-      get('/owner-probe', { authorization: 'Bearer a', cookie: 'session=a' }),
-      get('/owner-probe', { authorization: 'Bearer b' }),
-      get('/api/v1/me', { cookie: 'session=a', 'x-owner-id': bob }),
-      get('/owner-probe'),
+      send('/api/v1/bots/owner-probe', { method: 'POST', headers: { cookie: 'session=a' } }),
+      send('/api/v1/bots/owner-probe', { method: 'POST', headers: { cookie: 'session=b' } }),
+      send('/api/v1/me', { headers: { cookie: 'session=a', 'x-owner-id': bob } }),
+      send('/owner-probe'),
     ]);
     expect(await first.text()).toBe(alice);
     expect(await second.text()).toBe(bob);

@@ -3,13 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { notifyBotChanged } from '../../db/signal-hub.js';
-import {
-  forbidden,
-  notFound,
-  notReady,
-  stateConflict,
-  unauthorized,
-} from '../../platform/errors.js';
+import { forbidden, notFound, notReady, stateConflict } from '../../platform/errors.js';
 import { createFirstBotConversation } from '../conversations/first-conversation.js';
 import { assertWithinResourceQuota } from '../entitlements/public.js';
 import { isActiveOwner, lockViewerAccess, type Actor } from '../identity/public.js';
@@ -168,28 +162,10 @@ export async function createPersonalBot(
   key: string | null = null,
   validateToolCatalogBudget?: BotToolCatalogBudgetValidator,
 ) {
-  // Reject non-empty MCP bindings from extension tokens before any idempotency replay or DB resource read.
-  if (
-    actor.authKind === 'extension_token' &&
-    config.mcp_bindings &&
-    config.mcp_bindings.length > 0
-  ) {
-    throw forbidden('extension tokens can only create zero-privilege personal Bots');
-  }
   const { ownerId } = actor;
   return withOwnerTransaction(pool, actor.ownerId, async (client) => {
-    if (
-      !(await lockViewerAccess(
-        client,
-        ownerId,
-        actor.sessionId,
-        actor.extensionTokenId,
-        actor.authKind,
-      ))
-    ) {
-      throw actor.authKind === 'extension_token'
-        ? unauthorized('extension pairing token revoked or expired')
-        : forbidden('owner authorization revoked');
+    if (!(await lockViewerAccess(client, ownerId, actor.sessionId, actor.authKind))) {
+      throw forbidden('owner authorization revoked');
     }
     let hash: Buffer | null = null;
     if (key !== null) {

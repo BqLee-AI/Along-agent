@@ -77,7 +77,7 @@ Web 客户端
   4. POST /api/v1/conversations/messages { conversation_id, raw_text, attachment_ids: [id1, ...] }
        └─ admit-message.ts 单事务：
             ├─ 校验 !storageEnabled() -> 503 NOT_READY
-            ├─ 校验 attachment_ids 与 files 互斥、1..5 去重、扩展来源受控边界
+            ├─ 校验 attachment_ids 与 files 互斥、1..5 去重
             ├─ 将保留提交原顺序的 attachment_ids 纳入 requestHashOf 幂等计算（换序返回 409 STATE_CONFLICT）
             ├─ 若含图片附件，核验冻结绑定模型 image_input === true，否则 422 UNSUPPORTED_MODALITY
             ├─ storage.claimAttachmentObjects(client, ownerId, attachmentIds)
@@ -93,7 +93,7 @@ Web 客户端
 
 - **`SendMessageBodySchema` 扩展**（[schemas.ts](../../apps/api/src/features/conversations/schemas.ts)）：
   - 新增可选字段 `attachment_ids: z.array(z.string().uuid()).min(1).max(5)`（禁止重复 UUID）。
-  - 互斥与组合约束：`attachment_ids` 与旧纯文本 `files` 互斥；与 `browser_use`、`page_context`、`news_edition_id` 互斥（沿用既有 standalone 约束，避免多类外部不可信来源隐式混杂）；要求 `raw_text.trim().length > 0`（沿用当前必填非空指令文本语义，避免空文本消息破坏现有历史与标题投影）。
+  - 互斥与组合约束：`attachment_ids` 与旧纯文本 `files` 互斥；与 `browser_use`、`news_edition_id` 互斥（沿用既有 standalone 约束，避免多类外部不可信来源隐式混杂）；要求 `raw_text.trim().length > 0`（沿用当前必填非空指令文本语义，避免空文本消息破坏现有历史与标题投影）。
   - **幂等键与冲突语义**：[request-hash.ts](../../apps/api/src/agent/run/admission/request-hash.ts) 将 `attachment_ids` **按客户端提交原顺序**（去重校验后保留原序，因为多图/多文档排列本身具有语义）纳入 `requestHashOf`。同一 `Idempotency-Key` 携带相同文本与相同顺序的 `attachment_ids` 重放原 Run（不重复调用 `claimAttachmentObjects`）；同键更换、增删或调换 `attachment_ids` 顺序一律返回 `409 STATE_CONFLICT`。
 - **owner-only 附件下载路由**（归 `conversations` 控制器）：
   - `GET /api/v1/conversations/:id/messages/:messageId/attachments/:attachmentId`
@@ -242,8 +242,7 @@ code-runner 容器 (profile: sandbox)
 - **默认关闭、执行分类与并发隔离**：
   - `personal_bots.config.tool_ids` 默认不含 `sandbox_run`，需本人在 Bot 设置中显式勾选开启；`lockRunBotScope` 沿用 `browser_use` 的冻结门禁模式（旧 Run 不因后扩权获得 `sandbox_run`，当前 Bot 撤权立即阻断新执行）。
   - 工具定义显式声明 `execution_kind = 'non_transactional'` 与 **`parallelSafe: false`**（严禁与只读工具或任何其他工具混入并行批次）。
-- **扩展、未部署与 `revocable_private`（R）阻断**：
-  - `fromExtension === true` 在入口与 `EXTENSION_MINIMAL_TOOL_ALLOWLIST` 双重硬拒绝 `sandbox_run`。
+- **未部署与 `revocable_private`（R）阻断**：
   - 未配置 `SANDBOX_RUNNER_SOCKET` / 沙箱服务不可达时，返回类型化不可用错误（如 `sandbox_unavailable`），**严禁回落到 API 宿主机进程直接执行 Python 或 Node**。
   - **命中 `revocable_private`（R）阻断持久导出**：若本 Run 来源集合包含 `revocable_private`（`R`，如已读 `feishu_docx_read` 或含可撤权 `office` 证据的共享记忆），禁止 `sandbox_run` 生成或持久化任何 `sandbox_artifact`（派发前与接受事务双重校验，防止可撤权源正文经脚本加工后落地为不受撤权遮蔽的永久 S3 下载产物）。
   - **多来源集合传播（对齐 #397 / PR #402）**：`sandbox_run` 全部输出（`stdout`、`stderr` 与合法产物引用）无条件继承全部可信输入来源集合（如冻结附件带来的 `{E, P}`、工作区带来的 `{P}` 以及 Run 已累计的来源集合）并叠加 `external_untrusted`（**`E`**）。

@@ -6,7 +6,7 @@ TypeScript + Next.js（App Router）+ PostgreSQL 16 的云端个人助理；包�
 
 - 服务端：TS 模块化单体，一个镜像三种角色 `api|worker|all`；Postgres 唯一事实源，Redis 延后不引入。
 - 认证：Better Auth 自建 credential，首次建号创建管理员，其他账户通过邀请准入；数据和操作按账户隔离。
-- 布局：`apps/api`（服务端入口）、`apps/web`（Next.js）、`apps/browser-runner`（隔离浏览器与出口）、`apps/extension`（Chrome MV3 侧边栏）；`packages/time-core|stream-protocol|contracts|office-materials`（调度与通知策略位于 `apps/api/src/features/{tasks/scheduler,notifications}/policy.ts` 并保留 D1 纯度门禁）；详见 `docs/design/01-tech-stack-and-repo-structure.md §2`。
+- 布局：`apps/api`（服务端入口）、`apps/web`（Next.js）、`apps/browser-runner`（隔离浏览器与出口）；`packages/time-core|stream-protocol|contracts|office-materials`（调度与通知策略位于 `apps/api/src/features/{tasks/scheduler,notifications}/policy.ts` 并保留 D1 纯度门禁）；详见 `docs/design/01-tech-stack-and-repo-structure.md §2`。
 - 待定不猜：目标市场、LLM 供应商、推送通道、计费（见 `docs/prd/04-acceptance-open-questions.md`）。生产 Harness 与单次 attempt 可信会话在 Bun 进程内运行，代码收敛在 `apps/api/src/agent/runtime/`，执行资格、工具调用和持久化由可信会话控制，见 design/09。R1 受管工作区与文档批准合同见 design/14，实现、受控合同和真实材料验收分别取证。
 
 ## 常用命令

@@ -64,7 +64,6 @@ export function createMemoryController(service: MemoryService | undefined, acces
             ...(disclosureScope ? { disclosureScope } : {}),
             viewer: {
               sessionId: actor.sessionId,
-              extensionTokenId: actor.extensionTokenId ?? null,
               authKind: actor.authKind,
             },
           }),

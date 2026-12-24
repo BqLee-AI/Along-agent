@@ -21,11 +21,6 @@ import {
   validationError,
 } from '../../../platform/errors.js';
 
-import {
-  createBrowserExtensionToken,
-  listBrowserExtensionTokens,
-  revokeBrowserExtensionToken,
-} from '../extension/tokens.js';
 import { interactiveBrowserQualified } from '../../../platform/browser-qualification.js';
 import { storageEnabled } from '../../storage/public.js';
 
@@ -582,54 +577,6 @@ export function createAccountController(
         parse: parse(true, false, true),
         body: model.authDisableUserSchema,
         response: responses(model.authUserDisabledSchema),
-      },
-    )
-    .get(
-      '/api/v1/auth/extension-tokens',
-      async ({ request, set }) => {
-        set.headers['cache-control'] = 'no-store';
-        const actor = await signed(request);
-        if (new URL(request.url).searchParams.size) throw validationError('invalid account query');
-        return okEnvelope(
-          await listBrowserExtensionTokens(deps.pool, actor),
-          access.requestId(request),
-        );
-      },
-      { response: responses(model.ExtensionTokenListSchema) },
-    )
-    .post(
-      '/api/v1/auth/extension-tokens',
-      async ({ request, body, set, status }) => {
-        set.headers['cache-control'] = 'no-store';
-        const actor = await signed(request);
-        return status(
-          201,
-          okEnvelope(
-            await createBrowserExtensionToken(deps.pool, actor, body, access.requestId(request)),
-            access.requestId(request),
-          ),
-        );
-      },
-      {
-        parse: parse(true, false, false, false),
-        body: model.ExtensionTokenCreateSchema,
-        response: { 201: envelope(model.ExtensionTokenCreatedSchema), ...errorResponses },
-      },
-    )
-    .post(
-      '/api/v1/auth/extension-tokens/:id/revoke',
-      async ({ request, params, set }) => {
-        set.headers['cache-control'] = 'no-store';
-        const actor = await signed(request);
-        return okEnvelope(
-          await revokeBrowserExtensionToken(deps.pool, actor, params.id, access.requestId(request)),
-          access.requestId(request),
-        );
-      },
-      {
-        parse: parse(true, false, true, false),
-        body: model.ExtensionTokenRevokeBodySchema,
-        response: responses(model.ExtensionTokenRevokedSchema),
       },
     );
 }

@@ -1,16 +1,15 @@
 import type { Pool } from 'pg';
 import { withOwnerTransaction } from '../../db/transaction.js';
-import { forbidden, stateConflict, unauthorized } from '../../platform/errors.js';
+import { forbidden, stateConflict } from '../../platform/errors.js';
 import { assertWritableBot, requirePersonalBot } from '../bots/public.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';
 
 export async function createBotConversation(pool: Pool, actor: Actor, botId: string, key: string) {
-  const { ownerId, sessionId, extensionTokenId, authKind } = actor;
+  const { ownerId, sessionId, authKind } = actor;
   return withOwnerTransaction(pool, ownerId, async (client) => {
-    // Re-lock and validate the exact credential (session or extension token) inside the write transaction
+    // Re-lock and validate the exact session inside the write transaction
     // so a concurrent revocation fails closed before any conversation row is created.
-    if (!(await lockViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind))) {
-      if (authKind === 'extension_token') throw unauthorized();
+    if (!(await lockViewerAccess(client, ownerId, sessionId, authKind))) {
       throw forbidden('owner authorization revoked');
     }
     await requirePersonalBot(client, ownerId, botId);

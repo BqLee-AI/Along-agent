@@ -1,6 +1,6 @@
 # Identity Schema
 
-`identity` 拥有账户、准入、credential、会话、联系方式与扩展配对身份。行为见 [管理员开户](../design/16-r1-account-access.md)、[受邀账户](../design/21-invited-account-access.md) 和 [认证 API](../api/auth/auth_routes.md)。DDL 见 [0001](../../infra/migrations/0001_identity_core.sql)、[0017](../../infra/migrations/0017_identity_account_access.sql)、[0024](../../infra/migrations/0024_invited_accounts.sql)、[0026](../../infra/migrations/0026_reconcile_0024.sql)、[0048](../../infra/migrations/0048_account_avatars.sql)、[0071](../../infra/migrations/0071_browser_extension_tokens.sql)。
+`identity` 拥有账户、准入、credential、会话与联系方式。行为见 [管理员开户](../design/16-r1-account-access.md)、[受邀账户](../design/21-invited-account-access.md) 和 [认证 API](../api/auth/auth_routes.md)。DDL 见 [0001](../../infra/migrations/0001_identity_core.sql)、[0017](../../infra/migrations/0017_identity_account_access.sql)、[0024](../../infra/migrations/0024_invited_accounts.sql)、[0026](../../infra/migrations/0026_reconcile_0024.sql)、[0048](../../infra/migrations/0048_account_avatars.sql)。
 
 ## `users`
 
@@ -13,7 +13,7 @@
 `user_id` 引用 `users`（RESTRICT）；`token_hash` 唯一，存储会话 token 的 HMAC-SHA256，而不是 Cookie 原文。`expires_at > created_at`，另外记录 `revoked_at`、`last_seen_at` 及客户端信息。`ip_address`、`user_agent` 为 0017 补充的库标准字段。
 
 - 固定七天会话，禁止滑动有效期及 Cookie cache。读取不延长过期；服务端判定过期、当前资格及软撤销。单会话登出只撤销该会话，不应修改原建立时间或凭据。
-- Better Auth adapter 映射 `updatedAt` 到 `last_seen_at`；只有掌握原 token 的调用才向库提供原值，不将哈希当作原 token 签发 Cookie。改密、恢复或停用使原会话失效；这类全局撤销也使扩展 token 失效，单次登出不撤销扩展配对。
+- Better Auth adapter 映射 `updatedAt` 到 `last_seen_at`；只有掌握原 token 的调用才向库提供原值，不将哈希当作原 token 签发 Cookie。改密、恢复或停用使原会话失效。
 
 ## `auth_accounts`
 
@@ -50,13 +50,7 @@ Better Auth credential 表。`user_id` 引用原账户（RESTRICT），`provider
 - 邀请重放按原请求摘要和原 key ID 核验，返回原快照，不因之后的代次、决定和投递变化重新发信。重放期限为 7 天，超期保留键身份，不按删除键来重新授权。固定窗口配额在独立事务提交，多维度一致检查；后续业务失败不清空计数。无账户和无效凭证也受配额约束。
 - 改密、恢复、停用与登录按 user 锁及 credential revision 裁决；改密/恢复提交时更新 credential、凭证代次与会话撤销。停用不反向取得任务或 Run 锁，其他写者通过 identity 公共资格函数复验账户。Cookie/headers 只在事务确认后发布。
 
-## 浏览器扩展配对
-
-0071 的 `browser_extension_tokens` 含账户 FK、名称、唯一 `token_hash`（SHA-256）、非敏感 `token_prefix`、创建/最后使用/撤销时间，明文只在签发时返回一次。撤销后不得用于新的请求；有副作用的操作在事务内重新验有效身份。它是范围受限的扩展凭证，不是 Web Cookie、第三方连接授权或任意 API 通行证。
-
-关联页面上下文及短期常事预填由 conversations / standing-tasks 持有，见[对话](conversation-and-runs-schema.md)与[常事](commitments-schema.md)。
-
 ## 代码与测试入口
 
-- [`features/identity`](../../apps/api/src/features/identity/)：会话、身份资格、账户、邮件投递及扩展入口。
-- [受邀账户集成](../../apps/api/test/integration/identity-invited-core.test.ts)、[恢复测试](../../apps/api/test/integration/identity-password-reset.test.ts)、[邮件测试](../../apps/api/test/integration/identity-mail.test.ts)、[扩展测试](../../apps/api/test/integration/browser-extension.test.ts)覆盖身份、竞争、原会话及令牌撤销等边界；迁移兼容与正式外部邮件放行要求查[迁移说明](../../infra/migrations/README.md)及[账户设计](../design/21-invited-account-access.md)。
+- [`features/identity`](../../apps/api/src/features/identity/)：会话、身份资格、账户与邮件投递。
+- [受邀账户集成](../../apps/api/test/integration/identity-invited-core.test.ts)、[恢复测试](../../apps/api/test/integration/identity-password-reset.test.ts)、[邮件测试](../../apps/api/test/integration/identity-mail.test.ts)覆盖身份、竞争与原会话撤销等边界；迁移兼容与正式外部邮件放行要求查[迁移说明](../../infra/migrations/README.md)及[账户设计](../design/21-invited-account-access.md)。

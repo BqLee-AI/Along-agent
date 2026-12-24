@@ -17,7 +17,6 @@ const usage = {
   feishuLearningRoots: 0,
   emailConnections: 0,
   mcpServers: 0,
-  extensionTokens: 0,
   concurrentRuns: 0,
   storageBytesUsed: 1536,
   cloudWorkspacesCount: 1,

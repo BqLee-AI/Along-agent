@@ -12,7 +12,6 @@
 | ------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------- |
 | [apps/api](../../apps/api/README.md)                          | Elysia 组装请求；`features/` 持有业务规则，`agent/` 编排跨功能执行 | 权限、事务、工具、后台任务      |
 | [apps/web](../../apps/web/README.md)                          | Next.js App Router、React 19、Lumen UI、Tailwind v4                | 工作台、同源 API 代理、用户交互 |
-| [apps/extension](../../apps/extension/README.md)              | Chrome MV3 侧边栏                                                  | 配对、标签页上下文与常事预填    |
 | [apps/browser-runner](../../apps/browser-runner/README.md)    | 无网络 Chromium 与独立受控出口                                     | 公网页面、下载、交互与沙箱      |
 | [contracts](../../packages/contracts/README.md)               | Zod 数据结构与错误契约                                             | 跨入口输入输出                  |
 | [stream-protocol](../../packages/stream-protocol/README.md)   | SSE 事件与投影                                                     | 流式解析、补读与版本            |

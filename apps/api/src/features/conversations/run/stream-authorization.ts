@@ -42,7 +42,6 @@ export async function writeAuthorizedBatch(
   writeBatch: (events: readonly ThreadEvent[]) => Promise<boolean>,
   events: readonly ThreadEvent[],
   sessionId?: string | null,
-  extensionTokenId?: string | null,
   authKind?: ViewerAuthKind,
 ): Promise<boolean> {
   if (events.length === 0) return true;
@@ -69,12 +68,10 @@ export async function writeAuthorizedBatch(
   }
 
   return withOwnerTransaction(pool, ownerId, async (client) => {
-    if (sessionId === undefined && extensionTokenId === undefined && authKind === undefined) {
+    if (sessionId === undefined && authKind === undefined) {
       if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
         throw forbidden('owner authorization revoked');
-    } else if (
-      !(await lockViewerAccess(client, ownerId, sessionId ?? null, extensionTokenId, authKind))
-    ) {
+    } else if (!(await lockViewerAccess(client, ownerId, sessionId ?? null, authKind))) {
       throw forbidden('session authorization revoked');
     }
 
@@ -123,11 +120,7 @@ export async function writeAuthorizedBatch(
     if (deliverable.length === 0) return true;
     // Re-check session natural expiry against PG clock_timestamp() right before synchronous
     // handoff; waiting on FOR UPDATE OF p or source checks does not freeze wall clock time.
-    if (
-      sessionId &&
-      !extensionTokenId &&
-      !(await readViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind))
-    ) {
+    if (sessionId && !(await readViewerAccess(client, ownerId, sessionId, authKind))) {
       throw forbidden('session authorization expired');
     }
     const open = await writeBatch(deliverable);
@@ -146,7 +139,6 @@ export async function writeAuthorizedEvent(
   write: (event: ThreadEvent) => Promise<boolean>,
   event: ThreadEvent,
   sessionId?: string | null,
-  extensionTokenId?: string | null,
   authKind?: ViewerAuthKind,
 ): Promise<boolean> {
   return writeAuthorizedBatch(
@@ -155,7 +147,6 @@ export async function writeAuthorizedEvent(
     (batch) => write(batch[0]!),
     [event],
     sessionId,
-    extensionTokenId,
     authKind,
   );
 }

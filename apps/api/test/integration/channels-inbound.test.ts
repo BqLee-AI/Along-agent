@@ -727,8 +727,6 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
           { idempotency_key: randomUUID(), reason: 'im_stop_command' },
           undefined,
           null,
-          null,
-          undefined,
           {
             channelKind: 'wechat_ilink',
             bindingId,

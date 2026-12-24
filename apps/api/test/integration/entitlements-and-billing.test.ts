@@ -707,16 +707,15 @@ function webhook(
       ).toEqual([{ actor_id: admin.userId, resource_id: id }]);
     });
 
-    test('skill replay uses the original slot, and token revocation frees a slot', async () => {
+    test('skill replay uses the original slot under single-slot quota', async () => {
       const skillPath = '/api/v1/skills';
-      const tokenPath = '/api/v1/auth/extension-tokens';
       const fields = { name: 'agenda', description: 'Plan', body: 'Summarize the agenda.' };
       const firstKey = { 'idempotency-key': randomUUID() };
       expect(
         (
           await request(admin, overridesPath, {
             ownerId: admin.userId,
-            overrides: { maxPersonalSkills: 1, maxExtensionTokens: 1 },
+            overrides: { maxPersonalSkills: 1 },
             reason: 'Single slot',
           })
         ).status,
@@ -727,16 +726,7 @@ function webhook(
       expect(
         await request(admin, skillPath, fields, { 'idempotency-key': randomUUID() }),
       ).toMatchObject({ status: 429, error: { details: { quota_key: 'maxPersonalSkills' } } });
-      const issued = await request(admin, tokenPath, { name: 'First' });
-      expect(issued.status).toBe(201);
-      const { item } = z.object({ item: z.object({ id: z.string().uuid() }) }).parse(issued.data);
-      expect(await request(admin, tokenPath, { name: 'Next' })).toMatchObject({
-        status: 429,
-        error: { details: { quota_key: 'maxExtensionTokens' } },
-      });
-      expect((await request(admin, `${tokenPath}/${item.id}/revoke`, {})).status).toBe(200);
-      expect((await request(admin, tokenPath, { name: 'Replacement' })).status).toBe(201);
-      expect((await view(admin)).usage).toMatchObject({ personalSkills: 1, extensionTokens: 1 });
+      expect((await view(admin)).usage).toMatchObject({ personalSkills: 1 });
     });
 
     test('Free concurrent run admission and browser start replay use independent limits', async () => {

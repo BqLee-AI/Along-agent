@@ -29,14 +29,12 @@ export async function executeAttempt(
     interruption,
     onDisconnect,
     viewerSessionId,
-    viewerExtensionTokenId,
     viewerAuthKind,
   }: {
     signal?: AbortSignal;
     interruption?: AbortSignal;
     onDisconnect?: () => Promise<unknown>;
     viewerSessionId?: string | null;
-    viewerExtensionTokenId?: string | null;
     viewerAuthKind?: ViewerAuthKind;
   } = {},
 ): Promise<void> {
@@ -96,7 +94,6 @@ export async function executeAttempt(
       context.ownership ? 'subscription' : 'inline',
       beforeOperation,
       viewerSessionId,
-      viewerExtensionTokenId,
       viewerAuthKind,
     );
     closeSession = session.close;

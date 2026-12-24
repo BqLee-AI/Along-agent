@@ -1,4 +1,3 @@
-import { EXTENSION_PREFILL_REF_PATTERN } from '@along/contracts';
 import { ClipboardCheck } from 'lucide-react';
 import type { PageQuery } from '@/shared/session/navigation';
 import { RemindersScreen } from '@/features/reminders/view/reminders-screen';
@@ -19,16 +18,11 @@ function first(value: string | string[] | undefined) {
 
 function parseStandingPrefillParams(query: PageQuery): {
   prefillReference?: ReplyReference;
-  prefillRef?: string;
 } {
   const conversationId = first(query.prefillConversationId)?.trim();
   const messageId = first(query.prefillMessageId)?.trim();
   if (conversationId && messageId && UUID_RE.test(conversationId) && UUID_RE.test(messageId)) {
     return { prefillReference: { conversationId, messageId } };
-  }
-  const ref = first(query.prefillRef)?.trim();
-  if (ref && EXTENSION_PREFILL_REF_PATTERN.test(ref)) {
-    return { prefillRef: ref };
   }
   return {};
 }
@@ -38,8 +32,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
   const tab = first(query.tab);
   const activeTab = tab === 'standing' || tab === 'recurring' ? tab : 'reminders';
   const status = first(query.status);
-  const { prefillReference, prefillRef } =
-    activeTab === 'standing' ? parseStandingPrefillParams(query) : {};
+  const { prefillReference } = activeTab === 'standing' ? parseStandingPrefillParams(query) : {};
   const segments = [
     {
       id: 'reminders' as const,
@@ -82,7 +75,6 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
             runId={first(query.runId)}
             reminderStatus={status}
             prefillReference={prefillReference}
-            prefillRef={prefillRef}
           />
         ) : activeTab === 'recurring' ? (
           <RecurringScreen />

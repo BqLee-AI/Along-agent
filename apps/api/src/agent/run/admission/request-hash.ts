@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { PageContext, SkillSelection } from '@along/contracts';
+import type { SkillSelection } from '@along/contracts';
 import type { SendMessageBody } from '../../../features/conversations/public.js';
 import { validationError } from '../../../platform/errors.js';
 
@@ -26,8 +26,6 @@ export function requestHashOf(input: {
   newsEditionId?: string;
   skill?: SkillSelection;
   browserUse?: { url: string };
-  localBrowserLeaseId?: string;
-  pageContext?: PageContext;
 }): string {
   const material: unknown[] = [
     input.conversationId ?? null,
@@ -40,24 +38,11 @@ export function requestHashOf(input: {
   // so reusing an Idempotency-Key with reordered attachment_ids must return 409 STATE_CONFLICT.
   if (input.attachmentIds !== undefined)
     material.push({ attachment_ids: [...input.attachmentIds] });
-  if (input.pageContext)
-    material.push({
-      page_context: [
-        input.pageContext.mode,
-        input.pageContext.title,
-        input.pageContext.url,
-        input.pageContext.content,
-        input.pageContext.truncated,
-      ],
-    });
   if (input.workspaceIds !== undefined) material.push([...input.workspaceIds].sort());
   if (input.clarificationOfRunId !== undefined) material.push(input.clarificationOfRunId);
   if (input.newsEditionId) material.push({ news_edition_id: input.newsEditionId });
   if (input.skill) material.push({ skill: [input.skill.id, input.skill.revision] });
   if (input.browserUse) material.push({ browser_use: input.browserUse.url });
-  if (input.localBrowserLeaseId) {
-    material.push({ local_browser_lease_id: input.localBrowserLeaseId });
-  }
   material.push('delegation/1');
   if (input.modelSelection !== undefined)
     material.push({

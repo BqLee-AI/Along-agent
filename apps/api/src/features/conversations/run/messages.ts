@@ -1,5 +1,4 @@
 import type { Pool, PoolClient } from 'pg';
-import type { PageContext } from '@along/contracts';
 
 export interface ConversationRow {
   id: string;
@@ -70,29 +69,4 @@ export async function insertMessage(
   const id = rows[0]?.id;
   if (!id) throw new Error('message insert returned no row');
   return id;
-}
-
-export async function insertMessagePageContext(
-  client: Pick<Pool | PoolClient, 'query'>,
-  args: {
-    ownerId: string;
-    conversationId: string;
-    messageId: string;
-    pageContext: PageContext;
-  },
-): Promise<void> {
-  await client.query(
-    `INSERT INTO message_page_contexts (message_id, owner_id, conversation_id, mode, title, url, content, truncated)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [
-      args.messageId,
-      args.ownerId,
-      args.conversationId,
-      args.pageContext.mode,
-      args.pageContext.title,
-      args.pageContext.url,
-      args.pageContext.content,
-      args.pageContext.truncated,
-    ],
-  );
 }

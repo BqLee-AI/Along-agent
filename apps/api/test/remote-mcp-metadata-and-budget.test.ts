@@ -438,32 +438,4 @@ describe('Managed MCP unified #397 policy and outcome classification', () => {
     expect(permitsRunTool('workspace_create', exposed)).toBe(true);
     expect(permitsRunTool('create_reminder', exposed)).toBe(true);
   });
-
-  test('page_context and private sources exclude dynamic freeFormEgress MCP tools', () => {
-    const tool = makeFrozenTool(1, { server_slug: 'docs', original_name: 'search' });
-    const ctx = {
-      authorizationRevision: 'delegation/1' as const,
-      frozenToolPolicies: buildFrozenMcpToolPolicies([tool]),
-      r3Context: {
-        manifest: { message_ids: [] },
-        summary: null,
-        messages: [],
-        input: {
-          type: 'user' as const,
-          message_id: randomUUID(),
-          content: 'Summarize this page',
-          page_context: {
-            mode: 'selection' as const,
-            title: 'Page',
-            url: 'https://example.com',
-            content: 'Selected text',
-            truncated: false,
-          },
-        },
-      },
-    };
-    const policy = deriveRunTaint(ctx, [], null);
-    expect(policy.taint.has('external_untrusted')).toBe(true);
-    expect(permitsRunTool(tool.model_name, policy)).toBe(false);
-  });
 });

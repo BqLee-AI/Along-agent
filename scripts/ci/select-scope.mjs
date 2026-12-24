@@ -143,10 +143,6 @@ export function classifyChanges(changes, runtimeTests = []) {
       backend(true);
       checks.add('web');
       webE2e = true;
-    } else if (/^apps\/browser-runner\/dom-core\.(?:mjs|d\.m?ts)$/.test(path)) {
-      // Shared browser DOM core is consumed by apps/extension (verified in the web checks lane)
-      // in addition to apps/browser-runner (verified in the dedicated browser workflow).
-      checks.add('web');
     } else if (
       path.startsWith('apps/browser-runner/') ||
       path === '.github/workflows/browser-runner.yml'

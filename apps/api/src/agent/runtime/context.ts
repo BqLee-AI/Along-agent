@@ -197,7 +197,6 @@ export async function contextOf(
         }),
     ...(frozen.workspaceGrants ? { workspaceGrants: frozen.workspaceGrants } : {}),
     ...(frozen.feishuDocx ? { feishuDocx: frozen.feishuDocx } : {}),
-    ...(frozen.localBrowserLeaseId ? { localBrowserLeaseId: frozen.localBrowserLeaseId } : {}),
     ...(frozen.browserDownloadBlock ? { browserDownloadBlock: frozen.browserDownloadBlock } : {}),
     ...(frozen.followup ? { followup: frozen.followup } : {}),
     ...(frozen.mcpTools?.length

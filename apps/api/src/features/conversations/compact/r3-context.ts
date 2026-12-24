@@ -1,7 +1,5 @@
 import {
   HARNESS_MAX_FRAME_BYTES,
-  type MessagePageContext,
-  type PageContext,
   type R3HistoryAttachment,
   type R3InputAttachment,
 } from '@along/contracts';
@@ -23,7 +21,6 @@ type Message = {
   message_id: string;
   role: 'user' | 'assistant';
   content: string;
-  page_context?: MessagePageContext;
   attachments?: R3HistoryAttachment[];
 };
 export interface R3Context {
@@ -34,7 +31,6 @@ export interface R3Context {
     type: 'user';
     message_id: string;
     content: string;
-    page_context?: PageContext;
     attachments?: R3InputAttachment[];
   };
 }
@@ -224,23 +220,11 @@ async function freezeContext(
       message_id: string;
       role: 'user' | 'assistant';
       content: string;
-      page_context: PageContext | null;
     }>(
-      `SELECT m.id AS message_id, m.role, m.content,
-              CASE WHEN pc.message_id IS NOT NULL THEN
-                jsonb_build_object(
-                  'mode', pc.mode,
-                  'title', pc.title,
-                  'url', pc.url,
-                  'content', pc.content,
-                  'truncated', pc.truncated
-                )
-              END AS page_context
+      `SELECT m.id AS message_id, m.role, m.content
        FROM unnest($3::uuid[]) WITH ORDINALITY AS refs(id,position)
        JOIN messages m ON m.id=refs.id AND m.owner_id=$1 AND m.conversation_id=$2 AND m.role IN ('user','assistant')
          AND m.source_run_id IS NULL
-       LEFT JOIN message_page_contexts pc
-         ON pc.message_id=m.id AND pc.owner_id=m.owner_id AND pc.conversation_id=m.conversation_id
        ORDER BY refs.position`,
       [ownerId, conversationId, ids],
     )
@@ -258,17 +242,6 @@ async function freezeContext(
       message_id: row.message_id,
       role: row.role,
       content: row.content,
-      // Keep only non-executable provenance metadata in historical turns; never re-inject old webpage bodies or image bytes.
-      ...(row.page_context
-        ? {
-            page_context: {
-              mode: row.page_context.mode,
-              title: row.page_context.title,
-              url: row.page_context.url,
-              truncated: row.page_context.truncated,
-            },
-          }
-        : {}),
       ...(historyAttachments?.length
         ? { attachments: historyAttachments.map(toR3HistoryAttachment) }
         : {}),
@@ -300,7 +273,6 @@ async function freezeContext(
           type: 'user',
           message_id: inputRow.message_id,
           content: executionInputText ?? inputRow.content,
-          ...(inputRow.page_context ? { page_context: inputRow.page_context } : {}),
           ...(inputAttachments?.length
             ? { attachments: inputAttachments.map(toR3InputAttachment) }
             : {}),
@@ -324,7 +296,7 @@ async function freezeContext(
 /**
  * Locked Contract #4: Persist an IM-isolated R3 context freeze.
  * Excludes ALL Web turns, non-IM turns, prior binding/auth generations, compaction
- * summaries (which could incorporate Web turns), attachments, page contexts, and any
+ * summaries (which could incorporate Web turns), attachments, and any
  * Run carrying private disclosure/taint evidence.
  */
 export async function freezeImR3Context(
@@ -392,10 +364,6 @@ export async function freezeImR3Context(
           AND NOT EXISTS (
             SELECT 1 FROM message_attachments ma
              WHERE ma.owner_id = m.owner_id AND ma.conversation_id = m.conversation_id AND ma.message_id = m.id
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM message_page_contexts pc
-             WHERE pc.owner_id = m.owner_id AND pc.conversation_id = m.conversation_id AND pc.message_id = m.id
           )
           AND NOT EXISTS (
             SELECT 1 FROM feishu_pending_disclosures p WHERE p.run_id = r.id

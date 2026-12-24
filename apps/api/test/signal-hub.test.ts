@@ -42,7 +42,6 @@ describe('SignalHub and transaction after-commit hooks', () => {
     const hub = new SignalHub(fakePool(), { isolateLocalBus: true });
     let keptHits = 0;
     let otherWebHits = 0;
-    let extTokenHits = 0;
     let otherOwnerHits = 0;
 
     const u1 = hub.subscribeViewerRevocation(
@@ -54,10 +53,6 @@ describe('SignalHub and transaction after-commit hooks', () => {
       () => otherWebHits++,
     );
     const u3 = hub.subscribeViewerRevocation(
-      { ownerId: 'owner-a', extensionTokenId: 'tok-1' },
-      () => extTokenHits++,
-    );
-    const u4 = hub.subscribeViewerRevocation(
       { ownerId: 'owner-b', sessionId: 'sess-b' },
       () => otherOwnerHits++,
     );
@@ -67,26 +62,23 @@ describe('SignalHub and transaction after-commit hooks', () => {
       hub.dispatch({ k: 'revoke', owner: 'owner-a', keepSession: 'sess-keep' });
       expect(keptHits).toBe(0);
       expect(otherWebHits).toBe(1);
-      expect(extTokenHits).toBe(1);
       expect(otherOwnerHits).toBe(0);
 
-      // Single extension token revocation hits only that token.
-      hub.dispatch({ k: 'revoke', owner: 'owner-a', token: 'tok-1' });
+      // Single session revocation hits only that session.
+      hub.dispatch({ k: 'revoke', owner: 'owner-a', session: 'sess-other' });
       expect(keptHits).toBe(0);
-      expect(otherWebHits).toBe(1);
-      expect(extTokenHits).toBe(2);
+      expect(otherWebHits).toBe(2);
+      expect(otherOwnerHits).toBe(0);
 
       // Account-wide deactivation hits every viewer of owner-a, never owner-b.
       hub.dispatch({ k: 'revoke', owner: 'owner-a' });
       expect(keptHits).toBe(1);
-      expect(otherWebHits).toBe(2);
-      expect(extTokenHits).toBe(3);
+      expect(otherWebHits).toBe(3);
       expect(otherOwnerHits).toBe(0);
     } finally {
       u1();
       u2();
       u3();
-      u4();
       expect(hub.activeListenerCount).toBe(0);
       await hub.close();
     }

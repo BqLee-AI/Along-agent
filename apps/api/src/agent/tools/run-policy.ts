@@ -106,10 +106,6 @@ export function deriveRunTaint(
   let externalActionDirectives: ExternalActionDirectives = NO_EXTERNAL_DIRECTIVES;
   let hasRestrictedEgressSource = Boolean(context.feishuDocx);
   if (input?.type === 'user') {
-    if (input.page_context) {
-      taint.add('external_untrusted');
-      hasRestrictedEgressSource = true;
-    }
     const message = decodeChatMessage(input.content);
     if (message?.files_to_analyze_as_data.length) {
       taint.add('external_untrusted');

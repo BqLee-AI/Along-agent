@@ -3,11 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { motion } from 'motion/react';
-import { AlertCircle, ChevronRight, PanelRight, Plus, ShieldCheck } from 'lucide-react';
-import type { ExtensionTokenView } from '@along/contracts';
+import { AlertCircle, ChevronRight, Plus, ShieldCheck } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
-import { listExtensionTokens } from '@/features/account/model/extension-tokens';
-import { ExtensionOnboardingDialog } from '@/features/account/view/extension-onboarding-dialog';
 import { instant, pillSpring, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { EmailOnboardingDialog } from './email-onboarding-dialog';
 import { EmailProviderIcon } from './email-provider-icon';
@@ -32,7 +29,7 @@ type DirectoryFilter = 'all' | 'email' | 'office';
 const FILTERS: ReadonlyArray<{ id: DirectoryFilter; label: string }> = [
   { id: 'all', label: '全部来源' },
   { id: 'email', label: '个人邮箱' },
-  { id: 'office', label: '办公与浏览器' },
+  { id: 'office', label: '办公应用' },
 ];
 
 const tileClass =
@@ -50,7 +47,7 @@ const manageChipClass =
 export function ConnectorListScreen({
   initialOpen,
 }: {
-  initialOpen?: 'feishu' | 'tencent-docs' | 'extension';
+  initialOpen?: 'feishu' | 'tencent-docs';
 } = {}) {
   const { status, error: officeError, refresh: refreshOffice } = useOfficeLearningStatus();
   const [feishuBotRefreshSeq, setFeishuBotRefreshSeq] = useState(0);
@@ -58,43 +55,16 @@ export function ConnectorListScreen({
   const [filter, setFilter] = useState<DirectoryFilter>('all');
   const [dialogMounted, setDialogMounted] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [extDialogMounted, setExtDialogMounted] = useState(false);
-  const [extDialogOpen, setExtDialogOpen] = useState(false);
   const [feishuDialogMounted, setFeishuDialogMounted] = useState(false);
   const [feishuDialogOpen, setFeishuDialogOpen] = useState(false);
   const [tencentDialogMounted, setTencentDialogMounted] = useState(false);
   const [tencentDialogOpen, setTencentDialogOpen] = useState(false);
-  const [extItems, setExtItems] = useState<ExtensionTokenView[] | null>(null);
-  const [extLoadState, setExtLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [feishuBot, setFeishuBot] = useState<FeishuBotStatus | null>(null);
   const [tencentConnection, setTencentConnection] = useState<TencentDocsConnection | null>(null);
-  const extListSeqRef = useRef(0);
-  const extAbortRef = useRef<AbortController | null>(null);
-  const extTriggerRef = useRef<HTMLElement | null>(null);
   const feishuTriggerRef = useRef<HTMLElement | null>(null);
   const tencentTriggerRef = useRef<HTMLElement | null>(null);
   const triggerRefs = useRef<Partial<Record<EmailProviderPresetId, HTMLElement | null>>>({});
   const lastOpenedPresetRef = useRef<EmailProviderPresetId>('qq');
-
-  useEffect(() => {
-    const controller = new AbortController();
-    extAbortRef.current = controller;
-    const seq = ++extListSeqRef.current;
-    listExtensionTokens(controller.signal)
-      .then((items) => {
-        if (controller.signal.aborted || seq !== extListSeqRef.current) return;
-        setExtItems(items);
-        setExtLoadState('ready');
-      })
-      .catch(() => {
-        if (controller.signal.aborted || seq !== extListSeqRef.current) return;
-        setExtLoadState('error');
-      });
-    return () => {
-      extListSeqRef.current += 1;
-      controller.abort();
-    };
-  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -117,9 +87,7 @@ export function ConnectorListScreen({
     return () => controller.abort();
   }, []);
 
-  const activeExtCount = extItems?.filter((item) => item.status === 'active').length ?? 0;
-
-  // Support deep links from Activity boundaries (?open=feishu | ?open=tencent-docs | ?open=extension)
+  // Support deep links from Activity boundaries (?open=feishu | ?open=tencent-docs)
   // opening the 3-step onboarding modal post-mount so SettingsPanel registers first.
   useEffect(() => {
     if (initialOpen === 'feishu') {
@@ -128,16 +96,8 @@ export function ConnectorListScreen({
     } else if (initialOpen === 'tencent-docs') {
       setTencentDialogMounted(true);
       setTencentDialogOpen(true);
-    } else if (initialOpen === 'extension') {
-      setExtDialogMounted(true);
-      setExtDialogOpen(true);
     }
   }, [initialOpen]);
-
-  function openExtensionOnboarding() {
-    setExtDialogMounted(true);
-    setExtDialogOpen(true);
-  }
 
   function openFeishuOnboarding() {
     setFeishuDialogMounted(true);
@@ -368,59 +328,10 @@ export function ConnectorListScreen({
           className="along-panel-switch space-y-3"
         >
           <h2 id="connectors-office-heading" className="type-label-sm text-muted-foreground">
-            办公与浏览器 · 按授权范围访问
+            办公应用 · 按授权范围访问
           </h2>
 
           <div className="along-stagger grid grid-cols-1 gap-3 @xl/workspace:grid-cols-2">
-            <article className={tileClass} aria-label="浏览器侧栏">
-              <span
-                aria-hidden="true"
-                className="grid size-11 shrink-0 place-items-center rounded-xl bg-(--along-selection) text-brand-ink"
-              >
-                <PanelRight className="size-5" strokeWidth={1.9} />
-              </span>
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex items-center gap-1.5">
-                  <h3 className="type-title-sm truncate text-foreground">浏览器侧栏</h3>
-                  <span className={boundaryTagClass}>按需读取</span>
-                </div>
-                <p className="type-body-sm truncate text-muted-foreground">
-                  {activeExtCount > 0
-                    ? `已配对 ${activeExtCount} 个 Chrome / Edge 侧栏`
-                    : extLoadState === 'error'
-                      ? '状态暂不可用，可前往管理页查看或配对'
-                      : '浏览网页时随时提问，仅点击时读取当前页'}
-                </p>
-              </div>
-              {activeExtCount > 0 || extLoadState === 'error' ? (
-                <WorkspaceLink
-                  ref={(node) => {
-                    extTriggerRef.current = node;
-                  }}
-                  href="/connectors?app=extension"
-                  aria-label="管理浏览器侧栏"
-                  className={manageChipClass}
-                >
-                  {activeExtCount > 0 && (
-                    <span className="size-1.5 rounded-full bg-(--brand)" aria-hidden="true" />
-                  )}
-                  管理
-                </WorkspaceLink>
-              ) : (
-                <button
-                  ref={(node) => {
-                    extTriggerRef.current = node;
-                  }}
-                  type="button"
-                  aria-label="连接浏览器侧栏"
-                  onClick={openExtensionOnboarding}
-                  className={connectChipClass}
-                >
-                  <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" />
-                </button>
-              )}
-            </article>
-
             {/* Merged Feishu tile (Personal Docs/Calendar + Feishu Bot) */}
             <article className={tileClass} aria-label="飞书">
               <span className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-xl border border-separator/70 bg-surface [&_img]:size-9">
@@ -508,23 +419,6 @@ export function ConnectorListScreen({
           finalFocus={() => triggerRefs.current[lastOpenedPresetRef.current] ?? undefined}
           onOpenChange={setDialogOpen}
           onSelectPreset={handleSelectPreset}
-        />
-      )}
-
-      {extDialogMounted && (
-        <ExtensionOnboardingDialog
-          open={extDialogOpen}
-          finalFocus={() => extTriggerRef.current ?? undefined}
-          onOpenChange={setExtDialogOpen}
-          onIssued={(item) => {
-            extListSeqRef.current += 1;
-            extAbortRef.current?.abort();
-            setExtLoadState('ready');
-            setExtItems((prev) => [
-              item,
-              ...(prev ?? []).filter((existing) => existing.id !== item.id),
-            ]);
-          }}
         />
       )}
 

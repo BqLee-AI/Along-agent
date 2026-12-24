@@ -173,9 +173,7 @@ export function hasInteractiveBrowserIntent(text: string): boolean {
 
 export interface NaturalBrowserUseInput {
   text: string;
-  fromExtension: boolean;
   hasExplicitBrowserUse: boolean;
-  hasPageContext: boolean;
   hasFiles: boolean;
   hasAttachments: boolean;
   hasNewsEdition: boolean;
@@ -234,9 +232,7 @@ export function resolveNaturalBrowserUse(
 ): NaturalBrowserUseMatch | null {
   if (
     input.hasExplicitBrowserUse ||
-    input.fromExtension ||
     !input.serverOwned ||
-    input.hasPageContext ||
     input.hasFiles ||
     input.hasAttachments ||
     input.hasNewsEdition ||

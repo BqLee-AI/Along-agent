@@ -9,12 +9,7 @@ import { okEnvelope } from '../../http/errors.js';
 import { responses } from '../../http/model.js';
 import { recordSecurityAuditEvent } from '../../platform/audit/security-audit.js';
 import { forbidden, notFound, notReady, unauthorized } from '../../platform/errors.js';
-import {
-  countExtensionTokens,
-  isActiveOwner,
-  lockInstallationAdmin,
-  lockViewerAccess,
-} from '../identity/public.js';
+import { isActiveOwner, lockInstallationAdmin, lockViewerAccess } from '../identity/public.js';
 import { countPersonalBots } from '../bots/public.js';
 import { countPersonalSkills } from '../skills/public.js';
 import { countStandingTasks } from '../standing-tasks/public.js';
@@ -58,7 +53,6 @@ export function createEntitlementsController(pool: Pool | null, access: HttpAcce
                 feishuLearningRoots: await countFeishuLearningRoots(client, ownerId),
                 emailConnections: await countEmailConnections(client, ownerId),
                 mcpServers: await countActiveMcpServers(client, ownerId),
-                extensionTokens: await countExtensionTokens(client, ownerId),
                 concurrentRuns: await countConcurrentRuns(client, ownerId),
                 storageBytesUsed: await storageBytesUsed(client, ownerId),
                 cloudWorkspacesCount: await countCloudWorkspaces(client, ownerId),

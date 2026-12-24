@@ -8,15 +8,14 @@
 
 `messages` 归属会话（RESTRICT FK），保存 `role=user/assistant/system`、原话或最终回复、可空唯一 `request_id` 及建立时间。SSE 增量通过事件账而不是每个 delta 一条消息。后续迁移扩展了独立来源字段：
 
-| 字段/关系                         | 语义                                                                                                                                             |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `source_run_id`（0041）           | 同 owner Run 的私密来源；相关助手回复仍可历史展示，但不作为以后普通提示、摘要或记忆来源                                                          |
-| `skill`（0045）                   | 消息实际选择的技能，旧消息不回填                                                                                                                 |
-| `opening_display_content`（0063） | Bot 开场的完整本人展示文本；`content` 只保留实际展示且可供提示继承的公共问题                                                                     |
-| `reply_run_id`（0069）            | 同 owner/会话的助手回复来源；与隔离私密内容的 `source_run_id` 独立                                                                               |
-| `message_page_contexts`（0071）   | 按 `message_id` 主键单条绑定 owner、会话、显式网页/选区模式、标题、URL 与≤16000 字符内容；消息原话不被拼接覆盖，旧网页正文不得作为可执行历史指令 |
+| 字段/关系                         | 语义                                                                                    |
+| --------------------------------- | --------------------------------------------------------------------------------------- |
+| `source_run_id`（0041）           | 同 owner Run 的私密来源；相关助手回复仍可历史展示，但不作为以后普通提示、摘要或记忆来源 |
+| `skill`（0045）                   | 消息实际选择的技能，旧消息不回填                                                        |
+| `opening_display_content`（0063） | Bot 开场的完整本人展示文本；`content` 只保留实际展示且可供提示继承的公共问题            |
+| `reply_run_id`（0069）            | 同 owner/会话的助手回复来源；与隔离私密内容的 `source_run_id` 独立                      |
 
-保存用户输入原话、最小必要运行事实和有界接受结果，不保存完整推理链或无界模型原响应。页面上下文及私密观察不是用户授权；新动作仍核冻结能力、当前资格与目标范围。
+保存用户输入原话、最小必要运行事实和有界接受结果，不保存完整推理链或无界模型原响应。私密观察不是用户授权；新动作仍核冻结能力、当前资格与目标范围。
 
 ## `agent_runs`
 
@@ -150,4 +149,4 @@ memory 持有两类存储，不把推断当作原始用户消息：
 ## 代码与测试入口
 
 - [`features/conversations`](../../apps/api/src/features/conversations/)、[`agent/run`](../../apps/api/src/agent/run/)、[`agent/tools`](../../apps/api/src/agent/tools/)、[`agent/runtime`](../../apps/api/src/agent/runtime/)。[运行权威迁移](../../apps/api/test/integration/harness-authority-migration.test.ts)、[退役协议/跟进](../../apps/api/test/integration/retired-protocol-and-followup-r3.test.ts)、[调用账迁移](../../apps/api/test/integration/tool-invocations-migration.test.ts)、[上下文策略](../../apps/api/test/integration/run-context-policy.test.ts)、[历史](../../apps/api/test/integration/conversation-history.test.ts)提供相关合同覆盖。
-- [`features/bots`](../../apps/api/src/features/bots/)、[`features/skills`](../../apps/api/src/features/skills/)、[`features/memory`](../../apps/api/src/features/memory/)；[compact](../../apps/api/test/integration/compact-store.test.ts)、[账号记忆](../../apps/api/test/integration/account-memory.test.ts)、[私密快照](../../apps/api/test/integration/private-snapshots.test.ts)、[扩展上下文](../../apps/api/test/integration/browser-extension.test.ts)覆盖修订、恢复与隔离边界。
+- [`features/bots`](../../apps/api/src/features/bots/)、[`features/skills`](../../apps/api/src/features/skills/)、[`features/memory`](../../apps/api/src/features/memory/)；[compact](../../apps/api/test/integration/compact-store.test.ts)、[账号记忆](../../apps/api/test/integration/account-memory.test.ts)、[私密快照](../../apps/api/test/integration/private-snapshots.test.ts)覆盖修订、恢复与隔离边界。

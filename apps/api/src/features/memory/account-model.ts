@@ -1,15 +1,32 @@
-import {
-  isAllowedPageContextUrl,
-  ModelSelectionSchema,
-  PAGE_CONTEXT_TITLE_MAX_CHARS,
-  PAGE_CONTEXT_URL_MAX_CHARS,
-} from '@along/contracts';
+import { ModelSelectionSchema } from '@along/contracts';
 import { z } from 'zod';
 import {
   accountMemoryCategory,
   accountMemoryDisclosureScope,
   accountMemoryFields,
 } from './account-store.js';
+
+const WEBPAGE_TITLE_MAX_CHARS = 300;
+const WEBPAGE_URL_MAX_CHARS = 2048;
+
+function isSafeHttpUrl(raw: string): boolean {
+  if (!raw || raw.length > WEBPAGE_URL_MAX_CHARS) return false;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  try {
+    const parsed = new URL(raw);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      Boolean(parsed.hostname) &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
 
 const id = z.string().uuid();
 const revision = z.number().int().positive().safe();
@@ -71,13 +88,13 @@ export const AccountMemoryManualSourceSchema = z.discriminatedUnion('kind', [
   z
     .object({
       kind: z.literal('webpage'),
-      title: z.string().trim().min(1).max(PAGE_CONTEXT_TITLE_MAX_CHARS),
+      title: z.string().trim().min(1).max(WEBPAGE_TITLE_MAX_CHARS),
       url: z
         .string()
         .trim()
         .min(1)
-        .max(PAGE_CONTEXT_URL_MAX_CHARS)
-        .refine(isAllowedPageContextUrl, 'invalid webpage url'),
+        .max(WEBPAGE_URL_MAX_CHARS)
+        .refine(isSafeHttpUrl, 'invalid webpage url'),
     })
     .strict(),
 ]);

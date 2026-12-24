@@ -8,12 +8,12 @@
 
 ### Requirement: 可信工作区选择与有限文件授权
 
-系统 SHALL 由服务端登记并统一以 `workspace_ids` / `workspaceGrants[]` 集合冻结本人资源资格，不再接受消息入站上的已退役单数 `workspace_id` 或保留 `frozen_context.workspaceGrant` 单工作区双轨。省略 `workspace_ids` 时的默认冻结集合 SHALL 严格取当前身份、入口来源、Bot 授权、本人有效登记与原目标授权的交集：浏览器扩展来源（`fromExtension`）不隐式继承任何工作区（默认冻结为空集合），澄清接续不扩大原授权范围，一次性复查仅保留原登记与精确路径，显式传入 `workspace_ids` 仅允许收窄该集合。工具目标按操作性质绑定：`workspace_list`、`workspace_grep`、`workspace_read`、`workspace_create` 显式传入 `workspace_id`；`workspace_replace` 与 `workspace_propose_replace` 经同 Run 完整读取 `read_invocation_id` 解析目标工作区；`workspace_apply_replace` 经精确冻结批准 `approval_id` 解析目标工作区。不因缺少手动“资料模式”阻断合法委托，不接受模型自报 root/owner。见 `docs/design/20-goal-scoped-delegation.md` §7。
+系统 SHALL 由服务端登记并统一以 `workspace_ids` / `workspaceGrants[]` 集合冻结本人资源资格，不再接受消息入站上的已退役单数 `workspace_id` 或保留 `frozen_context.workspaceGrant` 单工作区双轨。省略 `workspace_ids` 时的默认冻结集合 SHALL 严格取当前身份、Bot 授权、本人有效登记与原目标授权的交集：澄清接续不扩大原授权范围，一次性复查仅保留原登记与精确路径，显式传入 `workspace_ids` 仅允许收窄该集合。工具目标按操作性质绑定：`workspace_list`、`workspace_grep`、`workspace_read`、`workspace_create` 显式传入 `workspace_id`；`workspace_replace` 与 `workspace_propose_replace` 经同 Run 完整读取 `read_invocation_id` 解析目标工作区；`workspace_apply_replace` 经精确冻结批准 `approval_id` 解析目标工作区。不因缺少手动“资料模式”阻断合法委托，不接受模型自报 root/owner。见 `docs/design/20-goal-scoped-delegation.md` §7。
 
 #### Scenario: 自主选择、入口交集收窄与单数入站拒绝（D1/D8）
 
-- **WHEN** 普通委托请求省略 `workspace_ids` 或显式传入 `workspace_ids` 子集，或浏览器扩展省略 `workspace_ids` 向含工作区权限的 Bot 发消息，或调用方提交已退役的单数 `workspace_id`
-- **THEN** 普通委托按有效交集检索与执行（真正多义时只问位置缺口且不默选首项）；浏览器扩展冻结空工作区集合且不继承工作区工具与授权；单数 `workspace_id` 被直接以 `400 VALIDATION_ERROR` 拒绝
+- **WHEN** 普通委托请求省略 `workspace_ids` 或显式传入 `workspace_ids` 子集，或调用方提交已退役的单数 `workspace_id`
+- **THEN** 普通委托按有效交集检索与执行（真正多义时只问位置缺口且不默选首项）；单数 `workspace_id` 被直接以 `400 VALIDATION_ERROR` 拒绝
 
 #### Scenario: 越界与链接（D1/D6/D8）
 

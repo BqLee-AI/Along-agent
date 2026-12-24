@@ -55,8 +55,6 @@ function matchesPositiveClause(clauses: readonly string[], pattern: RegExp): boo
 
 export interface DetectMissingPermissionsInput {
   text: string;
-  fromExtension: boolean;
-  hasPageContext: boolean;
   hasFiles: boolean;
   hasAttachments: boolean;
   hasNewsEdition: boolean;
@@ -83,8 +81,6 @@ export function detectMissingBotPermissions(
   input: DetectMissingPermissionsInput,
 ): MissingBotPermission[] {
   if (
-    input.fromExtension ||
-    input.hasPageContext ||
     input.hasNewsEdition ||
     input.hasCardRef ||
     input.hasClarification ||

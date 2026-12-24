@@ -29,7 +29,7 @@
 
 - [受管文档任务](design/14-r1-document-task-loop.md)、[纪要与任务表](design/24-native-office-delivery.md)、[办公与连接器](design/connectors-and-office.md)：资料来源、独立写授权提案、审批摘要披露与单次执行回执，固定 Learn 检索与受控远程 MCP 提案的边界。
 - [多模态附件与代码沙箱](design/28-multimodal-attachments-and-code-sandbox.md)：聊天图片与办公文档受控解析、分页回取及无外网代码沙箱产物交付。
-- [通用浏览器操作](design/26-general-browser-use.md)、[侧边栏与本机单页接管](design/browser-extension.md)：云端隔离浏览器与本机 Chrome/Edge 单标签页租约双轨共用大脑、融合感知与脱敏视觉、一键批准恢复、受限出口与扩展令牌边界。
+- [通用浏览器操作](design/26-general-browser-use.md)：云端隔离浏览器、融合感知与脱敏视觉、一键批准恢复与受限公网出口边界。
 
 ## 主动服务与后台工作
 

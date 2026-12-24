@@ -13,7 +13,6 @@ export type WakeTopic = 'followups' | 'bot_openings';
 export type SignalMessage =
   | { k: 'run'; id: string }
   | { k: 'cancel'; id: string }
-  | { k: 'local_browser'; id: string }
   | { k: 'bot_changed'; owner: string; bot: string }
   | { k: 'owner_disabled'; owner: string }
   | { k: 'wake'; topic: WakeTopic }
@@ -22,8 +21,6 @@ export type SignalMessage =
       owner: string;
       session?: string;
       keepSession?: string;
-      token?: string;
-      allTokens?: boolean;
     };
 
 export interface WakeSubscription {
@@ -42,7 +39,6 @@ export interface WakeSubscription {
 export interface ViewerTarget {
   ownerId: string;
   sessionId?: string | null;
-  extensionTokenId?: string | null;
 }
 
 export interface ListenClient {
@@ -110,10 +106,7 @@ function parseSignal(raw: string | undefined): SignalMessage | null {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
     const msg = parsed as Record<string, unknown>;
-    if (
-      (msg.k === 'run' || msg.k === 'cancel' || msg.k === 'local_browser') &&
-      typeof msg.id === 'string'
-    ) {
+    if ((msg.k === 'run' || msg.k === 'cancel') && typeof msg.id === 'string') {
       return { k: msg.k, id: normalizeId(msg.id) };
     }
     if (msg.k === 'bot_changed' && typeof msg.owner === 'string' && typeof msg.bot === 'string') {
@@ -133,8 +126,6 @@ function parseSignal(raw: string | undefined): SignalMessage | null {
         ...(typeof msg.keepSession === 'string'
           ? { keepSession: normalizeId(msg.keepSession) }
           : {}),
-        ...(typeof msg.token === 'string' ? { token: normalizeId(msg.token) } : {}),
-        ...(msg.allTokens === true ? { allTokens: true } : {}),
       };
     }
   } catch {
@@ -144,7 +135,7 @@ function parseSignal(raw: string | undefined): SignalMessage | null {
 }
 
 function normalizeMessage(message: SignalMessage): SignalMessage {
-  if (message.k === 'run' || message.k === 'cancel' || message.k === 'local_browser') {
+  if (message.k === 'run' || message.k === 'cancel') {
     return { k: message.k, id: normalizeId(message.id) };
   }
   if (message.k === 'bot_changed') {
@@ -165,8 +156,6 @@ function normalizeMessage(message: SignalMessage): SignalMessage {
     owner: normalizeId(message.owner),
     ...(message.session ? { session: normalizeId(message.session) } : {}),
     ...(message.keepSession ? { keepSession: normalizeId(message.keepSession) } : {}),
-    ...(message.token ? { token: normalizeId(message.token) } : {}),
-    ...(message.allTokens ? { allTokens: true } : {}),
   };
 }
 
@@ -174,9 +163,6 @@ function normalizeTarget(target: ViewerTarget): ViewerTarget {
   return {
     ownerId: normalizeId(target.ownerId),
     sessionId: target.sessionId ? normalizeId(target.sessionId) : target.sessionId,
-    extensionTokenId: target.extensionTokenId
-      ? normalizeId(target.extensionTokenId)
-      : target.extensionTokenId,
   };
 }
 
@@ -185,12 +171,9 @@ function revocationMatches(
   target: ViewerTarget,
 ): boolean {
   if (msg.owner !== target.ownerId) return false;
-  if (msg.token) return target.extensionTokenId === msg.token;
-  if (msg.allTokens) return !!target.extensionTokenId;
   if (msg.session) return target.sessionId === msg.session;
   if (msg.keepSession) {
-    // Bulk revocation keeping one session only spares that exact web session;
-    // extension tokens and every other session are affected.
+    // Bulk revocation keeping one session only spares that exact web session.
     if (target.sessionId && target.sessionId === msg.keepSession) return false;
     return true;
   }
@@ -205,7 +188,6 @@ function revocationMatches(
  */
 export class SignalHub {
   private readonly runListeners = new Map<string, Set<RunListener>>();
-  private readonly localBrowserListeners = new Map<string, Set<RunListener>>();
   private readonly cancelListeners = new Map<string, Set<() => void>>();
   private readonly botChangedListeners = new Map<string, Set<() => void>>();
   private readonly ownerDisabledListeners = new Map<string, Set<() => void>>();
@@ -250,7 +232,6 @@ export class SignalHub {
   get activeListenerCount(): number {
     let total = 0;
     for (const set of this.runListeners.values()) total += set.size;
-    for (const set of this.localBrowserListeners.values()) total += set.size;
     for (const set of this.cancelListeners.values()) total += set.size;
     for (const set of this.botChangedListeners.values()) total += set.size;
     for (const set of this.ownerDisabledListeners.values()) total += set.size;
@@ -321,10 +302,6 @@ export class SignalHub {
 
   subscribeRun(runId: string): WakeSubscription {
     return this.subscribeIdWake(this.runListeners, runId, this.onWaitEntered);
-  }
-
-  subscribeLocalBrowserLease(leaseId: string): WakeSubscription {
-    return this.subscribeIdWake(this.localBrowserListeners, leaseId);
   }
 
   private subscribeIdWake(
@@ -515,11 +492,6 @@ export class SignalHub {
       if (listeners) for (const listener of [...listeners]) listener.wake();
       return;
     }
-    if (message.k === 'local_browser') {
-      const listeners = this.localBrowserListeners.get(message.id);
-      if (listeners) for (const listener of [...listeners]) listener.wake();
-      return;
-    }
     if (message.k === 'cancel') {
       const cancels = this.cancelListeners.get(message.id);
       if (cancels) for (const fn of [...cancels]) fn();
@@ -561,9 +533,6 @@ export class SignalHub {
   /** Wake every active subscriber when LISTEN becomes ready or drops so state is reconciled. */
   private wakeAllSubscribers(): void {
     this.wakeAllRuns();
-    for (const listeners of this.localBrowserListeners.values()) {
-      for (const listener of [...listeners]) listener.wake();
-    }
     for (const listeners of this.cancelListeners.values()) {
       for (const fn of [...listeners]) fn();
     }
@@ -797,16 +766,6 @@ export function notifyRunCancelled(client: PoolClient, runId: string): Promise<v
   return emitTransactionalSignal(client, { k: 'cancel', id: runId });
 }
 
-/** Notify local and remote long-poll/runtime waiters that a local browser lease or command changed. */
-export function notifyLocalBrowserLease(client: PoolClient, leaseId: string): Promise<void> {
-  return emitTransactionalSignal(client, { k: 'local_browser', id: leaseId });
-}
-
-/** Subscribe to wakeups for a specific local browser lease across api|worker|all processes. */
-export function subscribeLocalBrowserLease(pool: Pool, leaseId: string): WakeSubscription {
-  return getSignalHub(pool).subscribeLocalBrowserLease(leaseId);
-}
-
 /** Notify local and remote in-flight sandbox jobs that a Bot config update committed. */
 export function notifyBotChanged(
   client: PoolClient,
@@ -834,15 +793,13 @@ export function emitLocalWakeTopic(topic: WakeTopic): void {
   processLocalBus.emit({ k: 'wake', topic });
 }
 
-/** Notify local and remote SSE streams that an owner, session, or extension token was revoked. */
+/** Notify local and remote SSE streams that an owner or session was revoked. */
 export function notifyAuthRevoked(
   client: PoolClient,
   scope: {
     ownerId: string;
     sessionId?: string;
     keepSessionId?: string;
-    extensionTokenId?: string;
-    allExtensionTokens?: boolean;
   },
 ): Promise<void> {
   return emitTransactionalSignal(client, {
@@ -850,7 +807,5 @@ export function notifyAuthRevoked(
     owner: scope.ownerId,
     ...(scope.sessionId ? { session: scope.sessionId } : {}),
     ...(scope.keepSessionId ? { keepSession: scope.keepSessionId } : {}),
-    ...(scope.extensionTokenId ? { token: scope.extensionTokenId } : {}),
-    ...(scope.allExtensionTokens ? { allTokens: true } : {}),
   });
 }
