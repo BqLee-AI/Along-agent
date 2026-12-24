@@ -207,6 +207,17 @@ export async function contextOf(
         }
       : {}),
     ...(deps.remoteMcpOptions ? { remoteMcpOptions: deps.remoteMcpOptions } : {}),
+    ...(deps.externalActionConfig ? { externalActionConfig: deps.externalActionConfig } : {}),
+    ...(deps.emailConnector?.standing ? { emailStanding: deps.emailConnector.standing } : {}),
+    ...(frozen.emailReadScope?.length ? { emailReadScope: frozen.emailReadScope } : {}),
+    ...(frozen.frozenMaxLookbackDays !== undefined
+      ? { frozenMaxLookbackDays: frozen.frozenMaxLookbackDays }
+      : {}),
+    ...(frozen.frozenMaxMessages !== undefined
+      ? { frozenMaxMessages: frozen.frozenMaxMessages }
+      : {}),
+    ...(frozen.emailWriteTargets?.length ? { emailWriteTargets: frozen.emailWriteTargets } : {}),
+    ...(frozen.calendarWriteTarget ? { calendarWriteTarget: frozen.calendarWriteTarget } : {}),
     ...(frozen.modelImageInput !== undefined ? { modelImageInput: frozen.modelImageInput } : {}),
     ...(frozen.authorization_revision
       ? {

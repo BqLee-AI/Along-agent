@@ -22,8 +22,24 @@ export {
   decodeImapUtf7,
   decodeMimeHeader,
   extractPlainTextBody,
+  parseHeaderValues,
   parseImapInternalDate,
+  parseMessageIdHeader,
+  parseMessageIdListHeader,
 } from './imap/decode.js';
+export {
+  extractAcceptedEmailFolderRefs,
+  resolveEmailReplyCorrelation,
+  type AcceptedEmailFolderRef,
+  type EmailCorrelationResolution,
+  type EmailMessageEvidence,
+} from './correlation.js';
+export {
+  createEmailProactiveAccess,
+  type EmailProactiveAccess,
+  type ProactiveEmailEvidence,
+  type ProactiveEmailRef,
+} from './proactive.js';
 export { assertReadOnlyImapCommand, createImapReadProvider } from './imap/client.js';
 export {
   normalizeImapHost,
@@ -44,9 +60,16 @@ export {
 } from './service.js';
 export {
   createStandingEmailAccess,
+  lockLocalEmailFolderGrant,
+  type EmailSearchReadFolderMeta,
+  type EmailSearchReadInput,
+  type EmailSearchReadMessageItem,
+  type EmailSearchReadResult,
   type EmailSourceOption,
+  type FrozenEmailReadScopeEntry,
   type StandingEmailAccess,
   type StandingEmailChoice,
+  type StandingEmailMessageSegment,
   type StandingEmailProof,
   type StandingEmailSource,
 } from './standing.js';
@@ -84,7 +107,11 @@ export {
   type SmtpTransport,
 } from './smtp/transport.js';
 export {
+  assertEmailWriteGrant,
   createEmailWriteService,
+  hasActiveEmailWriteGrant,
+  listActiveEmailWriteGrants,
+  type ActiveEmailWriteGrantOption,
   type EmailWriteService,
   type ProbeEmailWriteInput,
   type UpsertEmailWriteInput,

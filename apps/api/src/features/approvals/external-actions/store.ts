@@ -25,6 +25,133 @@ export interface VerifiedProposalIdentity {
   /** Stable natural business identity, independent of Run/invocation, request text and grant revision. */
   correlation_basis: { namespace: string; identity: string };
 }
+
+const NO_INVITATION_EFFECTS = new Set([
+  'none',
+  'no_invitation',
+  'no-invitation',
+  '无邀请',
+  '不邀请他人',
+]);
+
+/** B6 hard rule enforced before proposal creation (not only inside write adapters). */
+export function isCalendarActionSupportedForProposal(action: ExternalAction): boolean {
+  if (action.kind !== 'feishu_calendar_upsert') return true;
+  if (action.mode !== 'create') return false;
+  if (action.participants.length > 0) return false;
+  return NO_INVITATION_EFFECTS.has(action.invitation_effect.trim().toLowerCase());
+}
+
+/**
+ * Lock all candidate approval rows across a set of correlation keys in a single
+ * ascending-id FOR UPDATE pass so multi-action standing acceptance never interleaves
+ * authority locks with approval row locks.
+ */
+export async function lockCandidatesBatch(
+  client: PoolClient,
+  ownerId: string,
+  keys: readonly string[],
+): Promise<ExternalActionRow[]> {
+  if (!keys.length) return [];
+  const { rows } = await client.query<ExternalActionRow>(
+    'SELECT * FROM external_action_approvals WHERE owner_id=$1 AND action_correlation_key = ANY($2::text[]) ORDER BY id FOR UPDATE',
+    [ownerId, [...new Set(keys)]],
+  );
+  return rows;
+}
+
+/**
+ * Recover the immutable anchor correlation baseline for a Feishu document write.
+ * Includes active pending/approved(not_started)/dispatching/unresolved-unknown and
+ * contradictory_upstream_receipt rows so rev 10 & rev 11 never split into two keys
+ * before the first permit is claimed.
+ * Never mutates or weakens `delegation_rejected` or permanent `blocked_by_approval_id`.
+ */
+export async function recoverDocumentCorrelationBaseline(
+  client: PoolClient,
+  ownerId: string,
+  documentId: string,
+): Promise<
+  | { kind: 'none' }
+  | {
+      kind: 'anchor';
+      action_correlation_key: string;
+      correlation_basis: { namespace: string; identity: string };
+    }
+  | { kind: 'ambiguous'; approval_id: string; action_correlation_key: string; reason: string }
+> {
+  const { rows } = await client.query<{
+    id: string;
+    action_correlation_key: string;
+    correlation_basis: { namespace: string; identity: string };
+    state: ExternalActionState;
+    effect_state: ExternalActionEffectState;
+    resolved_not_effective: boolean;
+  }>(
+    `SELECT a.id,
+            a.action_correlation_key,
+            a.correlation_basis,
+            a.state,
+            a.effect_state,
+            EXISTS (
+              SELECT 1 FROM external_action_decisions d
+              WHERE d.owner_id = a.owner_id AND d.target_approval_id = a.id
+                AND d.action = 'resolve_not_effective'
+            ) AS resolved_not_effective
+     FROM external_action_approvals a
+     WHERE a.owner_id = $1
+       AND a.action_kind = 'feishu_doc_write'
+       AND a.frozen_action->>'document_id' = $2
+       AND (
+         (a.state = 'pending' AND a.expires_at > clock_timestamp())
+         OR (a.state = 'approved' AND a.effect_state = 'not_started')
+         OR a.effect_state = 'dispatching'
+         OR (a.effect_state = 'unknown' AND NOT EXISTS (
+               SELECT 1 FROM external_action_decisions d
+               WHERE d.owner_id = a.owner_id AND d.target_approval_id = a.id
+                 AND d.action = 'resolve_not_effective'
+             ))
+         OR (a.effect_state = 'executed' AND EXISTS (
+               SELECT 1 FROM external_action_decisions d
+               WHERE d.owner_id = a.owner_id AND d.target_approval_id = a.id
+                 AND d.action = 'resolve_not_effective'
+             ))
+       )
+     ORDER BY
+       CASE
+         WHEN a.effect_state = 'executed' THEN 0
+         WHEN a.effect_state = 'dispatching' THEN 1
+         WHEN a.effect_state = 'unknown' THEN 2
+         ELSE 3
+       END,
+       a.created_at ASC,
+       a.id ASC`,
+    [ownerId, documentId],
+  );
+  if (rows.length === 0) return { kind: 'none' };
+  const distinctKeys = new Set(rows.map((r) => r.action_correlation_key));
+  if (distinctKeys.size > 1) {
+    const first = rows[0]!;
+    const reason =
+      first.effect_state === 'executed' && first.resolved_not_effective
+        ? 'contradictory_upstream_receipt'
+        : first.effect_state === 'dispatching'
+          ? 'related_dispatch_permitted'
+          : 'related_effect_unknown';
+    return {
+      kind: 'ambiguous',
+      approval_id: first.id,
+      action_correlation_key: first.action_correlation_key,
+      reason,
+    };
+  }
+  const anchor = rows[0]!;
+  return {
+    kind: 'anchor',
+    action_correlation_key: anchor.action_correlation_key,
+    correlation_basis: anchor.correlation_basis,
+  };
+}
 export interface ExternalActionRow {
   id: string;
   owner_id: string;
@@ -159,6 +286,44 @@ export async function lockAuthority(
   const source = await config.source.lockLocal(client, row, purpose);
   const write = await target.authority.lockLocal(client, row, purpose);
   return source && write;
+}
+
+/**
+ * Lock deduplicated source authorities first, then deduplicated target write authorities,
+ * in deterministic order so a batch creation transaction never interleaves authority locks
+ * with approval row locks.
+ */
+export async function lockAuthoritiesBatch(
+  client: PoolClient,
+  config: ExternalActionConfig,
+  rows: readonly ExternalActionRow[],
+  purpose: AuthorityPurpose,
+): Promise<boolean[]> {
+  if (!config.source) return rows.map(() => false);
+  const indices = rows.map((row, index) => ({
+    index,
+    row,
+    sourceOrder: JSON.stringify([row.source_kind, row.source_evidence]),
+    targetOrder: JSON.stringify([
+      row.action_kind,
+      row.target_connection_id,
+      row.target_grant_revision,
+    ]),
+  }));
+  const sourceOk = new Array<boolean>(rows.length).fill(false);
+  const sortedSources = [...indices].sort((a, b) => a.sourceOrder.localeCompare(b.sourceOrder));
+  for (const item of sortedSources) {
+    sourceOk[item.index] = await config.source.lockLocal(client, item.row, purpose);
+  }
+  const writeOk = new Array<boolean>(rows.length).fill(false);
+  const sortedTargets = [...indices].sort((a, b) => a.targetOrder.localeCompare(b.targetOrder));
+  for (const item of sortedTargets) {
+    const target = config.targets?.[item.row.action_kind];
+    writeOk[item.index] = target
+      ? await target.authority.lockLocal(client, item.row, purpose)
+      : false;
+  }
+  return rows.map((_, i) => Boolean(sourceOk[i] && writeOk[i]));
 }
 
 // This also catches rejection of a sibling after it was queued. Resolution only

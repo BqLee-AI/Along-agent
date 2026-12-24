@@ -17,6 +17,11 @@ import type { RunContext } from '../contracts.js';
 import type { ReminderDateSource } from './reminder-date-continuation.js';
 import type { AutoCompactPolicy } from '../compact/auto-compact-policy.js';
 import type { FeishuBotDocxGrant } from '../../office-connectors/public.js';
+import type { ActiveCalendarWriteGrantOption } from '../../office-connectors/public.js';
+import type {
+  ActiveEmailWriteGrantOption,
+  FrozenEmailReadScopeEntry,
+} from '../../email-connectors/public.js';
 import {
   isServerOwnedLifecycle,
   type RunLifecycle,
@@ -92,6 +97,11 @@ export interface FrozenContext {
     bindingId: string;
     authEnabledAt?: string;
   };
+  emailReadScope?: FrozenEmailReadScopeEntry[];
+  frozenMaxLookbackDays?: number;
+  frozenMaxMessages?: number;
+  emailWriteTargets?: ActiveEmailWriteGrantOption[];
+  calendarWriteTarget?: ActiveCalendarWriteGrantOption;
 }
 export interface LockedRun {
   run: RunRow;

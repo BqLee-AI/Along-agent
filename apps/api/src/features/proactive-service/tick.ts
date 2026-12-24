@@ -7,6 +7,7 @@ import { readSharedMemory, readSharedMemoryOverview } from '../memory/public.js'
 import type { requestAccountInference } from '../model-providers/public.js';
 import { BackgroundPausedError, isBackgroundOpportunitySkipped } from '../oversight/public.js';
 import type { OfficeEvidence } from '../office-connectors/public.js';
+import type { EmailProactiveAccess, ProactiveEmailRef } from '../email-connectors/public.js';
 import { readObjectBytes } from '../storage/public.js';
 import type { TimeContext } from '../time/public.js';
 import type { Intent, Matter, PendingReply, ServiceSettings, Snapshot } from './model.js';
@@ -35,6 +36,7 @@ export type WorkerDeps = {
   auth: Authorization;
   infer: typeof requestAccountInference;
   time?: TimeContext;
+  email?: EmailProactiveAccess;
 };
 
 const pollSeconds = 90;
@@ -100,9 +102,13 @@ async function priorMaterial(
   const results = await runBounded(matters, concurrency, async (matter) => {
     if (matter.status === 'stopped' || matter.consent_id !== settings.consent_id)
       return { matter, previous: null };
-    const { refs, memory } = matter.result.snapshot;
+    const { refs, emailRefs, memory } = matter.result.snapshot;
     if (
       refs.some(
+        ({ sourceId, version, permissionVersion }) =>
+          !versions.has(JSON.stringify([sourceId, version, permissionVersion])),
+      ) ||
+      (emailRefs ?? []).some(
         ({ sourceId, version, permissionVersion }) =>
           !versions.has(JSON.stringify([sourceId, version, permissionVersion])),
       )
@@ -208,12 +214,15 @@ async function assess(
   const memoryUnavailable = overview?.status === 'partial';
   const memoryOverview = memoryUnavailable ? null : overview;
   await guard();
-  const [document, calendarStamp] = await Promise.all([
+  const [document, calendarStamp, emailStamp, emailGrantStamp] = await Promise.all([
     settings.policy.document ? office.readSourceStamp(owner, 'document') : undefined,
     settings.policy.calendar ? office.readSourceStamp(owner, 'calendar') : undefined,
+    settings.policy.email && deps.email ? deps.email.readSourceStamp(owner, guard) : undefined,
+    settings.policy.email && deps.email ? deps.email.readGrantStamp(owner) : undefined,
   ]);
   if (document === 'unconfigured' || calendarStamp === 'unconfigured')
     throw notReady('主动服务的飞书来源未配置。');
+  if (settings.policy.email && !deps.email) throw notReady('主动服务的个人邮箱来源未配置。');
   const officeStamps = {
     ...(document !== undefined ? { document } : {}),
     ...(calendarStamp !== undefined ? { calendar: calendarStamp } : {}),
@@ -221,6 +230,7 @@ async function assess(
   const stamp = digest(
     JSON.stringify([
       officeStamps,
+      ...(emailStamp !== undefined ? [emailStamp] : []),
       bots.map(({ id, revision }) => [id, revision]),
       memoryUnavailable
         ? 'partial'
@@ -272,6 +282,7 @@ async function assess(
     const snapshot: Snapshot = {
       ...emptySnapshot,
       officeStamps,
+      ...(emailGrantStamp !== undefined ? { emailStamp: emailGrantStamp } : {}),
       botRevisions: bots.map(({ id, revision }) => ({ id, revision })),
       memory: overview?.topics.length
         ? {
@@ -301,11 +312,31 @@ async function assess(
     ),
   );
   await guard();
-  const [documents, calendar] = await Promise.all([
+  const [documents, calendar, emailBatch] = await Promise.all([
     settings.policy.document ? office.listEvidence(owner, 'document', guard) : [],
     settings.policy.calendar ? office.listEvidence(owner, 'calendar', guard) : [],
+    settings.policy.email && deps.email ? deps.email.listEvidence(owner, guard) : null,
   ]);
-  const evidence = [...documents, ...calendar].sort((a, b) => a.sourceId.localeCompare(b.sourceId));
+  const emailRefBySource = new Map<string, ProactiveEmailRef>();
+  const emailAsOffice: OfficeEvidence[] = (emailBatch?.evidence ?? []).map((item) => {
+    emailRefBySource.set(item.sourceId, item.ref);
+    return {
+      sourceId: item.sourceId,
+      version: item.version,
+      permissionVersion: item.permissionVersion,
+      // Keep OfficeEvidence.kind compatible with packSources; snapshot segregates emailRefs separately.
+      kind: 'document' as const,
+      title: item.title,
+      url: null,
+      event: undefined,
+      observedAt: item.observedAt,
+      modifiedAt: item.modifiedAt,
+      paragraphs: item.paragraphs,
+    };
+  });
+  const evidence = [...documents, ...calendar, ...emailAsOffice].sort((a, b) =>
+    a.sourceId.localeCompare(b.sourceId),
+  );
   const related = new Set<string>();
   function includeMatter(row: Matter) {
     related.add(row.anchor_source_id);
@@ -431,17 +462,29 @@ async function assess(
     };
   });
   const uniqueRefs = new Map<string, Snapshot['refs'][number]>();
+  const uniqueEmailRefs = new Map<string, ProactiveEmailRef>();
   function addRefs(refs: Snapshot['refs']) {
     for (const ref of refs)
       uniqueRefs.set(JSON.stringify([ref.sourceId, ref.version, ref.permissionVersion]), ref);
   }
+  function addEmailRefs(refs: readonly ProactiveEmailRef[] | undefined) {
+    for (const ref of refs ?? [])
+      uniqueEmailRefs.set(JSON.stringify([ref.sourceId, ref.version, ref.permissionVersion]), ref);
+  }
   addRefs(
-    packed.map(({ ref: { sourceId, version, permissionVersion, kind } }) => ({
-      sourceId,
-      version,
-      permissionVersion,
-      kind,
-    })),
+    packed
+      .filter(({ ref }) => !emailRefBySource.has(ref.sourceId))
+      .map(({ ref: { sourceId, version, permissionVersion, kind } }) => ({
+        sourceId,
+        version,
+        permissionVersion,
+        kind,
+      })),
+  );
+  addEmailRefs(
+    packed
+      .map(({ ref }) => emailRefBySource.get(ref.sourceId))
+      .filter((ref): ref is ProactiveEmailRef => ref !== undefined),
   );
   const memoryRefs = new Map<string, { id: string; revision: number }>();
   for (const { id, revision } of [...(memoryOverview?.topics ?? []), ...(memory?.entries ?? [])])
@@ -449,6 +492,7 @@ async function assess(
   for (const { matter, previous } of materialRows) {
     if (!previous) continue;
     addRefs(matter.result.snapshot.refs);
+    addEmailRefs(matter.result.snapshot.emailRefs);
     for (const ref of matter.result.snapshot.memory?.refs ?? []) {
       const current = memoryRefs.get(ref.id);
       if (current && current.revision !== ref.revision)
@@ -458,6 +502,8 @@ async function assess(
   }
   const snapshot: Snapshot = {
     refs: [...uniqueRefs.values()],
+    ...(uniqueEmailRefs.size ? { emailRefs: [...uniqueEmailRefs.values()] } : {}),
+    ...(emailGrantStamp !== undefined ? { emailStamp: emailGrantStamp } : {}),
     officeStamps,
     memory: memoryRefs.size ? { botId: scope.botId, refs: [...memoryRefs.values()] } : null,
     binding: settings.binding,
@@ -585,7 +631,8 @@ async function assess(
         [owner, unhandledDue],
       );
     const deferredBrief = published?.deferredBrief ?? false;
-    if (deferredBrief || memoryUnavailable)
+    const incompleteEmail = Boolean(emailBatch?.truncated);
+    if (deferredBrief || memoryUnavailable || incompleteEmail)
       await recordAssessment(client, settings, 'unverifiable');
     else if (
       !partial &&
@@ -596,7 +643,7 @@ async function assess(
     await complete(
       client,
       settings,
-      partial || deferredBrief ? settings.source_stamp : stamp,
+      partial || deferredBrief || incompleteEmail ? settings.source_stamp : stamp,
       calendarAt,
       deferredBrief ? { stamp, offset } : partial,
       false,

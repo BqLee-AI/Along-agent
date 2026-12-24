@@ -10,6 +10,7 @@ export const policySchema = z
     enabled: z.boolean(),
     document: z.boolean(),
     calendar: z.boolean(),
+    email: z.boolean().optional(),
     memory: z.boolean(),
     draft: z.boolean(),
     channel: z.enum(['along', 'wechat']),
@@ -32,6 +33,7 @@ export const defaultPolicy: Policy = {
   enabled: false,
   document: false,
   calendar: false,
+  email: false,
   memory: false,
   draft: false,
   channel: 'along',
@@ -57,8 +59,13 @@ export type Intent = 'initial' | 'changed' | 'approaching' | 'unresolved';
 export type MatterStatus = 'watching' | 'open' | 'waiting' | 'todo' | 'resolved' | 'stopped';
 export type Visibility = 'silent' | 'brief' | 'timely';
 export type DeliveryStatus = 'pending' | 'sending' | 'accepted' | 'failed' | 'unknown' | 'skipped';
+import type { ProactiveEmailRef } from '../email-connectors/public.js';
+
+export type SnapshotEmailRef = ProactiveEmailRef;
 export type Snapshot = {
   refs: Array<EvidenceRef & { kind: OfficeKind }>;
+  emailRefs?: SnapshotEmailRef[];
+  emailStamp?: string;
   memory: { botId: string; refs: AccountMemoryRef[] } | null;
   botRevisions: Array<{ id: string; revision: number }>;
   officeStamps: { document?: string; calendar?: string };

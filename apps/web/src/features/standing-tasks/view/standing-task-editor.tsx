@@ -134,6 +134,16 @@ export function StandingTaskEditor({
               label="交付"
               value={`${deliveryLabels[review.delivery]} · ${review.deliverOnlyOnChange ? '仅有实质变化时交付' : '每次成功核对交付私人草稿'}`}
             />
+            <ReviewField
+              label="外部行动提案"
+              value={
+                review.actionProposalPolicy?.enabled
+                  ? `已启用（仅建待批提案，不自动执行）：${review.actionProposalPolicy.allowedActions
+                      .map((a) => (a === 'email_send' ? '发送邮件' : '新建飞书日程'))
+                      .join('、')}`
+                  : '已关闭（仅只读核对与私人草稿）'
+              }
+            />
           </dl>
           <p className={muted}>
             下一触发点由服务端裁决；未通过校验不会启用或更改常事。

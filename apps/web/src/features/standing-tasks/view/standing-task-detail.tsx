@@ -125,6 +125,16 @@ export function StandingTaskDetail({
           <dt className={muted}>模型目的地</dt>
           <dd>{task.destination.model_id}</dd>
         </div>
+        <div>
+          <dt className={muted}>外部行动提案</dt>
+          <dd>
+            {task.actionProposalPolicy?.enabled
+              ? `已开启（仅建待批提案）：${task.actionProposalPolicy.allowedActions
+                  .map((a) => (a === 'email_send' ? '发送邮件' : '新建飞书日程'))
+                  .join('、')}`
+              : '已关闭'}
+          </dd>
+        </div>
       </dl>
       <StandingSchedule task={task} />
       {receipt ? (

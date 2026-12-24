@@ -6,10 +6,15 @@ import {
   lockRun,
   type LockedRun,
   appendEvent,
+  assertLocalEmailReadDisclosure,
   lockPendingPrivateDisclosure,
+  readRunDurableDisclosureSources,
   releasePrivateDisclosure,
   requirePool,
+  runRequiresAccountMemoryDisclosure,
+  runRequiresEmailDisclosure,
   verifyAccountMemoryDisclosure,
+  verifyEmailReadDisclosure,
 } from '../../features/conversations/public.js';
 import { createFinishHandlers, type FinishGoalReply } from '../execution/result/finish.js';
 import { decodeCurrentSnapshot, decodePauseSnapshot } from './snapshot-codec.js';
@@ -24,6 +29,7 @@ import {
 import type { AttemptState } from './state.js';
 import type { PoolClient } from 'pg';
 import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/public.js';
+import { lockOwner } from '../../features/model-providers/public.js';
 import {
   HarnessModelInputSchema,
   type GoalResult,
@@ -194,10 +200,20 @@ export async function createHarnessSession(
     if (privateOutput && privateDelivery === 'subscription') return;
     if (privateOutput && write.ready && !(await write.ready()))
       throw stateConflict('client disconnected');
-    const memoryVerified =
+    // Check actual durable source set outside PG locks so email-only and email+feishu
+    // (no memory) Runs are NOT rejected for memoryVerified=false, and revoked email
+    // sources ALWAYS block inline disclosure even if memory/feishu remain valid (P0-04).
+    const needsMemory =
       privateOutput &&
-      !context.feishuDocx &&
-      (await verifyAccountMemoryDisclosure(pool, context.ownerId, context.runId));
+      (await runRequiresAccountMemoryDisclosure(pool, context.ownerId, context.runId));
+    const needsEmail =
+      privateOutput && (await runRequiresEmailDisclosure(pool, context.ownerId, context.runId));
+    const memoryVerified = needsMemory
+      ? await verifyAccountMemoryDisclosure(pool, context.ownerId, context.runId)
+      : true;
+    const emailVerified = needsEmail
+      ? await verifyEmailReadDisclosure(pool, context.ownerId, context.runId, context.emailStanding)
+      : true;
     const open = privateOutput
       ? await withRunTransaction(pool, context.ownership, async (client) => {
           // Terminal facts have already committed; a delta still needs a running attempt.
@@ -215,12 +231,28 @@ export async function createHarnessSession(
           const pending =
             !!context.feishuDocx ||
             !!(await lockPendingPrivateDisclosure(client, context.ownerId, event));
-          if (
-            pending &&
-            ((!context.feishuDocx && !memoryVerified) ||
-              !(await authorizePrivateOutput(client, context)).privateOutput)
-          )
-            throw forbidden('private output authority unavailable');
+          const durable = await readRunDurableDisclosureSources(
+            client,
+            context.ownerId,
+            context.runId,
+          );
+          if (pending || durable.emailRead || durable.feishuDocx || durable.accountMemory) {
+            // Establish users FOR SHARE (via lockViewerAccess) -> lockOwner BEFORE locking
+            // email connection/folder rows or Bot/memory rows so inline disclosure never
+            // forms a lockOwner <-> email_connections deadlock against concurrent revoke.
+            await lockOwner(client, context.ownerId);
+            if (durable.accountMemory && !memoryVerified)
+              throw forbidden('private output authority unavailable');
+            if (durable.emailRead && !emailVerified)
+              throw forbidden('email disclosure authority unavailable');
+            if (
+              durable.emailRead &&
+              !(await assertLocalEmailReadDisclosure(client, context.ownerId, context.runId))
+            )
+              throw forbidden('email disclosure authority unavailable');
+            if (!(await authorizePrivateOutput(client, context)).privateOutput)
+              throw forbidden('private output authority unavailable');
+          }
           if (sessionSignal.aborted) throw stateConflict('harness attempt stopped');
           // Hand off to the sink before releasing the local authorization locks.
           const open = await write(event, 'held');

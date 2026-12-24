@@ -113,11 +113,14 @@ function maskFor(error: unknown): Mask {
   throw error;
 }
 
+import type { EmailProactiveAccess } from '../email-connectors/public.js';
+
 export async function readProactiveActivity(
   pool: Pool,
   query: ActivityQuery,
   office: ServiceOffice = createOfficeLearning(pool),
   readBinding: ReadBinding = readAccountMemoryBinding,
+  email?: EmailProactiveAccess,
 ): Promise<ActivityEntry[]> {
   // Share one read-only verification session and exact-ref dedup cache across every matter
   // and shared-memory check in this oversight read so identical Feishu docs are never
@@ -147,6 +150,7 @@ export async function readProactiveActivity(
       },
     },
     readBinding,
+    email,
   );
   // Quiet checks are sampled hourly for one week. Keep the raw ledger and
   // restrict the fold to the recent range covered by the activity index.

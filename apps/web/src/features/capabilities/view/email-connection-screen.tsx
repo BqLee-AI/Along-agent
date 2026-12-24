@@ -26,6 +26,7 @@ import { useEmailConnector } from '../viewmodel/use-email-connector';
 import { EmailOnboardingDialog } from './email-onboarding-dialog';
 import { EmailProviderIcon } from './email-provider-icon';
 import { EmailWritePanel } from './email-write-panel';
+import { ProactiveEmailToggle } from '@/features/proactive-service/view/proactive-email-toggle';
 
 const cardSurface = 'rounded-2xl border border-separator bg-surface p-5 space-y-4';
 const help = 'type-body-sm text-muted-foreground';
@@ -836,6 +837,8 @@ export function EmailConnectionScreen() {
           ))}
         </div>
       </section>
+
+      <ProactiveEmailToggle />
 
       <section
         aria-label="只读安全边界说明"

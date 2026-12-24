@@ -32,6 +32,7 @@ import {
 } from '../features/office-connectors/public.js';
 import {
   createEmailConnectorService,
+  createEmailProactiveAccess,
   createEmailSendActionCapability,
 } from '../features/email-connectors/public.js';
 import { startAccountWork } from '../worker/account-work.js';
@@ -41,6 +42,7 @@ import { loadWorkspaceRegistry } from '../features/workspaces/public.js';
 import { startWorkerLoop, type WorkerLoopHandle } from '../worker/loop.js';
 import { createConfiguredAccountService } from './identity.js';
 import { parseRole, type Role } from './role.js';
+import { createHostSourceAuthority } from './external-action-source.js';
 
 export interface Application {
   role: Role;
@@ -121,12 +123,12 @@ export async function startApplication(
         : undefined;
       const officeWrite = pool ? createOfficeWriteService(pool) : undefined;
       const emailConnector = pool ? createEmailConnectorService(pool) : undefined;
-      // Sub-PR 1 registers only explicit write targets (SMTP + Feishu write grants).
-      // SourceAuthority stays intentionally undefined until Sub-PR 2 so proposal creation
-      // remains fail-closed until Agent/standing source verification lands.
       const externalActionConfig: ExternalActionConfig =
         pool && officeWrite
           ? {
+              source: createHostSourceAuthority(pool, {
+                emailStanding: emailConnector?.standing,
+              }),
               targets: {
                 email_send: createEmailSendActionCapability(pool),
                 feishu_calendar_upsert: officeWrite.calendarCapability,
@@ -135,7 +137,12 @@ export async function startApplication(
             }
           : {};
       const proactiveService = pool
-        ? createProactiveService(pool, officeLearning, { time: timeContext })
+        ? createProactiveService(pool, officeLearning, {
+            time: timeContext,
+            email: emailConnector?.standing
+              ? createEmailProactiveAccess(pool, emailConnector.standing)
+              : undefined,
+          })
         : undefined;
       const standingTasks =
         pool && officeLearning
@@ -143,6 +150,7 @@ export async function startApplication(
               time: timeContext,
               office: officeLearning,
               email: emailConnector?.standing,
+              externalActionConfig,
             })
           : undefined;
       // Cross-owner recovery belongs to the worker; never lend its driver to HTTP.

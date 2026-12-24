@@ -201,14 +201,25 @@ export async function listRunToolUsage(
   if (!runIds.length) return usage;
   const { rows } = await client.query<{ run_id: string; usage: ToolUsage[number] }>(
     `SELECT i.run_id,
-        CASE WHEN i.tool_id='load_skill' THEN jsonb_build_object(
-          'kind','skill_loaded','invocation_id',i.invocation_id,
-          'name',i.accepted_result->'result'->'skill'->'name',
-          'revision',i.accepted_result->'result'->'skill'->'revision'
-        ) ELSE jsonb_build_object(
-          'kind','remote_mcp','invocation_id',i.invocation_id,
-          'model_name',i.tool_id,'outcome',i.outcome_kind
-        ) END AS usage
+        CASE
+          WHEN i.tool_id='load_skill' THEN jsonb_build_object(
+            'kind','skill_loaded','invocation_id',i.invocation_id,
+            'name',i.accepted_result->'result'->'skill'->'name',
+            'revision',i.accepted_result->'result'->'skill'->'revision'
+          )
+          WHEN i.accepted_result->'result'->>'kind'='external_action_proposal' THEN jsonb_build_object(
+            'kind','external_action_proposal','invocation_id',i.invocation_id,
+            'approval_kind','external_action',
+            'approval_id',i.accepted_result->'result'->>'approval_id',
+            'action_kind',i.accepted_result->'result'->>'action_kind',
+            'presentation_hash',i.accepted_result->'result'->>'presentation_hash',
+            'expires_at',i.accepted_result->'result'->>'expires_at'
+          )
+          ELSE jsonb_build_object(
+            'kind','remote_mcp','invocation_id',i.invocation_id,
+            'model_name',i.tool_id,'outcome',i.outcome_kind
+          )
+        END AS usage
       FROM tool_invocations i
       JOIN agent_runs r ON r.id=i.run_id AND r.owner_id=i.owner_id AND r.conversation_id=i.conversation_id
       WHERE i.owner_id=$1 AND i.conversation_id=$2 AND i.run_id=ANY($3::uuid[])
@@ -226,6 +237,10 @@ export async function listRunToolUsage(
                AND s->'revision'=i.accepted_result->'result'->'skill'->'revision'
                AND s->'name'=i.accepted_result->'result'->'skill'->'name'
            ))
+          OR (i.execution_kind='local'
+           AND i.tool_id IN ('propose_email_send','propose_feishu_calendar_event')
+           AND i.outcome_kind='success' AND i.accepted_result->>'status'='ok'
+           AND i.accepted_result->'result'->>'kind'='external_action_proposal')
           OR (i.execution_kind='read_only' AND left(i.tool_id,5)='mcp__'
             AND EXISTS (
               SELECT 1 FROM jsonb_array_elements(CASE

@@ -617,3 +617,62 @@ export function createEmailWriteService(
     },
   };
 }
+
+export interface ActiveEmailWriteGrantOption {
+  connectionId: string;
+  grantRevision: string;
+  senderAddress: string;
+}
+
+export async function hasActiveEmailWriteGrant(
+  client: PoolClient,
+  ownerId: string,
+): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM email_write_grants
+     WHERE owner_id = $1 AND purpose = 'email_send' AND status = 'connected'
+       AND credential_ciphertext IS NOT NULL LIMIT 1`,
+    [ownerId],
+  );
+  return Boolean(rowCount);
+}
+
+export async function listActiveEmailWriteGrants(
+  client: PoolClient,
+  ownerId: string,
+): Promise<ActiveEmailWriteGrantOption[]> {
+  const { rows } = await client.query<{
+    connection_id: string;
+    write_grant_revision: string;
+    sender_address: string;
+  }>(
+    `SELECT connection_id, write_grant_revision, sender_address
+     FROM email_write_grants
+     WHERE owner_id = $1 AND purpose = 'email_send' AND status = 'connected'
+       AND credential_ciphertext IS NOT NULL
+     ORDER BY connection_id`,
+    [ownerId],
+  );
+  return rows.map((row) => ({
+    connectionId: row.connection_id,
+    grantRevision: row.write_grant_revision,
+    senderAddress: row.sender_address,
+  }));
+}
+
+export async function assertEmailWriteGrant(
+  client: PoolClient,
+  ownerId: string,
+  connectionId: string,
+  writeGrantRevision: string,
+): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM email_write_grants
+     WHERE owner_id = $1 AND connection_id = $2 AND purpose = 'email_send'
+       AND write_grant_revision = $3 AND status = 'connected'
+       AND credential_ciphertext IS NOT NULL
+     FOR SHARE`,
+    [ownerId, connectionId, writeGrantRevision],
+  );
+  return Boolean(rowCount);
+}

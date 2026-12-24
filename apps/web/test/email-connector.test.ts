@@ -307,12 +307,12 @@ describe('personal email connector web experience', () => {
     expect(container.textContent).toContain('已删旧目录');
     expect(container.textContent).toContain('当前不可用');
 
-    const checkboxes = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    const editForm = container.querySelector('form')!;
+    const checkboxes = [...editForm.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
     expect(checkboxes).toHaveLength(2);
     await act(async () => {
       checkboxes[1]!.click();
     });
-    const editForm = container.querySelector('form')!;
     await act(async () => {
       editForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });

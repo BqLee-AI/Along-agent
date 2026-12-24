@@ -38,10 +38,15 @@ export interface EmailFolderInfo {
   selectable: boolean;
 }
 
+export type EmailHeaderStatus = 'valid' | 'missing' | 'ambiguous';
+
 export interface EmailMessageSummary {
   folder: string;
   uid: number;
   messageId: string | null;
+  inReplyTo?: string[];
+  references?: string[];
+  headerStatus?: EmailHeaderStatus;
   from: string;
   subject: string;
   date: string | null;

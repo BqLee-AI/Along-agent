@@ -212,6 +212,8 @@ export function narrowPrivateSourceAllowlist(
   if (!options.hasFeishuDocx && !options.hasFiles && !options.hasAttachments) return [...allowlist];
   // Private source text and user-uploaded binary attachments ({E, P}) may inform the
   // reply without granting silent write or free-form egress authority.
+  // Controlled external action proposals remain eligible only if already authorized
+  // in the Run allowlist (and still gated by explicit user directive + grant checks).
   const privateReadTools: Partial<Record<string, true>> = {
     list_tasks: true,
     list_recurring_reminders: true,
@@ -220,6 +222,9 @@ export function narrowPrivateSourceAllowlist(
     read_brief_cards: true,
     get_user_prefs: true,
     read_run_observation: true,
+    email_search_read: true,
+    propose_email_send: true,
+    propose_feishu_calendar_event: true,
   };
   const keepSandbox =
     options.allowSandboxRun === true && !options.hasFeishuDocx && allowlist.includes('sandbox_run');

@@ -9,6 +9,7 @@ import {
   type EvidenceEligibility,
   type EvidenceRef,
 } from '../office-connectors/public.js';
+import type { EmailProactiveAccess } from '../email-connectors/public.js';
 import type {
   ChannelDeliveryCandidate,
   PrePermitResult,
@@ -90,6 +91,7 @@ export type ProactiveServiceOptions = {
   readBinding?: ReadBinding;
   infer?: typeof requestAccountInference;
   time?: TimeContext;
+  email?: EmailProactiveAccess;
 };
 export interface ProactiveService {
   tick(): Promise<void>;
@@ -137,8 +139,9 @@ export function createProactiveService(
     readBinding = readAccountMemoryBinding,
     infer = requestAccountInference,
     time = loadTimeContext(process.env.TZDB_VERSION),
+    email,
   } = options;
-  const auth = authorization(pool, office, readBinding);
+  const auth = authorization(pool, office, readBinding, email);
 
   async function readBase(actor: ServiceActor, conversationId: string) {
     return withOwnerTransaction(pool, actor.ownerId, async (client) => {
@@ -204,7 +207,7 @@ export function createProactiveService(
 
   return {
     async tick() {
-      await runAssessmentTick({ pool, office, auth, infer, time });
+      await runAssessmentTick({ pool, office, auth, infer, time, email });
     },
     prepareWechatDelivery: (candidate) => prepareProactiveWechatDelivery(pool, auth, candidate),
     verifyWechatDelivery: (client, candidate) =>
@@ -327,6 +330,7 @@ export function createProactiveService(
           },
         },
         readBinding,
+        email,
       );
       // In live Overview mode, show today's active timely/brief matters immediately within
       // the owner's account-local calendar day while preserving explicitly carried-over

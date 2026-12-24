@@ -227,6 +227,28 @@ export function createToolHandlers(
         outcome.result.kind === 'browser_approval')
     )
       await approvalEvents(outcome.result);
+    else if (
+      !attemptState.delivered.has(outcome.invocationId) &&
+      outcome.status === 'ok' &&
+      outcome.result.kind === 'external_action_proposal'
+    ) {
+      // Emit a non-suspending `card.proposed` event so the UI renders the proposal card
+      // live while the Run keeps streaming, without adding a 4th approval_ref (P1-06).
+      const proposal = outcome.result;
+      const proposalEvent = await guarded((client) =>
+        appendEvent(client, context, 'card.proposed', {
+          ...eventPayload(context),
+          card_id: `external-action-proposal:${proposal.approval_id}`,
+          schema_version: 'external_action_proposal/v1',
+          approval_kind: proposal.approval_kind,
+          approval_id: proposal.approval_id,
+          action_kind: proposal.action_kind,
+          presentation_hash: proposal.presentation_hash,
+          expires_at: proposal.expires_at,
+        }),
+      );
+      await send(proposalEvent);
+    }
     attemptState.delivered.add(outcome.invocationId);
     if (
       activeBatch &&

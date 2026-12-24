@@ -117,6 +117,15 @@ const toolGroups = [
     },
   },
   {
+    title: '外部行动（仅限本人授权范围）',
+    Icon: Globe,
+    tools: {
+      email_search_read: '只读检索已授权邮箱（不改变未读或星标）',
+      propose_email_send: '起草待核对发送邮件提案（不直接发信，需本人确认）',
+      propose_feishu_calendar_event: '起草待核对飞书新建日程提案（无参与人、不发邀请）',
+    },
+  },
+  {
     title: '浏览器任务',
     Icon: Globe,
     tools: {

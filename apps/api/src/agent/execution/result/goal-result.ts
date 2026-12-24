@@ -1,5 +1,72 @@
 import type { PoolClient } from 'pg';
 import { GoalResultSchema, HarnessToolResultSchema, type GoalResult } from '@along/contracts';
+
+export type ExternalActionProposalKind = 'email_send' | 'feishu_calendar_upsert';
+
+const LOCAL_OBJECT_RE = /(?:提醒|任务|待办|笔记|备忘|清单|reminder|task|todo|note)/iu;
+const ACTION_RULES: Record<
+  ExternalActionProposalKind,
+  { target: RegExp; exec: RegExp; omittedExec: RegExp; verb: RegExp; noun: RegExp }
+> = {
+  email_send: {
+    target: /(?:邮件|回信|回复|草稿|email|reply)/iu,
+    exec: /(?:发邮件|发送邮件|发信|回复邮件|回邮件|回信|send\s+(?:an?\s+)?email|reply\s+to)/iu,
+    omittedExec: /(?:发送|发出去|发出|寄出|发给|send(?:\s+it)?)/iu,
+    verb: /(?:发送|发出|寄出|投递|发信|回复|回信|send|sent|deliver|delivered|reply|replied)/iu,
+    noun: /(?:邮件|信件|发信|回信|email|mail)/iu,
+  },
+  feishu_calendar_upsert: {
+    target: /(?:日程|会议|calendar|event)/iu,
+    exec: /(?:建日程|创建日程|新建日程|安排日程|加日程|create\s+(?:a\s+)?calendar\s+event)/iu,
+    omittedExec: /(?:创建|新建|安排|提交|create(?:\s+it)?)/iu,
+    verb: /(?:创建|新建|写入|安排|create|created|schedule|scheduled)/iu,
+    noun: /(?:日程|日历|calendar|event)/iu,
+  },
+};
+
+/** Identify proposal kinds whose user prompt asked for actual execution, not just drafting. */
+export function detectRequestedExternalExecutionKinds(
+  text: string,
+  proposalKinds: readonly string[],
+): ExternalActionProposalKind[] {
+  const clauses = text.split(/[，,。；;！!\n]+|(?:然后|再|并|接着|随后|之后|then)/iu);
+  return proposalKinds
+    .filter((k): k is ExternalActionProposalKind => k in ACTION_RULES)
+    .filter((kind) => {
+      const rule = ACTION_RULES[kind];
+      const hasTarget = rule.target.test(text);
+      return clauses.some((raw) => {
+        const clause = raw.trim();
+        if (!clause) return false;
+        const match = rule.exec.exec(clause) ?? (hasTarget ? rule.omittedExec.exec(clause) : null);
+        if (!match) return false;
+        // Only skip generic verbs ("创建提醒"), never explicit send verbs ("发送草稿给小王").
+        if (
+          kind !== 'email_send' &&
+          !rule.exec.test(clause) &&
+          LOCAL_OBJECT_RE.test(clause.slice(match.index))
+        ) {
+          return false;
+        }
+        const prefix = clause.slice(0, match.index);
+        return !(
+          /(?:只|仅|先)\s*(?:拟|起草|写草稿|准备|提案|草稿)/iu.test(prefix) ||
+          /(?:只|仅)(?:生成|创建)(?:提案|草稿)/iu.test(clause) ||
+          /(?:draft|propose)\s+only/iu.test(clause) ||
+          /(?:不要|不用|别|禁止|无需|不|\b(?:don't|do\s+not|never|not)\b)/iu.test(prefix)
+        );
+      });
+    });
+}
+
+/** Require BOTH the action verb and its exclusive object noun on `not_done` outcomes. */
+export function matchesExternalActionNotDone(
+  kind: ExternalActionProposalKind,
+  description: string,
+): boolean {
+  const { verb, noun } = ACTION_RULES[kind];
+  return verb.test(description) && noun.test(description) && !LOCAL_OBJECT_RE.test(description);
+}
 import type { ToolContext } from '../../tools/contracts.js';
 import { readRunInvocationStates } from '../../tools/invocations/run-state.js';
 import { classifyLedgerOutcome, researchToolRole } from '../../tools/outcome-policy.js';
@@ -411,6 +478,77 @@ export async function validateGoalResult(
     goal.status !== 'cancelled'
   )
     throw stateConflict('goal masks unknown tool effect');
+  // External action proposals prove only that a pending proposal was created, never
+  // that SMTP or Feishu writes executed. Scan the COMPLETE accepted invocation ledger
+  // (NOT only model-cited `accepted` refs) so the model can never omit a proposal receipt
+  // to disguise an unexecuted action as `completed` (P1-02).
+  const ledgerProposalIds = states
+    .filter(
+      (row) =>
+        (row.tool_id === 'propose_email_send' || row.tool_id === 'propose_feishu_calendar_event') &&
+        row.state === 'completed' &&
+        row.outcome_kind === 'success',
+    )
+    .map((row) => row.invocation_id);
+  if (ledgerProposalIds.length > 0) {
+    const achievedRefs = goal.outcomes
+      .filter((o) => o.status === 'achieved')
+      .flatMap((o) => o.receipt_refs);
+    const missingFromAchieved = ledgerProposalIds.filter((id) => !achievedRefs.includes(id));
+    if (missingFromAchieved.length > 0) {
+      throw stateConflict(
+        'goal omits accepted external action proposal receipt; record each proposal invocation_id as achieved in outcomes',
+      );
+    }
+    const proposalSnapshots = await readInvocationSnapshots(client, context, ledgerProposalIds);
+    const verifiedProposalKinds = [
+      ...new Set(
+        proposalSnapshots.flatMap((snapshot) =>
+          snapshot.result.status === 'ok' &&
+          snapshot.result.result.kind === 'external_action_proposal'
+            ? [snapshot.result.result.action_kind]
+            : [],
+        ),
+      ),
+    ];
+    if (
+      verifiedProposalKinds.length > 0 &&
+      (goal.status === 'completed' || goal.status === 'partial')
+    ) {
+      const {
+        rows: [inputMsg],
+      } = await client.query<{ content: string }>(
+        `SELECT m.content
+         FROM agent_runs r
+         JOIN messages m ON m.id = r.input_message_id AND m.owner_id = r.owner_id
+           AND m.conversation_id = r.conversation_id
+         WHERE r.owner_id = $1 AND r.conversation_id = $2 AND r.id = $3`,
+        [context.ownerId, context.conversationId, context.runId],
+      );
+      const asksExecutionKinds = detectRequestedExternalExecutionKinds(
+        inputMsg?.content ?? '',
+        verifiedProposalKinds,
+      );
+      if (asksExecutionKinds.length > 0 && goal.status === 'completed') {
+        throw stateConflict(
+          'external action proposal receipt proves proposal creation only, not execution; report partial with not_done',
+        );
+      }
+      if (asksExecutionKinds.length > 0 && goal.status === 'partial') {
+        const unexecuted = asksExecutionKinds.filter(
+          (kind) =>
+            !goal.outcomes.some(
+              (o) => o.status === 'not_done' && matchesExternalActionNotDone(kind, o.description),
+            ),
+        );
+        if (unexecuted.length > 0) {
+          throw stateConflict(
+            `partial goal for requested external execution (${unexecuted.join(', ')}) must explicitly record that external effect as not_done`,
+          );
+        }
+      }
+    }
+  }
   if (
     goal.status === 'completed' &&
     states.some((row) => {

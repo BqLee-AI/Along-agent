@@ -11,10 +11,12 @@ import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import {
   ApplicationError,
+  forbidden,
   notFound,
   stateConflict,
   validationError,
 } from '../../platform/errors.js';
+import { isActiveOwner } from '../../features/identity/public.js';
 import { assertContextSourcesAuthorized } from '../tools/invocations/context-source.js';
 import {
   hasBlockingInvocationFailure,
@@ -382,7 +384,14 @@ async function executeRuntimeCompactWork(
     const selected = await resolveRunSelection(client, context.ownerId, context.runId);
     if (!selected || selected.model_id !== context.contextPolicy!.model_binding.model)
       throw stateConflict('frozen model binding unavailable');
-    // Restore accepted bodies only after the memory -> Bot -> skills lock order.
+    // Establish users FOR SHARE -> lockOwner BEFORE any Bot/skill lock even when no
+    // account memory is frozen so compact restore never deadlocks against Bot edits (P0-01).
+    if (context.personalBot) {
+      if (!(await isActiveOwner(client, context.ownerId, { lock: 'share' })))
+        throw forbidden('owner authorization revoked');
+      await lockOwner(client, context.ownerId);
+    }
+    // Restore accepted bodies only after the owner -> memory -> Bot -> skills lock order.
     await readRunPolicy(client, context);
     const scope = await lockRunBotScope(client, context);
     await readRunSkillScope(client, context, scope);
@@ -546,6 +555,13 @@ async function executeRuntimeCompactWork(
             tx((client) =>
               assertCompactEligibility(client, binding, async (current) => {
                 await guard(current, frozen.coverageMessageIds);
+                // Establish users FOR SHARE -> lockOwner BEFORE any Bot/skill lock in
+                // compact preview even when no account memory is frozen (P0-01).
+                if (context.personalBot) {
+                  if (!(await isActiveOwner(current, context.ownerId, { lock: 'share' })))
+                    throw forbidden('owner authorization revoked');
+                  await lockOwner(current, context.ownerId);
+                }
                 await readRunPolicy(current, context);
                 const scope = await lockRunBotScope(current, context);
                 await readRunSkillScope(current, context, scope);
@@ -574,6 +590,13 @@ async function executeRuntimeCompactWork(
           const usesSkillScope = context.executionProfile === 'compact-memory/skills/1';
           const { permittedTools, catalog, hasLoadedSkill } = await tx(async (client) => {
             if (!usesSkillScope) {
+              if (context.personalBot) {
+                // Strict lock order: attempt -> Run -> users FOR SHARE -> lockOwner -> Bot (P0-2).
+                await lockRun(client, context, false, false);
+                if (!(await isActiveOwner(client, context.ownerId, { lock: 'share' })))
+                  throw forbidden('owner authorization revoked');
+                await lockOwner(client, context.ownerId);
+              }
               const scope = await lockRunBotScope(client, context);
               // Ordinary and unrestricted explicit Runs retain their original preview bytes.
               return {
@@ -582,7 +605,13 @@ async function executeRuntimeCompactWork(
                 hasLoadedSkill: false,
               };
             }
+            // Strict lock order: attempt -> Run -> users FOR SHARE -> lockOwner -> Bot (P0-2).
             await lockRun(client, context, false, false);
+            if (context.personalBot) {
+              if (!(await isActiveOwner(client, context.ownerId, { lock: 'share' })))
+                throw forbidden('owner authorization revoked');
+              await lockOwner(client, context.ownerId);
+            }
             const policy = await readRunPolicy(client, context);
             const scope = await lockRunBotScope(client, context);
             const skill = await readRunSkillScope(client, context, scope);

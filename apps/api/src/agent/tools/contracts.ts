@@ -1,10 +1,18 @@
-import type { CreatedApproval } from '../../features/approvals/public.js';
+import type { CreatedApproval, ExternalActionConfig } from '../../features/approvals/public.js';
+import type {
+  ActiveEmailWriteGrantOption,
+  FrozenEmailReadScopeEntry,
+  StandingEmailAccess,
+} from '../../features/email-connectors/public.js';
+import type { ActiveCalendarWriteGrantOption } from '../../features/office-connectors/public.js';
 import type { TimeContext, TimeFailure } from '../../features/time/public.js';
 import type { FeishuBotDocxGrant } from '../../features/office-connectors/public.js';
 import type {
   AttachmentSlicePayload,
   BrowserApprovalPayload,
   BrowserUsePayload,
+  EmailSearchReadPayload,
+  ExternalActionProposalReceipt,
   FrozenMcpTool,
   FrozenSkillCandidate,
   HarnessApprovalDecision,
@@ -74,9 +82,18 @@ export const FOLLOWUP_TOOL_IDS = [
   'list_followups',
   'cancel_followup',
 ] as const;
+export const EXTERNAL_ACTION_PROPOSAL_TOOL_IDS = [
+  'propose_email_send',
+  'propose_feishu_calendar_event',
+] as const;
+export const EXTERNAL_ACTION_TOOL_IDS = [
+  'email_search_read',
+  ...EXTERNAL_ACTION_PROPOSAL_TOOL_IDS,
+] as const;
 export type ToolId =
   | (typeof DELEGATION_TOOL_IDS)[number]
   | (typeof FOLLOWUP_TOOL_IDS)[number]
+  | (typeof EXTERNAL_ACTION_TOOL_IDS)[number]
   | (typeof DELEGATION_WORKSPACE_READ_TOOL_IDS)[number]
   | (typeof DELEGATION_WORKSPACE_WRITE_TOOL_IDS)[number]
   | (typeof DELEGATION_WORKSPACE_CREATE_TOOL_IDS)[number]
@@ -117,7 +134,11 @@ export interface ToolDefinition {
   readonly freeFormEgress: boolean;
   readonly createsPersistentCopy: boolean;
   readonly contextOnly: boolean;
-  readonly localDelivery?: 'workspace-create' | 'workspace-edit' | 'personal-reminder';
+  readonly localDelivery?:
+    | 'workspace-create'
+    | 'workspace-edit'
+    | 'personal-reminder'
+    | 'external-proposal';
   readonly oncePerRun?: true;
 }
 export interface RunToolPolicyContext {
@@ -147,6 +168,15 @@ export interface ToolContext extends RunToolPolicyContext {
   feishuDocx?: { connectionId: string; sessionId: string; url: string } | FeishuBotDocxGrant;
   mcpTools?: readonly FrozenMcpTool[];
   remoteMcpOptions?: RemoteMcpServiceOptions | undefined;
+  externalActionConfig?: ExternalActionConfig | undefined;
+  emailStanding?: StandingEmailAccess | undefined;
+  /** Exact email read scope frozen at Run admission (omitted when no email grant exists). */
+  emailReadScope?: readonly FrozenEmailReadScopeEntry[];
+  frozenMaxLookbackDays?: number;
+  frozenMaxMessages?: number;
+  /** Exact SMTP/Feishu calendar write targets frozen at Run admission (omitted when absent). */
+  emailWriteTargets?: readonly ActiveEmailWriteGrantOption[];
+  calendarWriteTarget?: ActiveCalendarWriteGrantOption;
   formLearnQuery?: (signal: AbortSignal) => Promise<string | null>;
   r3Context?: HarnessR3Context;
   localBrowserLeaseId?: string;
@@ -345,6 +375,8 @@ export type ToolPayload =
   | BrowserResearchPublicWebPayload
   | AttachmentSlicePayload
   | SandboxRunPayload
+  | EmailSearchReadPayload
+  | ExternalActionProposalReceipt
   | EvidencePayload
   | WorkspaceResult;
 export type ToolResult =

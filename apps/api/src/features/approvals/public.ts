@@ -54,8 +54,22 @@ export type {
   CreateDocumentApprovalInput,
 } from './document/document-evidence.js';
 export { readReleaseApprovalDetail } from './release-query.js';
-export { createExternalAction } from './external-actions/service.js';
-export { createExternalActionApprovalProjection } from './external-actions/projection.js';
+export { createExternalAction, createExternalActionsBatch } from './external-actions/service.js';
+export type {
+  BatchExternalActionBlocked,
+  BatchExternalActionItem,
+  BatchExternalActionResult,
+} from './external-actions/service.js';
+export {
+  createExternalActionApprovalProjection,
+  listStandingRunActionProposals,
+  readExternalActionProposalReceipt,
+} from './external-actions/projection.js';
+export type {
+  ExternalActionProposalReceiptRow,
+  StandingRunActionProposalRow,
+} from './external-actions/projection.js';
+export { isCalendarActionSupportedForProposal } from './external-actions/store.js';
 export {
   createExternalActionWorker,
   executeExternalAction,
@@ -85,5 +99,7 @@ export type {
   CreateExternalActionInput,
   ExternalActionDeps,
   ExternalActionOutcome,
+  ExternalActionRow,
   BoundUpstreamReceipt,
+  VerifiedProposalIdentity,
 } from './external-actions/store.js';

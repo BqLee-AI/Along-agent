@@ -183,6 +183,166 @@ export function StandingDraftForm({
         />
         仅有实质变化时交付（取消后，每次成功核对交付私人草稿）
       </label>
+      <fieldset className="min-w-0 space-y-2 rounded-lg border border-separator p-3">
+        <legend className="type-label-md px-1">外部行动提案（默认关闭，仅建待批提案）</legend>
+        <label htmlFor={`${id}-action-policy-enabled`} className={choiceLabel}>
+          <Checkbox
+            id={`${id}-action-policy-enabled`}
+            className={`shrink-0 ${controlFocus}`}
+            checked={Boolean(draft.actionProposalPolicy?.enabled)}
+            onCheckedChange={(enabled) =>
+              change({
+                actionProposalPolicy: enabled
+                  ? {
+                      enabled: true,
+                      allowedActions: draft.actionProposalPolicy?.allowedActions ?? [],
+                      ...(draft.actionProposalPolicy?.emailWriteConnectionId
+                        ? {
+                            emailWriteConnectionId:
+                              draft.actionProposalPolicy.emailWriteConnectionId,
+                          }
+                        : {}),
+                      ...(draft.actionProposalPolicy?.emailWriteGrantRevision
+                        ? {
+                            emailWriteGrantRevision:
+                              draft.actionProposalPolicy.emailWriteGrantRevision,
+                          }
+                        : {}),
+                      ...(draft.actionProposalPolicy?.calendarWriteConnectionId
+                        ? {
+                            calendarWriteConnectionId:
+                              draft.actionProposalPolicy.calendarWriteConnectionId,
+                          }
+                        : {}),
+                      ...(draft.actionProposalPolicy?.calendarWriteGrantRevision
+                        ? {
+                            calendarWriteGrantRevision:
+                              draft.actionProposalPolicy.calendarWriteGrantRevision,
+                          }
+                        : {}),
+                    }
+                  : { enabled: false, allowedActions: [] },
+              })
+            }
+          />
+          允许此常事提交外部行动待批提案（不自动发送或写入，仍需本人逐项确认）
+        </label>
+        {draft.actionProposalPolicy?.enabled ? (
+          <div className="space-y-2 pl-6 text-sm">
+            <label htmlFor={`${id}-action-email`} className={choiceLabel}>
+              <Checkbox
+                id={`${id}-action-email`}
+                className={`shrink-0 ${controlFocus}`}
+                checked={draft.actionProposalPolicy.allowedActions.includes('email_send')}
+                disabled={!options.writeGrants?.emailSend.length}
+                onCheckedChange={(checked) => {
+                  const prev = draft.actionProposalPolicy!;
+                  const nextActions = checked
+                    ? [...new Set([...prev.allowedActions, 'email_send' as const])]
+                    : prev.allowedActions.filter((a) => a !== 'email_send');
+                  const first = options.writeGrants?.emailSend[0];
+                  const nextPolicy = {
+                    enabled: true,
+                    allowedActions: nextActions,
+                    ...(checked && first
+                      ? {
+                          emailWriteConnectionId: prev.emailWriteConnectionId ?? first.connectionId,
+                          emailWriteGrantRevision:
+                            prev.emailWriteGrantRevision ?? first.grantRevision,
+                        }
+                      : {}),
+                    ...(prev.calendarWriteConnectionId && prev.calendarWriteGrantRevision
+                      ? {
+                          calendarWriteConnectionId: prev.calendarWriteConnectionId,
+                          calendarWriteGrantRevision: prev.calendarWriteGrantRevision,
+                        }
+                      : {}),
+                  };
+                  change({ actionProposalPolicy: nextPolicy });
+                }}
+              />
+              <span>
+                发送邮件提案
+                {options.writeGrants?.emailSend.length
+                  ? `（${
+                      options.writeGrants.emailSend.find(
+                        (g) =>
+                          g.connectionId === draft.actionProposalPolicy?.emailWriteConnectionId,
+                      )?.senderAddress ?? options.writeGrants.emailSend[0]!.senderAddress
+                    }）`
+                  : '（未连接 SMTP 发信授权）'}
+              </span>
+            </label>
+            {draft.actionProposalPolicy.allowedActions.includes('email_send') &&
+            (options.writeGrants?.emailSend.length ?? 0) > 1 ? (
+              <div className="pl-6">
+                <StandingSelect
+                  id={`${id}-action-email-grant`}
+                  value={draft.actionProposalPolicy.emailWriteConnectionId ?? ''}
+                  onChange={(connectionId) => {
+                    const grant = options.writeGrants?.emailSend.find(
+                      (g) => g.connectionId === connectionId,
+                    );
+                    if (!grant || !draft.actionProposalPolicy) return;
+                    change({
+                      actionProposalPolicy: {
+                        ...draft.actionProposalPolicy,
+                        emailWriteConnectionId: grant.connectionId,
+                        emailWriteGrantRevision: grant.grantRevision,
+                      },
+                    });
+                  }}
+                  items={options.writeGrants!.emailSend.map((g) => ({
+                    value: g.connectionId,
+                    label: g.senderAddress,
+                  }))}
+                />
+              </div>
+            ) : null}
+            <label htmlFor={`${id}-action-calendar`} className={choiceLabel}>
+              <Checkbox
+                id={`${id}-action-calendar`}
+                className={`shrink-0 ${controlFocus}`}
+                checked={draft.actionProposalPolicy.allowedActions.includes(
+                  'feishu_calendar_upsert',
+                )}
+                disabled={!options.writeGrants?.calendarWrite}
+                onCheckedChange={(checked) => {
+                  const prev = draft.actionProposalPolicy!;
+                  const nextActions = checked
+                    ? [...new Set([...prev.allowedActions, 'feishu_calendar_upsert' as const])]
+                    : prev.allowedActions.filter((a) => a !== 'feishu_calendar_upsert');
+                  const grant = options.writeGrants?.calendarWrite;
+                  const nextPolicy = {
+                    enabled: true,
+                    allowedActions: nextActions,
+                    ...(prev.emailWriteConnectionId && prev.emailWriteGrantRevision
+                      ? {
+                          emailWriteConnectionId: prev.emailWriteConnectionId,
+                          emailWriteGrantRevision: prev.emailWriteGrantRevision,
+                        }
+                      : {}),
+                    ...(checked && grant
+                      ? {
+                          calendarWriteConnectionId: grant.connectionId,
+                          calendarWriteGrantRevision: grant.grantRevision,
+                        }
+                      : {}),
+                  };
+                  change({ actionProposalPolicy: nextPolicy });
+                }}
+              />
+              <span>
+                飞书日程新建提案（仅新建、无参与人、不发邀请）
+                {options.writeGrants?.calendarWrite ? '' : '（未连接飞书日历写授权）'}
+              </span>
+            </label>
+            <p className={muted}>
+              暂不开放飞书文档写入提案：上游接口尚未提供严格版本相等前置条件。
+            </p>
+          </div>
+        ) : null}
+      </fieldset>
       <p className={muted}>
         {options.destination ? (
           <>模型目的地：{options.destination.model_id}。只读使用所选来源，不使用额外工具。</>

@@ -6,7 +6,9 @@ import {
   type HarnessApprovalDecision,
   type HarnessR3Context,
 } from '@along/contracts';
-import { stateConflict } from '../../platform/errors.js';
+import { forbidden, stateConflict } from '../../platform/errors.js';
+import { isActiveOwner } from '../../features/identity/public.js';
+import { lockOwner } from '../../features/model-providers/public.js';
 import { assertContextSourcesAuthorized } from '../tools/invocations/context-source.js';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
@@ -40,6 +42,12 @@ export async function guardHarnessStart(
 ): Promise<void> {
   await withRunTransaction(pool, context.ownership, async (client) => {
     await lockRun(client, context);
+    if (context.personalBot) {
+      // Acquire users FOR SHARE -> lockOwner BEFORE lockRunBotScope regardless of frozen memory.
+      if (!(await isActiveOwner(client, context.ownerId, { lock: 'share' })))
+        throw forbidden('owner authorization revoked');
+      await lockOwner(client, context.ownerId);
+    }
     // Pin the expected disclosure level, never an authorization result. Restoring
     // an attempt revalidates before any Bot lock or delivery of old observations.
     if (context.authorizationRevision && !context.compactControl) {
@@ -124,6 +132,10 @@ export async function loadHarnessSession(
       context.r3Context = compact?.context ?? snapshot.context;
     }
     if (snapshot && context.personalBot) {
+      // Acquire users FOR SHARE -> lockOwner BEFORE lockRunBotScope regardless of frozen memory.
+      if (!(await isActiveOwner(client, context.ownerId, { lock: 'share' })))
+        throw forbidden('owner authorization revoked');
+      await lockOwner(client, context.ownerId);
       await assertAccountMemoryScopeForRun(client, context);
       const scope = await lockRunBotScope(client, context);
       await readRunSkillScope(client, context, scope);

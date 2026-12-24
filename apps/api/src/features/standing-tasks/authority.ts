@@ -1,3 +1,4 @@
+import type { StandingActionProposalPolicy } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, isUuid } from '../../platform/errors.js';
@@ -13,15 +14,21 @@ import {
 import { readModelGrantRevision, type AccountInferenceBinding } from '../model-providers/public.js';
 import { lockActiveChannelBinding, readActiveChannelBindingId } from '../channels/public.js';
 import { BackgroundPausedError } from '../oversight/public.js';
-import type {
-  OfficeLearning,
-  StandingOfficeProof,
-  StandingOfficeSource,
+import {
+  assertCalendarWriteGrant,
+  readActiveCalendarWriteGrant,
+  type ActiveCalendarWriteGrantOption,
+  type OfficeLearning,
+  type StandingOfficeProof,
+  type StandingOfficeSource,
 } from '../office-connectors/public.js';
-import type {
-  StandingEmailAccess,
-  StandingEmailProof,
-  StandingEmailSource,
+import {
+  assertEmailWriteGrant,
+  listActiveEmailWriteGrants,
+  type ActiveEmailWriteGrantOption,
+  type StandingEmailAccess,
+  type StandingEmailProof,
+  type StandingEmailSource,
 } from '../email-connectors/public.js';
 import type { Material } from './basis.js';
 
@@ -38,6 +45,7 @@ export type AuthoritySnapshot = {
   office: StandingOfficeSource[];
   memory: StandingMemoryRef[];
   email?: StandingEmailSource[];
+  actionProposalPolicy?: StandingActionProposalPolicy;
 };
 /** Exact read identities/versions for Feishu & email. Memory evidence and revisions are exact in the snapshot. */
 export type AuthorityProof = {
@@ -49,15 +57,25 @@ export type StandingAuthorityOptions = {
   sources: SourceOption[];
   destination: (Destination & { providerName: string }) | null;
   wechatAvailable: boolean;
+  writeGrants?: {
+    emailSend: ActiveEmailWriteGrantOption[];
+    calendarWrite: ActiveCalendarWriteGrantOption | null;
+  };
 };
 type Guard = () => Promise<void>;
-type StandingRead = { material: Material[]; proof: AuthorityProof };
+type StandingRead = {
+  material: Material[];
+  proof: AuthorityProof;
+  /** Host-structured email message segments aligned 1:1 with `proof.email` (P0-05). */
+  emailMessageSegments?: Array<Array<{ uid: number; text: string }>>;
+};
 type WechatBinding = { platform_user_id: string; credential_ciphertext: string };
 type Confirm = {
   botId: string;
   sources: readonly SourceChoice[];
   delivery: 'conversation' | 'brief' | 'wechat';
   destination: Destination;
+  actionProposalPolicy?: StandingActionProposalPolicy;
 };
 export type StandingOffice = Pick<
   OfficeLearning,
@@ -184,7 +202,48 @@ export function createStandingAuthority(
     return revision ? { ...grant, revision } : null;
   }
 
-  async function local(client: PoolClient, ownerId: string, snapshot: AuthoritySnapshot) {
+  async function assertWritePolicy(
+    client: PoolClient,
+    ownerId: string,
+    policy?: StandingActionProposalPolicy,
+  ) {
+    if (!policy?.enabled) return;
+    if (policy.allowedActions.includes('email_send')) {
+      if (
+        !policy.emailWriteConnectionId ||
+        !policy.emailWriteGrantRevision ||
+        !(await assertEmailWriteGrant(
+          client,
+          ownerId,
+          policy.emailWriteConnectionId,
+          policy.emailWriteGrantRevision,
+        ))
+      ) {
+        access('所选 SMTP 发信授权已变更或失效，请重新确认。');
+      }
+    }
+    if (policy.allowedActions.includes('feishu_calendar_upsert')) {
+      if (
+        !policy.calendarWriteConnectionId ||
+        !policy.calendarWriteGrantRevision ||
+        !(await assertCalendarWriteGrant(
+          client,
+          ownerId,
+          policy.calendarWriteConnectionId,
+          policy.calendarWriteGrantRevision,
+        ))
+      ) {
+        access('所选飞书日历写授权已变更或失效，请重新确认。');
+      }
+    }
+  }
+
+  async function local(
+    client: PoolClient,
+    ownerId: string,
+    snapshot: AuthoritySnapshot,
+    options?: { includeWritePolicy?: boolean },
+  ) {
     const grant = await currentGrant(client, ownerId);
     if (
       !grant ||
@@ -202,6 +261,9 @@ export function createStandingAuthority(
     for (const source of snapshot.email ?? []) {
       if (!email) access('个人邮箱连接器暂不可用。');
       await email.assertStandingSource(client, ownerId, source);
+    }
+    if (options?.includeWritePolicy) {
+      await assertWritePolicy(client, ownerId, snapshot.actionProposalPolicy);
     }
   }
 
@@ -222,10 +284,13 @@ export function createStandingAuthority(
         ...(email ? await email.listStandingSources(client, ownerId) : []),
       ];
       if (grant) sources.push({ kind: 'memory', id: memoryId, label: '账号记忆' });
+      const emailSend = await listActiveEmailWriteGrants(client, ownerId);
+      const calendarWrite = await readActiveCalendarWriteGrant(client, ownerId);
       return {
         sources,
         destination: grant ? { ...grant.binding, providerName: grant.providerName } : null,
         wechatAvailable: Boolean(await readActiveChannelBindingId(client, ownerId, 'wechat_ilink')),
+        writeGrants: { emailSend, calendarWrite },
       };
     },
     async freeze(client: PoolClient, ownerId: string, input: Confirm): Promise<AuthoritySnapshot> {
@@ -269,6 +334,7 @@ export function createStandingAuthority(
             !(await lockActiveChannelBinding(client, ownerId, 'wechat_ilink', wechatBindingId)))
         )
           access('请先绑定本人的微信。');
+        await assertWritePolicy(client, ownerId, input.actionProposalPolicy);
         return {
           botId: bot.id,
           botRevision: bot.revision,
@@ -280,11 +346,14 @@ export function createStandingAuthority(
           office: selected,
           memory,
           email: selectedEmail,
+          ...(input.actionProposalPolicy
+            ? { actionProposalPolicy: input.actionProposalPolicy }
+            : {}),
         };
       });
     },
     async assertLocal(client: PoolClient, ownerId: string, snapshot: AuthoritySnapshot) {
-      await checked(() => local(client, ownerId, snapshot));
+      await checked(() => local(client, ownerId, snapshot, { includeWritePolicy: true }));
     },
     async assertWechat(client: PoolClient, ownerId: string, snapshot: AuthoritySnapshot) {
       if (snapshot.wechatBindingId === null) return null;
@@ -300,6 +369,7 @@ export function createStandingAuthority(
         });
         const material: Material[] = [];
         const proof: AuthorityProof = { office: [], email: [] };
+        const emailMessageSegments: Array<Array<{ uid: number; text: string }>> = [];
         let bytes = 2;
         const append = (item: Material) => {
           bytes += Buffer.byteLength(JSON.stringify(item)) + (material.length ? 1 : 0);
@@ -332,6 +402,7 @@ export function createStandingAuthority(
             Math.max(0, startingBudget - result.fetchedCount),
           );
           proof.email!.push(result.proof);
+          emailMessageSegments.push(result.messageSegments ?? []);
           append(result.material);
         }
         await verifyStandingMemory(ownerId, snapshot.memory, office, check);
@@ -343,7 +414,7 @@ export function createStandingAuthority(
         }
         await check();
         await withOwnerTransaction(pool, ownerId, (client) => local(client, ownerId, snapshot));
-        return { material, proof };
+        return { material, proof, emailMessageSegments };
       });
     },
     async verifyLive(

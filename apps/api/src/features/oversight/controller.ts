@@ -16,6 +16,7 @@ import { readTaskActivity } from '../tasks/public.js';
 import { readApprovalActivity } from '../approvals/public.js';
 import { readViewerAccess } from '../identity/public.js';
 import { readUsageSummary } from '../model-providers/public.js';
+import type { EmailProactiveAccess } from '../email-connectors/public.js';
 import type { OfficeLearning } from '../office-connectors/public.js';
 import { readProactiveActivity } from '../proactive-service/public.js';
 import { listStandingTaskRunProjection } from '../standing-tasks/public.js';
@@ -80,6 +81,7 @@ export function createOversightController(
     pool: Pool | null;
     time: TimeContext;
     office: OfficeLearning | undefined;
+    email?: EmailProactiveAccess | undefined;
     projections: readonly ActivityProjection[] | undefined;
   },
   access: HttpAccess,
@@ -90,7 +92,10 @@ export function createOversightController(
   const projections: ActivityProjection[] = [
     { label: '提醒事件', read: readTaskActivity },
     { label: '审批', read: readApprovalActivity },
-    { label: '主动服务', read: (pool, query) => readProactiveActivity(pool, query, deps.office) },
+    {
+      label: '主动服务',
+      read: (pool, query) => readProactiveActivity(pool, query, deps.office, undefined, deps.email),
+    },
     { label: '常事', read: readStandingActivity },
     ...(deps.projections ?? []),
   ];

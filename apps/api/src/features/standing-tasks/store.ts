@@ -7,6 +7,7 @@ import { isActiveOwner, lockViewerAccess } from '../identity/public.js';
 import { lockOwner } from '../model-providers/public.js';
 import type { AuthoritySnapshot, Destination, SourceChoice } from './authority.js';
 import type { Cadence, FrozenSlot } from './schedule.js';
+import type { StandingActionProposalPolicy } from '@along/contracts';
 import type { FoldChoice } from '@along/time-core';
 
 export type Actor = { ownerId: string; sessionId: string };
@@ -24,6 +25,7 @@ export type Definition = {
   fold: FoldChoice;
   delivery: Channel;
   deliverOnlyOnChange: boolean;
+  actionProposalPolicy?: StandingActionProposalPolicy;
 };
 export type ScheduleFailure = { code: string; message: string; details?: unknown };
 export type Task = {

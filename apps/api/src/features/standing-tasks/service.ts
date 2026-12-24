@@ -63,6 +63,8 @@ import {
 } from './store.js';
 import { admitStandingSlots, runStandingTasksTick } from './worker.js';
 
+import type { ExternalActionConfig } from '../approvals/public.js';
+
 export type StandingTasksDeps = {
   time?: TimeContext;
   office?: StandingOffice;
@@ -71,6 +73,7 @@ export type StandingTasksDeps = {
   clock?: Clock;
   modelTransport?: ModelTransportFactory;
   origin?: string;
+  externalActionConfig?: ExternalActionConfig;
 };
 export type StandingAction = 'pause' | 'resume' | 'stop' | 'trial';
 
@@ -148,6 +151,7 @@ export function createStandingTasksService(
     clock,
     authority,
     ...(deps.modelTransport ? { modelTransport: deps.modelTransport } : {}),
+    ...(deps.externalActionConfig ? { externalActionConfig: deps.externalActionConfig } : {}),
   };
   const origin = new URL(deps.origin ?? process.env.APP_ORIGIN ?? 'http://localhost:3000').origin;
   return {

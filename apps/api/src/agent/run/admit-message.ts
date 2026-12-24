@@ -49,9 +49,16 @@ import { readEdition } from '../../features/news-briefings/public.js';
 import {
   freezeFeishuBotDocxGrant,
   loadFeishuBotDocxConfiguration,
+  readActiveCalendarWriteGrant,
   readFeishuBotObservationKey,
   suppliedFeishuDocxUrl,
+  type ActiveCalendarWriteGrantOption,
 } from '../../features/office-connectors/public.js';
+import {
+  listActiveEmailWriteGrants,
+  type ActiveEmailWriteGrantOption,
+  type FrozenEmailReadScopeEntry,
+} from '../../features/email-connectors/public.js';
 import { freezeRunWechat } from '../../features/run-result-wechat/public.js';
 import { freezeBotMcpToolsForRun } from '../../features/remote-mcp/public.js';
 import { freezeAssignedSkillCatalog, lockAdmittedSkill } from '../../features/skills/public.js';
@@ -829,7 +836,48 @@ export async function startConversationRun(
         if (frozenMcpTools.length > 0) {
           allowlist = [...allowlist, ...frozenMcpTools.map((tool) => tool.model_name)];
         }
-        // Explicit skill restrictions apply to the completed static + MCP union.
+        // Dynamic PG grant gate for external action tools: zero bytes added to Runs
+        // without matching active grants, Bot tool_ids, and !isImOrigin/!browser_use/!fromExtension.
+        // Freeze exact active read folders/revisions/caps and write targets (P0-02, P1-03).
+        // Placed before explicit skill narrowing and insertRun so it freezes accurately.
+        let emailReadScope: FrozenEmailReadScopeEntry[] | undefined;
+        let frozenMaxLookbackDays: number | undefined;
+        let frozenMaxMessages: number | undefined;
+        let emailWriteTargets: ActiveEmailWriteGrantOption[] | undefined;
+        let calendarWriteTarget: ActiveCalendarWriteGrantOption | undefined;
+        if (
+          !isImOrigin &&
+          !fromExtension &&
+          !browserUse &&
+          !downloadRequested &&
+          !input.page_context
+        ) {
+          const emailStanding = deps.emailConnector?.standing;
+          if (emailStanding && allowedTools.has('email_search_read')) {
+            const frozen = await emailStanding.freezeActiveReadScope(client, ownerId);
+            if (frozen.length > 0) {
+              emailReadScope = frozen;
+              frozenMaxLookbackDays = Math.max(...frozen.map((entry) => entry.lookbackDays));
+              frozenMaxMessages = Math.max(...frozen.map((entry) => entry.maxMessages));
+              allowlist = [...allowlist, 'email_search_read'];
+            }
+          }
+          if (allowedTools.has('propose_email_send')) {
+            const targets = await listActiveEmailWriteGrants(client, ownerId);
+            if (targets.length > 0) {
+              emailWriteTargets = targets;
+              allowlist = [...allowlist, 'propose_email_send'];
+            }
+          }
+          if (allowedTools.has('propose_feishu_calendar_event')) {
+            const target = await readActiveCalendarWriteGrant(client, ownerId);
+            if (target) {
+              calendarWriteTarget = target;
+              allowlist = [...allowlist, 'propose_feishu_calendar_event'];
+            }
+          }
+        }
+        // Explicit skill restrictions apply to the completed static + MCP + external union.
         // Freeze descriptors/policies from the identical narrowed dynamic basis.
         if (skill?.allowed_tools?.length) {
           const restriction = new Set(skill.allowed_tools);
@@ -951,6 +999,15 @@ export async function startConversationRun(
                   authEnabledAt: channelSource.authEnabledAt,
                 },
               }
+            : {}),
+          ...(emailReadScope && allowlist.includes('email_search_read')
+            ? { emailReadScope, frozenMaxLookbackDays, frozenMaxMessages }
+            : {}),
+          ...(emailWriteTargets && allowlist.includes('propose_email_send')
+            ? { emailWriteTargets }
+            : {}),
+          ...(calendarWriteTarget && allowlist.includes('propose_feishu_calendar_event')
+            ? { calendarWriteTarget }
             : {}),
         };
         const { r3Context, contextPolicy } = await initializeRun(
@@ -1120,6 +1177,8 @@ export async function startConversationRun(
           ...(frozenMcpTools.length > 0 ? { mcpTools: frozenMcpTools } : {}),
           ...(frozenToolPolicies ? { frozenToolPolicies } : {}),
           ...(deps.remoteMcpOptions ? { remoteMcpOptions: deps.remoteMcpOptions } : {}),
+          ...(deps.externalActionConfig ? { externalActionConfig: deps.externalActionConfig } : {}),
+          ...(deps.emailConnector?.standing ? { emailStanding: deps.emailConnector.standing } : {}),
           authorizationRevision: 'delegation/1',
           trustedExecutionContext,
           timeContext: deps.timeContext,

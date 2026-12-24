@@ -17,6 +17,7 @@ export function useConversationPresentation(task: ConversationTask) {
           // Accepted tool facts belong in history even when the run required no approval.
           history?.tool_usage?.length ||
           task.transcript.get(runId)?.approvals.length ||
+          task.transcript.get(runId)?.externalActionProposals?.length ||
           (runId === selected?.runId && run?.waiting),
       ),
     [runs, selected, task.transcript, run?.waiting],
