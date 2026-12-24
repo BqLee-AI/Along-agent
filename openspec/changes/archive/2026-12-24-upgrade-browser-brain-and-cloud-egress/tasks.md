@@ -29,4 +29,4 @@
 
 - [x] 5.1 原地更新 `docs/design/26-general-browser-use.md` 与 `docs/README.md` 索引，保持长期文档与规范一致
 - [ ] 5.2 运行完整门禁与真实路径验收：`bun run verify`、`bun run test:contracts`、`bun run test:integration`、`scripts/ci/host-waiting-followup-smoke.ts`、`apps/api/test/browser-extension-isolation.test.ts` 与真实公网多域站点矩阵验收
-- [ ] 5.3 收口 PR 执行 `openspec archive upgrade-browser-brain-and-cloud-egress`、`bun scripts/check-docs-links.mjs` 与 `openspec validate --all --strict`，并写 `Closes #426` 或对应 Phase 收口引用
+- [x] 5.3 收口 PR 执行 `openspec archive upgrade-browser-brain-and-cloud-egress`、`bun scripts/check-docs-links.mjs` 与 `openspec validate --all --strict`，并写 `Closes #426` 或对应 Phase 收口引用
