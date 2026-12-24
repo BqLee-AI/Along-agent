@@ -7,6 +7,7 @@ import {
   DesktopDeviceListSchema,
   DesktopDeviceRevokeBodySchema,
   DesktopDeviceRevokedSchema,
+  DesktopSessionListSchema,
 } from '@along/contracts';
 import type { HttpAccess } from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
@@ -15,7 +16,7 @@ import { ApplicationError, validationError } from '../../platform/errors.js';
 import { listDesktopActionEvents } from './audit.js';
 import { createDesktopDevice, listDesktopDevices, revokeDesktopDevice } from './devices.js';
 import type { DesktopAgentHub } from './hub.js';
-import { decideDesktopApproval } from './sessions.js';
+import { decideDesktopApproval, listDesktopSessions } from './sessions.js';
 
 export const desktopWriteScopes = ['/api/v1/desktop/devices', '/api/v1/desktop/sessions'] as const;
 
@@ -77,6 +78,14 @@ export function createDesktopController(
         parse: access.parser(),
         response: responses(DesktopDeviceRevokedSchema),
       },
+    )
+    .get(
+      '/api/v1/desktop/sessions',
+      async ({ request }) => {
+        const actor = await requireSigned(request);
+        return okEnvelope(await listDesktopSessions(deps.pool, actor), access.requestId(request));
+      },
+      { response: responses(DesktopSessionListSchema) },
     )
     .get(
       '/api/v1/desktop/sessions/:sessionId/events',

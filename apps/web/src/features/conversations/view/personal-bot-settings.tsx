@@ -14,6 +14,7 @@ import {
   Globe,
   History,
   ListChecks,
+  Monitor,
   Plus,
   Save,
   Shield,
@@ -130,6 +131,14 @@ const toolGroups = [
     Icon: Globe,
     tools: {
       [browserToolId]: '允许在我明确启动任务后操作独立浏览器（不使用我的日常浏览器）',
+    },
+  },
+  {
+    title: '本机桌面操控',
+    Icon: Monitor,
+    tools: {
+      desktop_use:
+        '允许在我明确启动桌面任务后操控已配对的 Windows 本机桌面（独占工具，高危动作需本人审批）',
     },
   },
   {

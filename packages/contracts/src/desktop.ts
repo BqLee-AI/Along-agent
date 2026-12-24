@@ -297,6 +297,25 @@ export const DesktopAuditListSchema = z
   })
   .strict();
 
+export const DesktopSessionViewSchema = z
+  .object({
+    id: uuid,
+    device_id: uuid,
+    run_id: uuid.nullable(),
+    mode: DesktopSessionModeSchema,
+    control_generation: z.number().int().min(1),
+    status: DesktopSessionStatusSchema,
+    started_at: timestamp,
+    ended_at: timestamp.nullable(),
+  })
+  .strict();
+
+export const DesktopSessionListSchema = z
+  .object({
+    items: z.array(DesktopSessionViewSchema),
+  })
+  .strict();
+
 const sha256Digest = z.string().regex(/^[a-f0-9]{64}$/u);
 
 /**
@@ -488,6 +507,8 @@ export type DesktopAgentMessage = z.infer<typeof DesktopAgentMessageSchema>;
 export type DesktopActionEventKind = z.infer<typeof DesktopActionEventKindSchema>;
 export type DesktopActionEventView = z.infer<typeof DesktopActionEventViewSchema>;
 export type DesktopAuditList = z.infer<typeof DesktopAuditListSchema>;
+export type DesktopSessionView = z.infer<typeof DesktopSessionViewSchema>;
+export type DesktopSessionList = z.infer<typeof DesktopSessionListSchema>;
 export type DesktopUseRunInput = z.infer<typeof DesktopUseRunInputSchema>;
 export type DesktopUseAction = z.infer<typeof DesktopUseActionSchema>;
 export type DesktopApprovalReason = z.infer<typeof DesktopApprovalReasonSchema>;
