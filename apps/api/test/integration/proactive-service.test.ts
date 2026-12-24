@@ -13,9 +13,14 @@ import {
   createProvider,
   updateProvider,
 } from '../../src/features/model-providers/public.js';
-import { runDeliveryTick } from '../../src/features/proactive-service/delivery.js';
+import {
+  prepareProactiveWechatDelivery,
+  verifyProactiveWechatDeliverySource,
+} from '../../src/features/proactive-service/delivery.js';
 import { authorization } from '../../src/features/proactive-service/store.js';
 import { runAssessmentTick } from '../../src/features/proactive-service/tick.js';
+import { runUnifiedChannelDeliveryTick } from '../../src/worker/channel-deliveries.js';
+import type { DeliverChannelOptions } from '../../src/features/channels/public.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import { seedPersonalBot } from '../helpers/bot-conversation.js';
 import {
@@ -318,9 +323,10 @@ withDatabase('proactive service', () => {
     await runAssessmentTick({ pool: db.pool, office: fixture.office!, auth, infer });
     const pending = async () =>
       (
-        await db.pool.query('SELECT status FROM proactive_deliveries WHERE owner_id=$1', [
-          fixture.actor.ownerId,
-        ])
+        await db.pool.query(
+          "SELECT status FROM channel_deliveries WHERE owner_id=$1 AND source_kind='proactive'",
+          [fixture.actor.ownerId],
+        )
       ).rows;
     expect(await pending()).toEqual([{ status: 'pending' }]);
 
@@ -331,18 +337,30 @@ withDatabase('proactive service', () => {
       [fixture.actor.ownerId],
     );
     let sends = 0;
-    await runDeliveryTick(db.pool, auth, async () => {
-      sends++;
-      return { status: 'accepted' };
+    await runUnifiedChannelDeliveryTick(db.pool, {
+      proactiveService: {
+        prepareWechatDelivery: (c) => prepareProactiveWechatDelivery(db.pool, auth, c),
+        verifyWechatDelivery: (client, c) => verifyProactiveWechatDeliverySource(client, auth, c),
+      },
+      send: async () => {
+        sends++;
+        return { status: 'accepted' };
+      },
     });
     expect(sends).toBe(0);
     expect(await pending()).toEqual([{ status: 'skipped' }]);
 
     const { conversation_id } = (await fixture.readMatters())[0]!;
     await service.feedback(fixture.actor, conversation_id!, { command: 'stop', id: randomUUID() });
-    await runDeliveryTick(db.pool, auth, async () => {
-      sends++;
-      return { status: 'accepted' };
+    await runUnifiedChannelDeliveryTick(db.pool, {
+      proactiveService: {
+        prepareWechatDelivery: (c) => prepareProactiveWechatDelivery(db.pool, auth, c),
+        verifyWechatDelivery: (client, c) => verifyProactiveWechatDeliverySource(client, auth, c),
+      },
+      send: async () => {
+        sends++;
+        return { status: 'accepted' };
+      },
     });
     expect(sends).toBe(0);
   });
@@ -446,7 +464,10 @@ withDatabase('proactive service', () => {
     expect(fixture.deliveries).toHaveLength(1);
     const { rows } = await db.pool.query(
       `SELECT m.matter_key,m.status,m.visibility,d.status AS delivery
-       FROM proactive_matters m LEFT JOIN proactive_deliveries d ON (d.owner_id,d.matter_id)=(m.owner_id,m.id)
+       FROM proactive_matters m
+       LEFT JOIN channel_deliveries d
+         ON d.owner_id=m.owner_id AND d.source_kind='proactive'
+        AND d.source_id=m.id::text || ':' || m.revision::text
        WHERE m.owner_id=$1 ORDER BY m.matter_key`,
       [ownerId],
     );
@@ -485,9 +506,15 @@ withDatabase('proactive service', () => {
       return verify(ownerId, ref, signal);
     };
     let sends = 0;
-    const tick = runDeliveryTick(db.pool, auth, async () => {
-      sends++;
-      return { status: 'accepted' };
+    const tick = runUnifiedChannelDeliveryTick(db.pool, {
+      proactiveService: {
+        prepareWechatDelivery: (c) => prepareProactiveWechatDelivery(db.pool, auth, c),
+        verifyWechatDelivery: (client, c) => verifyProactiveWechatDeliverySource(client, auth, c),
+      },
+      send: async () => {
+        sends++;
+        return { status: 'accepted' };
+      },
     });
     try {
       await Promise.race([started.promise, tick]);
@@ -499,7 +526,7 @@ withDatabase('proactive service', () => {
     expect(outboundChecks).toBe(0);
     expect(sends).toBe(0);
     const { rows } = await db.pool.query(
-      'SELECT status FROM proactive_deliveries WHERE owner_id=$1',
+      "SELECT status FROM channel_deliveries WHERE owner_id=$1 AND source_kind='proactive'",
       [fixture.actor.ownerId],
     );
     expect(rows).toEqual([{ status: 'skipped' }]);
@@ -516,13 +543,24 @@ withDatabase('proactive service', () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     let calls = 0;
-    const send: NonNullable<ProactiveServiceOptions['send']> = async () => {
+    const send: NonNullable<DeliverChannelOptions['send']> = async () => {
       calls++;
       started.resolve();
       await release.promise;
       return { status: 'accepted' };
     };
-    const tick = runDeliveryTick(db.pool, auth, send);
+    const proactiveAdapter = {
+      prepareWechatDelivery: (c: Parameters<typeof prepareProactiveWechatDelivery>[2]) =>
+        prepareProactiveWechatDelivery(db.pool, auth, c),
+      verifyWechatDelivery: (
+        client: Parameters<typeof verifyProactiveWechatDeliverySource>[0],
+        c: Parameters<typeof verifyProactiveWechatDeliverySource>[2],
+      ) => verifyProactiveWechatDeliverySource(client, auth, c),
+    };
+    const tick = runUnifiedChannelDeliveryTick(db.pool, {
+      proactiveService: proactiveAdapter,
+      send,
+    });
     const { conversation_id } = (await fixture.readMatters())[0]!;
     try {
       await Promise.race([started.promise, tick]);
@@ -539,10 +577,11 @@ withDatabase('proactive service', () => {
       release.resolve();
       await tick;
     }
-    await runDeliveryTick(db.pool, auth, send);
+    await runUnifiedChannelDeliveryTick(db.pool, { proactiveService: proactiveAdapter, send });
     expect(calls).toBe(1);
     const { rows } = await db.pool.query(
-      `SELECT status,recorded_at > permitted_at AS after_permit FROM proactive_deliveries WHERE owner_id=$1`,
+      `SELECT status,updated_at > permitted_at AS after_permit
+         FROM channel_deliveries WHERE owner_id=$1 AND source_kind='proactive'`,
       [fixture.actor.ownerId],
     );
     expect(rows).toEqual([{ status: 'accepted', after_permit: true }]);
@@ -576,7 +615,7 @@ withDatabase('proactive service', () => {
     const {
       rows: [delivery],
     } = await db.pool.query<{ recorded_at: Date }>(
-      'SELECT recorded_at FROM proactive_deliveries WHERE owner_id=$1',
+      "SELECT updated_at AS recorded_at FROM channel_deliveries WHERE owner_id=$1 AND source_kind='proactive'",
       [fixture.actor.ownerId],
     );
     const query = { ...fixture.actor, limit: 20 };
@@ -826,7 +865,7 @@ withDatabase('proactive service', () => {
     const auth = authorization(db.pool, office!, async () => provider);
     await runAssessmentTick({ pool: db.pool, office: office!, auth, infer });
     const sends: string[] = [];
-    const send: NonNullable<ProactiveServiceOptions['send']> = async (
+    const send: NonNullable<DeliverChannelOptions['send']> = async (
       _auth,
       _owner,
       _binding,
@@ -836,24 +875,32 @@ withDatabase('proactive service', () => {
       sends.push(text);
       return { status: 'accepted' };
     };
+    const proactiveAdapter = {
+      prepareWechatDelivery: (c: Parameters<typeof prepareProactiveWechatDelivery>[2]) =>
+        prepareProactiveWechatDelivery(db.pool, auth, c),
+      verifyWechatDelivery: (
+        client: Parameters<typeof verifyProactiveWechatDeliverySource>[0],
+        c: Parameters<typeof verifyProactiveWechatDeliverySource>[2],
+      ) => verifyProactiveWechatDeliverySource(client, auth, c),
+    };
     const client = await db.pool.connect();
     try {
       await client.query('BEGIN');
       const pending = await client.query(
-        "SELECT status FROM proactive_deliveries WHERE owner_id=$1 AND status='pending' FOR UPDATE",
+        "SELECT status FROM channel_deliveries WHERE owner_id=$1 AND source_kind='proactive' AND status='pending' FOR UPDATE",
         [actor.ownerId],
       );
       expect(pending.rowCount).toBe(1);
-      await runDeliveryTick(db.pool, auth, send);
+      await runUnifiedChannelDeliveryTick(db.pool, { proactiveService: proactiveAdapter, send });
       expect(sends).toEqual([]);
     } finally {
       await client.query('ROLLBACK');
       client.release();
     }
-    await runDeliveryTick(db.pool, auth, send);
+    await runUnifiedChannelDeliveryTick(db.pool, { proactiveService: proactiveAdapter, send });
     expect(sends).toHaveLength(1);
     const delivery = await db.pool.query(
-      'SELECT status FROM proactive_deliveries WHERE owner_id=$1',
+      "SELECT status FROM channel_deliveries WHERE owner_id=$1 AND source_kind='proactive'",
       [actor.ownerId],
     );
     expect(delivery.rows).toEqual([{ status: 'accepted' }]);

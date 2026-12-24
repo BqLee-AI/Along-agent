@@ -4,8 +4,8 @@ import { withTransaction } from '../../src/db/transaction.js';
 import {
   freezeRunWechat,
   readRunWechatStatus,
-  runBotResultWechatTick,
 } from '../../src/features/run-result-wechat/public.js';
+import { runUnifiedChannelDeliveryTick } from '../../src/worker/channel-deliveries.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import {
   createIntegrationDatabase,
@@ -15,7 +15,7 @@ import {
 } from './setup.js';
 
 const suite = databaseUrl ? describe : describe.skip;
-suite('Bot Run WeChat delivery on PostgreSQL', () => {
+suite('Bot Run WeChat delivery on PostgreSQL (unified channels)', () => {
   let db: IntegrationDatabase;
   beforeAll(async () => {
     db = await createIntegrationDatabase();
@@ -46,8 +46,8 @@ suite('Bot Run WeChat delivery on PostgreSQL', () => {
   async function bind(ownerId: string, recipient = randomUUID()) {
     const bindingId = randomUUID();
     await db.pool.query(
-      `INSERT INTO news_wechat_bindings (id,owner_id,platform_user_id,credential_ciphertext)
-       VALUES ($1,$2,$3,'fixture-credential')`,
+      `INSERT INTO channel_bindings (id,owner_id,channel_kind,platform_user_id,credential_ciphertext,status)
+       VALUES ($1,$2,'wechat_ilink',$3,'fixture-credential','active')`,
       [bindingId, ownerId, recipient],
     );
     return { bindingId, recipient };
@@ -78,7 +78,7 @@ suite('Bot Run WeChat delivery on PostgreSQL', () => {
     const noRequest = await seedRun(userId);
     await finish(unbound);
     await finish(noRequest);
-    await runBotResultWechatTick(db.pool, unexpected);
+    await runUnifiedChannelDeliveryTick(db.pool, { projectReply: unexpected });
     expect(await readRunWechatStatus(db.pool, noRequest)).toBeNull();
     expect(await readRunWechatStatus(db.pool, unbound)).toBe('unbound');
   });
@@ -92,21 +92,20 @@ suite('Bot Run WeChat delivery on PostgreSQL', () => {
     );
     await finish(run);
     const sends: string[] = [];
-    await runBotResultWechatTick(
-      db.pool,
-      async () => {
+    await runUnifiedChannelDeliveryTick(db.pool, {
+      projectReply: async () => {
         await db.pool.query(
-          'UPDATE news_wechat_bindings SET revoked_at=clock_timestamp() WHERE id=$1',
+          `UPDATE channel_bindings SET status='revoked',revoked_at=clock_timestamp() WHERE id=$1`,
           [old.bindingId],
         );
         await bind(userId, old.recipient);
         return 'A result';
       },
-      async (_credential, _owner, id) => {
+      send: async (_credential, _owner, id) => {
         sends.push(id);
         return { status: 'accepted' };
       },
-    );
+    });
     expect(sends).toEqual([]);
     expect(await readRunWechatStatus(db.pool, run)).toBe('skipped');
   });
@@ -119,6 +118,21 @@ suite('Bot Run WeChat delivery on PostgreSQL', () => {
     await expect(
       withTransaction(db.pool, (client) =>
         freezeRunWechat(client, { ownerId: otherId, runId: run.runId, botName: 'Other Bot' }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'NOT_FOUND' });
+    expect(
+      (
+        await db.pool.query(
+          `SELECT count(*)::int AS count FROM channel_deliveries WHERE owner_id=$1 AND source_id=$2`,
+          [otherId, run.runId],
+        )
+      ).rows[0].count,
+    ).toBe(0);
+    await expect(
+      db.pool.query(
+        `INSERT INTO bot_run_wechat_deliveries (run_id,owner_id,binding_id,bot_name,status)
+         VALUES ($1,$2,$3,'Other Bot','pending')`,
+        [run.runId, otherId, foreign.bindingId],
       ),
     ).rejects.toMatchObject({ code: '23503', constraint: 'bot_run_wechat_run_fk' });
     await expect(
@@ -135,7 +149,7 @@ suite('Bot Run WeChat delivery on PostgreSQL', () => {
     expect(await readRunWechatStatus(db.pool, { ...run, ownerId: otherId })).toBeNull();
     await db.pool.query("UPDATE users SET status='disabled' WHERE id=$1", [userId]);
     await finish(run);
-    await runBotResultWechatTick(db.pool, unexpected);
+    await runUnifiedChannelDeliveryTick(db.pool, { projectReply: unexpected });
     expect(await readRunWechatStatus(db.pool, run)).toBe('skipped');
   });
 
@@ -146,30 +160,39 @@ suite('Bot Run WeChat delivery on PostgreSQL', () => {
     await withTransaction(db.pool, (client) =>
       freezeRunWechat(client, { ...run, botName: 'Original Bot' }),
     );
-    await runBotResultWechatTick(db.pool, unexpected);
+    // Non-terminal run must not be selected or prepared.
+    await runUnifiedChannelDeliveryTick(db.pool, { projectReply: unexpected });
     expect(await readRunWechatStatus(db.pool, run)).toBe('pending');
     await withTransaction(db.pool, (client) =>
       freezeRunWechat(client, { ...run, botName: 'Renamed Bot' }),
     );
     await finish(run);
     const sent: string[][] = [];
-    const prepare = async (_client: unknown, binding: typeof run, botName: string) => {
+    const projectReply = async (_client: unknown, binding: typeof run, botName: string) => {
       expect(binding).toEqual(run);
       return `${botName} · Result`;
     };
-    const send = async (...message: string[]) => {
-      sent.push(message);
+    const send = async (
+      credential: string,
+      owner: string,
+      id: string,
+      to: string,
+      text: string,
+      clientId: string,
+    ) => {
+      sent.push([credential, owner, id, to, text]);
+      expect(clientId).toMatch(/^along-dlv-/);
       expect(await readRunWechatStatus(db.pool, run)).toBe('sending');
       return { status: 'accepted' as const };
     };
     const otherWorker = db.connect();
     try {
       await Promise.all([
-        runBotResultWechatTick(db.pool, prepare, send),
-        runBotResultWechatTick(otherWorker, prepare, send),
+        runUnifiedChannelDeliveryTick(db.pool, { projectReply, send }),
+        runUnifiedChannelDeliveryTick(otherWorker, { projectReply, send }),
       ]);
       await finish(run);
-      await runBotResultWechatTick(otherWorker, unexpected, send);
+      await runUnifiedChannelDeliveryTick(otherWorker, { projectReply: unexpected, send });
     } finally {
       await otherWorker.end();
     }
@@ -192,23 +215,22 @@ suite('Bot Run WeChat delivery on PostgreSQL', () => {
       await finish(run);
     }
     await db.pool.query(
-      `UPDATE bot_run_wechat_deliveries SET status='sending',permitted_at=clock_timestamp()-interval '6 minutes'
-       WHERE run_id=$1`,
+      `UPDATE channel_deliveries SET status='sending',permitted_at=clock_timestamp()-interval '6 minutes'
+       WHERE source_kind='bot_run' AND source_id=$1`,
       [interrupted.runId],
     );
     const sent: string[] = [];
-    await runBotResultWechatTick(
-      db.pool,
-      async (_client, _binding, botName) => botName,
-      async (_credential, _owner, _id, _recipient, text) => {
+    await runUnifiedChannelDeliveryTick(db.pool, {
+      projectReply: async (_client, _binding, botName) => botName,
+      send: async (_credential, _owner, _id, _recipient, text) => {
         sent.push(text);
-        if (text === ambiguous.runId) throw new Error('response lost');
-        return { status: 'failed' };
+        if (text === ambiguous.runId) return { status: 'unknown' };
+        return { status: 'failed', retryable: false };
       },
-    );
+    });
     const restartedWorker = db.connect();
     try {
-      await runBotResultWechatTick(restartedWorker, unexpected);
+      await runUnifiedChannelDeliveryTick(restartedWorker, { projectReply: unexpected });
     } finally {
       await restartedWorker.end();
     }

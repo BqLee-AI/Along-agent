@@ -9,10 +9,14 @@ import {
   type EvidenceEligibility,
   type EvidenceRef,
 } from '../office-connectors/public.js';
-import { sendWechat } from '../news-briefings/public.js';
+import type {
+  ChannelDeliveryCandidate,
+  PrePermitResult,
+  SourceFenceResult,
+} from '../channels/public.js';
 import { readObjectBytes } from '../storage/public.js';
 import { loadTimeContext, type TimeContext } from '../time/public.js';
-import { runDeliveryTick } from './delivery.js';
+import { prepareProactiveWechatDelivery, verifyProactiveWechatDeliverySource } from './delivery.js';
 import type {
   Citation,
   DeliveryStatus,
@@ -85,11 +89,15 @@ export type BriefMatter = {
 export type ProactiveServiceOptions = {
   readBinding?: ReadBinding;
   infer?: typeof requestAccountInference;
-  send?: typeof sendWechat;
   time?: TimeContext;
 };
 export interface ProactiveService {
   tick(): Promise<void>;
+  prepareWechatDelivery(candidate: ChannelDeliveryCandidate): Promise<PrePermitResult>;
+  verifyWechatDelivery(
+    client: PoolClient,
+    candidate: ChannelDeliveryCandidate,
+  ): Promise<SourceFenceResult>;
   readSettings(actor: ServiceActor): Promise<SettingsView>;
   saveSettings(actor: ServiceActor, update: SettingsUpdate): Promise<SettingsView>;
   isMatterConversation(ownerId: string, conversationId: string): Promise<boolean>;
@@ -128,7 +136,6 @@ export function createProactiveService(
   const {
     readBinding = readAccountMemoryBinding,
     infer = requestAccountInference,
-    send = sendWechat,
     time = loadTimeContext(process.env.TZDB_VERSION),
   } = options;
   const auth = authorization(pool, office, readBinding);
@@ -198,8 +205,10 @@ export function createProactiveService(
   return {
     async tick() {
       await runAssessmentTick({ pool, office, auth, infer, time });
-      await runDeliveryTick(pool, auth, send);
     },
+    prepareWechatDelivery: (candidate) => prepareProactiveWechatDelivery(pool, auth, candidate),
+    verifyWechatDelivery: (client, candidate) =>
+      verifyProactiveWechatDeliverySource(client, auth, candidate),
     readSettings: (actor) => settingsView(pool, actor, readBinding),
     saveSettings: (actor, update) => settingsView(pool, actor, readBinding, update),
     isMatterConversation: (ownerId, conversationId) =>
@@ -211,10 +220,59 @@ export function createProactiveService(
       if (matter.status === 'stopped') return { ...head, availability: 'unavailable' };
       try {
         return await authorizeRead(actor, matter, async (client, settings) => {
+          // A5: Read delivery status and cancellation watermark from the SAME DB snapshot
+          // so pending deliveries immediately project as skipped after feedback commits,
+          // while already-sending/terminal rows reflect their actual state honestly.
           const {
             rows: [delivery],
           } = await client.query<{ status: DeliveryStatus }>(
-            `SELECT status FROM proactive_deliveries WHERE owner_id=$1 AND matter_id=$2 ORDER BY revision DESC LIMIT 1`,
+            `WITH latest AS (
+               SELECT cd.status,
+                      CASE
+                        WHEN cd.source_kind = 'proactive'
+                         AND cd.source_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9]+$'
+                        THEN split_part(cd.source_id, ':', 2)::int
+                      END AS revision,
+                      cd.updated_at AS sort_at,
+                      1 AS priority
+                 FROM channel_deliveries cd
+                WHERE cd.owner_id = $1
+                  AND cd.channel_kind = 'wechat_ilink'
+                  AND cd.source_kind = 'proactive'
+                  AND cd.source_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9]+$'
+                  AND split_part(cd.source_id, ':', 1) = $2::uuid::text
+               UNION ALL
+               SELECT d.status,
+                      d.revision,
+                      COALESCE(d.recorded_at, d.eligible_at) AS sort_at,
+                      0 AS priority
+                 FROM proactive_deliveries d
+                WHERE d.owner_id = $1
+                  AND d.matter_id = $2::uuid
+             ),
+             picked AS (
+               SELECT status, revision
+                 FROM latest
+                ORDER BY revision DESC, priority DESC, sort_at DESC
+                LIMIT 1
+             )
+             SELECT CASE
+                      WHEN p.status = 'pending' AND (
+                        m.status = 'stopped'
+                        OR p.revision <= m.delivery_cancelled_revision
+                        OR EXISTS (
+                          SELECT 1 FROM proactive_feedback f
+                           WHERE f.owner_id = m.owner_id
+                             AND f.matter_id = m.id
+                             AND f.command <> 'continue'
+                             AND f.processed_at IS NULL
+                             AND f.cancelled_at IS NULL
+                        )
+                      ) THEN 'skipped'
+                      ELSE p.status
+                    END AS status
+               FROM picked p
+               JOIN proactive_matters m ON m.owner_id = $1 AND m.id = $2::uuid`,
             [actor.ownerId, matter.id],
           );
           const { title, summary, whyNow, citations, waitingFor } = matter.result;
@@ -448,12 +506,17 @@ export function createProactiveService(
             [actor.ownerId, matter.id, input.command === 'todo' ? 'todo' : 'open'],
           );
         }
-        if (input.command !== 'continue')
+        if (input.command !== 'continue') {
+          // A5: Record monotonic cancellation watermark on proactive_matters without
+          // mutating channel_deliveries under along_app. Covers reply (which does not
+          // increment matter.revision) so later processing never revives old deliveries.
           await client.query(
-            `UPDATE proactive_deliveries SET status='skipped',recorded_at=clock_timestamp()
-             WHERE owner_id=$1 AND matter_id=$2 AND status='pending'`,
+            `UPDATE proactive_matters
+                SET delivery_cancelled_revision = GREATEST(delivery_cancelled_revision, revision)
+              WHERE owner_id=$1 AND id=$2`,
             [actor.ownerId, matter.id],
           );
+        }
         // A new reply can change the draft or cancel a notification while an older
         // assessment is in flight. Consuming its lease makes that result unpublishable.
         await client.query(

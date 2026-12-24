@@ -1,23 +1,20 @@
 import type { RunView } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
-import { withOwnerRead, withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
+import { withOwnerRead } from '../../db/transaction.js';
+import { notFound, validationError } from '../../platform/errors.js';
 import {
-  ownerRankSql,
-  resolveWorkerConcurrencyBudget,
-  runBounded,
-} from '../../platform/scheduling/fairness.js';
-import { isActiveOwner } from '../identity/public.js';
+  buildDeliveryIdempotencyKey,
+  enqueueChannelDelivery,
+  listChannelDeliveryStatuses,
+  readActiveChannelBindingId,
+  readChannelDeliveryStatus,
+  type ChannelDeliveryCandidate,
+  type SourceFenceResult,
+} from '../channels/public.js';
 import { lockOwner } from '../model-providers/public.js';
-import { backgroundRunningSql, isBackgroundOpportunitySkipped } from '../oversight/public.js';
-import {
-  lockActiveWechatBinding,
-  readActiveWechatBindingId,
-  sendWechat,
-  type WechatSendResult,
-} from '../news-briefings/public.js';
+import { isBackgroundOpportunitySkipped } from '../oversight/public.js';
 
 type RunKey = { ownerId: string; runId: string };
-type ProviderStatus = WechatSendResult['status'];
 type DeliveryStatus = NonNullable<RunView['wechat_delivery']>;
 type PrepareResult = (
   client: PoolClient,
@@ -25,158 +22,197 @@ type PrepareResult = (
   botName: string,
 ) => Promise<string | null>;
 
+const RUN_DELIVERY_SOURCE_KINDS = ['im_run_reply', 'bot_run'] as const;
+
 export async function freezeRunWechat(
   client: PoolClient,
-  { ownerId, runId, botName }: RunKey & { botName: string },
+  {
+    ownerId,
+    runId,
+    botName,
+    channelOrigin,
+  }: RunKey & {
+    botName: string;
+    channelOrigin?: { authKind: string; channelKind?: string; bindingId?: string };
+  },
 ): Promise<void> {
-  const bindingId = await readActiveWechatBindingId(client, ownerId);
-  await client.query(
-    `INSERT INTO bot_run_wechat_deliveries (run_id,owner_id,binding_id,bot_name,status)
-     VALUES ($1,$2,$3,$4,$5) ON CONFLICT (run_id) DO NOTHING`,
-    [runId, ownerId, bindingId, botName, bindingId ? 'pending' : 'unbound'],
+  const isWechatImOrigin =
+    channelOrigin?.authKind === 'channel_im' && channelOrigin.channelKind === 'wechat_ilink';
+  const existingChannel = await readChannelDeliveryStatus(
+    client,
+    ownerId,
+    RUN_DELIVERY_SOURCE_KINDS,
+    runId,
   );
+  if (existingChannel !== null) return;
+  const {
+    rows: [existingLegacy],
+  } = await client.query<{ status: DeliveryStatus }>(
+    'SELECT status FROM bot_run_wechat_deliveries WHERE owner_id=$1 AND run_id=$2',
+    [ownerId, runId],
+  );
+  if (existingLegacy) return;
+
+  // Enforce Run ownership at enqueue time because channel_deliveries does not carry a FK
+  // to agent_runs(id, owner_id). Unlocked read avoids reversing Runtime's Run -> owner lock order.
+  const { rowCount: ownsRun } = await client.query(
+    'SELECT 1 FROM agent_runs WHERE id=$1 AND owner_id=$2',
+    [runId, ownerId],
+  );
+  if (!ownsRun) throw notFound('未找到可登记微信投递的运行。');
+
+  // Runs admitted from WeChat iLink IM merge into a single im_run_reply:<run_id>:wechat_ilink
+  // logical delivery rather than enqueueing a duplicate bot_run row.
+  if (isWechatImOrigin) {
+    const bindingId = channelOrigin.bindingId;
+    if (!bindingId) {
+      throw validationError('微信 IM 入站合并投递缺少 bindingId。');
+    }
+    const {
+      rows: [clockRow],
+    } = await client.query<{ now: string }>('SELECT clock_timestamp()::text AS now');
+    await enqueueChannelDelivery(client, {
+      ownerId,
+      channelKind: 'wechat_ilink',
+      bindingId,
+      sourceKind: 'im_run_reply',
+      sourceId: runId,
+      idempotencyKey: buildDeliveryIdempotencyKey({
+        sourceKind: 'im_run_reply',
+        runId,
+        channelKind: 'wechat_ilink',
+      }),
+      payloadText: '',
+      metadata: { bot_name: botName, requested_at: clockRow!.now },
+    });
+    return;
+  }
+
+  const bindingId = await readActiveChannelBindingId(client, ownerId, 'wechat_ilink');
+  if (!bindingId) {
+    // bot_run_wechat_deliveries now serves strictly as read-only history and unbound facts.
+    await client.query(
+      `INSERT INTO bot_run_wechat_deliveries (run_id,owner_id,binding_id,bot_name,status)
+       VALUES ($1,$2,NULL,$3,'unbound') ON CONFLICT (run_id) DO NOTHING`,
+      [runId, ownerId, botName],
+    );
+    return;
+  }
+  const {
+    rows: [clockRow],
+  } = await client.query<{ now: string }>('SELECT clock_timestamp()::text AS now');
+  await enqueueChannelDelivery(client, {
+    ownerId,
+    channelKind: 'wechat_ilink',
+    bindingId,
+    sourceKind: 'bot_run',
+    sourceId: runId,
+    idempotencyKey: buildDeliveryIdempotencyKey({
+      sourceKind: 'bot_run',
+      runId,
+      channelKind: 'wechat_ilink',
+    }),
+    payloadText: '',
+    metadata: { bot_name: botName, requested_at: clockRow!.now },
+  });
 }
 
 export async function readRunWechatStatus(
   db: Pool | PoolClient,
   { ownerId, runId }: RunKey,
 ): Promise<DeliveryStatus | null> {
-  const query = (client: PoolClient) =>
-    client.query<{ status: DeliveryStatus }>(
+  const query = async (client: PoolClient): Promise<DeliveryStatus | null> => {
+    const unified = await readChannelDeliveryStatus(
+      client,
+      ownerId,
+      RUN_DELIVERY_SOURCE_KINDS,
+      runId,
+    );
+    if (unified !== null) return unified;
+    const { rows } = await client.query<{ status: DeliveryStatus }>(
       'SELECT status FROM bot_run_wechat_deliveries WHERE owner_id=$1 AND run_id=$2',
       [ownerId, runId],
     );
-  const { rows } = await ('release' in db ? query(db) : withOwnerRead(db, ownerId, query));
-  return rows[0]?.status ?? null;
+    return rows[0]?.status ?? null;
+  };
+  return 'release' in db ? query(db) : withOwnerRead(db, ownerId, query);
 }
 
 export async function listRunWechatStatuses(db: Pool, ownerId: string, runIds: string[]) {
   const statuses = new Map<string, DeliveryStatus>();
   if (!runIds.length) return statuses;
-  const { rows } = await withOwnerRead(db, ownerId, (client) =>
-    client.query<{ run_id: string; status: DeliveryStatus }>(
-      'SELECT run_id,status FROM bot_run_wechat_deliveries WHERE owner_id=$1 AND run_id=ANY($2::uuid[])',
-      [ownerId, runIds],
-    ),
-  );
-  for (const row of rows) statuses.set(row.run_id, row.status);
-  return statuses;
-}
-
-const terminalRun = `r.status IN ('done','failed','cancelled')`;
-
-async function deliver(
-  pool: Pool,
-  { runId, ownerId }: RunKey,
-  prepare: PrepareResult,
-  send: typeof sendWechat,
-) {
-  const permit = await withOwnerTransaction(pool, ownerId, async (client) => {
-    const active = await isActiveOwner(client, ownerId, { lock: 'share' });
-    if (active) await lockOwner(client, ownerId);
-    const {
-      rows: [row],
-    } = await client.query<{
-      binding_id: string;
-      bot_name: string;
-      conversation_id: string;
-      requested_at: string;
-    }>(
-      `SELECT d.binding_id,d.bot_name,r.conversation_id,d.requested_at::text
-       FROM bot_run_wechat_deliveries d JOIN agent_runs r ON (r.id,r.owner_id)=(d.run_id,d.owner_id)
-       JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
-       LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
-       WHERE d.run_id=$1 AND d.owner_id=$2 AND d.status='pending' AND ${terminalRun}
-         AND h.bot_id IS NULL
-       FOR UPDATE OF d SKIP LOCKED`,
-      [runId, ownerId],
+  return withOwnerRead(db, ownerId, async (client) => {
+    const unified = await listChannelDeliveryStatuses(
+      client,
+      ownerId,
+      RUN_DELIVERY_SOURCE_KINDS,
+      runIds,
     );
-    if (!row) return null;
-    const text =
-      active && !(await isBackgroundOpportunitySkipped(client, ownerId, row.requested_at))
-        ? await prepare(
-            client,
-            { ownerId, runId, conversationId: row.conversation_id },
-            row.bot_name,
-          )
-        : null;
-    // This binding lock serializes the permit with unbind/rebind until COMMIT.
-    const binding =
-      text === null ? null : await lockActiveWechatBinding(client, ownerId, row.binding_id);
-    if (!binding || text === null) {
-      await client.query(
-        `UPDATE bot_run_wechat_deliveries SET status='skipped' WHERE run_id=$1 AND owner_id=$2`,
-        [runId, ownerId],
+    for (const [id, status] of unified) statuses.set(id, status);
+    const missing = runIds.filter((id) => !statuses.has(id));
+    if (missing.length) {
+      const { rows } = await client.query<{ run_id: string; status: DeliveryStatus }>(
+        'SELECT run_id,status FROM bot_run_wechat_deliveries WHERE owner_id=$1 AND run_id=ANY($2::uuid[])',
+        [ownerId, missing],
       );
-      return null;
+      for (const row of rows) statuses.set(row.run_id, row.status);
     }
-    await client.query(
-      `UPDATE bot_run_wechat_deliveries SET status='sending',permitted_at=clock_timestamp()
-       WHERE run_id=$1 AND owner_id=$2`,
-      [runId, ownerId],
-    );
-    return { binding, bindingId: row.binding_id, text };
+    return statuses;
   });
-  if (!permit) return;
-
-  // The durable permit is consumed even if the process loses the response or dies here.
-  let status: ProviderStatus;
-  try {
-    status = (
-      await send(
-        permit.binding.credential_ciphertext,
-        ownerId,
-        permit.bindingId,
-        permit.binding.platform_user_id,
-        permit.text,
-      )
-    ).status;
-  } catch {
-    status = 'unknown';
-  }
-  await withOwnerTransaction(pool, ownerId, (client) =>
-    client.query(
-      `UPDATE bot_run_wechat_deliveries SET status=$3
-       WHERE run_id=$1 AND owner_id=$2 AND status='sending'`,
-      [runId, ownerId, status],
-    ),
-  );
 }
 
-export async function runBotResultWechatTick(
-  pool: Pool,
+/**
+ * Layer-1 fence for channel_deliveries(source_kind IN ('bot_run', 'im_run_reply')).
+ * A7 lock-order invariant: NEVER acquire FOR SHARE/FOR UPDATE on agent_runs or
+ * conversations after lockOwner (Runtime locks attempt -> agent_runs -> lockOwner).
+ * Terminal agent_runs state and evidence are immutable once committed, so unlocked
+ * reads here are both race-free and strictly acyclic.
+ */
+export async function verifyBotRunDeliverySource(
+  client: PoolClient,
+  candidate: ChannelDeliveryCandidate,
   prepare: PrepareResult,
-  send = sendWechat,
-): Promise<void> {
-  await withSystemClient(pool, (client) =>
-    client.query(
-      `UPDATE bot_run_wechat_deliveries d SET status='unknown'
+): Promise<SourceFenceResult> {
+  await lockOwner(client, candidate.owner_id);
+  const {
+    rows: [run],
+  } = await client.query<{
+    conversation_id: string;
+    status: string;
+    legacy_bot: boolean;
+  }>(
+    `SELECT r.conversation_id,
+            r.status,
+            (h.bot_id IS NOT NULL) AS legacy_bot
        FROM agent_runs r
-       JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
-       LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
-       WHERE r.id=d.run_id AND r.owner_id=d.owner_id AND h.bot_id IS NULL
-         AND d.status='sending' AND d.permitted_at < clock_timestamp()-interval '5 minutes'`,
-    ),
+       JOIN conversations c ON c.id = r.conversation_id AND c.owner_id = r.owner_id
+       LEFT JOIN legacy_history_bots h ON h.owner_id = c.owner_id AND h.bot_id = c.bot_id
+      WHERE r.id = $1 AND r.owner_id = $2`,
+    [candidate.source_id, candidate.owner_id],
   );
-  const { rows } = await withSystemClient(pool, (client) =>
-    client.query<RunKey>(
-      `SELECT d.owner_id AS "ownerId",d.run_id AS "runId"
-       FROM bot_run_wechat_deliveries d JOIN agent_runs r ON (r.id,r.owner_id)=(d.run_id,d.owner_id)
-       JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
-       LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
-       WHERE d.status='pending' AND ${terminalRun} AND h.bot_id IS NULL
-         AND ${backgroundRunningSql('d.owner_id')}
-       ORDER BY ${ownerRankSql('d.owner_id', 'd.requested_at,d.run_id')},
-                d.requested_at,d.run_id LIMIT 4`,
-    ),
-  );
-  // Bound concurrent sends so one tick fits the host's request window.
-  const results = await runBounded(
-    rows,
-    Math.min(4, resolveWorkerConcurrencyBudget(pool.options.max)),
-    (row) => deliver(pool, row, prepare, send),
-  );
-  for (const result of results) {
-    if (result.status === 'rejected') throw result.reason;
+  if (!run) return { ok: false, failureCode: 'run_not_found' };
+  if (run.legacy_bot) return { ok: false, failureCode: 'legacy_history_bot' };
+  if (run.status !== 'done' && run.status !== 'failed' && run.status !== 'cancelled') {
+    return { ok: 'defer', retryAfterSeconds: 15, failureCode: 'run_not_terminal' };
   }
+  const meta = candidate.metadata_json ?? {};
+  const requestedAt = typeof meta.requested_at === 'string' ? meta.requested_at : null;
+  if (!requestedAt || Number.isNaN(Date.parse(requestedAt))) {
+    return { ok: false, failureCode: 'missing_requested_at' };
+  }
+  if (await isBackgroundOpportunitySkipped(client, candidate.owner_id, requestedAt)) {
+    return { ok: false, failureCode: 'background_paused' };
+  }
+  const botName = typeof meta.bot_name === 'string' ? meta.bot_name : '';
+  const text = await prepare(
+    client,
+    {
+      ownerId: candidate.owner_id,
+      runId: candidate.source_id,
+      conversationId: run.conversation_id,
+    },
+    botName,
+  );
+  if (text === null) return { ok: false, failureCode: 'reply_not_disclosable' };
+  return { ok: true, payloadText: text };
 }

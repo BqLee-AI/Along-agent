@@ -1,11 +1,12 @@
 import { Elysia } from 'elysia';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
-import { withOwnerTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import type { HttpAccess } from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { literalUuidAt } from '../../http/request/path.js';
 import { forbidden, notReady, validationError } from '../../platform/errors.js';
+import { lockActiveChannelBinding } from '../channels/public.js';
 import { isActiveOwner, readUserPreferences } from '../identity/public.js';
 import { readEdition } from './public.js';
 
@@ -26,8 +27,9 @@ async function readSubscription(client: PoolClient, owner: string) {
     rows: [row],
   } = await client.query<Preferences>(
     `SELECT s.topics,s.region,s.enabled AND b.id IS NOT NULL AND $2::text IS NOT NULL AS enabled,
-      b.id AS binding_id FROM news_subscriptions s LEFT JOIN news_wechat_bindings b
-      ON b.id=s.binding_id AND b.revoked_at IS NULL WHERE s.owner_id=$1`,
+      b.id AS binding_id FROM news_subscriptions s LEFT JOIN channel_bindings b
+      ON b.owner_id=s.owner_id AND b.channel_kind='wechat_ilink' AND b.id=s.binding_id AND b.revoked_at IS NULL
+      WHERE s.owner_id=$1`,
     [owner, timezone_id],
   );
   return {
@@ -72,12 +74,13 @@ export function createNewsController(pool: Pool | null, access: HttpAccess) {
             [owner],
           );
           if (body.binding_id) {
-            const bound = await client.query(
-              `SELECT id FROM news_wechat_bindings
-            WHERE owner_id=$1 AND id=$2 AND revoked_at IS NULL FOR SHARE`,
-              [owner, body.binding_id],
+            const bound = await lockActiveChannelBinding(
+              client,
+              owner,
+              'wechat_ilink',
+              body.binding_id,
             );
-            if (!bound.rowCount) throw validationError('请选择有效的本人微信绑定。');
+            if (!bound) throw validationError('请选择有效的本人微信绑定。');
           }
           await client.query(
             `INSERT INTO news_subscriptions(owner_id,binding_id,topics,region,enabled,enabled_at)
@@ -94,11 +97,24 @@ export function createNewsController(pool: Pool | null, access: HttpAccess) {
       { parse: access.parser(), body: preferences },
     )
     .get(`${base}/editions`, async ({ actor, requestId }) => {
-      const { rows: items } = await db().query(
-        `SELECT e.id,e.local_date::text,e.coverage,
-        COALESCE(d.status,'pending') AS delivery FROM news_editions e LEFT JOIN news_deliveries d ON d.edition_id=e.id
-        WHERE e.owner_id=$1 AND e.coverage IS NOT NULL ORDER BY e.local_date DESC`,
-        [actor.ownerId],
+      const { rows: items } = await withOwnerRead(db(), actor.ownerId, (client) =>
+        client.query(
+          `SELECT e.id,e.local_date::text,e.coverage,
+          COALESCE(
+            d.status,
+            cd.status,
+            CASE WHEN e.coverage = 'failed' THEN 'skipped' ELSE 'pending' END
+          ) AS delivery
+          FROM news_editions e
+          LEFT JOIN news_deliveries d ON d.edition_id=e.id
+          LEFT JOIN channel_deliveries cd
+            ON cd.owner_id=e.owner_id
+           AND cd.channel_kind='wechat_ilink'
+           AND cd.source_kind='news'
+           AND cd.source_id=e.id::text
+          WHERE e.owner_id=$1 AND e.coverage IS NOT NULL ORDER BY e.local_date DESC`,
+          [actor.ownerId],
+        ),
       );
       return okEnvelope({ items }, requestId);
     })

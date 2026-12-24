@@ -11,7 +11,7 @@ import {
   type StandingMemoryRef,
 } from '../memory/public.js';
 import { readModelGrantRevision, type AccountInferenceBinding } from '../model-providers/public.js';
-import { lockActiveWechatBinding, readActiveWechatBindingId } from '../news-briefings/public.js';
+import { lockActiveChannelBinding, readActiveChannelBindingId } from '../channels/public.js';
 import { BackgroundPausedError } from '../oversight/public.js';
 import type {
   OfficeLearning,
@@ -225,7 +225,7 @@ export function createStandingAuthority(
       return {
         sources,
         destination: grant ? { ...grant.binding, providerName: grant.providerName } : null,
-        wechatAvailable: Boolean(await readActiveWechatBindingId(client, ownerId)),
+        wechatAvailable: Boolean(await readActiveChannelBindingId(client, ownerId, 'wechat_ilink')),
       };
     },
     async freeze(client: PoolClient, ownerId: string, input: Confirm): Promise<AuthoritySnapshot> {
@@ -260,10 +260,13 @@ export function createStandingAuthority(
           }
         }
         const wechatBindingId =
-          input.delivery === 'wechat' ? await readActiveWechatBindingId(client, ownerId) : null;
+          input.delivery === 'wechat'
+            ? await readActiveChannelBindingId(client, ownerId, 'wechat_ilink')
+            : null;
         if (
           input.delivery === 'wechat' &&
-          (!wechatBindingId || !(await lockActiveWechatBinding(client, ownerId, wechatBindingId)))
+          (!wechatBindingId ||
+            !(await lockActiveChannelBinding(client, ownerId, 'wechat_ilink', wechatBindingId)))
         )
           access('请先绑定本人的微信。');
         return {
@@ -285,7 +288,7 @@ export function createStandingAuthority(
     },
     async assertWechat(client: PoolClient, ownerId: string, snapshot: AuthoritySnapshot) {
       if (snapshot.wechatBindingId === null) return null;
-      return lockActiveWechatBinding(client, ownerId, snapshot.wechatBindingId);
+      return lockActiveChannelBinding(client, ownerId, 'wechat_ilink', snapshot.wechatBindingId);
     },
     async read(ownerId: string, snapshot: AuthoritySnapshot, authorize: Guard) {
       return checked(async () => {

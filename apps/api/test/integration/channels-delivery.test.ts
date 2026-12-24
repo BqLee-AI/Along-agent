@@ -84,11 +84,6 @@ maybe('channels delivery engine, bindings, rate limit and rotation (PG16)', () =
          VALUES ($1, $2, 'wechat_ilink', $3, $4, 'active')`,
         [bindingId, owner, recipient, ciphertext],
       );
-      await client.query(
-        `INSERT INTO news_wechat_bindings (id, owner_id, platform_user_id, credential_ciphertext)
-         VALUES ($1, $2, $3, $4)`,
-        [bindingId, owner, recipient, ciphertext],
-      );
     });
     return { owner, bindingId, recipient };
   }
@@ -671,19 +666,14 @@ maybe('channels delivery engine, bindings, rate limit and rotation (PG16)', () =
     });
     expect(httpStatusForError(400010)).toBe(409);
 
-    // Original binding in both channel_bindings and news_wechat_bindings, plus active inbound auth, must survive rollback; no bind audit added.
+    // Original binding in channel_bindings and active inbound auth must survive rollback;
+    // retired news_wechat_bindings is never written or revoked by channels anymore.
     const cbRow = (
       await db.pool.query('SELECT id, revoked_at FROM channel_bindings WHERE id=$1', [
         second.bindingId,
       ])
     ).rows[0];
-    const legRow = (
-      await db.pool.query('SELECT id, revoked_at FROM news_wechat_bindings WHERE id=$1', [
-        second.bindingId,
-      ])
-    ).rows[0];
     expect(cbRow.revoked_at).toBeNull();
-    expect(legRow.revoked_at).toBeNull();
     const inboundRow = (
       await db.pool.query<{ enabled: boolean; revoked_at: Date | null }>(
         `SELECT enabled, revoked_at FROM channel_inbound_authorizations
@@ -753,11 +743,6 @@ maybe('channels delivery engine, bindings, rate limit and rotation (PG16)', () =
       await client.query(
         `INSERT INTO channel_bindings (id, owner_id, channel_kind, platform_user_id, credential_ciphertext, status)
          VALUES ($1, $2, 'wechat_ilink', $3, $4, 'active')`,
-        [bindingId, session.userId, recipient, ciphertext],
-      );
-      await client.query(
-        `INSERT INTO news_wechat_bindings (id, owner_id, platform_user_id, credential_ciphertext)
-         VALUES ($1, $2, $3, $4)`,
         [bindingId, session.userId, recipient, ciphertext],
       );
     });
@@ -864,7 +849,7 @@ maybe('channels delivery engine, bindings, rate limit and rotation (PG16)', () =
     ).rows[0].c;
     expect(deliveriesAfter).toBe(deliveriesBefore);
 
-    // DELETE revokes both channel_bindings and legacy news_wechat_bindings mirror.
+    // DELETE revokes channel_bindings only; retired news_wechat_bindings stays untouched/read-only.
     const delRes = await app.handle(
       new Request('http://localhost:3000/api/v1/channels/wechat', {
         method: 'DELETE',
@@ -882,9 +867,12 @@ maybe('channels delivery engine, bindings, rate limit and rotation (PG16)', () =
         .rows[0].revoked_at,
     ).not.toBeNull();
     expect(
-      (await db.pool.query('SELECT revoked_at FROM news_wechat_bindings WHERE id=$1', [bindingId]))
-        .rows[0].revoked_at,
-    ).not.toBeNull();
+      (
+        await db.pool.query('SELECT count(*)::int AS c FROM news_wechat_bindings WHERE id=$1', [
+          bindingId,
+        ])
+      ).rows[0].c,
+    ).toBe(0);
   }, 90_000);
 
   test('consumeApiRateLimitWithClient returns retryAfter without throwing and shares transaction atomicity', async () => {

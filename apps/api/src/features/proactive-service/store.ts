@@ -18,7 +18,7 @@ import {
 } from '../memory/public.js';
 import { lockOwner, type AccountInferenceBinding } from '../model-providers/public.js';
 import { readConnectedOfficePurposes, type OfficeLearning } from '../office-connectors/public.js';
-import { lockActiveWechatBinding, readActiveWechatBindingId } from '../news-briefings/public.js';
+import { lockActiveChannelBinding, readActiveChannelBindingId } from '../channels/public.js';
 import { utcSecondIso, type TimeContext } from '../time/public.js';
 import {
   defaultPolicy,
@@ -208,7 +208,7 @@ export async function settingsView(
     await requireViewer(client, actor);
     await lockOwner(client, actor.ownerId);
     const current = await readBinding(client, actor.ownerId);
-    const wechat = await readActiveWechatBindingId(client, actor.ownerId);
+    const wechat = await readActiveChannelBindingId(client, actor.ownerId, 'wechat_ilink');
     const {
       rows: [previous],
     } = await client.query<ServiceSettings>(
@@ -227,7 +227,8 @@ export async function settingsView(
       if (
         next.enabled &&
         next.channel === 'wechat' &&
-        (!wechatBinding || !(await lockActiveWechatBinding(client, actor.ownerId, wechatBinding)))
+        (!wechatBinding ||
+          !(await lockActiveChannelBinding(client, actor.ownerId, 'wechat_ilink', wechatBinding)))
       )
         throw stateConflict('请先绑定本人的微信。');
       // Channel or briefing changes invalidate a queued permit, but do not make an

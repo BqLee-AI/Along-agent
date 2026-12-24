@@ -1,6 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { ApplicationError, stateConflict } from '../../platform/errors.js';
+import { buildDeliveryIdempotencyKey, enqueueChannelDelivery } from '../channels/public.js';
 import { insertMessage, insertProactiveConversation } from '../conversations/public.js';
 import { commitStoredBytes, reserveStoredBytes, storageEnabled } from '../storage/public.js';
 import type { TimeContext } from '../time/public.js';
@@ -423,17 +424,31 @@ export async function publishDecisions(
       selected.visibility === 'timely' &&
       settings.policy.channel === 'wechat' &&
       settings.wechat_binding_id
-    )
-      await client.query(
-        'INSERT INTO proactive_deliveries(owner_id,matter_id,revision,binding_id,settings_revision) VALUES($1,$2,$3,$4,$5)',
-        [
-          owner,
-          id,
+    ) {
+      const {
+        rows: [clockRow],
+      } = await client.query<{ now: string }>('SELECT clock_timestamp()::text AS now');
+      await enqueueChannelDelivery(client, {
+        ownerId: owner,
+        channelKind: 'wechat_ilink',
+        bindingId: settings.wechat_binding_id,
+        sourceKind: 'proactive',
+        sourceId: `${id}:${revision}`,
+        idempotencyKey: buildDeliveryIdempotencyKey({
+          sourceKind: 'proactive',
+          matterId: id,
           revision,
-          settings.wechat_binding_id,
-          settings.revision + Number(policyChanged),
-        ],
-      );
+          channelKind: 'wechat_ilink',
+        }),
+        payloadText: '',
+        metadata: {
+          matter_id: id,
+          revision,
+          settings_revision: settings.revision + Number(policyChanged),
+          eligible_at: clockRow!.now,
+        },
+      });
+    }
   }
   if (reply && handled)
     await client.query(

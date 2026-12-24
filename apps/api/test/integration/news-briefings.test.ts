@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test';
-import { sealWechatPairing } from '../../src/features/news-briefings/wechat-provider.js';
 import { randomUUID } from 'node:crypto';
+import {
+  createChannelBindings,
+  sealWechatIlinkPairing,
+} from '../../src/features/channels/public.js';
 import { readEdition } from '../../src/features/news-briefings/public.js';
 import { dailySlot } from '../../src/features/news-briefings/schedule.js';
 import { runNewsTick } from '../../src/features/news-briefings/worker.js';
-import { createWechatBindings } from '../../src/features/news-briefings/wechat-bindings.js';
+import { runUnifiedChannelDeliveryTick } from '../../src/worker/channel-deliveries.js';
 import { listOwnerSecurityAuditEvents } from '../../src/platform/audit/security-audit.js';
 import { loadTimeContext } from '../../src/features/time/public.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
@@ -55,7 +58,7 @@ withDatabase('news delivery on PostgreSQL', () => {
     );
     try {
       process.env.MODEL_PROVIDER_ENCRYPTION_KEY = Buffer.alloc(32, 11).toString('base64');
-      const ciphertext = sealWechatPairing(owner, id, {
+      const ciphertext = sealWechatIlinkPairing(owner, id, {
         status: 'activation_required',
         cursor: '',
         credential: {
@@ -66,11 +69,11 @@ withDatabase('news delivery on PostgreSQL', () => {
         },
       });
       await db.pool.query(
-        `INSERT INTO news_wechat_pairings(owner_id,id,secret_ciphertext,expires_at)
-        VALUES($1,$2,$3,now()+interval '1 hour')`,
+        `INSERT INTO channel_pairings(owner_id,channel_kind,id,secret_ciphertext,expires_at)
+        VALUES($1,'wechat_ilink',$2,$3,now()+interval '1 hour')`,
         [owner, id, ciphertext],
       );
-      const bindings = createWechatBindings(db.pool);
+      const bindings = createChannelBindings(db.pool);
       for (let i = 0; i < 2; i++)
         expect(await bindings.poll(owner, id)).toEqual({ status: 'bound', binding_id: id });
       const page = await listOwnerSecurityAuditEvents(db.pool, owner);
@@ -94,7 +97,8 @@ withDatabase('news delivery on PostgreSQL', () => {
     const binding = randomUUID();
     await db.pool.query("UPDATE users SET timezone_id='Asia/Shanghai' WHERE id=$1", [owner]);
     await db.pool.query(
-      `INSERT INTO news_wechat_bindings VALUES ($1,$2,$3,'test-credential',NULL)`,
+      `INSERT INTO channel_bindings(id,owner_id,channel_kind,platform_user_id,credential_ciphertext,status)
+       VALUES ($1,$2,'wechat_ilink',$3,'test-credential','active')`,
       [binding, owner, 'test-platform-user'],
     );
     await db.pool.query(
@@ -110,25 +114,30 @@ withDatabase('news delivery on PostgreSQL', () => {
     const dependencies = {
       resolveSlot: () => ({ date: '2026-03-08', cutoff: new Date('2026-03-08T00:00:00Z') }),
       collect: async () => ({ coverage: 'complete' as const, items: [article] }),
-      send: async (
-        _secret: string,
-        _owner: string,
-        _id: string,
-        _recipient: string,
-        text: string,
-      ) => {
-        messages.push(text);
-        return { status: 'unknown' as const };
-      },
+    };
+    const send = async (
+      _secret: string,
+      _owner: string,
+      _id: string,
+      _recipient: string,
+      text: string,
+    ) => {
+      messages.push(text);
+      return { status: 'unknown' as const };
     };
     await Promise.all([
       runNewsTick(db.pool, time, dependencies),
       runNewsTick(db.pool, time, dependencies),
     ]);
+    await Promise.all([
+      runUnifiedChannelDeliveryTick(db.pool, { send }),
+      runUnifiedChannelDeliveryTick(db.pool, { send }),
+    ]);
     await db.pool.query("UPDATE news_editions SET lease_until='2026-03-08' WHERE owner_id=$1", [
       owner,
     ]);
     await runNewsTick(db.pool, time, dependencies);
+    await runUnifiedChannelDeliveryTick(db.pool, { send });
     expect(messages).toHaveLength(1);
     expect(messages[0]).toContain(article.sources[0]!.url);
     const { rows } = await db.pool.query<{ id: string }>(
@@ -149,7 +158,8 @@ withDatabase('news delivery on PostgreSQL', () => {
     const binding = randomUUID();
     await db.pool.query("UPDATE users SET timezone_id='Asia/Shanghai' WHERE id=$1", [owner]);
     await db.pool.query(
-      `INSERT INTO news_wechat_bindings VALUES ($1,$2,'revoked-recipient','test-credential',NULL)`,
+      `INSERT INTO channel_bindings(id,owner_id,channel_kind,platform_user_id,credential_ciphertext,status)
+       VALUES ($1,$2,'wechat_ilink','revoked-recipient','test-credential','active')`,
       [binding, owner],
     );
     await db.pool.query(
@@ -159,11 +169,13 @@ withDatabase('news delivery on PostgreSQL', () => {
     await runNewsTick(db.pool, time, {
       resolveSlot: () => ({ date: '2026-03-08', cutoff: new Date('2026-03-08T00:00:00Z') }),
       collect: async () => {
-        const bindings = createWechatBindings(db.pool);
+        const bindings = createChannelBindings(db.pool);
         await bindings.remove(owner);
         await bindings.remove(owner);
         return { coverage: 'complete', items: [] };
       },
+    });
+    await runUnifiedChannelDeliveryTick(db.pool, {
       send: async () => {
         throw new Error('revoked binding received a send permit');
       },
@@ -192,7 +204,8 @@ withDatabase('news delivery on PostgreSQL', () => {
     const newYork = dailySlot(now, 'America/New_York', time)!;
     await db.pool.query("UPDATE users SET timezone_id='Asia/Shanghai' WHERE id=$1", [owner]);
     await db.pool.query(
-      `INSERT INTO news_wechat_bindings VALUES ($1,$2,'recovery-recipient','test-credential',NULL)`,
+      `INSERT INTO channel_bindings(id,owner_id,channel_kind,platform_user_id,credential_ciphertext,status)
+       VALUES ($1,$2,'wechat_ilink','recovery-recipient','test-credential','active')`,
       [binding, owner],
     );
     await db.pool.query(
@@ -213,16 +226,16 @@ withDatabase('news delivery on PostgreSQL', () => {
       collect: async () => {
         throw new Error('published edition was collected again');
       },
-      send: async (
-        _secret: string,
-        _owner: string,
-        _id: string,
-        _recipient: string,
-        text: string,
-      ) => {
-        delivered.push(text);
-        return { status: 'accepted' as const };
-      },
+    };
+    const send = async (
+      _secret: string,
+      _owner: string,
+      _id: string,
+      _recipient: string,
+      text: string,
+    ) => {
+      delivered.push(text);
+      return { status: 'accepted' as const };
     };
     await db.pool.query(
       `INSERT INTO news_editions
@@ -232,6 +245,7 @@ withDatabase('news delivery on PostgreSQL', () => {
       [edition, owner, binding, newYork.date, newYork.cutoff, JSON.stringify(items)],
     );
     await runNewsTick(db.pool, time, dependencies);
+    await runUnifiedChannelDeliveryTick(db.pool, { send });
     expect(delivered).toEqual([]);
 
     await db.pool.query("UPDATE users SET timezone_id='America/New_York' WHERE id=$1", [owner]);
@@ -240,10 +254,12 @@ withDatabase('news delivery on PostgreSQL', () => {
       [edition],
     );
     await runNewsTick(db.pool, time, dependencies);
+    await runUnifiedChannelDeliveryTick(db.pool, { send });
     expect(delivered).toEqual([]);
 
     await db.pool.query("UPDATE news_editions SET lease_until='2026-03-08' WHERE id=$1", [edition]);
     await runNewsTick(db.pool, time, dependencies);
+    await runUnifiedChannelDeliveryTick(db.pool, { send });
     expect(delivered).toHaveLength(1);
     expect(delivered[0]).toContain(items[0]!.sources[0]!.url);
     expect(await readEdition(db.pool, owner, edition)).toMatchObject({

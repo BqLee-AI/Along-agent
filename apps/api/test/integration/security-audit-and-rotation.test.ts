@@ -250,8 +250,6 @@ suite('security audit and credential rotation on PG16', () => {
         `office-learning/${app}/documents/device/${attempt}/1`,
         feishu,
       ],
-      ['news_wechat_bindings', 'credential_ciphertext', `wechat:binding:${binding}`, model],
-      ['news_wechat_pairings', 'secret_ciphertext', `wechat:pairing:${pairing}`, model],
       ['channel_bindings', 'credential_ciphertext', `wechat:binding:${channelBinding}`, model],
       ['channel_pairings', 'secret_ciphertext', `wechat:pairing:${channelPairing}`, model],
       [
@@ -285,25 +283,25 @@ suite('security audit and credential rotation on PG16', () => {
       [owner, sessionId, revision, randomBytes(32).toString('base64url')],
     );
     await pool.query(
-      `INSERT INTO news_wechat_bindings(owner_id,id,platform_user_id,credential_ciphertext) VALUES($1,$2,'test',$3)`,
-      [owner, binding, encoded[5]],
+      `INSERT INTO news_wechat_bindings(owner_id,id,platform_user_id,credential_ciphertext) VALUES($1,$2,'test',NULL)`,
+      [owner, binding],
     );
     await pool.query(
-      `INSERT INTO news_wechat_pairings(owner_id,id,secret_ciphertext,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')`,
-      [owner, pairing, encoded[6]],
+      `INSERT INTO news_wechat_pairings(owner_id,id,secret_ciphertext,expires_at) VALUES($1,$2,NULL,now()+interval '1 hour')`,
+      [owner, pairing],
     );
     await pool.query(
       `INSERT INTO channel_bindings(id,owner_id,channel_kind,platform_user_id,credential_ciphertext,status) VALUES($1,$2,'wechat_ilink','ch-test',$3,'active')`,
-      [channelBinding, owner, encoded[7]],
+      [channelBinding, owner, encoded[5]],
     );
     await pool.query(
       `INSERT INTO channel_pairings(owner_id,channel_kind,id,secret_ciphertext,expires_at) VALUES($1,'wechat_ilink',$2,$3,now()+interval '1 hour')`,
-      [owner, channelPairing, encoded[8]],
+      [owner, channelPairing, encoded[6]],
     );
     await pool.query(
       `INSERT INTO channel_inbound_messages(id,owner_id,channel_kind,binding_id,external_message_id,idempotency_key,message_kind,payload_ciphertext,status,admit_deadline_at)
        VALUES($1,$2,'wechat_ilink',$3,'ext-rot',$4,'text',$5,'received',now()+interval '15 minutes')`,
-      [channelInbound, owner, channelBinding, `in:${channelInbound}`, encoded[9]],
+      [channelInbound, owner, channelBinding, `in:${channelInbound}`, encoded[7]],
     );
     const keys = { k1: randomBytes(32).toString('base64'), k2: randomBytes(32).toString('base64') };
     const run = (apply: boolean) => rotateCredentials(pool, { apply, batchSize: 1 });
@@ -313,7 +311,7 @@ suite('security audit and credential rotation on PG16', () => {
     process.env.APP_CREDENTIAL_KEYRING_JSON = JSON.stringify({ active: 'k1', keys });
     const plan = await run(false);
     expect(plan.rotated).toBe(0);
-    expect(plan.wouldRotate).toBe(13);
+    expect(plan.wouldRotate).toBe(11);
     expect(await read('tencent_docs_connections', 'token_ciphertext')).toBe(encoded[0]!);
     const before = await listOwnerSecurityAuditEvents(pool, owner);
     expect(before.items.some((item) => item.event_type === 'credential.key_rotation')).toBe(false);

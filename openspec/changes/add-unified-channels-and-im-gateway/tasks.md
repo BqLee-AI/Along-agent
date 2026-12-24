@@ -17,10 +17,10 @@
 
 ## 增量 2：逐业务单写者切流存量 4 套微信投递与退出双写
 
-- [ ] 2.1 按 `news-briefings` → `run-result-wechat` → `standing-tasks` → `proactive-service` 顺序执行单写者切流：每个模块停用旧 `pending` 扫描器，将存量 `pending` 移交 `channel_deliveries`（冻结原 `binding_id` 与业务 `idempotency_key`），存量 `sending` 仅由原路径收尾或收敛 `unknown` 绝不重入队，终态行保留只读事实绝不重发；保留各模块原有前置授权检查与 `wechat-v1` 等响应格式兼容。
-- [ ] 2.2 统一外部回复由 `agent` / 数据所有者产出受控外部投递投影（`channels` 不维护工具名黑名单），并实现 IM 接纳 Run 与 `freezeRunWechat` 归并为 1 条逻辑终态投递（`im_run_reply:<run_id>:wechat_ilink`，严格遵循单次受理与 429 有限退避语义）。
-- [ ] 2.3 满足退出条件（4 模块全部切流、旧表无活跃 `pending`/`sending` 行、升级回归全绿）后，删除 4 处旧微信发送扫描器并退出 `news_wechat_bindings` 兼容双写（旧表保留只读）。
-- [ ] 2.4 **增量 2 验收（D3/D8/D10）**：历史升级夹具验证 4 套存量投递在 `pending`/`sending`/`accepted`/`failed`/`unknown` 五态下的单写者切流零双发、零漏发、零重发历史终态；验证解绑/后台暂停先于许可拦截。
+- [x] 2.1 按 `news-briefings` → `run-result-wechat` → `standing-tasks` → `proactive-service` 顺序执行单写者切流：每个模块停用旧 `pending` 扫描器，将存量 `pending` 移交 `channel_deliveries`（冻结原 `binding_id` 与业务 `idempotency_key`），存量 `sending` 仅由原路径收尾或收敛 `unknown` 绝不重入队，终态行保留只读事实绝不重发；保留各模块原有前置授权检查与 `wechat-v1` 等响应格式兼容。
+- [x] 2.2 统一外部回复由 `agent` / 数据所有者产出受控外部投递投影（`channels` 不维护工具名黑名单），并实现 IM 接纳 Run 与 `freezeRunWechat` 归并为 1 条逻辑终态投递（`im_run_reply:<run_id>:wechat_ilink`，严格遵循单次受理与 429 有限退避语义）。
+- [x] 2.3 满足退出条件（4 模块全部切流、旧表无活跃 `pending`/`sending` 行、升级回归全绿）后，删除 4 处旧微信发送扫描器并退出 `news_wechat_bindings` 兼容双写（旧表保留只读）。
+- [x] 2.4 **增量 2 验收（D3/D8/D10）**：历史升级夹具验证 4 套存量投递在 `pending`/`sending`/`accepted`/`failed`/`unknown` 五态下的单写者切流零双发、零漏发、零重发历史终态；验证解绑/后台暂停先于许可拦截。
 
 ## 增量 3：提醒可选外推与类型化审批通知
 

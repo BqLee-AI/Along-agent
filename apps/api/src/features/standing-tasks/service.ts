@@ -11,7 +11,6 @@ import { readStandingPrefillSource } from '../conversations/public.js';
 import { assertFeatureEnabled, assertFeatureAndResourceQuota } from '../entitlements/public.js';
 import { lockViewerAccess, readUserPreferences, type ViewerAuthKind } from '../identity/public.js';
 import type { ModelTransportFactory } from '../model-providers/public.js';
-import { sendWechat } from '../news-briefings/public.js';
 import { createOfficeLearning } from '../office-connectors/public.js';
 import {
   createEmailConnectorService,
@@ -24,7 +23,18 @@ import {
   type StandingAuthorityOptions,
   type StandingOffice,
 } from './authority.js';
-import { downloadDraft, runStandingDeliveryTick } from './delivery.js';
+import {
+  downloadDraft,
+  prepareStandingWechatDelivery,
+  runStandingDeliveryTick,
+  verifyStandingWechatDeliverySource,
+} from './delivery.js';
+import type {
+  ChannelDeliveryCandidate,
+  PrePermitResult,
+  SourceFenceResult,
+} from '../channels/public.js';
+import type { PoolClient } from 'pg';
 import {
   requireAuthority,
   requireBackground,
@@ -60,7 +70,6 @@ export type StandingTasksDeps = {
   pauseGate?: BackgroundPauseGate;
   clock?: Clock;
   modelTransport?: ModelTransportFactory;
-  send?: typeof sendWechat;
   origin?: string;
 };
 export type StandingAction = 'pause' | 'resume' | 'stop' | 'trial';
@@ -113,6 +122,11 @@ export interface StandingTasksService {
   tickSchedule(): Promise<void>;
   tick(): Promise<void>;
   tickDelivery(): Promise<void>;
+  prepareWechatDelivery(candidate: ChannelDeliveryCandidate): Promise<PrePermitResult>;
+  verifyWechatDelivery(
+    client: PoolClient,
+    candidate: ChannelDeliveryCandidate,
+  ): Promise<SourceFenceResult>;
 }
 
 export function createStandingTasksService(
@@ -357,7 +371,10 @@ export function createStandingTasksService(
     draft: (actor, id, runId) => downloadDraft(workerDeps, actor, id, runId),
     tickSchedule: () => admitStandingSlots(workerDeps),
     tick: () => runStandingTasksTick(workerDeps),
-    tickDelivery: () =>
-      runStandingDeliveryTick({ ...workerDeps, send: deps.send ?? sendWechat, origin }),
+    tickDelivery: () => runStandingDeliveryTick({ ...workerDeps, origin }),
+    prepareWechatDelivery: (candidate) =>
+      prepareStandingWechatDelivery({ authority, gate }, pool, candidate),
+    verifyWechatDelivery: (client, candidate) =>
+      verifyStandingWechatDeliverySource({ authority, gate, origin }, client, candidate),
   };
 }

@@ -4,6 +4,7 @@ import {
   type ProactiveServiceOptions,
 } from '../../src/features/proactive-service/public.js';
 import type { OfficeEvidence } from '../../src/features/office-connectors/public.js';
+import { runUnifiedChannelDeliveryTick } from '../../src/worker/channel-deliveries.js';
 import { seedPersonalBot } from '../helpers/bot-conversation.js';
 import { seedAdmittedSession, type IntegrationDatabase } from './setup.js';
 
@@ -15,8 +16,9 @@ export async function seedShipment(db: IntegrationDatabase, deadlineIn = 3_600_0
   });
   const wechat = randomUUID();
   await db.pool.query(
-    'INSERT INTO news_wechat_bindings(id,owner_id,platform_user_id,credential_ciphertext) VALUES($1,$2,$3,$4)',
-    [wechat, owner.userId, `fixture-${wechat}`, 'fixture'],
+    `INSERT INTO channel_bindings(id,owner_id,channel_kind,platform_user_id,credential_ciphertext,status)
+     VALUES($1,$2,'wechat_ilink',$3,'fixture','active')`,
+    [wechat, owner.userId, `fixture-${wechat}`],
   );
   const provider = {
     provider_id: randomUUID(),
@@ -77,10 +79,6 @@ export async function seedShipment(db: IntegrationDatabase, deadlineIn = 3_600_0
       readBinding: async () => provider,
       infer,
       time,
-      send: async (_auth, _owner, _binding, _recipient, text) => {
-        deliveries.push(text);
-        return { status: 'unknown' };
-      },
     });
     await service.saveSettings(actor, {
       destination: provider,
@@ -94,7 +92,20 @@ export async function seedShipment(db: IntegrationDatabase, deadlineIn = 3_600_0
         ordinary: 'timely',
       },
     });
-    return service;
+    const origTick = service.tick.bind(service);
+    return {
+      ...service,
+      async tick() {
+        await origTick();
+        await runUnifiedChannelDeliveryTick(db.pool, {
+          proactiveService: service,
+          send: async (_auth, _owner, _binding, _recipient, text) => {
+            deliveries.push(text);
+            return { status: 'unknown' };
+          },
+        });
+      },
+    };
   }
   async function wake() {
     await db.pool.query('UPDATE proactive_service_settings SET probe_at=now() WHERE owner_id=$1', [

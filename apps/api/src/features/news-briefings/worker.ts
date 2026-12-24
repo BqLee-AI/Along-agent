@@ -1,18 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
+import {
+  buildDeliveryIdempotencyKey,
+  enqueueChannelDelivery,
+  type ChannelDeliveryCandidate,
+  type SourceFenceResult,
+} from '../channels/public.js';
 import { isActiveOwner, readUserPreferences } from '../identity/public.js';
 import { lockOwner } from '../model-providers/public.js';
 import { backgroundRunningSql, isBackgroundOpportunitySkipped } from '../oversight/public.js';
 import { resolveWorkerConcurrencyBudget, runBounded } from '../../platform/scheduling/fairness.js';
 import type { TimeContext } from '../time/public.js';
 import { collectNews } from './content.js';
-import { lockActiveWechatBinding, sendWechat } from './public.js';
 import { dailySlot } from './schedule.js';
 
 interface Claim {
   id: string;
   claim_id: string;
+  binding_id: string;
+  local_date: string;
   topics: string[];
   region: string | null;
   cutoff_at: Date;
@@ -20,7 +27,6 @@ interface Claim {
 }
 
 type News = Awaited<ReturnType<typeof collectNews>>;
-
 type SlotResolver = typeof dailySlot;
 
 export async function claimNewsSubscriptions(pool: Pool) {
@@ -77,65 +83,60 @@ async function claimDay(
     `INSERT INTO news_editions (owner_id,binding_id,local_date,timezone_id,cutoff_at,topics,
         region,claim_id,lease_until)
      SELECT $1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+interval '5 minutes'
-     WHERE EXISTS (SELECT FROM news_wechat_bindings
-       WHERE owner_id=$1 AND id=$2 AND revoked_at IS NULL)
+     WHERE EXISTS (SELECT FROM channel_bindings
+       WHERE owner_id=$1 AND channel_kind='wechat_ilink' AND id=$2 AND revoked_at IS NULL)
      ON CONFLICT (owner_id,local_date) DO UPDATE SET claim_id=$8,
        lease_until=clock_timestamp()+interval '5 minutes'
      WHERE news_editions.lease_until<=clock_timestamp()
        AND NOT EXISTS (SELECT FROM news_deliveries WHERE edition_id=news_editions.id)
-     RETURNING id,claim_id,topics,region,cutoff_at,coverage`,
+       AND NOT EXISTS (
+         SELECT FROM channel_deliveries
+          WHERE owner_id=$1 AND channel_kind='wechat_ilink'
+            AND source_kind='news' AND source_id=news_editions.id::text
+       )
+     RETURNING id,claim_id,binding_id,local_date::text,topics,region,cutoff_at,coverage`,
     [ownerId, sub.binding_id, slot.date, timezone, slot.cutoff, sub.topics, sub.region, token],
   );
   return edition ?? null;
 }
 
-async function publish(pool: Pool, ownerId: string, claim: Claim, news: News) {
-  await withOwnerTransaction(pool, ownerId, (client) =>
-    client.query(
-      `UPDATE news_editions SET coverage=$3,items=$4
-       WHERE id=$1 AND claim_id=$2 AND lease_until>clock_timestamp() AND coverage IS NULL`,
-      [claim.id, claim.claim_id, news.coverage, JSON.stringify(news.items)],
-    ),
-  );
+async function enqueueNewsEdition(
+  client: PoolClient,
+  ownerId: string,
+  editionId: string,
+  bindingId: string,
+  localDate: string,
+): Promise<void> {
+  await enqueueChannelDelivery(client, {
+    ownerId,
+    channelKind: 'wechat_ilink',
+    bindingId,
+    sourceKind: 'news',
+    sourceId: editionId,
+    idempotencyKey: buildDeliveryIdempotencyKey({
+      sourceKind: 'news',
+      editionId,
+      channelKind: 'wechat_ilink',
+    }),
+    payloadText: '',
+    metadata: { local_date: localDate },
+  });
 }
 
-async function permit(client: PoolClient, ownerId: string, claim: Claim) {
-  const active = await isActiveOwner(client, ownerId, { lock: 'share' });
-  await lockOwner(client, ownerId);
-  const {
-    rows: [subscription],
-  } = await client.query<{ binding_id: string; enabled: boolean }>(
-    'SELECT binding_id,enabled FROM news_subscriptions WHERE owner_id=$1 FOR UPDATE',
-    [ownerId],
-  );
-  const {
-    rows: [edition],
-  } = await client.query<{
-    binding_id: string;
-    date: string;
-    coverage: News['coverage'];
-    items: News['items'];
-  }>(
-    `SELECT binding_id,local_date::text AS date,coverage,items FROM news_editions
-      WHERE id=$1 AND claim_id=$2 AND lease_until>clock_timestamp() AND coverage IS NOT NULL
-      FOR UPDATE`,
-    [claim.id, claim.claim_id],
-  );
-  if (!edition) return null;
-  const binding =
-    active &&
-    subscription?.enabled &&
-    subscription.binding_id === edition.binding_id &&
-    !(await isBackgroundOpportunitySkipped(client, ownerId, claim.cutoff_at))
-      ? await lockActiveWechatBinding(client, ownerId, edition.binding_id)
-      : null;
-  const send = binding && edition.coverage !== 'failed';
-  const reserved = await client.query(
-    `INSERT INTO news_deliveries (edition_id,status) VALUES ($1,$2)
-     ON CONFLICT DO NOTHING`,
-    [claim.id, send ? 'sending' : 'skipped'],
-  );
-  return reserved.rowCount && send ? { edition, binding } : null;
+async function publishAndEnqueue(pool: Pool, ownerId: string, claim: Claim, news: News) {
+  await withOwnerTransaction(pool, ownerId, async (client) => {
+    const {
+      rows: [updated],
+    } = await client.query<{ id: string; binding_id: string; local_date: string }>(
+      `UPDATE news_editions SET coverage=$3,items=$4
+       WHERE id=$1 AND claim_id=$2 AND lease_until>clock_timestamp() AND coverage IS NULL
+       RETURNING id,binding_id,local_date::text`,
+      [claim.id, claim.claim_id, news.coverage, JSON.stringify(news.items)],
+    );
+    if (updated && news.coverage !== 'failed') {
+      await enqueueNewsEdition(client, ownerId, updated.id, updated.binding_id, updated.local_date);
+    }
+  });
 }
 
 function formatEdition(edition: {
@@ -158,15 +159,68 @@ function formatEdition(edition: {
   return lines.join('\n');
 }
 
+/**
+ * Layer-1 fence for unified channel_deliveries(source_kind='news').
+ * Lock order: users(FOR SHARE) -> lockOwner -> news_subscriptions(FOR UPDATE) ->
+ * news_editions(FOR UPDATE) -> (caller locks channel_deliveries -> channel_bindings FOR SHARE).
+ */
+export async function verifyNewsDeliverySource(
+  client: PoolClient,
+  candidate: ChannelDeliveryCandidate,
+): Promise<SourceFenceResult> {
+  await lockOwner(client, candidate.owner_id);
+  const {
+    rows: [subscription],
+  } = await client.query<{ binding_id: string; enabled: boolean }>(
+    'SELECT binding_id,enabled FROM news_subscriptions WHERE owner_id=$1 FOR UPDATE',
+    [candidate.owner_id],
+  );
+  const {
+    rows: [edition],
+  } = await client.query<{
+    binding_id: string;
+    date: string;
+    cutoff_at: Date;
+    coverage: News['coverage'] | null;
+    items: News['items'] | null;
+  }>(
+    `SELECT binding_id,local_date::text AS date,cutoff_at,coverage,items
+       FROM news_editions
+      WHERE id=$1 AND owner_id=$2
+      FOR UPDATE`,
+    [candidate.source_id, candidate.owner_id],
+  );
+  if (!edition || edition.coverage === null || edition.items === null) {
+    return { ok: false, failureCode: 'edition_unavailable' };
+  }
+  if (edition.coverage === 'failed') {
+    return { ok: false, failureCode: 'edition_failed' };
+  }
+  if (!subscription?.enabled || subscription.binding_id !== edition.binding_id) {
+    return { ok: false, failureCode: 'subscription_changed' };
+  }
+  if (edition.binding_id !== candidate.binding_id) {
+    return { ok: false, failureCode: 'binding_mismatch' };
+  }
+  if (await isBackgroundOpportunitySkipped(client, candidate.owner_id, edition.cutoff_at)) {
+    return { ok: false, failureCode: 'background_paused' };
+  }
+  return {
+    ok: true,
+    payloadText: formatEdition({
+      date: edition.date,
+      coverage: edition.coverage,
+      items: edition.items,
+    }),
+  };
+}
+
+/** Collect and enqueue daily news editions; outbound delivery runs via features/channels. */
 export async function runNewsTick(
   pool: Pool,
   time: TimeContext,
-  { resolveSlot = dailySlot, collect = collectNews, send = sendWechat } = {},
+  { resolveSlot = dailySlot, collect = collectNews } = {},
 ) {
-  await withSystemClient(pool, (client) =>
-    client.query(`UPDATE news_deliveries SET status='unknown'
-      WHERE status='sending' AND permitted_at < clock_timestamp()-interval '5 minutes'`),
-  );
   const rows = await claimNewsSubscriptions(pool);
   const results = await runBounded(
     rows,
@@ -184,26 +238,31 @@ export async function runNewsTick(
             region: claim.region,
             cutoff: claim.cutoff_at,
           });
-          await publish(pool, ownerId, claim, news);
+          await publishAndEnqueue(pool, ownerId, claim, news);
+        } else if (claim.coverage !== 'failed') {
+          // Recover an already-published edition whose enqueue did not commit before crash.
+          await withOwnerTransaction(pool, ownerId, async (client) => {
+            await lockOwner(client, ownerId);
+            const {
+              rows: [edition],
+            } = await client.query<{ binding_id: string; local_date: string }>(
+              `SELECT binding_id,local_date::text
+                 FROM news_editions
+                WHERE id=$1 AND owner_id=$2 AND claim_id=$3 AND lease_until>clock_timestamp()
+                  AND coverage IN ('complete','partial')
+                FOR UPDATE`,
+              [claim.id, ownerId, claim.claim_id],
+            );
+            if (!edition) return;
+            await enqueueNewsEdition(
+              client,
+              ownerId,
+              claim.id,
+              edition.binding_id,
+              edition.local_date,
+            );
+          });
         }
-        const reserved = await withOwnerTransaction(pool, ownerId, (client) =>
-          permit(client, ownerId, claim),
-        );
-        if (!reserved) return;
-        const { edition, binding } = reserved;
-        const { status } = await send(
-          binding.credential_ciphertext,
-          ownerId,
-          edition.binding_id,
-          binding.platform_user_id,
-          formatEdition(edition),
-        );
-        await withOwnerTransaction(pool, ownerId, (client) =>
-          client.query(
-            `UPDATE news_deliveries SET status=$2 WHERE edition_id=$1 AND status='sending'`,
-            [claim.id, status],
-          ),
-        );
       } finally {
         await withOwnerTransaction(pool, ownerId, (client) =>
           client.query(
