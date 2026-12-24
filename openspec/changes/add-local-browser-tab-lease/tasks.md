@@ -7,10 +7,10 @@
 
 ## 2. Phase 2-2：Chrome/Edge MV3 单页 CDP 执行器与侧栏接管 UI
 
-- [ ] 2.1 在 `apps/extension/public/manifest.json` 仅新增 `optional_permissions: ["debugger"]`（保持固定 `permissions` 为 `sidePanel`、`activeTab`、`scripting`、`storage` 与 `background.ts` 零被动监听），并更新 `apps/extension/test/manifest.test.ts`
-- [ ] 2.2 实现单标签页 CDP 执行器：通过用户显式手势请求 `debugger` 并仅 attach 目标 `http(s)` 标签页（拒绝 `chrome://`/`edge://`/`chrome-extension://`/`file://`/无痕页），复用 Phase 1 融合 DOM/Shadow DOM 感知、局部涂黑遮盖截图 + Set-of-Mark（绝不读取输入框值/cookie/storage）以及 `observe`/`click`/`hover`/`fill`/`select`/`press`/`scroll`/`wait_for`/`dialog`/`extract`/`batch`（≤4 步）动作原语
-- [ ] 2.3 实现执行端硬护栏：同源锁（跨站立即停下返回 `origin_changed` 等待本人显式授权）、高影响提交/不可逆动作执行前拦截（返回可读 `pending_action` 摘要与冻结摘要而非直接点击）及三路即时熔断（Chrome 原生调试条取消 / 关闭标签页 / 侧栏停止按钮）
-- [ ] 2.4 在 `apps/extension/src/{api-client,state,sidepanel}.ts` 实现侧栏「接管当前标签页」、实时动作状态与停止按钮、跨站一键放行、高风险动作一键「批准并继续」及长轮询生命周期管理，补齐扩展单元测试
+- [x] 2.1 在 `apps/extension/public/manifest.json` 仅新增 `optional_permissions: ["debugger"]`（保持固定 `permissions` 为 `sidePanel`、`activeTab`、`scripting`、`storage` 与 `background.ts` 零被动监听），并更新 `apps/extension/test/manifest.test.ts`
+- [x] 2.2 实现单标签页 CDP 执行器：通过用户显式手势请求 `debugger` 并仅 attach 目标 `http(s)` 标签页（拒绝 `chrome://`/`edge://`/`chrome-extension://`/`file://`/无痕页），复用 Phase 1 融合 DOM/Shadow DOM 感知、局部涂黑遮盖截图 + Set-of-Mark（绝不读取输入框值/cookie/storage）以及 `observe`/`click`/`hover`/`fill`/`select`/`press`/`scroll`/`wait_for`/`dialog`/`extract`/`batch`（≤4 步）动作原语
+- [x] 2.3 实现执行端硬护栏：同源锁（跨站立即停下返回 `origin_changed` 等待本人显式授权）、高影响提交/不可逆动作执行前拦截（返回可读 `pending_action` 摘要与冻结摘要而非直接点击）及三路即时熔断（Chrome 原生调试条取消 / 关闭标签页 / 侧栏停止按钮）
+- [x] 2.4 在 `apps/extension/src/{api-client,state,sidepanel}.ts` 实现侧栏「接管当前标签页」、实时动作状态与停止按钮、跨站一键放行、高风险动作一键「批准并继续」及长轮询生命周期管理，补齐扩展单元测试
 
 ## 3. Phase 2-3：共用大脑双后端接入、Web 入口与文档收口
 
