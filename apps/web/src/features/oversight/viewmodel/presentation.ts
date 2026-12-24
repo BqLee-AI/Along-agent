@@ -53,6 +53,14 @@ export function activityBadge(entry: ActivityEntry) {
     if (entry.status === 'accepted') return '微信已受理（未确认手机实收）';
     if (entry.status === 'unknown') return '投递结果未知（不会自动重发）';
   }
+  if (entry.category === 'delivery' && entry.id.startsWith('reminder-channel:')) {
+    if (entry.status === 'pending') return '待外推';
+    if (entry.status === 'sending') return '正在外推';
+    if (entry.status === 'accepted') return '微信已受理（不代表手机实收）';
+    if (entry.status === 'unknown') return '投递结果未知（不会自动重发）';
+    if (entry.status === 'skipped') return '已跳过';
+    if (entry.status === 'failed') return '发送失败';
+  }
   if (entry.category === 'delivery') {
     if (entry.status === 'recorded') return '站内已记录';
     if (entry.status === 'pending') return '尚无通道结果';

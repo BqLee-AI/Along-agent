@@ -13,6 +13,7 @@ import {
   getApprovalDetail,
   listApprovalsForOwner,
 } from '../../src/features/approvals/public.js';
+import { withOwnerTransaction } from '../../src/db/transaction.js';
 import { loadTimeContext } from '../../src/features/time/public.js';
 import {
   createIntegrationDatabase,
@@ -168,19 +169,21 @@ maybe('approvals read routes', () => {
   it('recovers the actual cancelled target, not a consumed creation reference', async () => {
     const seed = await seedApproval(pool);
     const created = await confirm(pool, seed.ownerId, seed.id);
-    const cancel = await createCancelTaskApproval(pool, {
-      ownerId: seed.ownerId,
-      conversationId: randomUUID(),
-      originalText: '取消喝水提醒',
-      wallTime: '2026-11-02 09:20',
-      timezoneId: 'Asia/Shanghai',
-      fold: 0,
-      offsetSeconds: 28800,
-      tzdbVersion: '2024a',
-      fireAtUtc: new Date(Date.now() + 25 * 3600_000).toISOString(),
-      targetTaskId: created.task_id,
-      expectedStateVersion: 1,
-    });
+    const cancel = await withOwnerTransaction(pool, seed.ownerId, (client) =>
+      createCancelTaskApproval(client, {
+        ownerId: seed.ownerId,
+        conversationId: randomUUID(),
+        originalText: '取消喝水提醒',
+        wallTime: '2026-11-02 09:20',
+        timezoneId: 'Asia/Shanghai',
+        fold: 0,
+        offsetSeconds: 28800,
+        tzdbVersion: '2024a',
+        fireAtUtc: new Date(Date.now() + 25 * 3600_000).toISOString(),
+        targetTaskId: created.task_id,
+        expectedStateVersion: 1,
+      }),
+    );
     const consumed = await confirm(pool, seed.ownerId, cancel.approvalId);
     expect(consumed.task_id).toBe(created.task_id);
     const before = await historyFacts(pool, seed.ownerId);

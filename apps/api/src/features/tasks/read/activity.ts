@@ -2,6 +2,7 @@ import { sendKeyFor } from '../scheduler/policy.js';
 import type { Pool } from 'pg';
 import { withOwnerTransaction } from '../../../db/transaction.js';
 import { unauthorized } from '../../../platform/errors.js';
+import { listReminderChannelActivity } from '../../channels/public.js';
 import { readViewerAccess } from '../../identity/public.js';
 import { getReceivedInApp, listNoticeActivity } from '../../notifications/public.js';
 import type { ActivityEntry, ActivityQuery } from '../../oversight/public.js';
@@ -132,6 +133,39 @@ export async function readTaskActivity(pool: Pool, query: ActivityQuery): Promis
           status: send.status,
           label: send.status === 'pending' ? '提醒投递已排队' : '提醒投递结果暂未核实',
           href: taskLink(send.task_id),
+        });
+      }
+      const localPreflightFailures = new Set([
+        'recipient_mismatch',
+        'credential_unavailable',
+        'channel_unsupported',
+      ]);
+      const externalRows = await listReminderChannelActivity(client, ownerId, limit);
+      for (const row of externalRows) {
+        const channelLabel = row.channel_kind === 'feishu_bot' ? '飞书' : '微信';
+        const statusLabel =
+          row.status === 'accepted'
+            ? '通道已受理（不代表手机实收）'
+            : row.status === 'unknown'
+              ? '投递结果未知（不会自动重发）'
+              : row.status === 'failed'
+                ? row.failure_code && localPreflightFailures.has(row.failure_code)
+                  ? '本地预检未通过（未发起外部发送）'
+                  : '通道明确未受理'
+                : row.status === 'skipped'
+                  ? row.attempt_count > 0
+                    ? '本次已跳过发送'
+                    : '已跳过（发送前拦截）'
+                  : row.status === 'sending'
+                    ? '正在投递'
+                    : '待外推';
+        entries.push({
+          id: `reminder-channel:${row.id}`,
+          recordedAt: row.recorded_at.toISOString(),
+          category: 'delivery',
+          status: row.status,
+          label: `提醒${channelLabel}外推 · ${statusLabel}`,
+          href: `/tasks/${encodeURIComponent(row.source_id)}`,
         });
       }
       entries.sort((a, b) => b.recordedAt.localeCompare(a.recordedAt) || a.id.localeCompare(b.id));

@@ -21,6 +21,7 @@ import {
 import { AnimatePresence, motion, useIsPresent, usePresenceData } from 'motion/react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
+import { ApiReadError } from '@/shared/http/client';
 import { instant, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { ErrorNotice, PageHeading } from '@/shared/ui/page';
 import {
@@ -28,8 +29,11 @@ import {
   pollWechat,
   readNewsCsrf,
   readWechat,
+  readWechatPreferences,
   testWechat,
   unbindWechat,
+  writeWechatPreference,
+  type WechatChannelPreferences,
   type WechatPair,
   type WechatPoll,
   type WechatTestStatus,
@@ -197,6 +201,7 @@ function WechatLogo() {
 export function WechatConnectionScreen() {
   const reduced = useReducedContentMotion();
   const [bindingId, setBindingId] = useState<string | null>();
+  const [preferences, setPreferences] = useState<WechatChannelPreferences | null>(null);
   const [revision, setRevision] = useState(0);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogMode, setDialogMode] = useState<'onboard' | 'manage'>('onboard');
@@ -225,7 +230,20 @@ export function WechatConnectionScreen() {
     const controller = new AbortController();
     void readWechat(controller.signal).then(
       (value) => {
-        if (!controller.signal.aborted) setBindingId(value.binding_id);
+        if (controller.signal.aborted) return;
+        setBindingId(value.binding_id);
+        if (!value.binding_id) {
+          setPreferences(null);
+          return;
+        }
+        void readWechatPreferences(controller.signal).then(
+          (prefs) => {
+            if (!controller.signal.aborted) setPreferences(prefs);
+          },
+          (failure) => {
+            if (!controller.signal.aborted) setError(failureMessage(failure));
+          },
+        );
       },
       (failure) => {
         if (!controller.signal.aborted) setError(failureMessage(failure));
@@ -396,11 +414,66 @@ export function WechatConnectionScreen() {
     });
   }
 
+  function togglePreference(sourceKind: 'reminder' | 'approval_notice', enabled: boolean) {
+    if (enabled && !bindingId) {
+      setError('当前未检测到有效的微信绑定，请刷新状态后重试。');
+      return;
+    }
+    void perform(async (signal) => {
+      try {
+        const saved = await writeWechatPreference(
+          enabled
+            ? { source_kind: sourceKind, enabled: true, binding_id: bindingId! }
+            : { source_kind: sourceKind, enabled: false },
+          await readNewsCsrf(signal),
+          signal,
+        );
+        if (signal.aborted) return;
+        setPreferences((prev) => ({
+          binding_id: saved.binding_id ?? prev?.binding_id ?? bindingId ?? null,
+          reminder: sourceKind === 'reminder' ? saved.enabled : (prev?.reminder ?? false),
+          approval_notice:
+            sourceKind === 'approval_notice' ? saved.enabled : (prev?.approval_notice ?? false),
+        }));
+        const label = sourceKind === 'reminder' ? '提醒微信外推' : '审批待确认通知';
+        setMessage(
+          saved.enabled ? `已开启${label}（仅对后续新触发或新审批生效）。` : `已关闭${label}。`,
+        );
+      } catch (failure) {
+        if (signal.aborted) return;
+        if (
+          failure instanceof ApiReadError &&
+          (failure.status === 409 || failure.code === 'STATE_CONFLICT')
+        ) {
+          // Re-sync binding and preferences so a stale tab cannot enable notices on a rebound account.
+          try {
+            const latest = await readWechat(signal);
+            if (!signal.aborted) {
+              setBindingId(latest.binding_id);
+              if (!latest.binding_id) {
+                setPreferences(null);
+              } else {
+                const latestPrefs = await readWechatPreferences(signal);
+                if (!signal.aborted) setPreferences(latestPrefs);
+              }
+            }
+          } catch {
+            setRevision((value) => value + 1);
+          }
+          setError('微信绑定已变更，已刷新最新连接与开关状态，请确认后重试。');
+          return;
+        }
+        throw failure;
+      }
+    });
+  }
+
   function unbind() {
     void perform(async (signal) => {
       const result = await unbindWechat(await readNewsCsrf(signal), signal);
       if (signal.aborted) return;
       setBindingId(result.binding_id);
+      setPreferences(null);
       setConfirmUnbind(false);
       setDialogOpen(false);
       setMessage('微信已解绑。');
@@ -414,9 +487,9 @@ export function WechatConnectionScreen() {
   }
 
   const subtitle = bindingId
-    ? '已绑定微信，可接收每日简报与测试消息'
+    ? '已绑定微信，可按需开启简报、提醒与审批通知推送'
     : bindingId === null
-      ? '扫码绑定微信，在微信接收每日简报'
+      ? '扫码绑定微信，在微信接收你开启的通知与简报'
       : error
         ? '状态暂不可用，请重试'
         : '正在检查微信连接状态…';
@@ -544,6 +617,52 @@ export function WechatConnectionScreen() {
               )}
 
               <div className="space-y-2.5">
+                <div className="space-y-2.5 rounded-xl border border-separator bg-muted/25 p-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-sm font-medium text-foreground">提醒微信外推</p>
+                      <p className="text-xs text-muted-foreground">
+                        默认关闭；开启后仅对后续新到点提醒尝试外推，受理不声称手机实收。
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant={preferences?.reminder ? 'solid' : 'glass'}
+                      size="sm"
+                      aria-pressed={Boolean(preferences?.reminder)}
+                      disabled={busy || confirmUnbind || preferences === null}
+                      onClick={() => togglePreference('reminder', !preferences?.reminder)}
+                    >
+                      {preferences?.reminder ? '已开启' : '已关闭'}
+                    </Button>
+                  </div>
+                  <div className="border-t border-separator/70 pt-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-sm font-medium text-foreground">待确认审批微信通知</p>
+                        <p className="text-xs text-muted-foreground">
+                          默认关闭；仅发送类型标题与网页详情深链，不发送敏感内容，也不支持回复确认。
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant={preferences?.approval_notice ? 'solid' : 'glass'}
+                        size="sm"
+                        aria-pressed={Boolean(preferences?.approval_notice)}
+                        disabled={busy || confirmUnbind || preferences === null}
+                        onClick={() =>
+                          togglePreference('approval_notice', !preferences?.approval_notice)
+                        }
+                      >
+                        {preferences?.approval_notice ? '已开启' : '已关闭'}
+                      </Button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] leading-4 text-muted-foreground">
+                    关闭再重新开启不会补发旧的待发送记录；解绑或换绑后需重新开启。
+                  </p>
+                </div>
+
                 <div className="flex items-center justify-between gap-3 rounded-xl border border-separator bg-muted/25 p-3.5">
                   <div className="min-w-0 space-y-0.5">
                     <p className="text-sm font-medium text-foreground">通道测试</p>

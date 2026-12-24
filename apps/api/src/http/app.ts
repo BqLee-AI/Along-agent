@@ -42,7 +42,10 @@ import { createTaskController, taskWriteScopes } from '../features/tasks/control
 import { createMemoryController, memoryWriteScopes } from '../features/memory/controller.js';
 import { syncDefaultAccountMemoryGrantInTx } from '../features/memory/public.js';
 import { createNewsController } from '../features/news-briefings/controller.js';
-import { createChannelsController } from '../features/channels/controller.js';
+import {
+  channelPreferenceWritePath,
+  createChannelsController,
+} from '../features/channels/controller.js';
 import { adminSearchBudgetPath, createSearchBudgetController } from './search-budget-controller.js';
 import { createFeishuController } from '../features/office-connectors/controller.js';
 import { createOfficeLearningController } from '../features/office-connectors/learning/controller.js';
@@ -215,6 +218,8 @@ export function createApp(deps: AppDeps) {
         const newsWrite =
           (request.method === 'PUT' && pathname === '/api/v1/news/subscription') ||
           (request.method === 'DELETE' && pathname === '/api/v1/channels/wechat');
+        const channelPrefWrite =
+          request.method === 'PUT' && pathname === channelPreferenceWritePath;
         const skillPatch = isSkillPatch(request.method, pathname);
         const mcpServerPatch = isMcpServerPatch(request.method, pathname);
         const storageDelete =
@@ -224,6 +229,7 @@ export function createApp(deps: AppDeps) {
         const searchBudgetWrite = request.method === 'PUT' && pathname === adminSearchBudgetPath;
         if (
           !newsWrite &&
+          !channelPrefWrite &&
           !storageDelete &&
           !workspaceDelete &&
           !skillPatch &&
@@ -235,6 +241,7 @@ export function createApp(deps: AppDeps) {
           return unsupportedMethod(request, !!deps.pool, access);
         if (
           newsWrite ||
+          channelPrefWrite ||
           storageDelete ||
           workspaceDelete ||
           skillPatch ||

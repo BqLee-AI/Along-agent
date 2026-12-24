@@ -131,6 +131,21 @@ async function revokeActiveBindings(
      WHERE owner_id = $1 AND channel_kind = $2 AND revoked_at IS NULL`,
     [ownerId, WECHAT_KIND],
   );
+  // Reset preferences pointing at revoked bindings so rebinding never silently inherits them.
+  const revokedIds = rows.map((row) => row.id);
+  if (revokedIds.length > 0) {
+    await client.query(
+      `UPDATE channel_notification_preferences
+       SET enabled = false,
+           binding_id = NULL,
+           revision = revision + 1,
+           updated_at = clock_timestamp()
+       WHERE owner_id = $1
+         AND channel_kind = $2
+         AND binding_id = ANY($3::uuid[])`,
+      [ownerId, WECHAT_KIND, revokedIds],
+    );
+  }
   return rows[0]?.id;
 }
 

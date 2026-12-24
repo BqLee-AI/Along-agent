@@ -45,10 +45,10 @@ export const INBOUND_STATUSES = [
 export type InboundStatus = (typeof INBOUND_STATUSES)[number];
 
 export type ChannelSendResult =
-  | { status: 'accepted'; receiptId?: string }
-  | { status: 'failed'; failureCode?: string; retryable?: boolean }
-  | { status: 'unknown'; failureCode?: string }
-  | { status: 'skipped'; failureCode: 'past_fire_window_after_permit' };
+  | { status: 'accepted'; receiptId?: string; transportInvoked?: boolean }
+  | { status: 'failed'; failureCode?: string; retryable?: boolean; transportInvoked?: boolean }
+  | { status: 'unknown'; failureCode?: string; transportInvoked?: boolean }
+  | { status: 'skipped'; failureCode: 'past_fire_window_after_permit'; transportInvoked?: false };
 
 export interface ChannelSendOptions {
   /** Final deadline rechecked immediately before invoking the HTTP transport. */

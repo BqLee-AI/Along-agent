@@ -18,6 +18,7 @@ import { runIdentityMailTick } from '../features/identity/public.js';
 import { runStorageGcTick } from '../features/storage/public.js';
 import { configuredStorage } from '../platform/object-storage/index.js';
 import { runNewsTick } from '../features/news-briefings/worker.js';
+import type { ExternalActionConfig } from '../features/approvals/public.js';
 import type { ProactiveService } from '../features/proactive-service/public.js';
 import type { StandingTasksService } from '../features/standing-tasks/public.js';
 import type { TimeContext } from '../features/time/public.js';
@@ -39,6 +40,7 @@ export interface WorkerLoopOptions {
   timeContext?: TimeContext;
   standingTasks?: Pick<StandingTasksService, 'prepareWechatDelivery' | 'verifyWechatDelivery'>;
   proactiveService?: Pick<ProactiveService, 'prepareWechatDelivery' | 'verifyWechatDelivery'>;
+  externalActionConfig?: ExternalActionConfig;
   runFollowups?: (reportError: (error: unknown) => void) => Promise<WakeableTickResult | void>;
   /** Optional local wake subscription (e.g. `driver.onSlotReleased`) for followups. */
   subscribeFollowupWake?: (onWake: () => void) => () => void;
@@ -134,6 +136,7 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
       activeChannelDeliveryTick = runUnifiedChannelDeliveryTick(pool, {
         standingTasks: options.standingTasks,
         proactiveService: options.proactiveService,
+        externalActionConfig: options.externalActionConfig,
       })
         .then(() => undefined)
         .catch((error: unknown) => onError('channel-deliveries', error))

@@ -70,6 +70,7 @@ BEGIN
       target_schema
     );
     EXECUTE format('GRANT UPDATE (credential_ciphertext, status, updated_at) ON TABLE %I.channel_bindings TO along_worker', target_schema);
+    EXECUTE format('GRANT UPDATE (updated_at) ON TABLE %I.channel_notification_preferences TO along_worker', target_schema);
     EXECUTE format('GRANT UPDATE (secret_ciphertext) ON TABLE %I.channel_pairings TO along_worker', target_schema);
     EXECUTE format('GRANT UPDATE (active_conversation_id, default_bot_id, updated_at) ON TABLE %I.channel_inbound_authorizations TO along_worker', target_schema);
     EXECUTE format(

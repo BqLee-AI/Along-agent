@@ -211,12 +211,20 @@ export async function startApplication(
       });
     }
     if (background) {
-      const { pool, runDriver, officeLearning, proactiveService, standingTasks } = background;
+      const {
+        pool,
+        runDriver,
+        officeLearning,
+        proactiveService,
+        standingTasks,
+        externalActionConfig,
+      } = background;
       worker = startWorkerLoop({
         pool,
         timeContext,
         standingTasks,
         proactiveService,
+        externalActionConfig,
         runFollowups: (reportError) => runFollowupTick(background, reportError),
         subscribeFollowupWake: runDriver ? (onWake) => runDriver.onSlotReleased(onWake) : undefined,
       });

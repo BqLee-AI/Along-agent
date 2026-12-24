@@ -1,5 +1,9 @@
 import type { Pool, PoolClient } from 'pg';
 import { withOwnerRead } from '../../../db/transaction.js';
+import {
+  listChannelDeliveryDetailsForSource,
+  type ChannelDeliveryDetail,
+} from '../../channels/public.js';
 import { getTaskNotifications, type TaskNotification } from '../../notifications/public.js';
 import {
   decodeCursor,
@@ -56,6 +60,7 @@ export interface TaskDetail extends TaskListItem {
   recreated_from: string | null;
   created_at: string;
   notifications: TaskNotification[];
+  external_deliveries: ChannelDeliveryDetail[];
 }
 
 export interface TaskEventItem {
@@ -149,6 +154,12 @@ export async function getTaskDetail(
     if (lookup.forbidden) throw forbidden('task not found') as ApplicationError;
     const row = lookup.row;
     const notifications = await getTaskNotifications(client, ownerId, taskId);
+    const externalDeliveries = await listChannelDeliveryDetailsForSource(
+      client,
+      ownerId,
+      'reminder',
+      taskId,
+    );
     return {
       ...taskListItem(row),
       ...(row.series_id !== null
@@ -163,6 +174,7 @@ export async function getTaskDetail(
       recreated_from: row.recreated_from_task_id,
       created_at: row.created_at.toISOString(),
       notifications,
+      external_deliveries: externalDeliveries,
     };
   });
 }

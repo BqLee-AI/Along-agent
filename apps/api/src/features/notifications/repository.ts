@@ -30,6 +30,8 @@ export async function listNoticeActivity(
 
 export interface ReceivedNoticeRow {
   id: string;
+  title: string;
+  body: string;
   fireAtUtc: Date;
   expectedStateVersion: number;
 }
@@ -41,7 +43,7 @@ export async function findReceivedNotice(
   idempotencyKey: string,
 ): Promise<ReceivedNoticeRow | null> {
   const { rows } = await client.query<ReceivedNoticeRow>(
-    `SELECT id, fire_at_utc AS "fireAtUtc",
+    `SELECT id, title, body, fire_at_utc AS "fireAtUtc",
        expected_state_version AS "expectedStateVersion"
      FROM notifications
      WHERE owner_id = $1 AND task_id = $2 AND idempotency_key = $3

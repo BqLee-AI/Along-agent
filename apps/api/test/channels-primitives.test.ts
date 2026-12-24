@@ -209,6 +209,7 @@ describe('wechat-ilink adapter deterministic send and classification', () => {
       ).toEqual({
         status: 'accepted',
         receiptId: '42',
+        transportInvoked: true,
       });
       expect(sentClientIds[0]).toBe(clientId);
 
@@ -218,6 +219,7 @@ describe('wechat-ilink adapter deterministic send and classification', () => {
       ).toEqual({
         status: 'unknown',
         failureCode: 'missing_receipt',
+        transportInvoked: true,
       });
       // Explicit non-zero 429 and empty 429 -> retryable failed.
       expect(
@@ -226,6 +228,7 @@ describe('wechat-ilink adapter deterministic send and classification', () => {
         status: 'failed',
         failureCode: 'http_429',
         retryable: true,
+        transportInvoked: true,
       });
       expect(
         await provider.send(ciphertext, owner, bindingId, 'wx-user-1', 'hello', clientId),
@@ -233,6 +236,7 @@ describe('wechat-ilink adapter deterministic send and classification', () => {
         status: 'failed',
         failureCode: 'http_429',
         retryable: true,
+        transportInvoked: true,
       });
       // Body read failure, opaque message_id, ret:0, numeric message_id on 429 -> all unknown.
       for (let i = 0; i < 4; i++) {
@@ -241,6 +245,7 @@ describe('wechat-ilink adapter deterministic send and classification', () => {
         ).toEqual({
           status: 'unknown',
           failureCode: 'ambiguous_http_429',
+          transportInvoked: true,
         });
       }
       expect(
@@ -249,6 +254,7 @@ describe('wechat-ilink adapter deterministic send and classification', () => {
         status: 'failed',
         failureCode: 'http_400',
         retryable: false,
+        transportInvoked: true,
       });
       for (const expected of ['unknown', 'unknown', 'unknown', 'unknown'] as const) {
         const result = await provider.send(
@@ -416,6 +422,7 @@ describe('wechat-ilink adapter deterministic send and classification', () => {
           status: 'failed',
           failureCode: expectedCode,
           retryable: false,
+          transportInvoked: false,
         });
       }
       const untrusted = sealWechatIlinkBinding('owner', 'binding', {
@@ -428,6 +435,7 @@ describe('wechat-ilink adapter deterministic send and classification', () => {
         status: 'failed',
         failureCode: 'credential_unavailable',
         retryable: false,
+        transportInvoked: false,
       });
       expect(sendCalls).toBe(0);
     } finally {
@@ -447,6 +455,8 @@ describe('channels HTTP controller mount compatibility', () => {
     });
     for (const [method, path] of [
       ['GET', '/api/v1/channels/wechat'],
+      ['GET', '/api/v1/channels/wechat/preferences'],
+      ['PUT', '/api/v1/channels/wechat/preferences'],
       ['POST', '/api/v1/channels/wechat/pair'],
       ['POST', '/api/v1/channels/wechat/poll'],
       ['POST', '/api/v1/channels/wechat/test'],

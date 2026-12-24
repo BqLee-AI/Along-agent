@@ -4,10 +4,22 @@ import {
   prepareRunWechatResult,
   type ExternalReplyProjection,
 } from '../agent/execution/result/wechat-summary.js';
+import { lockDocumentApprovalNoticeAuthority } from '../agent/run/public.js';
 import { withOwnerTransaction, withSystemClient } from '../db/transaction.js';
+import {
+  createExternalActionApprovalProjection,
+  formatExternalActionNoticePayload,
+  verifyDocumentApprovalForNotice,
+  verifyReminderApprovalForNotice,
+  type DocumentRunAuthorityCheck,
+  type ExternalActionConfig,
+  type ExternalActionDisclosurePreparation,
+} from '../features/approvals/public.js';
 import {
   runChannelDeliveryTick,
   type ChannelDeliveryCandidate,
+  type ChannelSendAuditSubject,
+  type ChannelSendResult,
   type DeliverChannelOptions,
   type PrePermitResult,
   type SourceFenceResult,
@@ -19,6 +31,10 @@ import { backgroundPauseGate, backgroundRunningSql } from '../features/oversight
 import type { ProactiveService } from '../features/proactive-service/public.js';
 import { verifyBotRunDeliverySource } from '../features/run-result-wechat/public.js';
 import type { StandingTasksService } from '../features/standing-tasks/public.js';
+import {
+  recordReminderCancelBreachIfCancelled,
+  verifyReminderDeliverySource,
+} from '../features/tasks/public.js';
 import { ownerRankSql } from '../platform/scheduling/fairness.js';
 
 const DEFAULT_PAUSED_BATCH_SIZE = 20;
@@ -26,9 +42,12 @@ const DEFAULT_PAUSED_BATCH_SIZE = 20;
 export interface UnifiedChannelDeliveryDeps {
   standingTasks?: Pick<StandingTasksService, 'prepareWechatDelivery' | 'verifyWechatDelivery'>;
   proactiveService?: Pick<ProactiveService, 'prepareWechatDelivery' | 'verifyWechatDelivery'>;
+  externalActionConfig?: ExternalActionConfig;
+  lockDocumentApprovalAuthority?: DocumentRunAuthorityCheck;
   projectReply?: ExternalReplyProjection;
   send?: DeliverChannelOptions['send'];
   now?: DeliverChannelOptions['now'];
+  onSendResult?: DeliverChannelOptions['onSendResult'];
   batchSize?: number;
   maxAttempts?: number;
 }
@@ -48,8 +67,12 @@ const terminalBotRunFilterSql = `(
 )`;
 
 /**
- * Select eligible pending deliveries for active (non-paused) accounts across the
- * four cut-over WeChat outbound streams (plus im_run_reply merged projection).
+ * Select eligible pending deliveries across the four cut-over WeChat streams,
+ * optional reminder pushes, and typed approval notices.
+ * - Reminders and owner-initiated reminder/document approval notices are NOT gated
+ *   by account background pause (aligns with design/08 §7 and channels spec).
+ * - external_action approval notices stay gated by backgroundRunningSql and by
+ *   external-actions/projection.ts revalidateForDelivery.
  * - Filters non-terminal bot_run/im_run_reply rows in SQL so the worker never polls
  *   in-flight Runs every 15s (A4).
  * - Guards UUID casts behind CASE on source_kind + regex so mixed proactive
@@ -71,8 +94,17 @@ export async function listCutoverChannelCandidates(
        FROM channel_deliveries d
       WHERE d.status = 'pending'
         AND d.eligible_at <= clock_timestamp()
-        AND d.source_kind IN ('news', 'bot_run', 'im_run_reply', 'standing', 'proactive')
-        AND ${backgroundRunningSql('d.owner_id')}
+        AND (
+          d.source_kind = 'reminder'
+          OR (
+            d.source_kind = 'approval_notice'
+            AND d.metadata_json->>'approval_kind' IN ('reminder', 'document')
+          )
+          OR (
+            d.source_kind IN ('news', 'bot_run', 'im_run_reply', 'standing', 'proactive', 'approval_notice')
+            AND ${backgroundRunningSql('d.owner_id')}
+          )
+        )
         AND ${terminalBotRunFilterSql}
       ORDER BY ${ownerRankSql('d.owner_id', 'd.eligible_at, d.created_at, d.id')},
                d.eligible_at, d.created_at, d.id
@@ -104,7 +136,13 @@ export async function convergePausedChannelDeliveries(
          FROM channel_deliveries d
         WHERE d.status = 'pending'
           AND d.eligible_at <= clock_timestamp()
-          AND d.source_kind IN ('news', 'bot_run', 'im_run_reply', 'standing', 'proactive')
+          AND (
+            d.source_kind IN ('news', 'bot_run', 'im_run_reply', 'standing', 'proactive')
+            OR (
+              d.source_kind = 'approval_notice'
+              AND d.metadata_json->>'approval_kind' = 'external_action'
+            )
+          )
           AND NOT (${backgroundRunningSql('d.owner_id')})
           AND ${terminalBotRunFilterSql}
         ORDER BY d.eligible_at, d.created_at, d.id
@@ -168,6 +206,13 @@ export async function runUnifiedChannelDeliveryTick(
   deps: UnifiedChannelDeliveryDeps = {},
 ): Promise<{ recovered: number; processed: number }> {
   const projectReply = deps.projectReply ?? prepareRunWechatResult;
+  const externalActionProjection = createExternalActionApprovalProjection({
+    pool,
+    config: deps.externalActionConfig ?? {},
+  });
+  const lockDocumentAuthority =
+    deps.lockDocumentApprovalAuthority ?? lockDocumentApprovalNoticeAuthority;
+
   const prepareCandidate = async (
     _pool: Pool,
     candidate: ChannelDeliveryCandidate,
@@ -182,13 +227,53 @@ export async function runUnifiedChannelDeliveryTick(
         ? deps.proactiveService.prepareWechatDelivery(candidate)
         : { ok: 'defer', retryAfterSeconds: 60, failureCode: 'handler_unavailable' };
     }
+    if (
+      candidate.source_kind === 'approval_notice' &&
+      candidate.metadata_json?.approval_kind === 'external_action'
+    ) {
+      const preparation = await externalActionProjection.prepareDisclosure(candidate.owner_id, {
+        approval_kind: 'external_action',
+        approval_id: candidate.source_id,
+      });
+      if (!preparation) return { ok: false, failureCode: 'approval_ineligible' };
+      return { ok: true, context: preparation };
+    }
     return { ok: true };
   };
   const verifySource = async (
     client: PoolClient,
     candidate: ChannelDeliveryCandidate,
+    context?: unknown,
   ): Promise<SourceFenceResult> => {
     switch (candidate.source_kind) {
+      case 'reminder':
+        return verifyReminderDeliverySource(client, candidate);
+      case 'approval_notice': {
+        const approvalKind = candidate.metadata_json?.approval_kind;
+        if (approvalKind === 'reminder') {
+          return verifyReminderApprovalForNotice(client, candidate.owner_id, candidate.source_id);
+        }
+        if (approvalKind === 'document') {
+          return verifyDocumentApprovalForNotice(
+            client,
+            candidate.owner_id,
+            candidate.source_id,
+            lockDocumentAuthority,
+          );
+        }
+        if (approvalKind === 'external_action') {
+          const delivery = await externalActionProjection.revalidateForDelivery(
+            client,
+            candidate.owner_id,
+            (context ?? null) as ExternalActionDisclosurePreparation | null,
+          );
+          if (delivery.status !== 'eligible') {
+            return { ok: false, failureCode: 'approval_ineligible' };
+          }
+          return { ok: true, payloadText: formatExternalActionNoticePayload(delivery.summary) };
+        }
+        return { ok: false, failureCode: 'approval_ineligible' };
+      }
       case 'news':
         return verifyNewsDeliverySource(client, candidate);
       case 'bot_run':
@@ -206,10 +291,31 @@ export async function runUnifiedChannelDeliveryTick(
         return { ok: 'defer', retryAfterSeconds: 60, failureCode: 'source_kind_unhandled' };
     }
   };
+  const onSendResult = async (
+    targetPool: Pool,
+    subject: ChannelSendAuditSubject,
+    result: ChannelSendResult,
+  ): Promise<void> => {
+    if (deps.onSendResult) {
+      await deps.onSendResult(targetPool, subject, result);
+      return;
+    }
+    if (subject.source_kind === 'reminder') {
+      const evidenceRef =
+        result.status === 'accepted' ? (result.receiptId ?? subject.client_id) : subject.client_id;
+      await recordReminderCancelBreachIfCancelled(
+        targetPool,
+        subject.owner_id,
+        subject.source_id,
+        evidenceRef,
+      );
+    }
+  };
   const activeResult = await runChannelDeliveryTick(pool, {
     listCandidates: listCutoverChannelCandidates,
     prepareCandidate,
     verifySource,
+    onSendResult,
     ...(deps.send ? { send: deps.send } : {}),
     ...(deps.now ? { now: deps.now } : {}),
     ...(deps.batchSize !== undefined ? { batchSize: deps.batchSize } : {}),

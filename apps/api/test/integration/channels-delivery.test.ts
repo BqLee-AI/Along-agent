@@ -26,6 +26,7 @@ import {
   runChannelDeliveryTick,
   sealWechatIlinkBinding,
   sealWechatIlinkPairing,
+  upsertNotificationPreference,
   type ChannelDeliveryCandidate,
   type DeliverChannelOptions,
 } from '../../src/features/channels/public.js';
@@ -92,7 +93,12 @@ maybe('channels delivery engine, bindings, rate limit and rotation (PG16)', () =
     owner: string,
     bindingId: string,
     sourceKind: ChannelDeliveryCandidate['source_kind'],
-    opts: { expiresAt?: Date; idempotencyKey?: string; payloadText?: string } = {},
+    opts: {
+      expiresAt?: Date;
+      idempotencyKey?: string;
+      payloadText?: string;
+      metadata?: Record<string, unknown>;
+    } = {},
   ): Promise<ChannelDeliveryCandidate & { client_id: string }> {
     const sourceId = randomUUID();
     const key =
@@ -112,6 +118,7 @@ maybe('channels delivery engine, bindings, rate limit and rotation (PG16)', () =
         idempotencyKey: key,
         payloadText: opts.payloadText ?? 'payload',
         ...(opts.expiresAt ? { expiresAt: opts.expiresAt } : {}),
+        ...(opts.metadata ? { metadata: opts.metadata } : {}),
       }),
     );
     return {
@@ -122,6 +129,7 @@ maybe('channels delivery engine, bindings, rate limit and rotation (PG16)', () =
       source_kind: sourceKind,
       source_id: sourceId,
       client_id: inserted.client_id,
+      ...(opts.metadata ? { metadata_json: opts.metadata } : {}),
     };
   }
 
@@ -439,6 +447,11 @@ maybe('channels delivery engine, bindings, rate limit and rotation (PG16)', () =
     const { owner, bindingId } = await seedOwnerWithBinding();
 
     // P2-3: Deadline expires right before adapter invokes fetcher.
+    const reminderPref = await upsertNotificationPreference(appPool, owner, {
+      sourceKind: 'reminder',
+      enabled: true,
+      expectedBindingId: bindingId,
+    });
     const expiring = await enqueueOne(owner, bindingId, 'reminder', {
       expiresAt: new Date(Date.now() + 60_000),
       idempotencyKey: buildDeliveryIdempotencyKey({
@@ -447,6 +460,7 @@ maybe('channels delivery engine, bindings, rate limit and rotation (PG16)', () =
         fireAtUtc: new Date().toISOString(),
         channelKind: 'wechat_ilink',
       }),
+      metadata: { pref_revision: reminderPref.revision },
     });
     let fetcherCalls = 0;
     const adapter = createWechatIlinkProvider(async () => {

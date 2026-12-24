@@ -44,6 +44,24 @@ export const TaskDetailSchema = z
         })
         .strict(),
     ),
+    external_deliveries: z
+      .array(
+        z
+          .object({
+            id: z.string().uuid(),
+            channel_kind: z.enum(['wechat_ilink', 'feishu_bot']),
+            status: z.enum(['pending', 'sending', 'accepted', 'failed', 'unknown', 'skipped']),
+            failure_code: z.string().nullable(),
+            client_id: z.string(),
+            provider_receipt_id: z.string().nullable(),
+            attempt_count: z.number().int().nonnegative().optional(),
+            permitted_at: z.string().nullable(),
+            created_at: z.string(),
+            updated_at: z.string(),
+          })
+          .strict(),
+      )
+      .optional(),
   })
   .strict();
 export type TaskDetail = z.infer<typeof TaskDetailSchema>;

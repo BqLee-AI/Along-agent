@@ -55,6 +55,8 @@ export type InAppProvider = (notice: InAppNotice) => Promise<InAppDelivery>;
 export interface ReceivedInApp {
   notificationId: string;
   receiptId: `inapp:${string}`;
+  title: string;
+  body: string;
   fireAtUtc: string;
   expectedStateVersion: number;
 }
@@ -73,6 +75,8 @@ export async function getReceivedInApp(
   return {
     notificationId: row.id,
     receiptId: `inapp:${row.id}`,
+    title: row.title,
+    body: row.body,
     fireAtUtc,
     expectedStateVersion: row.expectedStateVersion,
   };

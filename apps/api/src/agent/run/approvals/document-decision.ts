@@ -6,6 +6,7 @@ import {
 } from '@along/contracts';
 import { withOwnerTransaction } from '../../../db/transaction.js';
 import { ApplicationError, notReady, validationError } from '../../../platform/errors.js';
+import type { WorkspaceGrant } from '@along/contracts';
 import {
   decideDocumentApprovalWithinTransaction,
   getDocumentApproval,
@@ -15,6 +16,52 @@ import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.j
 import { terminateRejectedDocumentRun } from './reject-document.js';
 import { readRunSkillScope } from '../../tools/skill-scope.js';
 import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
+
+/**
+ * Reuse the exact document-approval confirmation authority chain (attempt -> Run ->
+ * memory/owner -> Bot -> skills) for outbound approval notice gating without letting
+ * features/approvals import agent/. Only explicit business denials return false;
+ * DB/lock/unknown errors propagate to roll back the permit transaction.
+ */
+export async function lockDocumentApprovalNoticeAuthority(
+  client: PoolClient,
+  binding: {
+    ownerId: string;
+    conversationId: string;
+    runId: string;
+    workspaceGrant: WorkspaceGrant;
+  },
+): Promise<{ canAuthorize: boolean }> {
+  const authority = await lockDocumentApprovalRun(client, binding);
+  if (!authority.canConfirm) return { canAuthorize: false };
+  try {
+    await assertAccountMemoryScopeForRun(client, binding);
+  } catch (error) {
+    // assertCurrentMemoryRows / assertCurrentCatalogRows throw STATE_CONFLICT on revoked
+    // shared memory destination, revision, disclosure scope, or source eligibility.
+    if (
+      error instanceof ApplicationError &&
+      (error.errorCode === 'FORBIDDEN' || error.errorCode === 'STATE_CONFLICT')
+    ) {
+      return { canAuthorize: false };
+    }
+    throw error;
+  }
+  try {
+    const scope = await lockRunBotScope(client, binding);
+    const skill = await readRunSkillScope(client, binding, scope);
+    return {
+      canAuthorize:
+        skill.allowedTools.has('workspace_apply_replace') &&
+        botScopeAllows(scope, 'workspace_apply_replace', binding.workspaceGrant.workspace_id),
+    };
+  } catch (error) {
+    if (error instanceof ApplicationError && error.errorCode === 'FORBIDDEN') {
+      return { canAuthorize: false };
+    }
+    throw error;
+  }
+}
 
 export async function confirmDocumentApproval(
   deps: { pool: Pool | null },

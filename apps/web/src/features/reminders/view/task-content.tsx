@@ -162,6 +162,106 @@ export function TaskContent({
       </section>
 
       <section
+        className="min-w-0 space-y-3 border-t border-separator/80 pt-5"
+        aria-labelledby="external-deliveries-heading"
+      >
+        <div className="flex items-baseline justify-between gap-2">
+          <h2 id="external-deliveries-heading" className="text-xs font-semibold text-foreground">
+            外部通道外推
+          </h2>
+          <span className="text-[11px] text-muted-foreground">
+            {task.external_deliveries?.length ?? 0} 条记录
+          </span>
+        </div>
+        {(task.external_deliveries?.length ?? 0) === 0 ? (
+          <div className="rounded-2xl border border-dashed border-separator bg-muted/20 px-4 py-5 text-center text-xs text-muted-foreground">
+            暂无外部通道外推记录
+          </div>
+        ) : (
+          <ul className="along-stagger space-y-2.5">
+            {(task.external_deliveries ?? []).map((delivery) => {
+              const statusLabel =
+                delivery.status === 'accepted'
+                  ? '通道已受理'
+                  : delivery.status === 'unknown'
+                    ? '结果未知（不会自动重发）'
+                    : delivery.status === 'failed'
+                      ? '发送失败'
+                      : delivery.status === 'skipped'
+                        ? '已跳过'
+                        : delivery.status === 'sending'
+                          ? '发送中'
+                          : '待外推';
+              return (
+                <li key={delivery.id} className="min-w-0 [overflow-wrap:anywhere]">
+                  <article className="min-w-0 space-y-2.5 rounded-2xl border border-separator/85 bg-surface p-4 shadow-2xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold leading-5 text-foreground">
+                        {delivery.channel_kind === 'feishu_bot' ? '飞书' : '微信'}
+                      </h3>
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-secondary-foreground">
+                        {statusLabel}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      {delivery.status === 'accepted'
+                        ? '仅代表通道接口已受理本次请求，不声称手机实收或用户已读。'
+                        : delivery.status === 'unknown'
+                          ? '未取得确定回执，不会自动重发。'
+                          : delivery.status === 'skipped'
+                            ? (delivery.attempt_count ?? 0) > 0
+                              ? '本次已跳过发送，不再继续发送。'
+                              : '已在发送前拦截，未发起外部发送。'
+                            : delivery.status === 'failed'
+                              ? delivery.failure_code === 'recipient_mismatch' ||
+                                delivery.failure_code === 'credential_unavailable' ||
+                                delivery.failure_code === 'channel_unsupported'
+                                ? '本地预检未通过，未发起外部发送。'
+                                : '通道返回明确未受理。'
+                              : '等待或正在处理外部通道请求。'}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-separator/65 pt-2 text-[11px] text-muted-foreground">
+                      <span>
+                        许可（UTC）：
+                        {delivery.permitted_at ? (
+                          <time dateTime={delivery.permitted_at} className="tabular-nums">
+                            {delivery.permitted_at}
+                          </time>
+                        ) : (
+                          '未记录'
+                        )}
+                      </span>
+                      <details className="along-disclosure">
+                        <summary className="cursor-pointer">外推技术信息</summary>
+                        <dl className="mt-1 space-y-0.5 font-mono">
+                          <div>
+                            <dt className="inline">client_id: </dt>
+                            <dd className="inline select-text">{delivery.client_id}</dd>
+                          </div>
+                          {delivery.provider_receipt_id ? (
+                            <div>
+                              <dt className="inline">receipt_id: </dt>
+                              <dd className="inline select-text">{delivery.provider_receipt_id}</dd>
+                            </div>
+                          ) : null}
+                          {delivery.failure_code ? (
+                            <div>
+                              <dt className="inline">reason: </dt>
+                              <dd className="inline select-text">{delivery.failure_code}</dd>
+                            </div>
+                          ) : null}
+                        </dl>
+                      </details>
+                    </div>
+                  </article>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section
         className="min-w-0 space-y-4 border-t border-separator/80 pt-5"
         aria-label="提醒操作与技术信息"
       >
