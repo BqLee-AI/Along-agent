@@ -1,13 +1,38 @@
 import { randomUUID } from 'node:crypto';
 import { validateHeaderName, validateHeaderValue } from 'node:http';
-import { HttpError, MAX_PAGE_BYTES, readBytes } from './http.mjs';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
+import { HttpError, readBytes } from './http.mjs';
 import { openPinnedHttps, publicUrl, resolvePublicAddress } from './public-page.mjs';
 
 export const MAX_EFFECT_BYTES = 4096;
-export const MAX_NETWORK_BYTES = 2 * MAX_PAGE_BYTES;
+export const MAX_INTERACTIVE_DOCUMENT_BYTES = 4 * 1024 * 1024;
+export const MAX_INTERACTIVE_MEDIA_BYTES = 8 * 1024 * 1024;
+// Base64 of an 8 MiB payload is ~10.67 MiB; 12 MiB safely accommodates headers and JSON framing.
+export const MAX_NETWORK_BYTES = 12 * 1024 * 1024;
+const INTERACTIVE_ACCEPT_ENCODING = 'gzip, deflate, br';
 export const safeMethods = new Set(['GET', 'HEAD']);
 export const effectMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const passiveResources = new Set(['Image', 'Font', 'Stylesheet', 'Script', 'Media']);
+const largeAssetResources = new Set(['Image', 'Font', 'Media']);
+const preflightHeaders = new Set([
+  'accept',
+  'accept-encoding',
+  'accept-language',
+  'access-control-request-headers',
+  'access-control-request-method',
+  'cache-control',
+  'origin',
+  'pragma',
+  'priority',
+  'referer',
+  'sec-ch-ua',
+  'sec-ch-ua-mobile',
+  'sec-ch-ua-platform',
+  'sec-fetch-dest',
+  'sec-fetch-mode',
+  'sec-fetch-site',
+  'user-agent',
+]);
 const hopHeaders = new Set([
   'connection',
   'content-length',
@@ -157,11 +182,130 @@ export function resourceAllowed(method, type) {
   return safeMethods.has(method) && passiveResources.has(type);
 }
 
+export function responseByteLimit(type) {
+  return largeAssetResources.has(type)
+    ? MAX_INTERACTIVE_MEDIA_BYTES
+    : MAX_INTERACTIVE_DOCUMENT_BYTES;
+}
+
+// Safe CORS preflights carry no body or credentials and only ask whether the
+// site permits a subsequent request (which is still intercepted independently).
+export function isSafeCorsPreflight(method, scope, headers, hasBody = false) {
+  if (method !== 'OPTIONS' || scope !== 'site' || hasBody) return false;
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers)) return false;
+  const reqMethod = headers['access-control-request-method'];
+  const reqOrigin = headers.origin;
+  if (typeof reqMethod !== 'string' || typeof reqOrigin !== 'string') return false;
+  const normalizedMethod = reqMethod.trim().toUpperCase();
+  if (!safeMethods.has(normalizedMethod) && !effectMethods.has(normalizedMethod)) return false;
+  try {
+    if (publicUrl(reqOrigin).origin !== reqOrigin) return false;
+  } catch {
+    return false;
+  }
+  return Object.keys(headers).every((name) => preflightHeaders.has(name));
+}
+
+function decompressorFor(encoding) {
+  if (encoding === undefined) return null;
+  if (typeof encoding !== 'string') throw new HttpError(502, 'upstream_failed');
+  const normalized = encoding.trim().toLowerCase();
+  if (!normalized || normalized === 'identity') return null;
+  if (normalized === 'gzip' || normalized === 'x-gzip')
+    return () => createGunzip({ chunkSize: 16 * 1024 });
+  if (normalized === 'deflate') return () => createInflate({ chunkSize: 16 * 1024 });
+  if (normalized === 'br') return () => createBrotliDecompress({ chunkSize: 16 * 1024 });
+  throw new HttpError(502, 'upstream_failed');
+}
+
+// Enforce both raw compressed and decompressed limits mid-stream so a small
+// compression bomb is destroyed immediately without buffering the full expansion.
+function readDecompressedBytes(response, decoder, limit, wireLimit, signal, tooLarge) {
+  return new Promise((resolve, reject) => {
+    let wireBytes = 0;
+    let decodedBytes = 0;
+    let wireEnded = false;
+    let settled = false;
+    const chunks = [];
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      response.off('data', onWire);
+      response.off('end', onWireEnd);
+      response.off('close', onWireClose);
+      response.off('error', onWireError);
+      decoder.off('drain', onDrain);
+      decoder.off('data', onDecoded);
+      decoder.off('end', onDecodedEnd);
+      decoder.off('close', onDecodedClose);
+      decoder.off('error', onDecodedError);
+      signal.removeEventListener('abort', onAbort);
+      if (error) {
+        response.once('error', () => {});
+        decoder.once('error', () => {});
+        response.destroy();
+        decoder.destroy();
+        reject(error);
+      } else {
+        resolve(Buffer.concat(chunks, decodedBytes));
+      }
+    };
+    const onAbort = () => finish(signal.reason);
+    const onWire = (chunk) => {
+      wireBytes += chunk.length;
+      if (wireBytes > wireLimit) {
+        finish(tooLarge);
+        return;
+      }
+      if (!decoder.write(chunk)) response.pause();
+    };
+    const onDrain = () => {
+      if (!settled) response.resume();
+    };
+    const onWireEnd = () => {
+      wireEnded = true;
+      decoder.end();
+    };
+    const onWireClose = () => {
+      if (!wireEnded) finish(new HttpError(502, 'upstream_failed'));
+    };
+    const onWireError = () => finish(new HttpError(502, 'upstream_failed'));
+    const onDecoded = (chunk) => {
+      decodedBytes += chunk.length;
+      if (decodedBytes > limit) {
+        finish(tooLarge);
+        return;
+      }
+      chunks.push(chunk);
+    };
+    const onDecodedEnd = () => finish();
+    const onDecodedClose = () => finish(new HttpError(502, 'upstream_failed'));
+    const onDecodedError = () => finish(new HttpError(502, 'upstream_failed'));
+    if (signal.aborted) {
+      decoder.destroy();
+      return reject(signal.reason);
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    decoder
+      .on('drain', onDrain)
+      .on('data', onDecoded)
+      .once('end', onDecodedEnd)
+      .once('close', onDecodedClose)
+      .once('error', onDecodedError);
+    response
+      .on('data', onWire)
+      .once('end', onWireEnd)
+      .once('close', onWireClose)
+      .once('error', onWireError);
+  });
+}
+
 export function outboundHeaders(source, scope) {
   if (!source || typeof source !== 'object' || Array.isArray(source)) throw refused();
   // Even an Accept or Range value may be chosen by the page. An exact public
   // resource grant authorizes no page-supplied headers.
-  if (scope === 'resource') return { accept: '*/*', 'accept-encoding': 'identity' };
+  if (scope === 'resource')
+    return { accept: '*/*', 'accept-encoding': INTERACTIVE_ACCEPT_ENCODING };
   const result = Object.create(null);
   let size = 0;
   for (const [key, value] of Object.entries(source)) {
@@ -176,7 +320,7 @@ export function outboundHeaders(source, scope) {
     validateHeaderValue(name, value);
     result[name] = value;
   }
-  result['accept-encoding'] = 'identity';
+  result['accept-encoding'] = INTERACTIVE_ACCEPT_ENCODING;
   return result;
 }
 
@@ -188,8 +332,13 @@ export async function fetchInteractive(
   if (!input || typeof input !== 'object' || typeof input.url !== 'string') throw refused();
   const { url: raw, origin, method, type, scope, body, authorized } = input;
   const url = publicUrl(raw);
+  if (url.origin !== origin || (scope !== 'site' && scope !== 'resource')) throw refused();
+  const headers = outboundHeaders(input.headers, scope);
   const safe = safeMethods.has(method);
-  const effect = !safe || authorized === true || commandUrl(url);
+  const preflight =
+    authorized !== true && isSafeCorsPreflight(method, scope, headers, body !== undefined);
+  const readOnly = safe || preflight;
+  const effect = !readOnly || authorized === true || (!preflight && commandUrl(url));
   const dispatchDeadline = input.dispatchDeadline;
   if (
     effect &&
@@ -199,18 +348,15 @@ export async function fetchInteractive(
   )
     throw refused();
   if (
-    url.origin !== origin ||
-    (scope !== 'site' && scope !== 'resource') ||
     (scope === 'resource' && (effect || !resourceAllowed(method, type))) ||
-    (!safe && !effectMethods.has(method)) ||
+    (!readOnly && !effectMethods.has(method)) ||
     (effect && authorized !== true) ||
-    (safe && body !== undefined)
+    (readOnly && body !== undefined)
   )
     throw refused();
-  const headers = outboundHeaders(input.headers, scope);
   let bytes;
   if (effect && !hasPresentableEffectHeaders(headers)) throw refused();
-  if (!safe) {
+  if (!readOnly) {
     if (typeof body !== 'string' || body.length > 4 * Math.ceil(MAX_EFFECT_BYTES / 3))
       throw refused();
     bytes = Buffer.from(body, 'base64');
@@ -228,13 +374,29 @@ export async function fetchInteractive(
   });
   try {
     const status = response.statusCode;
-    const encoding = response.headers['content-encoding'];
-    if (status < 200 || status > 599 || (encoding && encoding.toLowerCase() !== 'identity'))
-      throw new HttpError(502, 'upstream_failed');
+    if (status < 200 || status > 599) throw new HttpError(502, 'upstream_failed');
+    const createDecoder = decompressorFor(response.headers['content-encoding']);
+    const limit = responseByteLimit(type);
     const tooLarge = new HttpError(413, 'page_too_large');
-    if (method !== 'HEAD' && Number(response.headers['content-length']) > MAX_PAGE_BYTES)
-      throw tooLarge;
-    const payload = await readBytes(response, MAX_PAGE_BYTES, signal, tooLarge);
+    const bodyless = method === 'HEAD' || status === 204 || status === 304;
+    let payload;
+    if (bodyless || !createDecoder) {
+      if (!bodyless && Number(response.headers['content-length']) > limit) throw tooLarge;
+      payload = await readBytes(response, limit, signal, tooLarge);
+    } else {
+      // Allow small framing overhead so an exact-limit incompressible payload succeeds
+      // while still cutting off pathological compressed wire streams early.
+      const wireLimit = limit + 64 * 1024;
+      if (Number(response.headers['content-length']) > wireLimit) throw tooLarge;
+      payload = await readDecompressedBytes(
+        response,
+        createDecoder(),
+        limit,
+        wireLimit,
+        signal,
+        tooLarge,
+      );
+    }
     const resultHeaders = [];
     for (let i = 0; i < response.rawHeaders.length; i += 2) {
       const name = response.rawHeaders[i].toLowerCase();

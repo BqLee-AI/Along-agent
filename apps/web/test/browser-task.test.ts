@@ -297,3 +297,122 @@ it('reopens the original assistant reply with a durable owner-scoped attachment 
     },
   );
 });
+
+it('groups blocked static resources by host and batch-grants them in one click without manual URL entry', async () => {
+  const commands: BrowserCommand[] = [];
+  const blockedResources = [
+    {
+      origin: 'https://cdn.example.com',
+      url: 'https://cdn.example.com/app.js',
+      type: 'Script' as const,
+    },
+    {
+      origin: 'https://cdn.example.com',
+      url: 'https://cdn.example.com/vendor.js',
+      type: 'Script' as const,
+    },
+    {
+      origin: 'https://cdn.example.com',
+      url: 'https://cdn.example.com/site.css',
+      type: 'Stylesheet' as const,
+    },
+    {
+      origin: 'https://img.example.org',
+      url: 'https://img.example.org/hero.png',
+      type: 'Image' as const,
+    },
+  ];
+  let state: BrowserTaskState = {
+    ...model,
+    blockedOrigin: 'https://other.example',
+    blockedResources,
+  };
+  const task = controls({
+    async controlBrowser(_identity, action) {
+      commands.push(action);
+      if (action.op === 'grant' && action.scope === 'resources') {
+        state = { ...model, blockedOrigin: 'https://other.example' };
+      } else if (action.op === 'grant' && action.scope === 'site') {
+        state = { ...model };
+      }
+      return state;
+    },
+  });
+  await mount(
+    () => state,
+    async ({ container, render, click }) => {
+      await render(createElement(BrowserTaskPanel, { runId, task }));
+      expect(container.textContent).toContain('cdn.example.com');
+      expect(container.textContent).toContain('脚本 2');
+      expect(container.textContent).toContain('样式 1');
+      expect(container.textContent).toContain('img.example.org');
+      expect(container.textContent).toContain('图片 1');
+      expect(container.querySelector('input[name="resourceUrl"]')).toBeNull();
+      await click('一键允许加载这些静态资源');
+      expect(commands).toEqual([
+        {
+          op: 'grant',
+          scope: 'resources',
+          resources: blockedResources.map(({ origin: itemOrigin, url }) => ({
+            origin: itemOrigin,
+            url,
+          })),
+        },
+      ]);
+      expect(container.textContent).not.toContain('一键允许加载这些静态资源');
+      await click('允许操作此站点');
+      expect(commands).toEqual([
+        {
+          op: 'grant',
+          scope: 'resources',
+          resources: blockedResources.map(({ origin: itemOrigin, url }) => ({
+            origin: itemOrigin,
+            url,
+          })),
+        },
+        { op: 'grant', origin: 'https://other.example', scope: 'site' },
+      ]);
+    },
+  );
+});
+
+it('omits the duplicate standalone blockedOrigin block when blockedOrigin is already covered by blockedResources', async () => {
+  const commands: BrowserCommand[] = [];
+  const blockedResources = [
+    {
+      origin: 'https://cdn.example.com',
+      url: 'https://cdn.example.com/app.js',
+      type: 'Script' as const,
+    },
+  ];
+  let state: BrowserTaskState = {
+    ...model,
+    blockedOrigin: 'https://cdn.example.com',
+    blockedResources,
+  };
+  const task = controls({
+    async controlBrowser(_identity, action) {
+      commands.push(action);
+      state = { ...model };
+      return state;
+    },
+  });
+  await mount(
+    () => state,
+    async ({ container, render, click }) => {
+      await render(createElement(BrowserTaskPanel, { runId, task }));
+      expect(container.textContent).toContain('此页面需要加载外部静态资源');
+      expect(container.textContent).not.toContain('已阻止访问 https://cdn.example.com');
+      const details = container.querySelector('details');
+      expect(details?.open).toBe(false);
+      await click('一键允许加载这些静态资源');
+      expect(commands).toEqual([
+        {
+          op: 'grant',
+          scope: 'resources',
+          resources: [{ origin: 'https://cdn.example.com', url: 'https://cdn.example.com/app.js' }],
+        },
+      ]);
+    },
+  );
+});

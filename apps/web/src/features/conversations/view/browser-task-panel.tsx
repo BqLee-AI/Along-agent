@@ -6,6 +6,7 @@ import { ErrorNotice } from '@/shared/ui/page';
 import { ApiReadError } from '@/shared/http/client';
 import {
   readBrowserTask,
+  type BrowserBlockedResource,
   type BrowserCommand,
   type BrowserInput,
   type BrowserTaskState,
@@ -30,6 +31,42 @@ const keys = {
   PageDown: 'Page Down',
   'Control+a': '全选',
 } as const;
+
+const resourceTypeOrder: BrowserBlockedResource['type'][] = [
+  'Script',
+  'Stylesheet',
+  'Image',
+  'Font',
+  'Media',
+];
+
+const resourceTypeLabels: Record<BrowserBlockedResource['type'], string> = {
+  Script: '脚本',
+  Stylesheet: '样式',
+  Image: '图片',
+  Font: '字体',
+  Media: '媒体',
+};
+
+function groupBlockedResources(resources: BrowserBlockedResource[]) {
+  const byOrigin = new Map<string, Map<BrowserBlockedResource['type'], number>>();
+  for (const item of resources) {
+    let counts = byOrigin.get(item.origin);
+    if (!counts) {
+      counts = new Map();
+      byOrigin.set(item.origin, counts);
+    }
+    counts.set(item.type, (counts.get(item.type) ?? 0) + 1);
+  }
+  return [...byOrigin.entries()].map(([resourceOrigin, counts]) => {
+    const host = URL.parse(resourceOrigin)?.host ?? resourceOrigin;
+    const summary = resourceTypeOrder
+      .filter((type) => counts.has(type))
+      .map((type) => `${resourceTypeLabels[type]} ${counts.get(type)}`)
+      .join('、');
+    return { origin: resourceOrigin, host, summary };
+  });
+}
 
 function isBrowserBusy(error: unknown): boolean {
   if (!(error instanceof ApiReadError) || error.status !== 409) return false;
@@ -260,6 +297,11 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
   const pending = snapshot?.pending;
   const human = snapshot?.state === 'human';
   const humanGeneration = human ? snapshot?.generation : undefined;
+  const blockedResources = snapshot?.blockedResources ?? [];
+  const blockedOriginCovered = Boolean(
+    snapshot?.blockedOrigin &&
+    blockedResources.some((item) => item.origin === snapshot.blockedOrigin),
+  );
   const blocked = Boolean(snapshot?.blockedOrigin);
   const decided = pending?.status === 'approved' || pending?.status === 'rejected';
   const disabled = !fresh || sending || task.stopping;
@@ -426,7 +468,60 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
           </Button>
         ) : null}
       </div>
-      {snapshot?.blockedOrigin ? (
+      {blockedResources.length ? (
+        <div className="space-y-2 border-t border-separator pt-3">
+          <p>
+            此页面需要加载外部静态资源：
+            {groupBlockedResources(blockedResources).map((group, index) => (
+              <span key={group.origin}>
+                {index > 0 ? '、' : ''}
+                <bdi className="font-mono" dir="ltr">
+                  {group.host}
+                </bdi>
+                （{group.summary}）
+              </span>
+            ))}
+            。仅放行以上无凭据公开静态资源，不会授予站点操作或提交权限。
+          </p>
+          <Button
+            type="button"
+            disabled={disabled}
+            onClick={() => {
+              if (!blockedResources.length) return;
+              void command({
+                op: 'grant',
+                scope: 'resources',
+                resources: blockedResources.map(({ origin: itemOrigin, url }) => ({
+                  origin: itemOrigin,
+                  url,
+                })),
+              });
+            }}
+          >
+            一键允许加载这些静态资源
+          </Button>
+          {blockedOriginCovered && snapshot?.blockedOrigin ? (
+            <details className="text-secondary-foreground">
+              <summary className="cursor-pointer">仍需完整访问此站点？</summary>
+              <div className="mt-2">
+                <Button
+                  type="button"
+                  variant="glass"
+                  color="default"
+                  disabled={disabled}
+                  onClick={() => {
+                    if (snapshot.blockedOrigin)
+                      void command({ op: 'grant', origin: snapshot.blockedOrigin, scope: 'site' });
+                  }}
+                >
+                  允许操作此站点
+                </Button>
+              </div>
+            </details>
+          ) : null}
+        </div>
+      ) : null}
+      {snapshot?.blockedOrigin && !blockedOriginCovered ? (
         <div className="space-y-2">
           <p>
             已阻止访问{' '}
@@ -435,41 +530,6 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
             </bdi>
             。仅为此次任务扩展范围，不会批准提交。
           </p>
-          <form
-            key={snapshot.blockedOrigin}
-            className="space-y-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const field = event.currentTarget.elements.namedItem('resourceUrl');
-              if (!(field instanceof HTMLInputElement) || !snapshot.blockedOrigin) return;
-              const url = URL.parse(field.value);
-              if (!url || url.origin !== snapshot.blockedOrigin) {
-                field.setCustomValidity('资源地址必须属于上面显示的站点。');
-                field.reportValidity();
-                return;
-              }
-              void command({
-                op: 'grant',
-                scope: 'resource',
-                origin: snapshot.blockedOrigin,
-                resourceUrl: url.href,
-              });
-            }}
-          >
-            <label>
-              仅允许一个公开资源：输入你认可的完整 HTTPS 地址（含查询参数）
-              <input
-                name="resourceUrl"
-                type="url"
-                required
-                disabled={disabled}
-                onInput={(event) => event.currentTarget.setCustomValidity('')}
-              />
-            </label>
-            <Button type="submit" variant="glass" color="default" disabled={disabled}>
-              允许读取这个地址
-            </Button>
-          </form>
           <Button
             type="button"
             variant="glass"

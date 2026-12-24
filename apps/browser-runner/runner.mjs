@@ -174,7 +174,8 @@ server = await listen(endpoint, {
       body?.op === 'act' && body?.action?.type === 'wait_for_user' ? 290_000 : undefined,
     // Long private waits must not exhaust the slots for control and retirement.
     concurrency: 24,
-    limit: 16 * 1024,
+    // Accommodate batch resource grants of up to 64 full-length URLs, matching API body limits.
+    limit: 256 * 1024,
     handle: (input, signal, ownerId) => interaction.handle(input, signal, ownerId),
   },
 });

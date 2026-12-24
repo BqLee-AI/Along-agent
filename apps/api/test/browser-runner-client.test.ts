@@ -97,6 +97,72 @@ test('HTTP read, download, qualification and interactive operations verify again
   }
 });
 
+test('callBrowserRunner validates blockedResources replies and forwards batch resource grants', async () => {
+  const secret = randomUUID();
+  process.env.BROWSER_RUNNER_AUTH_SECRET = secret;
+  const ownerId = randomUUID();
+  const runId = randomUUID();
+  const received: unknown[] = [];
+  let reply: unknown = {
+    state: 'model',
+    origin: 'https://site.example',
+    blockedResources: [
+      { origin: 'https://cdn.example', url: 'https://cdn.example/app.js', type: 'Script' },
+      { origin: 'https://cdn.example', url: 'https://cdn.example/app.css', type: 'Stylesheet' },
+    ],
+  };
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      received.push(JSON.parse(await req.text()));
+      return Response.json(reply);
+    },
+  });
+  try {
+    process.env.BROWSER_RUNNER_URL = server.url.origin;
+    const state = await callBrowserRunner({ ownerId, runId }, { op: 'state' });
+    expect(state).toEqual(reply as never);
+
+    reply = { state: 'model', origin: 'https://site.example' };
+    const granted = await callBrowserRunner(
+      { ownerId, runId },
+      {
+        op: 'grant',
+        scope: 'resources',
+        resources: [
+          { origin: 'https://cdn.example', url: 'https://cdn.example/app.js' },
+          { origin: 'https://cdn.example', url: 'https://cdn.example/app.css' },
+        ],
+      },
+    );
+    expect(granted).toEqual(reply as never);
+    expect(received[1]).toEqual({
+      sessionId: runId,
+      op: 'grant',
+      scope: 'resources',
+      resources: [
+        { origin: 'https://cdn.example', url: 'https://cdn.example/app.js' },
+        { origin: 'https://cdn.example', url: 'https://cdn.example/app.css' },
+      ],
+    });
+
+    // Rejects mismatched origin/url in runner reply.
+    reply = {
+      state: 'model',
+      origin: 'https://site.example',
+      blockedResources: [
+        { origin: 'https://cdn.example', url: 'https://evil.example/app.js', type: 'Script' },
+      ],
+    };
+    expect(await callBrowserRunner({ ownerId, runId }, { op: 'state' })).toEqual({
+      error: 'browser_runner_invalid_response',
+    });
+  } finally {
+    await server.stop(true);
+  }
+});
+
 test('invalid or unsigned network routes never fall back to the configured Unix socket', () => {
   expect(browserRunnerConfigured()).toBe(false);
   process.env.BROWSER_RUNNER_SOCKET = '/run/along-browser/runner.sock';

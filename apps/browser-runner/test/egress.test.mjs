@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
 import test from 'node:test';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { MAX_DOWNLOAD_BYTES, MAX_PAGE_BYTES } from '../http.mjs';
 import {
   deploymentBlockList,
@@ -9,7 +10,7 @@ import {
   fetchPublicPage,
   openPinnedHttps,
 } from '../public-page.mjs';
-import { fetchInteractive, formPreview } from '../interactive-egress.mjs';
+import { fetchInteractive, formPreview, MAX_NETWORK_BYTES } from '../interactive-egress.mjs';
 
 const signal = AbortSignal.timeout(5_000);
 const source = 'https://source.example/';
@@ -436,7 +437,10 @@ test('interactive CDN egress is anonymous and returns a single hop without stori
       open: async (url, pin, _signal, request) => {
         assert.equal(url.href, source);
         assert.deepEqual(pin, { address: '8.8.8.8', family: 4 });
-        assert.deepEqual({ ...request.headers }, { accept: '*/*', 'accept-encoding': 'identity' });
+        assert.deepEqual(
+          { ...request.headers },
+          { accept: '*/*', 'accept-encoding': 'gzip, deflate, br' },
+        );
         return response;
       },
     },
@@ -447,4 +451,313 @@ test('interactive CDN egress is anonymous and returns a single hop without stori
     body: '',
   });
   assert.ok(response.destroyed);
+});
+
+test('interactive egress decodes gzip, deflate, and brotli streams and strips content-encoding and content-length', async () => {
+  const plain = Buffer.from('console.log("hello compressed world");'.repeat(200));
+  for (const [encoding, compress] of [
+    ['gzip', gzipSync],
+    ['deflate', deflateSync],
+    ['br', brotliCompressSync],
+  ]) {
+    const compressed = compress(plain);
+    const rawHeaders = [
+      'Content-Type',
+      'application/javascript; charset=utf-8',
+      'Content-Encoding',
+      encoding,
+      'Content-Length',
+      String(compressed.length),
+    ];
+    const response = Object.assign(
+      fakeResponse(
+        200,
+        {
+          'content-type': rawHeaders[1],
+          'content-encoding': encoding,
+          'content-length': String(compressed.length),
+        },
+        [compressed.subarray(0, 12), compressed.subarray(12)],
+      ),
+      { rawHeaders },
+    );
+    const answer = await fetchInteractive(
+      {
+        url: `${source}app.js`,
+        origin: new URL(source).origin,
+        method: 'GET',
+        scope: 'site',
+        type: 'Script',
+        headers: {},
+      },
+      signal,
+      {
+        resolve: async () => ['8.8.8.8'],
+        open: async (_url, _pin, _sig, req) => {
+          assert.equal(req.headers['accept-encoding'], 'gzip, deflate, br');
+          return response;
+        },
+      },
+    );
+    assert.equal(answer.status, 200);
+    assert.deepEqual(Buffer.from(answer.body, 'base64'), plain);
+    assert.deepEqual(answer.headers, [
+      { name: 'content-type', value: 'application/javascript; charset=utf-8' },
+    ]);
+    assert.ok(response.destroyed);
+  }
+  // HEAD and 204/304 with content-encoding and empty body succeed without zlib error.
+  for (const [method, status] of [
+    ['HEAD', 200],
+    ['GET', 204],
+    ['GET', 304],
+  ]) {
+    const response = Object.assign(
+      fakeResponse(status, { 'content-encoding': 'gzip', 'content-length': '128' }, []),
+      { rawHeaders: ['Content-Encoding', 'gzip', 'Content-Length', '128'] },
+    );
+    const answer = await fetchInteractive(
+      {
+        url: `${source}app.js`,
+        origin: new URL(source).origin,
+        method,
+        scope: 'site',
+        type: 'Script',
+        headers: {},
+      },
+      signal,
+      { resolve: async () => ['8.8.8.8'], open: async () => response },
+    );
+    assert.equal(answer.status, status);
+    assert.equal(answer.body, '');
+  }
+});
+
+test('interactive egress stops compression bombs in-flight with 413 and maps corrupt or unsupported encodings to 502', async () => {
+  const resolve = async () => ['8.8.8.8'];
+  // 50 MiB of zeros compresses tiny, but must trip 413 page_too_large during streaming decompression.
+  const fiftyMiB = Buffer.alloc(50 * 1024 * 1024);
+  for (const [encoding, compress] of [
+    ['gzip', gzipSync],
+    ['deflate', deflateSync],
+    ['br', brotliCompressSync],
+  ]) {
+    const bomb = compress(fiftyMiB);
+    const response = Object.assign(
+      fakeResponse(200, { 'content-encoding': encoding, 'content-length': String(bomb.length) }, [
+        bomb,
+      ]),
+      { rawHeaders: ['Content-Encoding', encoding, 'Content-Length', String(bomb.length)] },
+    );
+    await assert.rejects(
+      fetchInteractive(
+        {
+          url: `${source}bomb.js`,
+          origin: new URL(source).origin,
+          method: 'GET',
+          scope: 'site',
+          type: 'Script',
+          headers: {},
+        },
+        signal,
+        { resolve, open: async () => response },
+      ),
+      { status: 413, message: 'page_too_large' },
+      encoding,
+    );
+    assert.ok(response.destroyed);
+  }
+  // Corrupt compressed bodies and unsupported/stacked encodings return 502 upstream_failed.
+  for (const [encoding, payload] of [
+    ['gzip', Buffer.from('not valid gzip data')],
+    ['deflate', Buffer.from('not valid deflate data')],
+    ['br', Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff])],
+    ['zstd', Buffer.from('unsupported')],
+    ['gzip, br', Buffer.from('stacked')],
+  ]) {
+    const response = Object.assign(fakeResponse(200, { 'content-encoding': encoding }, [payload]), {
+      rawHeaders: ['Content-Encoding', encoding],
+    });
+    await assert.rejects(
+      fetchInteractive(
+        {
+          url: `${source}corrupt`,
+          origin: new URL(source).origin,
+          method: 'GET',
+          scope: 'site',
+          type: 'Document',
+          headers: {},
+        },
+        signal,
+        { resolve, open: async () => response },
+      ),
+      { status: 502, message: 'upstream_failed' },
+      encoding,
+    );
+    assert.ok(response.destroyed);
+  }
+  // Aborting a stalled compressed stream destroys the upstream response and rejects with AbortError.
+  const stalled = Object.assign(new PassThrough(), {
+    statusCode: 200,
+    headers: { 'content-encoding': 'gzip' },
+    rawHeaders: ['Content-Encoding', 'gzip'],
+  });
+  const abortController = new AbortController();
+  const stalledRead = fetchInteractive(
+    {
+      url: `${source}stalled.js`,
+      origin: new URL(source).origin,
+      method: 'GET',
+      scope: 'site',
+      type: 'Script',
+      headers: {},
+    },
+    abortController.signal,
+    {
+      resolve,
+      open: async () => {
+        setImmediate(() => abortController.abort());
+        return stalled;
+      },
+    },
+  );
+  await assert.rejects(stalledRead, { name: 'AbortError' });
+  assert.ok(stalled.destroyed);
+});
+
+test('interactive egress enforces 4 MiB document/script cap and 8 MiB image/font/media cap while keeping public-page 1 MiB cap', async () => {
+  assert.equal(MAX_PAGE_BYTES, 1024 * 1024);
+  assert.equal(MAX_DOWNLOAD_BYTES, 1024 * 1024);
+  assert.ok(MAX_NETWORK_BYTES >= 4 * Math.ceil((8 * 1024 * 1024) / 3) + 16_384);
+  const resolve = async () => ['8.8.8.8'];
+  const fourMiB = 4 * 1024 * 1024;
+  const eightMiB = 8 * 1024 * 1024;
+  const send = (type, bytes, compressed = false) => {
+    const body = compressed ? gzipSync(bytes) : bytes;
+    const headers = compressed
+      ? { 'content-encoding': 'gzip', 'content-length': String(body.length) }
+      : { 'content-length': String(body.length) };
+    const response = Object.assign(fakeResponse(200, headers, [body]), {
+      rawHeaders: Object.entries(headers).flat(),
+    });
+    return fetchInteractive(
+      {
+        url: `${source}asset`,
+        origin: new URL(source).origin,
+        method: 'GET',
+        scope: 'site',
+        type,
+        headers: {},
+      },
+      signal,
+      { resolve, open: async () => response },
+    );
+  };
+  // Document/Script/Fetch: 4 MiB succeeds (compressed), 4 MiB + 1 rejects with 413.
+  const okScript = await send('Script', Buffer.alloc(fourMiB), true);
+  assert.equal(Buffer.byteLength(okScript.body, 'base64'), fourMiB);
+  await assert.rejects(send('Document', Buffer.alloc(fourMiB + 1), true), {
+    status: 413,
+    message: 'page_too_large',
+  });
+  await assert.rejects(send('Fetch', Buffer.alloc(fourMiB + 1), false), {
+    status: 413,
+    message: 'page_too_large',
+  });
+  // Image/Font/Media: 8 MiB succeeds, 8 MiB + 1 rejects with 413.
+  const okImage = await send('Image', Buffer.alloc(eightMiB), true);
+  assert.equal(Buffer.byteLength(okImage.body, 'base64'), eightMiB);
+  for (const type of ['Image', 'Font', 'Media']) {
+    await assert.rejects(send(type, Buffer.alloc(eightMiB + 1), true), {
+      status: 413,
+      message: 'page_too_large',
+    });
+  }
+});
+
+test('interactive egress allows safe site-scoped CORS OPTIONS preflights and blocks unsafe OPTIONS', async () => {
+  const resolve = async () => ['8.8.8.8'];
+  const validResponse = Object.assign(
+    fakeResponse(204, { 'access-control-allow-methods': 'POST, DELETE' }, []),
+    { rawHeaders: ['Access-Control-Allow-Methods', 'POST, DELETE'] },
+  );
+  const answer = await fetchInteractive(
+    {
+      url: `${source}api/delete`,
+      origin: new URL(source).origin,
+      method: 'OPTIONS',
+      scope: 'site',
+      type: 'Preflight',
+      headers: {
+        Origin: new URL(source).origin,
+        'Access-Control-Request-Method': 'DELETE',
+        'Access-Control-Request-Headers': 'content-type',
+      },
+    },
+    signal,
+    { resolve, open: async () => validResponse },
+  );
+  assert.equal(answer.status, 204);
+  assert.deepEqual(answer.headers, [
+    { name: 'access-control-allow-methods', value: 'POST, DELETE' },
+  ]);
+
+  const open = () => assert.fail('reached outbound TLS');
+  for (const bad of [
+    {
+      scope: 'resource',
+      type: 'Script',
+      headers: { Origin: new URL(source).origin, 'Access-Control-Request-Method': 'GET' },
+    },
+    {
+      scope: 'site',
+      type: 'Preflight',
+      body: 'YQ==',
+      headers: { Origin: new URL(source).origin, 'Access-Control-Request-Method': 'POST' },
+    },
+    {
+      scope: 'site',
+      type: 'Preflight',
+      headers: {
+        Origin: new URL(source).origin,
+        'Access-Control-Request-Method': 'POST',
+        Cookie: 'session=secret',
+      },
+    },
+    {
+      scope: 'site',
+      type: 'Preflight',
+      headers: {
+        Origin: new URL(source).origin,
+        'Access-Control-Request-Method': 'POST',
+        'X-Custom': '1',
+      },
+    },
+    {
+      scope: 'site',
+      type: 'Preflight',
+      headers: { Origin: new URL(source).origin },
+    },
+    {
+      scope: 'site',
+      type: 'Preflight',
+      authorized: true,
+      dispatchDeadline: Date.now() + 2_000,
+      headers: { Origin: new URL(source).origin, 'Access-Control-Request-Method': 'POST' },
+    },
+  ]) {
+    await assert.rejects(
+      fetchInteractive(
+        {
+          url: `${source}api/item`,
+          origin: new URL(source).origin,
+          method: 'OPTIONS',
+          ...bad,
+        },
+        signal,
+        { resolve, open },
+      ),
+      { status: 403, message: 'request_blocked' },
+    );
+  }
 });

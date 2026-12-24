@@ -11,6 +11,28 @@ export const BrowserUseUrlSchema = z
     const url = URL.parse(value);
     return url?.protocol === 'https:' && !url.port && !authority?.includes('@');
   }, 'expected a public HTTPS address');
+export const BrowserOriginSchema = BrowserUseUrlSchema.refine(
+  (url) => URL.parse(url)?.origin === url,
+  'expected a public HTTPS origin',
+);
+export const BrowserResourceTypeSchema = z.enum(['Image', 'Font', 'Stylesheet', 'Script', 'Media']);
+export const BrowserBlockedResourceSchema = z
+  .object({
+    origin: BrowserOriginSchema,
+    url: BrowserUseUrlSchema,
+    type: BrowserResourceTypeSchema,
+  })
+  .strict()
+  .refine((item) => URL.parse(item.url)?.origin === item.origin, 'resource origin mismatch');
+export type BrowserBlockedResource = z.infer<typeof BrowserBlockedResourceSchema>;
+export const BrowserResourceGrantItemSchema = z
+  .object({
+    origin: BrowserOriginSchema,
+    url: BrowserUseUrlSchema,
+  })
+  .strict()
+  .refine((item) => URL.parse(item.url)?.origin === item.origin, 'resource origin mismatch');
+export type BrowserResourceGrantItem = z.infer<typeof BrowserResourceGrantItemSchema>;
 
 const target = { ref: z.string().min(1).max(80) };
 // Chromium returns an opaque target ID, not a UUID.

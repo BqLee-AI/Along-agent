@@ -1,7 +1,15 @@
 import { z } from 'zod';
-import { BrowserUseUrlSchema } from '@along/contracts';
+import {
+  BrowserBlockedResourceSchema,
+  BrowserOriginSchema,
+  BrowserUseUrlSchema,
+  type BrowserBlockedResource,
+  type BrowserResourceGrantItem,
+} from '@along/contracts';
 import { readEnvelope } from '@/shared/http/client';
 import { writeOptions } from '@/shared/http/eden';
+
+export type { BrowserBlockedResource, BrowserResourceGrantItem };
 
 export const browserToolId = 'browser_use';
 
@@ -12,7 +20,7 @@ export function browserStartUrl(value: string): string | null {
 }
 
 const browserFile = z.object({ id: z.string().uuid(), name: z.string().min(1).max(255) });
-const trustedOrigin = BrowserUseUrlSchema.refine((url) => new URL(url).origin === url);
+const trustedOrigin = BrowserOriginSchema;
 const browserState = z.object({
   state: z.enum(['model', 'human', 'unavailable']),
   origin: trustedOrigin.nullable(),
@@ -23,6 +31,7 @@ const browserState = z.object({
     .regex(/^iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/u)
     .optional(),
   blockedOrigin: trustedOrigin.optional(),
+  blockedResources: z.array(BrowserBlockedResourceSchema).max(64).optional(),
   pending: z
     .object({
       requestId: z.string().uuid(),
@@ -46,6 +55,7 @@ export type BrowserCommand =
   | { op: 'return'; generation: number }
   | { op: 'grant'; origin: string; scope: 'site' }
   | { op: 'grant'; origin: string; scope: 'resource'; resourceUrl: string }
+  | { op: 'grant'; scope: 'resources'; resources: BrowserResourceGrantItem[] }
   | { op: 'human'; generation: number; origin: string; input: BrowserInput }
   | { op: 'decide'; requestId: string; digest: string; decision: 'approve' | 'deny' };
 
