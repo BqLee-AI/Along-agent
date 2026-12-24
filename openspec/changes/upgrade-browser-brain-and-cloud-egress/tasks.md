@@ -15,9 +15,9 @@
 
 ## 3. Phase 1-3：人话一键「批准并继续」与固定可信释放
 
-- [ ] 3.1 在 `apps/api/src/features/conversations/browser-use.ts` 与 `browser-task-panel.tsx` 实现基于冻结请求的可读业务摘要与一键「批准并继续」（收敛在浏览器自有确认恢复链路，不改公共 `features/approvals/` 骨架，保留 `seen_content + presentation_hash` 精确核对与两阶段事实）
-- [ ] 3.2 在 `apps/api/src/agent/runtime/runtime-loop.ts` 实现浏览器批准恢复后由可信 Runtime 直接执行绑定原批准的固定 `release`（保留一次性许可消费、2 秒最终派发窗口、取消优先与 `unknown` 零重发）
-- [ ] 3.3 补齐真实 PG16 并发批准/恢复/取消竞态与独立计数服务端集成测试（未批准/拒绝/先取消 = 0 次，并发重复点击最多 = 1 次）
+- [x] 3.1 在 `apps/api/src/features/conversations/browser-use.ts` 与 `browser-task-panel.tsx` 实现基于冻结请求的可读业务摘要与一键「批准并继续」（收敛在浏览器自有确认恢复链路，不改公共 `features/approvals/` 骨架，保留 `seen_content + presentation_hash` 精确核对与两阶段事实）
+- [x] 3.2 在 `apps/api/src/agent/runtime/runtime-loop.ts` 实现浏览器批准恢复后由可信 Runtime 直接执行绑定原批准的固定 `release`（保留一次性许可消费、2 秒最终派发窗口、取消优先与 `unknown` 零重发）
+- [x] 3.3 补齐真实 PG16 并发批准/恢复/取消竞态与独立计数服务端集成测试（未批准/拒绝/先取消 = 0 次，并发重复点击最多 = 1 次）
 
 ## 4. Phase 1-4：免手切模式自然触发、Bot 默认常用权限与缺权限引导
 

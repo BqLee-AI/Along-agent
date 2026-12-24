@@ -3,6 +3,7 @@ import { act, createElement, type ComponentProps, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   browserStartUrl,
+  summarizePendingBrowserRequest,
   type BrowserCommand,
   type BrowserTaskState,
 } from '../src/features/conversations/model/browser-task';
@@ -110,9 +111,81 @@ it('admits an explicit HTTPS address without normalizing away any request path o
   }
 });
 
-it('records the exact decision without resuming until the owner continues the eligible Run', async () => {
+it('summarizes frozen browser requests deterministically for JSON, form array, plain text, and GET actions', () => {
+  const jsonPost = summarizePendingBrowserRequest({
+    method: 'POST',
+    url: 'https://example.com/api/orders',
+    body: JSON.stringify({
+      item: 'Keyboard',
+      quantity: 2,
+      nested: { express: true },
+      note: 'hello\u202eworld\u0007\nline2',
+    }),
+  });
+  expect(jsonPost.title).toBe('向 example.com 提交数据（POST /api/orders）');
+  expect(jsonPost.bodyKind).toBe('json');
+  expect(jsonPost.fields).toEqual([
+    { key: 'item', value: 'Keyboard', truncated: false },
+    { key: 'quantity', value: '2', truncated: false },
+    { key: 'nested', value: '{"express":true}', truncated: false },
+    { key: 'note', value: 'hello world line2', truncated: false },
+  ]);
+
+  const formPost = summarizePendingBrowserRequest({
+    method: 'POST',
+    url: 'https://shop.example.org/submit',
+    body: JSON.stringify([
+      ['recipient', 'Alice'],
+      ['amount', '100'],
+    ]),
+  });
+  expect(formPost.title).toBe('向 shop.example.org 提交数据（POST /submit）');
+  expect(formPost.bodyKind).toBe('form');
+  expect(formPost.fields).toEqual([
+    { key: 'recipient', value: 'Alice', truncated: false },
+    { key: 'amount', value: '100', truncated: false },
+  ]);
+
+  const deleteReq = summarizePendingBrowserRequest({
+    method: 'DELETE',
+    url: 'https://example.com/api/items/1',
+    body: '',
+  });
+  expect(deleteReq.title).toBe('向 example.com 发起删除请求（DELETE /api/items/1）');
+  expect(deleteReq.bodyKind).toBe('empty');
+  expect(deleteReq.fields).toEqual([]);
+
+  const getReq = summarizePendingBrowserRequest({
+    method: 'GET',
+    url: 'https://example.com/checkout?item=book&qty=1',
+    body: '',
+  });
+  expect(getReq.title).toBe('在 example.com 执行敏感操作（GET /checkout）');
+  expect(getReq.bodyKind).toBe('query');
+  expect(getReq.fields).toEqual([
+    { key: 'item', value: 'book', truncated: false },
+    { key: 'qty', value: '1', truncated: false },
+  ]);
+
+  const longText = summarizePendingBrowserRequest({
+    method: 'POST',
+    url: 'https://example.com/raw',
+    body: `<b>raw</b> ${'x'.repeat(300)}`,
+  });
+  expect(longText.bodyKind).toBe('text');
+  expect(longText.truncated).toBe(true);
+  expect(longText.textPreview).toContain('<b>raw</b>');
+  expect(longText.textPreview!.length).toBeLessThan(260);
+});
+
+it('shows a human-readable summary with collapsed raw details and completes decide+resume in one click', async () => {
   const commands: unknown[] = [];
-  let state: BrowserTaskState = { ...model, pending };
+  const formPending = {
+    ...pending,
+    url: `${origin}/api/orders`,
+    body: JSON.stringify({ item: 'Notebook', quantity: 3 }),
+  };
+  let state: BrowserTaskState = { ...model, pending: formPending };
   const task = controls({
     run: {
       browser_use: true,
@@ -132,12 +205,12 @@ it('records the exact decision without resuming until the owner continues the el
       },
     },
     async controlBrowser(identity, operation) {
-      commands.push([identity, operation]);
-      state = { ...model, pending: { ...pending, status: 'approved' } };
+      commands.push(['decide', identity, operation]);
+      state = { ...model, pending: { ...formPending, status: 'approved' } };
       return state;
     },
     async resumeBrowser(...args) {
-      commands.push(args);
+      commands.push(['resume', ...args]);
     },
   });
   await mount(
@@ -145,32 +218,149 @@ it('records the exact decision without resuming until the owner continues the el
     async ({ container, render, click, reads }) => {
       await render(createElement(BrowserTaskPanel, { runId, task: { ...task, run: null } }));
       const approve = [...container.querySelectorAll('button')].find(
-        (button) => button.textContent === '批准此次请求',
+        (button) => button.textContent === '批准并继续',
       );
       expect(approve?.disabled).toBe(true);
       await act(async () => approve!.click());
       expect(commands).toEqual([]);
       await render(createElement(BrowserTaskPanel, { runId, task }));
-      expect(container.textContent).toContain(pending.body);
-      expect(container.textContent).toContain(pending.digest);
-      expect(container.textContent).toContain(pending.url);
-      await click('批准此次请求');
+      expect(container.textContent).toContain('向 example.com 提交数据（POST /api/orders）');
+      expect(container.textContent).toContain('Notebook');
+      expect(container.textContent).toContain(formPending.digest);
+      const details = container.querySelector('details');
+      expect(details?.open).toBe(false);
+      expect(details?.querySelector('summary')?.textContent).toContain('查看原始请求与冻结摘要');
+
+      await click('批准并继续');
       expect(commands).toEqual([
-        [target, { op: 'decide', requestId, digest: pending.digest, decision: 'approve' }],
+        [
+          'decide',
+          target,
+          { op: 'decide', requestId, digest: formPending.digest, decision: 'approve' },
+        ],
+        ['resume', target, checkpointId, requestId],
       ]);
+      expect(container.textContent).not.toContain('批准并继续');
+      expect(reads[0]).toBe(path);
+    },
+  );
+});
+
+it('shows approved-not-resumed fallback with manual retry when resume fails and never auto-dispatches on reload', async () => {
+  const commands: unknown[] = [];
+  let shouldFailResume = true;
+  let state: BrowserTaskState = { ...model, pending };
+  const waitingRun: NonNullable<BrowserControls['run']> = {
+    browser_use: true,
+    run_id: runId,
+    conversation_id: conversationId,
+    execution: 'harness',
+    model_selection: { state: 'legacy_unavailable' },
+    status: 'suspended_approval',
+    attempt_id: fileId,
+    attempt_no: 1,
+    can_resume: false,
+    waiting: {
+      approval_kind: 'browser',
+      approval_id: requestId,
+      checkpoint_id: checkpointId,
+      invocation_id: fileId,
+    },
+  };
+  const task = controls({
+    run: waitingRun,
+    async controlBrowser(identity, operation) {
+      commands.push(['decide', identity, operation]);
+      state = { ...model, pending: { ...pending, status: 'approved' } };
+      return state;
+    },
+    async resumeBrowser(...args) {
+      commands.push(['resume', ...args]);
+      if (shouldFailResume) throw new Error('resume network failed');
+    },
+  });
+  await mount(
+    () => state,
+    async ({ container, render, click }) => {
+      await render(createElement(BrowserTaskPanel, { runId, task }));
+      await click('批准并继续');
+      expect(commands).toEqual([
+        [
+          'decide',
+          target,
+          { op: 'decide', requestId, digest: pending.digest, decision: 'approve' },
+        ],
+        ['resume', target, checkpointId, requestId],
+      ]);
+      expect(container.textContent).toContain('已批准，尚未继续');
+      // Manual retry button must be available immediately even before run.can_resume refreshes
+      shouldFailResume = false;
+      await click('继续原浏览器任务');
+      expect(commands).toEqual([
+        [
+          'decide',
+          target,
+          { op: 'decide', requestId, digest: pending.digest, decision: 'approve' },
+        ],
+        ['resume', target, checkpointId, requestId],
+        ['resume', target, checkpointId, requestId],
+      ]);
+    },
+  );
+
+  // Reloading/remounting an already-approved waiting point must NEVER auto-trigger decide or resumeBrowser
+  const reloadCalls: unknown[] = [];
+  const approvedState: BrowserTaskState = {
+    ...model,
+    pending: { ...pending, status: 'approved' },
+  };
+  await mount(
+    () => approvedState,
+    async ({ container, render }) => {
       await render(
         createElement(BrowserTaskPanel, {
           runId,
-          task: { ...task, run: { ...task.run!, can_resume: true } },
+          task: controls({
+            run: { ...waitingRun, can_resume: true },
+            async controlBrowser(...args) {
+              reloadCalls.push(['control', ...args]);
+              return approvedState;
+            },
+            async resumeBrowser(...args) {
+              reloadCalls.push(['resume', ...args]);
+            },
+          }),
         }),
       );
-      await click('继续原浏览器任务');
-      expect(commands).toEqual([
-        [target, { op: 'decide', requestId, digest: pending.digest, decision: 'approve' }],
-        [target, checkpointId, requestId],
-      ]);
-      expect(container.textContent).not.toContain('批准此次请求');
-      expect(reads[0]).toBe(path);
+      expect(container.textContent).toContain('已批准，尚未继续');
+      expect(container.textContent).toContain('继续原浏览器任务');
+      expect(reloadCalls).toEqual([]);
+    },
+  );
+
+  // If Step 1 (decide) fails, Step 2 (resumeBrowser) must never be called
+  const failedStep1Calls: unknown[] = [];
+  await mount(
+    () => ({ ...model, pending }),
+    async ({ container, render, click }) => {
+      await render(
+        createElement(BrowserTaskPanel, {
+          runId,
+          task: controls({
+            run: waitingRun,
+            async controlBrowser() {
+              failedStep1Calls.push('decide');
+              throw new Error('decide failed');
+            },
+            async resumeBrowser() {
+              failedStep1Calls.push('resume');
+            },
+          }),
+        }),
+      );
+      await click('批准并继续');
+      expect(failedStep1Calls).toEqual(['decide']);
+      expect(container.textContent).toContain('没有确认此次浏览器操作');
     },
   );
 });

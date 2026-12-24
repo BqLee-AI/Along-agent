@@ -497,7 +497,7 @@ export const DELEGATION_TOOL_DEFINITIONS = [
   {
     name: 'browser_use',
     description:
-      'Operate the live isolated browser for the current user request. Start opens the frozen URL. Observe returns fresh refs (mode: full/interactive/text, optional redacted Set-of-Mark screenshot, truncation metadata). Supports hover, wait_for, 4-way/container scroll, forward/reload, safe press keys, explicit dialog handling, structured extract (tables/links/lists), and 1-4 step same-document batch actions. A held request waits for the owner. When the same Run resumes with trusted approval, the next call is exactly {"type":"release"} with no other fields. The server binds that call to the approved request and digest; do not pass approval IDs, hashes, refs, or the original action. Do not observe, restart, or click again before release. A rejection is not permission to release.',
+      'Operate the live isolated browser for the current user request. Start opens the frozen URL. Observe returns fresh refs (mode: full/interactive/text, optional redacted Set-of-Mark screenshot, truncation metadata). Supports hover, wait_for, 4-way/container scroll, forward/reload, safe press keys, explicit dialog handling, structured extract (tables/links/lists), and 1-4 step same-document batch actions. A held request waits for the owner. When the same Run resumes after owner approval, the trusted runtime directly dispatches the bound one-shot release and appends the released receipt observation before your next turn; never call release yourself and never repeat the original click or submit. Inspect the release receipt and observe the page anew to verify the actual outcome.',
     risk: 'high' as const,
     parameters: workspaceParameters(
       {

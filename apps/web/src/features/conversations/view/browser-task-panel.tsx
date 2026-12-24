@@ -6,6 +6,7 @@ import { ErrorNotice } from '@/shared/ui/page';
 import { ApiReadError } from '@/shared/http/client';
 import {
   readBrowserTask,
+  summarizePendingBrowserRequest,
   type BrowserBlockedResource,
   type BrowserCommand,
   type BrowserInput,
@@ -240,15 +241,23 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
   const [snapshot, setSnapshot] = useState<BrowserTaskState | null>(null);
   const [fresh, setFresh] = useState(false);
   const [sending, setSending] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const mountedRef = useRef(true);
   const readRef = useRef<AbortController | null>(null);
   const actionRef = useRef<AbortController | null>(null);
 
-  useEffect(() => () => actionRef.current?.abort(), []);
   useEffect(() => {
-    if (sending || task.stopping) return;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actionRef.current?.abort();
+    };
+  }, []);
+  useEffect(() => {
+    if (sending || resuming || task.stopping) return;
     let active = true;
     let timeout: number;
     async function poll() {
@@ -283,7 +292,7 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
       window.clearTimeout(timeout);
       readRef.current?.abort();
     };
-  }, [runId, sending, task.stopping, refreshKey]);
+  }, [runId, sending, resuming, task.stopping, refreshKey]);
 
   const target = task.selected;
   const run = task.run?.run_id === runId ? task.run : null;
@@ -304,7 +313,7 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
   );
   const blocked = Boolean(snapshot?.blockedOrigin);
   const decided = pending?.status === 'approved' || pending?.status === 'rejected';
-  const disabled = !fresh || sending || task.stopping;
+  const disabled = !fresh || sending || resuming || task.stopping;
   const approvalReady = Boolean(
     waiting &&
     pending &&
@@ -316,6 +325,16 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
     !task.readError &&
     !task.effectsUnknown,
   );
+  // Keep manual retry available whenever a model-mode request was approved (even if
+  // the second-phase resume failed before `run.can_resume` refreshed).
+  const canManualResume = Boolean(
+    target &&
+    waiting &&
+    snapshot?.state === 'model' &&
+    (run?.can_resume ||
+      (pending?.status === 'approved' && waiting.approval_id === pending.requestId)),
+  );
+  const pendingSummary = pending ? summarizePendingBrowserRequest(pending) : null;
 
   async function command(action: BrowserCommand, next?: () => void) {
     if (!target || target.runId !== runId || disabled || actionRef.current) return;
@@ -351,7 +370,27 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
     }
   }
 
-  function decide(decision: 'approve' | 'deny') {
+  async function manualResume() {
+    if (!target || !waiting || resuming || sending || task.stopping) return;
+    setResuming(true);
+    setActionError(null);
+    try {
+      await task.resumeBrowser(target, waiting.checkpoint_id, waiting.approval_id);
+    } catch {
+      if (mountedRef.current) {
+        setActionError(
+          '已批准，但未能继续原浏览器任务。请核对状态后点击「继续原浏览器任务」重试。',
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setResuming(false);
+        setRefreshKey((value) => value + 1);
+      }
+    }
+  }
+
+  async function decide(decision: 'approve' | 'deny') {
     if (
       !pending ||
       !target ||
@@ -359,12 +398,80 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
       (!human && (!waiting || !approvalReady || run?.can_resume))
     )
       return;
-    // Recording a decision does not authorize the UI to start the next attempt.
-    // Refresh eligibility; only the separate continue button resumes this Run.
-    void command(
-      { op: 'decide', requestId: pending.requestId, digest: pending.digest, decision },
-      !human && waiting ? () => void task.refresh(true) : undefined,
-    );
+    if (human || decision === 'deny') {
+      void command(
+        { op: 'decide', requestId: pending.requestId, digest: pending.digest, decision },
+        !human && waiting ? () => void task.refresh(true) : undefined,
+      );
+      return;
+    }
+    // Model-mode one-click "批准并继续": Step 1 persists the exact frozen approval
+    // decision (requestId + digest), then Step 2 explicitly resumes the same waiting
+    // point in the same user click. Refresh/reconnect never auto-triggers either step.
+    if (!waiting || target.runId !== runId || disabled || actionRef.current) return;
+    const currentWaiting = waiting;
+    const request = new AbortController();
+    actionRef.current = request;
+    readRef.current?.abort();
+    setSending(true);
+    setActionError(null);
+    let approvedState: BrowserTaskState | null = null;
+    try {
+      const state = await task.controlBrowser(
+        target,
+        { op: 'decide', requestId: pending.requestId, digest: pending.digest, decision: 'approve' },
+        request.signal,
+      );
+      if (!request.signal.aborted) {
+        setSnapshot(state);
+        setFresh(true);
+        setReadError(null);
+        approvedState = state;
+      }
+    } catch (failure) {
+      if (!request.signal.aborted) {
+        setFresh(false);
+        setActionError(
+          isBrowserBusy(failure)
+            ? '浏览器正在处理上一个操作。请核对最新画面和状态后再操作。'
+            : '没有确认此次浏览器操作。请核对当前状态，不要重复提交。',
+        );
+      }
+    } finally {
+      if (actionRef.current === request) actionRef.current = null;
+      if (!request.signal.aborted) {
+        setSending(false);
+      }
+    }
+    if (
+      !approvedState ||
+      request.signal.aborted ||
+      !mountedRef.current ||
+      approvedState.state !== 'model' ||
+      approvedState.pending?.requestId !== currentWaiting.approval_id ||
+      approvedState.pending.status !== 'approved'
+    ) {
+      if (!request.signal.aborted && mountedRef.current) {
+        setRefreshKey((value) => value + 1);
+      }
+      return;
+    }
+    setResuming(true);
+    try {
+      await task.resumeBrowser(target, currentWaiting.checkpoint_id, currentWaiting.approval_id);
+    } catch {
+      if (mountedRef.current) {
+        setActionError(
+          '已批准，但未能继续原浏览器任务。请核对状态后点击「继续原浏览器任务」重试。',
+        );
+        void task.refresh(false);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setResuming(false);
+        setRefreshKey((value) => value + 1);
+      }
+    }
   }
 
   const origin = snapshot?.origin;
@@ -388,9 +495,11 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
               : '正在确认原浏览器状态。'}
         {sending
           ? ' 正在等待浏览器确认操作…'
-          : !fresh && snapshot
-            ? ' 正在读取最新状态，暂不能操作。'
-            : ''}
+          : resuming
+            ? ' 已批准，正在继续原浏览器任务…'
+            : !fresh && snapshot
+              ? ' 正在读取最新状态，暂不能操作。'
+              : ''}
       </p>
       {origin ? (
         <p>
@@ -407,7 +516,7 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
           type="button"
           variant="glass"
           color="default"
-          disabled={sending || task.stopping}
+          disabled={sending || resuming || task.stopping}
           onClick={() => {
             setRefreshKey((value) => value + 1);
             void task.refresh(true);
@@ -449,10 +558,12 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
             交回 Along
           </Button>
         ) : null}
-        {target && waiting && run?.can_resume && snapshot?.state === 'model' ? (
+        {canManualResume ? (
           <Button
             type="button"
             disabled={
+              sending ||
+              resuming ||
               task.busy ||
               task.reading ||
               task.stopping ||
@@ -460,9 +571,7 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
               Boolean(task.readError) ||
               task.effectsUnknown
             }
-            onClick={() =>
-              void task.resumeBrowser(target, waiting.checkpoint_id, waiting.approval_id)
-            }
+            onClick={() => void manualResume()}
           >
             继续原浏览器任务
           </Button>
@@ -544,23 +653,52 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
           </Button>
         </div>
       ) : null}
-      {pending ? (
+      {pending && pendingSummary ? (
         <div
           className="min-w-0 space-y-2 border-t border-separator pt-3"
           aria-label="待批准的浏览器请求"
         >
           <p className="font-medium">
             {pending.status === 'approved'
-              ? '已批准；继续原任务后才会发送。'
+              ? '已批准，尚未继续'
               : pending.status === 'rejected'
                 ? '已拒绝；此请求不会发送。'
                 : human
                   ? '确认发送此私密请求'
                   : '确认浏览器将发送的实际请求'}
           </p>
-          <details key={pending.digest} open={!human}>
-            <summary>{human ? '查看完整私密请求（可能包含密码）' : '查看请求详情'}</summary>
-            <dl className="space-y-1">
+          <p className="text-foreground">{pendingSummary.title}</p>
+          {!human && pendingSummary.fields.length > 0 ? (
+            <dl className="space-y-1 rounded-control bg-muted/60 p-2 text-xs">
+              {pendingSummary.fields.map((field, index) => (
+                <div key={`${field.key}:${index}`} className="flex flex-wrap gap-x-2">
+                  <dt className="font-medium text-secondary-foreground">{field.key}</dt>
+                  <dd className="min-w-0 break-all text-foreground">{field.value}</dd>
+                </div>
+              ))}
+              {pendingSummary.omittedFields > 0 ? (
+                <p className="text-secondary-foreground">
+                  其余 {pendingSummary.omittedFields} 项字段已折叠，可在下方原始请求中查看。
+                </p>
+              ) : null}
+            </dl>
+          ) : !human && pendingSummary.textPreview ? (
+            <p className="rounded-control bg-muted/60 p-2 text-xs text-foreground">
+              {pendingSummary.textPreview}
+            </p>
+          ) : !human ? (
+            <p className="text-xs text-secondary-foreground">无请求正文。</p>
+          ) : null}
+          {pending.status === 'approved' && !human ? (
+            <p className="text-xs text-secondary-foreground">
+              原批准已记录，仅在点击「继续原浏览器任务」后才会发送一次；刷新页面不会自动发送。
+            </p>
+          ) : null}
+          <details key={pending.digest}>
+            <summary className="cursor-pointer text-secondary-foreground">
+              {human ? '查看原始请求与冻结摘要（可能包含密码）' : '查看原始请求与冻结摘要'}
+            </summary>
+            <dl className="mt-2 space-y-1">
               <div>
                 <dt>请求方法</dt>
                 <dd className="font-mono">{pending.method}</dd>
@@ -595,16 +733,16 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
                   disabled ||
                   (human ? !origin || blocked : !approvalReady || Boolean(run?.can_resume))
                 }
-                onClick={() => decide('approve')}
+                onClick={() => void decide('approve')}
               >
-                批准此次请求
+                {human ? '批准此次请求' : '批准并继续'}
               </Button>
               <Button
                 type="button"
                 variant="glass"
                 color="default"
                 disabled={disabled || (!human && (!approvalReady || Boolean(run?.can_resume)))}
-                onClick={() => decide('deny')}
+                onClick={() => void decide('deny')}
               >
                 拒绝此次请求
               </Button>
