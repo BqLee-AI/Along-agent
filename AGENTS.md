@@ -34,6 +34,7 @@ TypeScript + Next.js（App Router）+ PostgreSQL 16 的云端个人助理；包�
   4. 取消赢过一切（`cancel_pending` 提交计时）+ 无回执不停终态（无 `schedule_receipt` 不标 `scheduled`，无撤销回执不标 `cancelled`）。
   5. 展示只读冻结字段，不换算不改写；口径只说已记录步骤，不承诺必达。
 - S0 冻结（#14）：错误码用 design 系（`PRESENTATION_MISMATCH 409`、时间四错 `422`、`BUDGET 429`）；事件词用 design/07 封闭集；表统一 `outbox`；v0/legacy 批准只认按钮确认，新 profile 授权按 design/20；简报只读投影不建表。
+- 数据库迁移与文件编码：新建迁移前先 `git fetch origin main` 核对远端最新迁移号，禁止基于陈旧本地 `main` 编号；同事务内若捕获 `23505` 等约束冲突后仍需继续提交，必须用 `SAVEPOINT` 或 `ON CONFLICT`，禁止裸 `try/catch` 导致外层事务中止；所有 SQL、JSON 与源码须为无 BOM UTF-8（Windows 禁止使用 PowerShell `Set-Content -Encoding UTF8` 写文件）。
 - 引用外部蓝图一律用 B00–B06 / AF 代号，不复制外部产物原文；服务端行为均为[INFERENCE]。
 
 ## 测试要求
@@ -43,6 +44,7 @@ TypeScript + Next.js（App Router）+ PostgreSQL 16 的云端个人助理；包�
 - 测试保护合同和可观察结果；测试先行须实际观察目标行为缺失导致的 Red，再最小实现 Green、绿色下重构。环境失败、事后补测或变异证据不得冒充 TDD。
 - 在现有 PR Verification 中如实记录策略、Red/Green 或替代依据及真实路径验证；不要求红色 commit，不以测试通过替代真实验收。详细规则见 [CONTRIBUTING §6.1](CONTRIBUTING.md#61-测试策略与测试先行)。
 - D1–D10 是合并门槛（见 `docs/design/13-p0-bootstrap-and-ci-rules.md` §3）：time-core 零依赖、展示禁算时间、唯一约束、只追加、空环境冒烟、契约双跑、取消后触发数=0、口径天花板，每条必有变红测试。
+- 编写或修改 PG 集成测试夹具前先核对目标表最新迁移 DDL 的 `NOT NULL`/`CHECK` 约束；改动共享契约或 ViewModel 必填字段/方法后，先全仓检索同步所有测试夹具，再本地跑完 `format:check`、`build:packages`、全仓 `typecheck`、`lint`、`depcruise` 及相关单测后再推送。
 - 提交前类型检查和测试必须全部通过；任一红即合并不通过。
 
 ## 文档索引
@@ -63,4 +65,5 @@ TypeScript + Next.js（App Router）+ PostgreSQL 16 的云端个人助理；包�
 
 - 提交信息与 PR 标题统一用英文，格式 type(area): description（如 docs(governance): add repo AGENTS (#16)）；issue/PR 正文用中文并套用 .github/ 模板。
 - main 禁止直推，一律走 issue → 分支 → PR；分支名 `<type>/<N>-<slug>`，OpenSpec-only 用 `docs/<N>-spec-<slug>`；一个 PR 只做一件事；squash 合并；仅收口写 `Closes #N`，其余 `Refs #N`。
+- 叠栈 PR 涉及迁移或并发合入时，先确认远端无竞争迁移再变基，并按从底到顶逐层确认 CI 绿灯后再推送下一层，避免一次性强推整栈放大重跑与返工。
 - 细节见 [CONTRIBUTING](CONTRIBUTING.md) §2–§5。
