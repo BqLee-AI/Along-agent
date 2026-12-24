@@ -170,3 +170,133 @@ export const ExternalActionOperationReceiptSchema = z.strictObject({
   duplicate: z.boolean(),
 });
 export type ExternalActionOperationReceipt = z.infer<typeof ExternalActionOperationReceiptSchema>;
+
+/**
+ * Independent receipt returned by propose_email_send / propose_feishu_calendar_event /
+ * propose_feishu_doc_write. Never sets tool_invocations.approval_id or approval_ref.
+ */
+export const ExternalActionProposalReceiptSchema = z.strictObject({
+  kind: z.literal('external_action_proposal'),
+  approval_kind: z.literal('external_action'),
+  approval_id: id,
+  action_kind: ExternalActionKindSchema,
+  presentation_hash: digest,
+  expires_at: timestamp,
+});
+export type ExternalActionProposalReceipt = z.infer<typeof ExternalActionProposalReceiptSchema>;
+
+export const STANDING_ACTION_CORRELATION_BLOCK_REASONS = [
+  'related_dispatch_permitted',
+  'related_effect_unknown',
+  'contradictory_upstream_receipt',
+  'delegation_rejected',
+  'duplicate_in_batch',
+] as const;
+export const STANDING_ACTION_IDENTITY_BLOCK_REASONS = [
+  'missing_correlation_identity',
+  'ambiguous_correlation_identity',
+] as const;
+export const StandingActionBlockReasonSchema = z.enum([
+  ...STANDING_ACTION_CORRELATION_BLOCK_REASONS,
+  ...STANDING_ACTION_IDENTITY_BLOCK_REASONS,
+]);
+export type StandingActionBlockReason = z.infer<typeof StandingActionBlockReasonSchema>;
+
+export const StandingActionBlockSchema = z
+  .strictObject({
+    ordinal: z.number().int().nonnegative(),
+    action_kind: ExternalActionKindSchema,
+    reason: StandingActionBlockReasonSchema,
+    action_correlation_key: digest.nullable(),
+    blocked_by_approval_id: id.nullable(),
+    recorded_at: timestamp,
+  })
+  .refine((block) => {
+    const isIdentity = (STANDING_ACTION_IDENTITY_BLOCK_REASONS as readonly string[]).includes(
+      block.reason,
+    );
+    return isIdentity
+      ? block.action_correlation_key === null && block.blocked_by_approval_id === null
+      : block.action_correlation_key !== null && block.blocked_by_approval_id !== null;
+  }, 'Action block fields must match reason class.');
+export type StandingActionBlock = z.infer<typeof StandingActionBlockSchema>;
+
+// feishu_doc_write is intentionally excluded from enabled standing proposal policies
+// until Feishu Docx v1 provides a strict server-side version-equality precondition (B6).
+export const StandingProposableActionKindSchema = z.enum(['email_send', 'feishu_calendar_upsert']);
+export type StandingProposableActionKind = z.infer<typeof StandingProposableActionKindSchema>;
+
+export const StandingActionProposalPolicySchema = z
+  .strictObject({
+    enabled: z.boolean(),
+    allowedActions: z.array(StandingProposableActionKindSchema).max(2),
+    emailWriteConnectionId: id.optional(),
+    emailWriteGrantRevision: id.optional(),
+    calendarWriteConnectionId: id.optional(),
+    calendarWriteGrantRevision: id.optional(),
+  })
+  .refine((policy) => {
+    if (new Set(policy.allowedActions).size !== policy.allowedActions.length) return false;
+    if (!policy.enabled) return true;
+    if (policy.allowedActions.length === 0) return false;
+    if (
+      policy.allowedActions.includes('email_send') &&
+      (!policy.emailWriteConnectionId || !policy.emailWriteGrantRevision)
+    ) {
+      return false;
+    }
+    if (
+      policy.allowedActions.includes('feishu_calendar_upsert') &&
+      (!policy.calendarWriteConnectionId || !policy.calendarWriteGrantRevision)
+    ) {
+      return false;
+    }
+    return true;
+  }, 'Enabled standing action proposal policy requires bound write connections and revisions.');
+export type StandingActionProposalPolicy = z.infer<typeof StandingActionProposalPolicySchema>;
+
+export const EmailSearchReadMessageSchema = z.strictObject({
+  connection_id: id,
+  folder_id: id,
+  folder_name: z.string().min(1).max(255),
+  uid_validity: z.number().int().nonnegative().nullable(),
+  uid: z.number().int().positive(),
+  email_address_normalized: z.string().min(1).max(320),
+  message_id: z.string().min(1).max(998).nullable(),
+  in_reply_to: z.array(z.string().min(1).max(998)).max(16),
+  references: z.array(z.string().min(1).max(998)).max(32),
+  header_status: z.enum(['valid', 'missing', 'ambiguous']),
+  from: z.string().max(1000),
+  subject: z.string().max(1000),
+  date: z.string().nullable(),
+  unread: z.boolean(),
+  starred: z.boolean(),
+  text_excerpt: z.string().max(32768),
+  truncated: z.boolean(),
+});
+export type EmailSearchReadMessage = z.infer<typeof EmailSearchReadMessageSchema>;
+
+export const EmailSearchReadPayloadSchema = z.strictObject({
+  kind: z.literal('email_search_read'),
+  lookback_days: z.number().int().min(1).max(30),
+  max_messages: z.number().int().min(1).max(20),
+  returned_count: z.number().int().min(0).max(20),
+  truncated_by_limit: z.boolean(),
+  messages: z.array(EmailSearchReadMessageSchema).max(20),
+  folders: z
+    .array(
+      z.strictObject({
+        connection_id: id,
+        connection_grant_revision: id,
+        folder_id: id,
+        folder_grant_revision: id,
+        folder_name: z.string().min(1).max(255),
+        uid_validity: z.number().int().nonnegative().nullable(),
+        total_matched: z.number().int().nonnegative(),
+        returned_count: z.number().int().nonnegative(),
+        truncated_by_limit: z.boolean(),
+      }),
+    )
+    .max(20),
+});
+export type EmailSearchReadPayload = z.infer<typeof EmailSearchReadPayloadSchema>;

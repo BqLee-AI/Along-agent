@@ -26,15 +26,20 @@ import { assertFrozenPresentation, digest, freezePresentation } from './presenta
 import { enqueueApprovalNoticesIfEnabled } from '../notice.js';
 import {
   correlationBlocker,
+  isCalendarActionSupportedForProposal,
   loadApproval,
+  lockAuthoritiesBatch,
   lockAuthority,
   lockCandidates,
+  lockCandidatesBatch,
+  recoverDocumentCorrelationBaseline,
   verifyOnline,
   type CreateExternalActionInput,
   type ExternalActionConfig,
   type ExternalActionDeps,
   type ExternalActionRow,
 } from './store.js';
+import type { StandingActionBlockReason } from '@along/contracts';
 
 export interface ExternalActionViewer {
   ownerId: string;
@@ -151,6 +156,11 @@ export async function createExternalAction(
   // Never derive it from mutable content, grant generation, or an invocation ID.
   const { namespace, identity: businessIdentity } = identity.correlation_basis;
   const action = input.action;
+  if (!isCalendarActionSupportedForProposal(action)) {
+    throw validationError(
+      'Feishu Calendar v4 only permits event creation without participants or invitations.',
+    );
+  }
   const createdAt = await databaseNow(client);
   if (!(input.expires_at > createdAt)) throw approvalExpired();
   const row = {
@@ -201,23 +211,330 @@ export async function createExternalAction(
   };
   if (!(await lockAuthority(client, config, pending, 'execution')))
     throw stateConflict('External write capability unavailable.');
-  await lockCandidates(client, ownerId, pending.action_correlation_key);
-  const blocker = await correlationBlocker(client, pending);
+  // Recover immutable document anchor baseline AFTER owner + authority locks,
+  // BEFORE locking candidate approval rows, so rev 10 & rev 11 never split keys.
+  let finalFrozen = frozen;
+  let finalPending = pending;
+  if (action.kind === 'feishu_doc_write') {
+    const recovered = await recoverDocumentCorrelationBaseline(client, ownerId, action.document_id);
+    if (recovered.kind === 'ambiguous') {
+      throw stateConflict('The related action requires review.', {
+        approval_kind: 'external_action',
+        approval_id: recovered.approval_id,
+        action_correlation_key: recovered.action_correlation_key,
+        reason: recovered.reason,
+      });
+    }
+    if (
+      recovered.kind === 'anchor' &&
+      recovered.action_correlation_key !== pending.action_correlation_key
+    ) {
+      const anchoredRow = {
+        ...row,
+        correlation_basis: recovered.correlation_basis,
+        action_correlation_key: recovered.action_correlation_key,
+      };
+      finalFrozen = { ...anchoredRow, ...freezePresentation(anchoredRow, action) };
+      finalPending = { ...pending, ...finalFrozen };
+    }
+  }
+  await lockCandidates(client, ownerId, finalPending.action_correlation_key);
+  const blocker = await correlationBlocker(client, finalPending);
   if (blocker)
     throw stateConflict('The related action requires review.', {
       approval_kind: 'external_action',
       ...blocker,
     });
-  await insertApproval(client, frozen);
+  await insertApproval(client, finalFrozen);
   await recordSecurityAuditEvent(client, {
     ownerId,
     eventType: 'external_action.approval',
     outcome: 'succeeded',
     resourceType: 'external_action_approval',
-    resourceId: row.id,
+    resourceId: finalFrozen.id,
     metadata: { action: 'propose' },
   });
-  return { approval_kind: 'external_action', approval_id: row.id };
+  return { approval_kind: 'external_action', approval_id: finalFrozen.id };
+}
+
+export type BatchExternalActionItem =
+  | { kind: 'proposal'; ordinal: number; input: CreateExternalActionInput }
+  | {
+      kind: 'identity_blocked';
+      ordinal: number;
+      action_kind: ExternalAction['kind'];
+      reason: 'missing_correlation_identity' | 'ambiguous_correlation_identity';
+    };
+
+export interface BatchExternalActionBlocked {
+  ordinal: number;
+  action_kind: ExternalAction['kind'];
+  reason: StandingActionBlockReason;
+  action_correlation_key: string | null;
+  blocked_by_approval_id: string | null;
+}
+
+export interface BatchExternalActionResult {
+  created: Array<{
+    ordinal: number;
+    ref: ExternalActionApprovalRef;
+    action_correlation_key: string;
+  }>;
+  blocked: BatchExternalActionBlocked[];
+}
+
+/**
+ * Standing multi-action deterministic preflight and atomic acceptance.
+ * Acquires ALL source locks, then ALL target write locks, BEFORE locking ANY
+ * external_action_approvals rows in ascending id order. Structural, evidence,
+ * authorization, and storage errors always throw (never downgraded to partial success).
+ */
+export async function createExternalActionsBatch(
+  client: PoolClient,
+  config: ExternalActionConfig,
+  ownerId: string,
+  items: readonly BatchExternalActionItem[],
+): Promise<BatchExternalActionResult> {
+  ownerId = ownerId.toLowerCase();
+  if (items.length === 0) return { created: [], blocked: [] };
+  if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) throw unauthorized();
+  await lockOwner(client, ownerId);
+  await requireBackgroundRunning(client, ownerId);
+
+  const created: BatchExternalActionResult['created'] = [];
+  const blocked: BatchExternalActionBlocked[] = [];
+  const createdAt = await databaseNow(client);
+
+  // Phase 1: Deterministic preflight & replay lookup (NO approval row locks yet).
+  interface PreparedProposal {
+    ordinal: number;
+    rowBase: Omit<
+      FrozenFields,
+      'frozen_action' | 'presentation_version' | 'presentation_hash' | 'seen_content'
+    >;
+    action: ExternalAction;
+    frozen: FrozenFields;
+    pending: ExternalActionRow;
+  }
+  const toCreate: PreparedProposal[] = [];
+
+  for (const item of items) {
+    if (item.kind === 'identity_blocked') {
+      blocked.push({
+        ordinal: item.ordinal,
+        action_kind: item.action_kind,
+        reason: item.reason,
+        action_correlation_key: null,
+        blocked_by_approval_id: null,
+      });
+      continue;
+    }
+    const { input } = item;
+    if (input.source.kind !== 'standing') {
+      throw validationError('Batch creation supports standing proposals only.');
+    }
+    const sourceId = input.source.run_id.toLowerCase();
+    const ordinal = input.source.ordinal;
+    const {
+      rows: [existing],
+    } = await client.query<{ id: string; action_correlation_key: string }>(
+      `SELECT id, action_correlation_key FROM external_action_approvals
+       WHERE owner_id=$1 AND replaces_approval_id IS NULL
+         AND source_kind='standing' AND standing_run_id=$2 AND source_action_ordinal=$3`,
+      [ownerId, sourceId, ordinal],
+    );
+    if (existing) {
+      created.push({
+        ordinal,
+        ref: { approval_kind: 'external_action', approval_id: existing.id },
+        action_correlation_key: existing.action_correlation_key,
+      });
+      continue;
+    }
+    if (!config.source || !config.targets?.[input.action.kind]) {
+      throw stateConflict('External write capability unavailable.');
+    }
+    if (!isCalendarActionSupportedForProposal(input.action)) {
+      throw validationError(
+        'Feishu Calendar v4 only permits event creation without participants or invitations.',
+      );
+    }
+    if (!(input.expires_at > createdAt)) throw approvalExpired();
+    const identity = await config.source.verifyCreation(client, ownerId, input);
+    if (
+      !identity.delegation_id ||
+      !identity.correlation_basis.namespace ||
+      !identity.correlation_basis.identity
+    ) {
+      throw validationError('Missing trusted delegation or business identity.');
+    }
+    const action = input.action;
+    const rowBase = {
+      id: randomUUID(),
+      owner_id: ownerId,
+      source_kind: 'standing' as const,
+      source_invocation_id: null,
+      standing_run_id: sourceId,
+      source_action_ordinal: ordinal,
+      ...identity,
+      action_correlation_key: digest(
+        'external-action-correlation/v1',
+        ownerId,
+        action.kind,
+        identity.correlation_basis.namespace,
+        identity.correlation_basis.identity,
+      ),
+      target_connection_id: input.target_connection_id.toLowerCase(),
+      target_grant_revision: input.target_grant_revision.toLowerCase(),
+      target_purpose:
+        action.kind === 'email_send'
+          ? ('email_send' as const)
+          : action.kind === 'feishu_calendar_upsert'
+            ? ('calendar_write' as const)
+            : ('document_write' as const),
+      action_kind: action.kind,
+      created_at: createdAt,
+      expires_at: input.expires_at,
+      replaces_approval_id: null,
+    };
+    const frozen: FrozenFields = { ...rowBase, ...freezePresentation(rowBase, action) };
+    const pending: ExternalActionRow = {
+      ...frozen,
+      state: 'pending',
+      effect_state: 'not_started',
+      permit_id: null,
+      permitted_at: null,
+      executor_instance_id: null,
+      executor_process_identity: null,
+      dispatch_ended_at: null,
+      dispatch_end_reason: null,
+      dispatch_end_evidence: null,
+      upstream_receipt_id: null,
+      upstream_receipt: null,
+      effect_updated_at: null,
+      blocked_by_approval_id: null,
+      blocked_reason: null,
+    };
+    toCreate.push({ ordinal, rowBase, action, frozen, pending });
+  }
+
+  if (toCreate.length === 0) {
+    created.sort((a, b) => a.ordinal - b.ordinal);
+    blocked.sort((a, b) => a.ordinal - b.ordinal);
+    return { created, blocked };
+  }
+
+  // Phase 2: Lock ALL source authorities then ALL target write authorities BEFORE any approval lock.
+  const authResults = await lockAuthoritiesBatch(
+    client,
+    config,
+    toCreate.map((c) => c.pending),
+    'execution',
+  );
+  if (authResults.some((ok) => !ok)) {
+    throw stateConflict('External write capability unavailable.');
+  }
+
+  // Phase 3: Recover document anchor baselines and lock ALL candidate approval rows once (ORDER BY id).
+  const ambiguousByOrdinal = new Map<
+    number,
+    { approval_id: string; action_correlation_key: string; reason: StandingActionBlockReason }
+  >();
+  for (const candidate of toCreate) {
+    if (candidate.action.kind !== 'feishu_doc_write') continue;
+    const recovered = await recoverDocumentCorrelationBaseline(
+      client,
+      ownerId,
+      candidate.action.document_id,
+    );
+    if (recovered.kind === 'ambiguous') {
+      ambiguousByOrdinal.set(candidate.ordinal, {
+        approval_id: recovered.approval_id,
+        action_correlation_key: recovered.action_correlation_key,
+        reason: recovered.reason as StandingActionBlockReason,
+      });
+    } else if (
+      recovered.kind === 'anchor' &&
+      recovered.action_correlation_key !== candidate.pending.action_correlation_key
+    ) {
+      const anchoredRow = {
+        ...candidate.rowBase,
+        correlation_basis: recovered.correlation_basis,
+        action_correlation_key: recovered.action_correlation_key,
+      };
+      candidate.frozen = { ...anchoredRow, ...freezePresentation(anchoredRow, candidate.action) };
+      candidate.pending = { ...candidate.pending, ...candidate.frozen };
+    }
+  }
+
+  await lockCandidatesBatch(
+    client,
+    ownerId,
+    toCreate.map((c) => c.pending.action_correlation_key),
+  );
+
+  // Phase 4: Evaluate correlation blockers & in-batch duplicates in deterministic ordinal order.
+  const seenInBatch = new Map<string, string>();
+  for (const existing of created) {
+    if (!seenInBatch.has(existing.action_correlation_key)) {
+      seenInBatch.set(existing.action_correlation_key, existing.ref.approval_id);
+    }
+  }
+  const ordered = [...toCreate].sort((a, b) => a.ordinal - b.ordinal);
+  for (const candidate of ordered) {
+    const ambiguous = ambiguousByOrdinal.get(candidate.ordinal);
+    if (ambiguous) {
+      blocked.push({
+        ordinal: candidate.ordinal,
+        action_kind: candidate.action.kind,
+        reason: ambiguous.reason,
+        action_correlation_key: ambiguous.action_correlation_key,
+        blocked_by_approval_id: ambiguous.approval_id,
+      });
+      continue;
+    }
+    const existingBlocker = await correlationBlocker(client, candidate.pending);
+    if (existingBlocker) {
+      blocked.push({
+        ordinal: candidate.ordinal,
+        action_kind: candidate.action.kind,
+        reason: existingBlocker.reason as StandingActionBlockReason,
+        action_correlation_key: candidate.pending.action_correlation_key,
+        blocked_by_approval_id: existingBlocker.approval_id,
+      });
+      continue;
+    }
+    const dupApprovalId = seenInBatch.get(candidate.pending.action_correlation_key);
+    if (dupApprovalId) {
+      blocked.push({
+        ordinal: candidate.ordinal,
+        action_kind: candidate.action.kind,
+        reason: 'duplicate_in_batch',
+        action_correlation_key: candidate.pending.action_correlation_key,
+        blocked_by_approval_id: dupApprovalId,
+      });
+      continue;
+    }
+    await insertApproval(client, candidate.frozen);
+    await recordSecurityAuditEvent(client, {
+      ownerId,
+      eventType: 'external_action.approval',
+      outcome: 'succeeded',
+      resourceType: 'external_action_approval',
+      resourceId: candidate.frozen.id,
+      metadata: { action: 'propose' },
+    });
+    seenInBatch.set(candidate.pending.action_correlation_key, candidate.frozen.id);
+    created.push({
+      ordinal: candidate.ordinal,
+      ref: { approval_kind: 'external_action', approval_id: candidate.frozen.id },
+      action_correlation_key: candidate.pending.action_correlation_key,
+    });
+  }
+
+  created.sort((a, b) => a.ordinal - b.ordinal);
+  blocked.sort((a, b) => a.ordinal - b.ordinal);
+  return { created, blocked };
 }
 
 export async function viewerTransaction<T>(

@@ -1,5 +1,8 @@
 import { Elysia } from 'elysia';
-import { ExtensionStandingPrefillCreateSchema } from '@along/contracts';
+import {
+  ExtensionStandingPrefillCreateSchema,
+  StandingActionProposalPolicySchema,
+} from '@along/contracts';
 import { z } from 'zod';
 import type { HttpAccess } from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
@@ -35,6 +38,7 @@ const definition = receipt.extend({
   fold: z.enum(['none', 'first', 'second']),
   delivery: z.enum(['conversation', 'brief', 'wechat']),
   deliverOnlyOnChange: z.boolean().default(true),
+  actionProposalPolicy: StandingActionProposalPolicySchema.optional(),
 });
 const edit = definition.extend({ revision: z.number().int().positive().max(2_147_483_647) });
 const prefill = z.strictObject({ conversationId: uuid, messageId: uuid });

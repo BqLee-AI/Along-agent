@@ -10,6 +10,7 @@ import { SkillMetadataSchema, SkillSelectionSchema } from './skills.js';
 import { McpModelToolNameSchema } from './remote-mcp.js';
 import { MessagePageContextSchema } from './page-context.js';
 import { MessageAttachmentViewSchema } from './attachments.js';
+import { ExternalActionKindSchema } from './external-action-approvals.js';
 
 // PostgreSQL timestamps are rendered in UTC at their stored microsecond
 // precision. Keep them as strings: Date would discard the keyset's last digits.
@@ -107,6 +108,18 @@ const acceptedToolUsage = z.discriminatedUnion('kind', [
       invocation_id: uuid,
       model_name: McpModelToolNameSchema,
       outcome: z.enum(['success', 'denied', 'failed']),
+    })
+    .strict(),
+  // Independent external action proposal receipt (P1-06): never a 4th approval_ref or hanging wait.
+  z
+    .object({
+      kind: z.literal('external_action_proposal'),
+      invocation_id: uuid,
+      approval_kind: z.literal('external_action'),
+      approval_id: uuid,
+      action_kind: ExternalActionKindSchema,
+      presentation_hash: z.string().regex(/^[0-9a-f]{64}$/),
+      expires_at: z.string().datetime(),
     })
     .strict(),
 ]);

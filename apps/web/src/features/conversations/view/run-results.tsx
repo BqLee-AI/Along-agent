@@ -9,6 +9,7 @@ import type { RunHistoryEntry } from '../model/presentation';
 import type { ConversationTask } from '../viewmodel/use-conversation-task';
 import { AssistantMarkdown } from './assistant-markdown';
 import { PublicWebResearch } from './conversation-messages';
+import { ExternalActionProposalCard } from './external-action-proposal-card';
 import ApprovalHistory from './approval-history';
 import { GoalResultPanel } from './task-views';
 
@@ -68,14 +69,49 @@ const RunHistoryRow = memo(function RunHistoryRow({
             <ul className="space-y-1 [overflow-wrap:anywhere]">
               {entry.history.tool_usage.map((usage) => (
                 <li key={usage.invocation_id}>
-                  {usage.kind === 'skill_loaded'
-                    ? `已加载技能：${usage.name} · 版本 ${usage.revision}`
-                    : `远程 MCP：${usage.model_name} · ${{ success: '成功', denied: '拒绝', failed: '失败' }[usage.outcome]}`}
+                  {usage.kind === 'skill_loaded' ? (
+                    `已加载技能：${usage.name} · 版本 ${usage.revision}`
+                  ) : usage.kind === 'external_action_proposal' ? (
+                    <ExternalActionProposalCard
+                      receipt={{
+                        kind: 'external_action_proposal',
+                        approval_kind: usage.approval_kind,
+                        approval_id: usage.approval_id,
+                        action_kind: usage.action_kind,
+                        presentation_hash: usage.presentation_hash,
+                        expires_at: usage.expires_at,
+                      }}
+                    />
+                  ) : (
+                    `远程 MCP：${usage.model_name} · ${{ success: '成功', denied: '拒绝', failed: '失败' }[usage.outcome]}`
+                  )}
                 </li>
               ))}
             </ul>
           </section>
         ) : null}
+        {(() => {
+          const persistedIds = new Set(
+            (entry.history?.tool_usage ?? [])
+              .filter((u) => u.kind === 'external_action_proposal')
+              .map((u) => u.approval_id),
+          );
+          const liveProposals = (reply?.externalActionProposals ?? []).filter(
+            (p) => !persistedIds.has(p.approval_id),
+          );
+          if (!liveProposals.length) return null;
+          return (
+            <section aria-label="实时外部行动提案" className="space-y-2 text-sm">
+              <ul className="space-y-2">
+                {liveProposals.map((receipt) => (
+                  <li key={receipt.approval_id}>
+                    <ExternalActionProposalCard receipt={receipt} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          );
+        })()}
         {(!isSelected || readOnly) && reply?.goal_result && !entry.history?.browser_report ? (
           <GoalResultPanel result={reply.goal_result} />
         ) : null}

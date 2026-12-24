@@ -10,6 +10,10 @@ import {
   DocumentApprovalReceiptSchema,
 } from './document-approvals.js';
 import {
+  EmailSearchReadPayloadSchema,
+  ExternalActionProposalReceiptSchema,
+} from './external-action-approvals.js';
+import {
   ExecutionLifecycleSchema,
   ElapsedTimeBasisSchema,
   GoalResultSchema,
@@ -671,6 +675,8 @@ export const HarnessToolPayloadSchema = z.union([
   z
     .object({ kind: z.literal('document_approval'), approval: DocumentApprovalReceiptSchema })
     .strict(),
+  EmailSearchReadPayloadSchema,
+  ExternalActionProposalReceiptSchema,
   workspaceResultSchema,
 ]);
 export const HarnessToolResultSchema = z.discriminatedUnion('status', [

@@ -52,8 +52,12 @@ export {
   type WriteTransport,
 } from './write/feishu-write.js';
 export {
+  assertCalendarWriteGrant,
   createOfficeWriteGrantStore,
+  hasActiveCalendarWriteGrant,
   LocalWriteAccessChanged,
+  readActiveCalendarWriteGrant,
+  type ActiveCalendarWriteGrantOption,
   type OfficeWriteGrantStore,
 } from './write/grants.js';
 export {

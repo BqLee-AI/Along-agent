@@ -17,6 +17,20 @@ const runLabels: Record<StandingRun['status'], string> = {
   interrupted: '执行中断',
   missed: '错过槽位',
 };
+const actionKindLabels = {
+  email_send: '发送邮件',
+  feishu_calendar_upsert: '飞书日历新建',
+  feishu_doc_write: '飞书文档变更',
+} as const;
+const actionBlockLabels: Record<string, string> = {
+  related_dispatch_permitted: '同事项已有在途写许可',
+  related_effect_unknown: '同事项存在未解除的结果未知项',
+  contradictory_upstream_receipt: '同事项存在矛盾上游回执',
+  delegation_rejected: '本委托下同事项已被拒绝',
+  duplicate_in_batch: '本次运行内重复动作已拦截',
+  missing_correlation_identity: '缺少可靠业务身份，未建案',
+  ambiguous_correlation_identity: '业务身份存在歧义，未建案',
+};
 const deliveryStatus: Record<NonNullable<StandingRun['delivery']>['status'], string> = {
   pending: '待投递',
   sending: '正在投递',
@@ -67,6 +81,47 @@ export function StandingRunRow({
         </p>
       ) : null}
       {run.reason ? <p className={muted}>{standingReasonLabel(run.reason, 'run')}</p> : null}
+      {run.actionProposals?.length ? (
+        <ul className="space-y-1 border-l-2 border-border pl-3" aria-label="外部行动提案">
+          {run.actionProposals.map((proposal) => (
+            <li key={proposal.approval_id} className={muted}>
+              <span>
+                {actionKindLabels[proposal.action_kind]}（决议：{proposal.state} · 效果：
+                {proposal.effect_state}）· 私人草稿投递不代表已批准或已执行。
+              </span>{' '}
+              <Link
+                className={linkClass}
+                href={`/external-action-approvals/${encodeURIComponent(proposal.approval_id)}`}
+              >
+                核对完整预览
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {run.actionBlocks?.length ? (
+        <ul className="space-y-1 border-l-2 border-warning pl-3" aria-label="被阻断的行动提案">
+          {run.actionBlocks.map((block) => (
+            <li key={`${block.ordinal}-${block.action_kind}`} className={muted}>
+              <span>
+                {actionKindLabels[block.action_kind]}：
+                {actionBlockLabels[block.reason] ?? block.reason}
+              </span>
+              {block.blocked_by_approval_id ? (
+                <>
+                  {' · '}
+                  <Link
+                    className={linkClass}
+                    href={`/external-action-approvals/${encodeURIComponent(block.blocked_by_approval_id)}`}
+                  >
+                    查看原核对项
+                  </Link>
+                </>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {delivery ? (
         <>
           <p className={muted}>

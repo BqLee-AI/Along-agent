@@ -80,6 +80,7 @@ export async function inferDecisions(input: {
     const calendarOnly =
       settings.policy.calendar &&
       !settings.policy.document &&
+      !settings.policy.email &&
       !settings.policy.memory &&
       !settings.policy.draft;
     const firstNotice =

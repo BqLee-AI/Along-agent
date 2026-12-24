@@ -9,6 +9,7 @@ import {
   type Status,
 } from './store.js';
 import type { AuthorityProof, AuthoritySnapshot, StandingAuthority } from './authority.js';
+import { listStandingRunActionProposals } from '../approvals/public.js';
 import { canReadDraft } from './delivery.js';
 import { isAuthorityDenied } from './guard.js';
 
@@ -42,6 +43,22 @@ export type StandingRunProjection = Omit<StandingRunMetadata, 'delivery'> & {
   delivery:
     | (NonNullable<StandingRunMetadata['delivery']> & { conversationId: string | null })
     | null;
+  actionBlocks?: Array<{
+    ordinal: number;
+    action_kind: 'email_send' | 'feishu_calendar_upsert' | 'feishu_doc_write';
+    reason: string;
+    action_correlation_key: string | null;
+    blocked_by_approval_id: string | null;
+    recorded_at: string;
+  }>;
+  actionProposals?: Array<{
+    approval_id: string;
+    ordinal: number;
+    action_kind: 'email_send' | 'feishu_calendar_upsert' | 'feishu_doc_write';
+    state: string;
+    effect_state: string;
+    blocked_by_approval_id: string | null;
+  }>;
 };
 type ProjectionRow = RunState & {
   slotAt: Date | null;
@@ -171,19 +188,74 @@ export async function listOwnerRuns(
   taskId: string,
   focusRunId?: string,
 ): Promise<StandingRunProjection[]> {
-  const rows = await withOwnerTransaction(pool, actor.ownerId, async (client) => {
-    await viewer(client, actor);
-    await taskById(client, actor.ownerId, taskId);
-    // Activity can show a recent delivery for a run outside the latest 50.
-    return readRuns(client, actor.ownerId, taskId, 50, true, focusRunId);
-  });
+  const { rows, blocksByRun, proposalsByRun } = await withOwnerTransaction(
+    pool,
+    actor.ownerId,
+    async (client) => {
+      await viewer(client, actor);
+      await taskById(client, actor.ownerId, taskId);
+      // Activity can show a recent delivery for a run outside the latest 50.
+      const runRows = await readRuns(client, actor.ownerId, taskId, 50, true, focusRunId);
+      const runIds = runRows.map((r) => r.id);
+      const blocks = new Map<string, NonNullable<StandingRunProjection['actionBlocks']>>();
+      const proposals = new Map<string, NonNullable<StandingRunProjection['actionProposals']>>();
+      if (runIds.length > 0) {
+        const blockRes = await client.query<{
+          run_id: string;
+          source_action_ordinal: number;
+          action_kind: 'email_send' | 'feishu_calendar_upsert' | 'feishu_doc_write';
+          reason: string;
+          action_correlation_key: string | null;
+          blocked_by_approval_id: string | null;
+          recorded_at: Date;
+        }>(
+          `SELECT run_id, source_action_ordinal, action_kind, reason,
+                  action_correlation_key, blocked_by_approval_id, recorded_at
+           FROM standing_task_action_blocks
+           WHERE owner_id = $1 AND run_id = ANY($2::uuid[])
+           ORDER BY run_id, source_action_ordinal`,
+          [actor.ownerId, runIds],
+        );
+        for (const b of blockRes.rows) {
+          const list = blocks.get(b.run_id) ?? [];
+          list.push({
+            ordinal: b.source_action_ordinal,
+            action_kind: b.action_kind,
+            reason: b.reason,
+            action_correlation_key: b.action_correlation_key,
+            blocked_by_approval_id: b.blocked_by_approval_id,
+            recorded_at: b.recorded_at.toISOString(),
+          });
+          blocks.set(b.run_id, list);
+        }
+        const propRows = await listStandingRunActionProposals(client, actor.ownerId, runIds);
+        for (const p of propRows) {
+          const list = proposals.get(p.standing_run_id) ?? [];
+          list.push({
+            approval_id: p.approval_id,
+            ordinal: p.ordinal,
+            action_kind: p.action_kind,
+            state: p.state,
+            effect_state: p.effect_state,
+            blocked_by_approval_id: p.blocked_by_approval_id,
+          });
+          proposals.set(p.standing_run_id, list);
+        }
+      }
+      return { rows: runRows, blocksByRun: blocks, proposalsByRun: proposals };
+    },
+  );
   return Promise.all(
     rows.map(async (row) => {
       const { authority: snapshot, proof, conversationId } = row;
       const run = formatRun(row);
+      const actionBlocks = blocksByRun.get(row.id);
+      const actionProposals = proposalsByRun.get(row.id);
       return {
         ...run,
         delivery: run.delivery && { ...run.delivery, conversationId },
+        ...(actionBlocks?.length ? { actionBlocks } : {}),
+        ...(actionProposals?.length ? { actionProposals } : {}),
         draftAvailable:
           snapshot && proof
             ? await withOwnerTransaction(pool, actor.ownerId, async (client) => {

@@ -20,6 +20,12 @@ import type {
 } from '../../features/office-connectors/public.js';
 import type { ProactiveService } from '../../features/proactive-service/public.js';
 import type { RemoteMcpServiceOptions } from '../../features/remote-mcp/public.js';
+import type { ExternalActionConfig } from '../../features/approvals/public.js';
+import type {
+  ActiveEmailWriteGrantOption,
+  StandingEmailAccess,
+} from '../../features/email-connectors/public.js';
+import type { ActiveCalendarWriteGrantOption } from '../../features/office-connectors/public.js';
 
 export interface HarnessServices {
   maxIterations: number;
@@ -37,6 +43,10 @@ export interface RunContext extends Omit<RunFacts, 'ownership'>, RunToolPolicyCo
   ownership?: RunOwnership;
   followup?: FollowupRunScope;
   remoteMcpOptions?: RemoteMcpServiceOptions | undefined;
+  externalActionConfig?: ExternalActionConfig | undefined;
+  emailStanding?: StandingEmailAccess | undefined;
+  emailWriteTargets?: readonly ActiveEmailWriteGrantOption[] | undefined;
+  calendarWriteTarget?: ActiveCalendarWriteGrantOption | undefined;
 }
 
 export type ContinueCompact = (
@@ -60,6 +70,8 @@ export interface ConversationDeps {
   modelTransport?: ModelTransportFactory;
   officeLearning?: OfficeLearning | undefined;
   remoteMcpOptions?: RemoteMcpServiceOptions | undefined;
+  externalActionConfig?: ExternalActionConfig | undefined;
+  emailConnector?: { standing: StandingEmailAccess } | undefined;
   runDriver?: {
     acquire(runId: string, waitForLock?: boolean): Promise<RunOwnership>;
     release(

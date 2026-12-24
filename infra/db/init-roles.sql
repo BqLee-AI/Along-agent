@@ -135,4 +135,10 @@ BEGIN
     EXECUTE format('REVOKE ALL ON TABLE %1$I.local_browser_leases, %1$I.local_browser_commands FROM along_app, along_worker', target_schema);
     EXECUTE format('GRANT SELECT, INSERT, UPDATE ON TABLE %1$I.local_browser_leases, %1$I.local_browser_commands TO along_app, along_worker', target_schema);
   END IF;
+  -- 0096: standing_task_action_blocks append-only least-privilege guards.
+  IF to_regclass(format('%I.standing_task_action_blocks', target_schema)) IS NOT NULL THEN
+    EXECUTE format('REVOKE ALL ON TABLE %I.standing_task_action_blocks FROM along_app, along_worker', target_schema);
+    EXECUTE format('GRANT SELECT ON TABLE %I.standing_task_action_blocks TO along_app', target_schema);
+    EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.standing_task_action_blocks TO along_worker', target_schema);
+  END IF;
 END $$;

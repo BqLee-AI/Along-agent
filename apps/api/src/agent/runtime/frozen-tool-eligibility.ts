@@ -9,6 +9,7 @@ import { validateSupportedMcpInputSchema } from '../../features/remote-mcp/publi
 import {
   DELEGATION_TOOL_IDS,
   FOLLOWUP_TOOL_IDS,
+  EXTERNAL_ACTION_TOOL_IDS,
   DELEGATION_WORKSPACE_READ_TOOL_IDS,
   DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
   DELEGATION_WORKSPACE_CREATE_TOOL_IDS,
@@ -128,6 +129,7 @@ export function supportsFrozenTools(run: RunRow): boolean {
       (name === 'browser_use' && (!!frozen.browserUse || !!frozen.localBrowserLeaseId)) ||
       (name === 'read_attachment_slice' && !!frozen.hasDocumentAttachments) ||
       (name === 'sandbox_run' && !!frozen.sandboxEnabled) ||
+      ((EXTERNAL_ACTION_TOOL_IDS as readonly string[]).includes(name) && !frozen.browserUse) ||
       delegationTools.includes(name) ||
       (MEMORY_TOOL_IDS as readonly string[]).includes(name) ||
       name === MEMORY_SOURCE_TOOL_ID,

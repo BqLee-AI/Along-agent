@@ -178,6 +178,52 @@ export const TOOL_INPUT_SCHEMAS = {
   browser_download_public_csv: z.object({}).strict(),
   browser_use: BrowserUseActionSchema,
   browser_search_public_web: z.object({ query: PublicWebSearchQuerySchema }).strict(),
+  email_search_read: z
+    .object({
+      connection_ids: z.array(z.string().uuid()).max(10).optional(),
+      folder_ids: z.array(z.string().uuid()).max(20).optional(),
+      lookback_days: z.number().int().min(1).max(30).default(7),
+      max_messages: z.number().int().min(1).max(20).default(10),
+    })
+    .strict(),
+  propose_email_send: z
+    .object({
+      // Optional when host freezes active write target(s) at Run admission (P1-03).
+      target_connection_id: z.string().uuid().optional(),
+      target_grant_revision: z.string().uuid().optional(),
+      sender: z.string().min(3).max(320).optional(),
+      envelope_recipients: z.array(z.string().min(3).max(320)).min(1).max(50).optional(),
+      to: z.array(z.string().min(3).max(320)).min(1).max(50),
+      cc: z.array(z.string().min(3).max(320)).max(50).default([]),
+      bcc: z.array(z.string().min(3).max(320)).max(50).default([]),
+      subject: z.string().max(998),
+      body: z.string().max(64000),
+      reply_mode: z.enum(['standalone', 'single', 'thread']).default('standalone'),
+      source_invocation_id: z.string().uuid().optional(),
+      source_email_uid: z.number().int().positive().optional(),
+      source_folder_id: z.string().uuid().optional(),
+      source_connection_id: z.string().uuid().optional(),
+    })
+    .strict(),
+  // B6: Only mode='create' without participants or invitations is permitted in Feishu Calendar v4.
+  propose_feishu_calendar_event: z
+    .object({
+      // Optional when host freezes the active calendar write target at Run admission (P1-03).
+      target_connection_id: z.string().uuid().optional(),
+      target_grant_revision: z.string().uuid().optional(),
+      mode: z.literal('create'),
+      calendar_id: z.string().min(1).max(256),
+      title: z.string().min(1).max(512),
+      description: z.string().max(16000).default(''),
+      start_raw_time_text: z.string().min(1).max(500),
+      end_raw_time_text: z.string().min(1).max(500),
+      timezone_hint: z.string().min(1).max(100).nullable().optional(),
+      participants: z.array(z.string()).max(0).default([]),
+      invitation_effect: z
+        .enum(['none', 'no_invitation', 'no-invitation', '无邀请', '不邀请他人'])
+        .default('none'),
+    })
+    .strict(),
   browser_research_public_web: z.union([
     z
       .object({ query: PublicWebSearchQuerySchema, purpose: WebResearchPurposeSchema.optional() })

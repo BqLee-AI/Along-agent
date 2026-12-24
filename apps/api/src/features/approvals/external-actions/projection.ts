@@ -132,6 +132,98 @@ export type ExternalActionDelivery =
   | { status: 'eligible'; summary: ExternalActionApprovalSummary }
   | { status: 'skipped'; reason: 'ineligible' };
 
+export interface ExternalActionProposalReceiptRow {
+  approval_id: string;
+  owner_id: string;
+  source_kind: 'conversation' | 'standing';
+  source_invocation_id: string | null;
+  action_kind: 'email_send' | 'feishu_calendar_upsert' | 'feishu_doc_write';
+  presentation_hash: string;
+  expires_at: string;
+}
+
+/**
+ * Public use-case for `agent/tools/invocations/accept.ts` to verify that an
+ * `external_action_proposal` receipt matches the persisted frozen proposal row
+ * in the same transaction without querying `external_action_approvals` directly.
+ */
+export async function readExternalActionProposalReceipt(
+  client: PoolClient,
+  ownerId: string,
+  approvalId: string,
+): Promise<ExternalActionProposalReceiptRow | null> {
+  const {
+    rows: [row],
+  } = await client.query<{
+    id: string;
+    owner_id: string;
+    source_kind: 'conversation' | 'standing';
+    source_invocation_id: string | null;
+    action_kind: 'email_send' | 'feishu_calendar_upsert' | 'feishu_doc_write';
+    presentation_hash: string;
+    expires_at: Date;
+  }>(
+    `SELECT id, owner_id, source_kind, source_invocation_id, action_kind, presentation_hash, expires_at
+     FROM external_action_approvals
+     WHERE owner_id = $1 AND id = $2`,
+    [ownerId.toLowerCase(), approvalId.toLowerCase()],
+  );
+  if (!row) return null;
+  return {
+    approval_id: row.id,
+    owner_id: row.owner_id,
+    source_kind: row.source_kind,
+    source_invocation_id: row.source_invocation_id,
+    action_kind: row.action_kind,
+    presentation_hash: row.presentation_hash,
+    expires_at: row.expires_at.toISOString(),
+  };
+}
+
+export interface StandingRunActionProposalRow {
+  standing_run_id: string;
+  approval_id: string;
+  ordinal: number;
+  action_kind: 'email_send' | 'feishu_calendar_upsert' | 'feishu_doc_write';
+  state: string;
+  effect_state: string;
+  blocked_by_approval_id: string | null;
+}
+
+/** Public read projection for standing-tasks so it never queries `external_action_approvals` directly. */
+export async function listStandingRunActionProposals(
+  client: Pick<PoolClient, 'query'>,
+  ownerId: string,
+  runIds: readonly string[],
+): Promise<StandingRunActionProposalRow[]> {
+  if (runIds.length === 0) return [];
+  const { rows } = await client.query<{
+    standing_run_id: string;
+    id: string;
+    source_action_ordinal: number;
+    action_kind: 'email_send' | 'feishu_calendar_upsert' | 'feishu_doc_write';
+    state: string;
+    effect_state: string;
+    blocked_by_approval_id: string | null;
+  }>(
+    `SELECT standing_run_id, id, source_action_ordinal, action_kind, state, effect_state, blocked_by_approval_id
+     FROM external_action_approvals
+     WHERE owner_id = $1 AND source_kind = 'standing'
+       AND standing_run_id = ANY($2::uuid[]) AND replaces_approval_id IS NULL
+     ORDER BY standing_run_id, source_action_ordinal`,
+    [ownerId.toLowerCase(), runIds],
+  );
+  return rows.map((p) => ({
+    standing_run_id: p.standing_run_id,
+    approval_id: p.id,
+    ordinal: p.source_action_ordinal,
+    action_kind: p.action_kind,
+    state: p.state,
+    effect_state: p.effect_state,
+    blocked_by_approval_id: p.blocked_by_approval_id,
+  }));
+}
+
 /** Never hand #401 frozen source material or an old summary to reuse. Preparation
  * runs external checks outside PG; callers must obtain the final result before
  * locking their delivery/binding rows. Only a fresh, unconsumed eligible result may be sent.

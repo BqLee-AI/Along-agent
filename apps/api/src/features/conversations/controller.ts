@@ -114,6 +114,7 @@ export function createConversationController(deps: ConversationDeps, access: Htt
             conversationId(path),
             queryOf(request),
             actor.authKind === 'extension_token',
+            actor.sessionId,
           ),
           requestId,
         ),

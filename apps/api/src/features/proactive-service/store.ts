@@ -18,6 +18,7 @@ import {
 } from '../memory/public.js';
 import { lockOwner, type AccountInferenceBinding } from '../model-providers/public.js';
 import { readConnectedOfficePurposes, type OfficeLearning } from '../office-connectors/public.js';
+import type { EmailProactiveAccess } from '../email-connectors/public.js';
 import { lockActiveChannelBinding, readActiveChannelBindingId } from '../channels/public.js';
 import { utcSecondIso, type TimeContext } from '../time/public.js';
 import {
@@ -70,6 +71,7 @@ const defaultEnabledPolicy = (options?: {
   enabled: true,
   document: Boolean(options?.enableDocument),
   calendar: Boolean(options?.enableCalendar),
+  email: false,
   memory: true,
   draft: true,
   channel: 'along',
@@ -219,7 +221,11 @@ export async function settingsView(
       const { policy: next, destination } = update;
       if (next.enabled)
         await assertFeatureEnabled(client, actor.ownerId, 'proactiveServiceEnabled');
-      if (next.enabled && (!current || ![next.document, next.calendar, next.memory].some(Boolean)))
+      if (
+        next.enabled &&
+        (!current ||
+          ![next.document, next.calendar, Boolean(next.email), next.memory].some(Boolean))
+      )
         throw stateConflict('请先批准主动服务的数据来源并在账号记忆设置中确认模型目的地。');
       if (next.enabled && !sameBinding(current, destination))
         throw stateConflict('模型目的地已变更，请重新加载设置并确认当前模型。');
@@ -239,7 +245,8 @@ export async function settingsView(
         (next.enabled && !sameBinding(current, previous.binding)) ||
         (['document', 'calendar', 'memory', 'draft'] as const).some(
           (k) => next[k] !== previous.policy[k],
-        );
+        ) ||
+        Boolean(next.email) !== Boolean(previous.policy.email);
       const binding = next.enabled ? current : null;
       const {
         rows: [saved],
@@ -314,6 +321,7 @@ export function authorization(
   pool: Pool,
   office: ServiceOffice,
   readBinding: ReadBinding,
+  email?: EmailProactiveAccess,
 ): Authorization {
   return {
     memoryOffice: office,
@@ -325,19 +333,37 @@ export function authorization(
           if (eligible === 'unavailable') throw notReady('资料暂时无法核验。');
           if (eligible === 'ineligible') throw forbidden('当前资料权限或版本已变更。');
         }
-      } else if (snapshot.refs.length) {
+        for (const emailRef of snapshot.emailRefs ?? []) {
+          await guard();
+          if (!email) throw forbidden('个人邮箱连接器暂不可用。');
+          const eligible = await email.verifyEvidence(ownerId, emailRef, guard);
+          if (eligible === 'unavailable') throw notReady('邮箱来源暂时无法核验。');
+          if (eligible === 'ineligible') throw forbidden('当前邮箱权限或版本已变更。');
+        }
+      } else if (snapshot.refs.length || snapshot.emailRefs?.length) {
         // Read-only oversight/matter views verify unique snapshot refs with bounded
         // concurrency (2) so they stay inside Feishu's per-app QPS window.
-        const concurrency = Math.min(2, snapshot.refs.length);
+        const allTasks: Array<() => Promise<void>> = [
+          ...snapshot.refs.map((ref) => async () => {
+            const eligible = await office.verifyEvidence(ownerId, ref);
+            if (eligible === 'unavailable') throw notReady('资料暂时无法核验。');
+            if (eligible === 'ineligible') throw forbidden('当前资料权限或版本已变更。');
+          }),
+          ...(snapshot.emailRefs ?? []).map((emailRef) => async () => {
+            if (!email) throw forbidden('个人邮箱连接器暂不可用。');
+            const eligible = await email.verifyEvidence(ownerId, emailRef);
+            if (eligible === 'unavailable') throw notReady('邮箱来源暂时无法核验。');
+            if (eligible === 'ineligible') throw forbidden('当前邮箱权限或版本已变更。');
+          }),
+        ];
+        const concurrency = Math.min(2, allTasks.length);
         let cursor = 0;
         let firstError: unknown;
         const worker = async () => {
-          while (firstError === undefined && cursor < snapshot.refs.length) {
-            const ref = snapshot.refs[cursor++]!;
+          while (firstError === undefined && cursor < allTasks.length) {
+            const task = allTasks[cursor++]!;
             try {
-              const eligible = await office.verifyEvidence(ownerId, ref);
-              if (eligible === 'unavailable') throw notReady('资料暂时无法核验。');
-              if (eligible === 'ineligible') throw forbidden('当前资料权限或版本已变更。');
+              await task();
             } catch (error) {
               if (firstError === undefined) firstError = error;
               return;
@@ -388,6 +414,7 @@ export function authorization(
         (row.auto_managed && !sameBinding(globalDefault, snapshot.binding)) ||
         (expected && (row.revision !== expected.revision || row.lease_token !== expected.token)) ||
         snapshot.refs.some((ref) => !row.policy[ref.kind]) ||
+        (Boolean(snapshot.emailRefs?.length) && !row.policy.email) ||
         (snapshot.memory && !row.policy.memory)
       )
         throw forbidden('主动服务授权已变更。');
@@ -416,11 +443,19 @@ export function authorization(
         !(await office.verifyLocalEvidence(client, ownerId, snapshot.refs))
       )
         throw forbidden('来源权限已变更。');
+      if (snapshot.emailRefs?.length) {
+        if (!email || !(await email.verifyLocalEvidence(client, ownerId, snapshot.emailRefs)))
+          throw forbidden('邮箱来源权限已变更。');
+      }
       if (
         checkStamp &&
         !(await office.verifyLocalSourceStamps(client, ownerId, snapshot.officeStamps))
       )
         throw stateConflict('主动服务资料快照已变更。');
+      if (checkStamp && snapshot.emailStamp !== undefined) {
+        if (!email || !(await email.verifyLocalSourceStamp(client, ownerId, snapshot.emailStamp)))
+          throw stateConflict('主动服务邮箱快照已变更。');
+      }
     },
   };
 }

@@ -172,9 +172,16 @@ export async function prepareRunWechatResult(
              AND i.state='completed'
              AND (i.tool_id='sandbox_run'
                OR (i.outcome_kind='success'
-                 AND (i.tool_id='feishu_docx_read' OR starts_with(i.tool_id, 'workspace_')
+                 AND (i.tool_id IN ('feishu_docx_read','email_search_read','propose_email_send','propose_feishu_calendar_event')
+                   OR starts_with(i.tool_id, 'workspace_')
                    OR (i.tool_id='read_run_observation'
-                     AND starts_with(i.accepted_result->'result'->>'source_tool_id', 'workspace_'))))))`,
+                     AND (starts_with(i.accepted_result->'result'->>'source_tool_id', 'workspace_')
+                       OR i.accepted_result->'result'->>'source_tool_id' IN (
+                         'feishu_docx_read',
+                         'email_search_read',
+                         'propose_email_send',
+                         'propose_feishu_calendar_event'
+                       )))))))`,
     [ownerId, conversationId, runId],
   );
   if (!run) return null;
@@ -287,7 +294,7 @@ export async function prepareImRunWechatReply(
                   AND i.state='completed'
                   AND (i.tool_id='sandbox_run'
                     OR (i.outcome_kind='success'
-                      AND (i.tool_id='feishu_docx_read'
+                      AND (i.tool_id IN ('feishu_docx_read','email_search_read','propose_email_send','propose_feishu_calendar_event')
                         OR starts_with(i.tool_id, 'workspace_')
                         OR starts_with(i.tool_id, 'mcp__')
                         OR i.tool_id IN ('remember_memory', 'recall_memories', 'read_memory_source', 'read_brief_cards', 'read_run_observation', 'browser_use', 'browser_read_public_page', 'browser_download_public_csv', 'load_skill', 'read_attachment_slice')))))

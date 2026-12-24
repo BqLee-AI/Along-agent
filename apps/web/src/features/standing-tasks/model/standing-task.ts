@@ -1,3 +1,4 @@
+import { StandingActionBlockSchema, StandingActionProposalPolicySchema } from '@along/contracts';
 import { z } from 'zod';
 import { ApiReadError, postWithCsrf, readEnvelope } from '@/shared/http/client';
 
@@ -30,6 +31,7 @@ const definition = z.object({
   fold,
   delivery: channel,
   deliverOnlyOnChange: z.boolean(),
+  actionProposalPolicy: StandingActionProposalPolicySchema.optional(),
 });
 const task = definition.extend({
   id: z.string(),
@@ -48,6 +50,24 @@ const options = z.object({
   sources: z.array(sourceOption),
   destination: destination.extend({ providerName: z.string().nullish() }).nullable(),
   wechatAvailable: z.boolean(),
+  writeGrants: z
+    .object({
+      emailSend: z.array(
+        z.object({
+          connectionId: z.string(),
+          grantRevision: z.string(),
+          senderAddress: z.string(),
+        }),
+      ),
+      calendarWrite: z
+        .object({
+          connectionId: z.string(),
+          grantRevision: z.string(),
+          displayName: z.string().nullable(),
+        })
+        .nullable(),
+    })
+    .optional(),
 });
 const prefill = definition
   .pick({ botId: true, scope: true, output: true })
@@ -91,6 +111,19 @@ const run = z.object({
       conversationId: z.string().nullish(),
     })
     .nullable(),
+  actionBlocks: z.array(StandingActionBlockSchema).optional(),
+  actionProposals: z
+    .array(
+      z.object({
+        approval_id: z.string().uuid(),
+        ordinal: z.number().int().nonnegative(),
+        action_kind: z.enum(['email_send', 'feishu_calendar_upsert', 'feishu_doc_write']),
+        state: z.string(),
+        effect_state: z.string(),
+        blocked_by_approval_id: z.string().uuid().nullable(),
+      }),
+    )
+    .optional(),
 });
 const brief = z.object({
   taskId: z.string(),

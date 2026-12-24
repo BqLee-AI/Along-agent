@@ -20,6 +20,8 @@ import type { ToolContext } from '../contracts.js';
 import { findFrozenMcpTool } from '../definitions.js';
 import { assertSkillLoadDisclosure, readRunSkillScope } from '../skill-scope.js';
 import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
+import { lockOwner } from '../../../features/model-providers/public.js';
+import { lockLocalEmailFolderGrant } from '../../../features/email-connectors/public.js';
 
 export function contextSourceCorrupt(): ApplicationError {
   return new ApplicationError(422, 'HARNESS_PROTOCOL_ERROR', '原接受工具来源缺失或损坏。');
@@ -73,6 +75,10 @@ export async function readContextSourceMetadata(
            'failures_total',CASE WHEN jsonb_typeof(p->'failures')='array' THEN jsonb_array_length(p->'failures') END)
          WHEN 'context_slice' THEN p-ARRAY['content','items']
          WHEN 'attachment_slice' THEN p-'content'
+         WHEN 'email_search_read' THEN
+           CASE WHEN jsonb_typeof(p->'folders')='array' THEN
+             jsonb_build_object('kind', 'email_search_read', 'folders', p->'folders')
+           ELSE NULL END
          WHEN 'browser_use' THEN
            CASE p->'result'->>'kind'
              WHEN 'snapshot' THEN jsonb_build_object(
@@ -129,6 +135,8 @@ export async function readContextSourceMetadata(
            ELSE p->>'unit'='items' AND jsonb_typeof(p->'items')='array' AND NOT (p ? 'content') END
          WHEN 'attachment_slice' THEN
            jsonb_typeof(p->'content')='string' AND jsonb_typeof(p->'attachment_id')='string' AND jsonb_typeof(p->'sha256')='string'
+         WHEN 'email_search_read' THEN
+           jsonb_typeof(p->'folders')='array'
          WHEN 'browser_use' THEN
            CASE p->'result'->>'kind'
              WHEN 'snapshot' THEN jsonb_typeof(p->'result'->'url')='string' AND jsonb_typeof(p->'result'->'title')='string' AND jsonb_typeof(p->'result'->'elements')='array' AND jsonb_typeof(p->'result'->'text')='string'
@@ -174,6 +182,18 @@ export async function readContextSourceMetadata(
         const { content, ...source } = payload;
         void content;
         row.source = source;
+      } else if (payload.kind === 'email_search_read') {
+        row.source = {
+          kind: 'email_search_read',
+          folders: payload.folders.map((folder) => ({
+            connection_id: folder.connection_id,
+            connection_grant_revision: folder.connection_grant_revision,
+            folder_id: folder.folder_id,
+            folder_grant_revision: folder.folder_grant_revision,
+            folder_name: folder.folder_name,
+            uid_validity: folder.uid_validity,
+          })),
+        };
       } else if (payload.kind === 'browser_use') {
         if (payload.result.kind === 'snapshot') {
           row.source = {
@@ -298,6 +318,63 @@ export async function authorizeContextSource(
     });
     if (!bound) throw forbidden('attachment observation authorization revoked');
   }
+  if (row.tool_id === 'email_search_read' && row.outcome_kind === 'success') {
+    if (
+      row.kind !== 'email_search_read' ||
+      row.result_status !== 'ok' ||
+      !row.source ||
+      typeof row.source !== 'object' ||
+      !('folders' in row.source) ||
+      !Array.isArray(row.source.folders) ||
+      row.source.folders.length === 0
+    ) {
+      throw contextSourceCorrupt();
+    }
+    const frozenByFolder = ctx.emailReadScope
+      ? new Map(ctx.emailReadScope.map((entry) => [entry.folderId.toLowerCase(), entry]))
+      : null;
+    for (const rawFolder of row.source.folders) {
+      if (!rawFolder || typeof rawFolder !== 'object') throw contextSourceCorrupt();
+      const folder = rawFolder as Record<string, unknown>;
+      if (
+        typeof folder.connection_id !== 'string' ||
+        typeof folder.connection_grant_revision !== 'string' ||
+        typeof folder.folder_id !== 'string' ||
+        typeof folder.folder_grant_revision !== 'string' ||
+        typeof folder.folder_name !== 'string' ||
+        !Object.prototype.hasOwnProperty.call(folder, 'uid_validity') ||
+        !(
+          folder.uid_validity === null ||
+          (typeof folder.uid_validity === 'number' &&
+            Number.isInteger(folder.uid_validity) &&
+            folder.uid_validity >= 0)
+        )
+      ) {
+        throw contextSourceCorrupt();
+      }
+      if (frozenByFolder) {
+        const frozen = frozenByFolder.get(folder.folder_id.toLowerCase());
+        if (
+          !frozen ||
+          frozen.connectionId.toLowerCase() !== folder.connection_id.toLowerCase() ||
+          frozen.connectionGrantRevision.toLowerCase() !==
+            folder.connection_grant_revision.toLowerCase() ||
+          frozen.folderGrantRevision.toLowerCase() !== folder.folder_grant_revision.toLowerCase() ||
+          frozen.folderName !== folder.folder_name
+        ) {
+          throw forbidden('email observation outside frozen scope');
+        }
+      }
+      const ok = await lockLocalEmailFolderGrant(client, ctx.ownerId, {
+        connectionId: folder.connection_id,
+        connectionGrantRevision: folder.connection_grant_revision,
+        folderId: folder.folder_id,
+        folderGrantRevision: folder.folder_grant_revision,
+        folderName: folder.folder_name,
+      });
+      if (!ok) throw forbidden('email observation authorization revoked');
+    }
+  }
 }
 
 export async function authorizeSliceOrigin(
@@ -389,9 +466,12 @@ export async function assertContextSourceAuthorized(
   ctx: ToolContext,
   invocationId: string,
 ): Promise<ContextSourceMetadata> {
-  if (!(await isActiveOwner(client, ctx.ownerId))) throw forbidden('owner authorization revoked');
+  if (!(await isActiveOwner(client, ctx.ownerId, { lock: 'share' })))
+    throw forbidden('owner authorization revoked');
   const row = (await readContextSourceMetadata(client, ctx, [invocationId])).get(invocationId);
   if (!row || row.state !== 'completed') throw forbidden();
+  // Acquire lockOwner BEFORE lockRunBotScope regardless of frozen account memory.
+  await lockOwner(client, ctx.ownerId);
   await assertAccountMemoryScopeForRun(client, ctx);
   const scope = await lockRunBotScope(client, ctx);
   await readRunSkillScope(client, ctx, scope);
@@ -411,6 +491,8 @@ export async function assertContextSourcesAuthorized(
   if (!(await isActiveOwner(client, ctx.ownerId, { lock: 'share' })))
     throw forbidden('owner authorization revoked');
   if (!invocationIds.length) return;
+  // Acquire lockOwner BEFORE lockRunBotScope regardless of frozen account memory.
+  await lockOwner(client, ctx.ownerId);
   await assertAccountMemoryScopeForRun(client, ctx);
   const scope = await lockRunBotScope(client, ctx);
   await readRunSkillScope(client, ctx, scope);

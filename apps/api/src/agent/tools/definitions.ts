@@ -100,7 +100,39 @@ const definitions: Record<ToolId, ResolvedToolPolicy> = {
   feishu_docx_read: {
     ...publicRead,
     policyClass: 'L3',
-    producesTaint: new Set(['revocable_private']),
+    producesTaint: new Set(['external_untrusted', 'revocable_private']),
+  },
+  // Bounded read-only IMAP search: read_only (NOT non_transactional), non-parallel, E+R taint.
+  email_search_read: {
+    executionKind: 'read_only',
+    policyClass: 'L3',
+    parallelSafe: false,
+    producesTaint: new Set(['external_untrusted', 'revocable_private']),
+    freeFormEgress: false,
+    createsPersistentCopy: false,
+    contextOnly: false,
+  },
+  // Controlled external action proposals create local pending approvals only (never dispatch).
+  // Marked createsPersistentCopy: true so they explicitly enter `writes` policy gates.
+  propose_email_send: {
+    executionKind: 'local',
+    policyClass: 'L3',
+    parallelSafe: false,
+    producesTaint: inherited,
+    freeFormEgress: false,
+    createsPersistentCopy: true,
+    contextOnly: false,
+    localDelivery: 'external-proposal',
+  },
+  propose_feishu_calendar_event: {
+    executionKind: 'local',
+    policyClass: 'L3',
+    parallelSafe: false,
+    producesTaint: inherited,
+    freeFormEgress: false,
+    createsPersistentCopy: true,
+    contextOnly: false,
+    localDelivery: 'external-proposal',
   },
   browser_use: {
     ...publicRead,

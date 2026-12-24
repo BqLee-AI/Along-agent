@@ -6,8 +6,10 @@ import {
 import type { PoolClient } from 'pg';
 import {
   readDocumentApprovalReceipt,
+  readExternalActionProposalReceipt,
   readFrozenToolApproval,
 } from '../../../features/approvals/public.js';
+import { lockOwner } from '../../../features/model-providers/public.js';
 import { assertToolRunBinding } from '../../../features/conversations/public.js';
 import { isActiveOwner } from '../../../features/identity/public.js';
 import {
@@ -16,10 +18,17 @@ import {
   sealFeishuBotObservation,
 } from '../../../features/office-connectors/public.js';
 import { ApplicationError, forbidden, notFound, stateConflict } from '../../../platform/errors.js';
-import type { InvocationInput, ToolContext, ToolOutcome, ToolResult } from '../contracts.js';
+import {
+  EXTERNAL_ACTION_TOOL_IDS,
+  type InvocationInput,
+  type ToolContext,
+  type ToolOutcome,
+  type ToolResult,
+} from '../contracts.js';
 import { parseResult, resultKind } from '../result-schema.js';
 import { permitsNewInvocation } from '../run-policy.js';
 import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
+import { lockLocalEmailFolderGrant } from '../../../features/email-connectors/public.js';
 import { ReadRunObservationInputSchema } from '../schemas.js';
 import {
   readAcceptedInvocationResult,
@@ -81,6 +90,11 @@ export async function readInvocationSnapshots(
       throw forbidden('workspace authorization revoked');
     const accepted = parseResult(await readAcceptedInvocationResult(client, ctx, row));
     if (row.tool_id === 'load_skill' && accepted.status === 'ok') {
+      // Establish users FOR SHARE -> owner lock BEFORE lockRunBotScope even when no account memory is frozen
+      // so replay never creates personal_bots -> lockOwner deadlocks against Bot edits.
+      if (!(await isActiveOwner(client, ctx.ownerId, { lock: 'share' })))
+        throw forbidden('owner authorization revoked');
+      await lockOwner(client, ctx.ownerId);
       await assertAccountMemoryScopeForRun(client, ctx);
       await assertSkillLoadDisclosure(
         client,
@@ -88,6 +102,37 @@ export async function readInvocationSnapshots(
         await lockRunBotScope(client, ctx),
         invocationId,
       );
+    }
+    if (row.tool_id === 'email_search_read' && accepted.status === 'ok') {
+      if (accepted.result.kind !== 'email_search_read')
+        throw stateConflict('invalid accepted email_search_read result');
+      const frozenByFolder = ctx.emailReadScope
+        ? new Map(ctx.emailReadScope.map((entry) => [entry.folderId.toLowerCase(), entry]))
+        : null;
+      for (const folder of accepted.result.folders) {
+        if (frozenByFolder) {
+          const frozen = frozenByFolder.get(folder.folder_id.toLowerCase());
+          if (
+            !frozen ||
+            frozen.connectionId.toLowerCase() !== folder.connection_id.toLowerCase() ||
+            frozen.connectionGrantRevision.toLowerCase() !==
+              folder.connection_grant_revision.toLowerCase() ||
+            frozen.folderGrantRevision.toLowerCase() !==
+              folder.folder_grant_revision.toLowerCase() ||
+            frozen.folderName !== folder.folder_name
+          ) {
+            throw forbidden('email observation outside frozen scope');
+          }
+        }
+        const ok = await lockLocalEmailFolderGrant(client, ctx.ownerId, {
+          connectionId: folder.connection_id,
+          connectionGrantRevision: folder.connection_grant_revision,
+          folderId: folder.folder_id,
+          folderGrantRevision: folder.folder_grant_revision,
+          folderName: folder.folder_name,
+        });
+        if (!ok) throw forbidden('email observation authorization revoked');
+      }
     }
     if (resultKind(accepted) !== row.outcome_kind)
       throw stateConflict('invalid accepted tool result');
@@ -210,6 +255,35 @@ export async function accept(
     // The held request was persisted atomically by the acceptance callback.
     // Only its reference belongs in the model receipt, not the submitted payload.
     approvalId = result.result.approval.approval_id;
+  }
+  if (result.status === 'ok' && result.result.kind === 'external_action_proposal') {
+    const expectedActionKind =
+      row.tool_id === 'propose_email_send'
+        ? 'email_send'
+        : row.tool_id === 'propose_feishu_calendar_event'
+          ? 'feishu_calendar_upsert'
+          : null;
+    if (!expectedActionKind) throw stateConflict('invalid external action proposal tool');
+    // Verify receipt against persisted proposal via approvals public use-case (zero direct SQL).
+    const persisted = await readExternalActionProposalReceipt(
+      client,
+      ctx.ownerId,
+      result.result.approval_id,
+    );
+    if (
+      !persisted ||
+      persisted.owner_id.toLowerCase() !== ctx.ownerId.toLowerCase() ||
+      persisted.source_kind !== 'conversation' ||
+      persisted.source_invocation_id?.toLowerCase() !== row.invocation_id.toLowerCase() ||
+      persisted.action_kind !== expectedActionKind ||
+      persisted.action_kind !== result.result.action_kind ||
+      persisted.presentation_hash !== result.result.presentation_hash ||
+      persisted.expires_at !== result.result.expires_at
+    ) {
+      throw stateConflict('external action proposal receipt mismatch');
+    }
+    // External action proposals NEVER suspend the Run or set approval_id/approval_ref.
+    approvalId = null;
   }
   if (
     result.status === 'ok' &&
@@ -339,11 +413,15 @@ export async function gate(
   denialMode: 'audit' | 'complete-reservation' = 'complete-reservation',
 ): Promise<ToolOutcome | null> {
   const digest = digestInvocationArgs(input.args);
+  const requiresOwnerFence =
+    (EXTERNAL_ACTION_TOOL_IDS as readonly string[]).includes(row.tool_id) ||
+    row.tool_id === 'read_run_observation';
   if (
     !(await isActiveOwner(
       client,
       ctx.ownerId,
-      row.frozen_context.parallelBatch ||
+      requiresOwnerFence ||
+        row.frozen_context.parallelBatch ||
         [
           'create_reminder',
           'cancel_reminder',
@@ -360,6 +438,11 @@ export async function gate(
     ))
   )
     return denyInvocation(client, ctx, row);
+  // Establish owner serialization BEFORE any memory/model/Bot/source qualification lock
+  // (including Runs without frozen account memory) to prevent personal_bots <-> lockOwner cycles.
+  if (requiresOwnerFence) {
+    await lockOwner(client, ctx.ownerId);
+  }
   if (
     row.tool_id !== input.toolId ||
     row.args_hash !== digest.argsHash ||

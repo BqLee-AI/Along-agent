@@ -83,6 +83,7 @@ export function initialDraft(
       fold,
       delivery,
       deliverOnlyOnChange,
+      actionProposalPolicy,
     } = task;
     return {
       title,
@@ -95,6 +96,7 @@ export function initialDraft(
       fold,
       delivery,
       deliverOnlyOnChange,
+      ...(actionProposalPolicy ? { actionProposalPolicy } : {}),
     };
   }
   return {
@@ -135,6 +137,22 @@ export function createDefinition(
   if (!options.destination) return '没有可用的模型目的地，请先设定当前模型。';
   if (draft.delivery === 'wechat' && !options.wechatAvailable)
     return '仅可投递到本人当前符合资格的微信绑定。';
+  const policy = draft.actionProposalPolicy;
+  if (policy?.enabled) {
+    if (!policy.allowedActions.length) return '开启外部行动提案后，请至少选择一种允许提议的动作。';
+    if (
+      policy.allowedActions.includes('email_send') &&
+      (!policy.emailWriteConnectionId || !policy.emailWriteGrantRevision)
+    ) {
+      return '请先绑定可用的 SMTP 发信授权，再允许常事起草邮件提案。';
+    }
+    if (
+      policy.allowedActions.includes('feishu_calendar_upsert') &&
+      (!policy.calendarWriteConnectionId || !policy.calendarWriteGrantRevision)
+    ) {
+      return '请先绑定可用的飞书日历写授权，再允许常事起草日程新建提案。';
+    }
+  }
   // The provider name belongs to the options display, not the confirmed authorization.
   const { provider_id, model_id, version_id } = options.destination;
   return {

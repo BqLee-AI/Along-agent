@@ -375,6 +375,14 @@ export interface RunTranscript extends Pick<
 > {
   text: string;
   approvals: HistoryApprovalReference[];
+  externalActionProposals?: Array<{
+    kind: 'external_action_proposal';
+    approval_kind: 'external_action';
+    approval_id: string;
+    action_kind: 'email_send' | 'feishu_calendar_upsert' | 'feishu_doc_write';
+    presentation_hash: string;
+    expires_at: string;
+  }>;
   usage?: { iterations: number; tokens: number | null };
 }
 
@@ -408,6 +416,27 @@ export function collectRunTranscripts(
       transcript.goal_result = event.payload.goal_result;
       transcript.usage = event.payload.usage;
     }
+    if (
+      event.type === 'card.proposed' &&
+      event.payload.schema_version === 'external_action_proposal/v1'
+    ) {
+      const pKey = `${runId}:external_action:${event.payload.approval_id}`;
+      if (!seen.has(pKey)) {
+        seen.add(pKey);
+        transcript.externalActionProposals = [
+          ...(transcript.externalActionProposals ?? []),
+          {
+            kind: 'external_action_proposal',
+            approval_kind: event.payload.approval_kind,
+            approval_id: event.payload.approval_id,
+            action_kind: event.payload.action_kind,
+            presentation_hash: event.payload.presentation_hash,
+            expires_at: event.payload.expires_at,
+          },
+        ];
+      }
+      continue;
+    }
     if (event.type !== 'approval_required') continue;
     const approvalId = event.payload.approval_id;
     if (event.payload.card_id === `browser-approval:${approvalId}`) continue;
@@ -435,7 +464,9 @@ export function collectRunTranscripts(
           prior.authorization_revision === transcript.authorization_revision &&
           prior.execution_lifecycle === transcript.execution_lifecycle &&
           prior.goal_result === transcript.goal_result &&
-          prior.usage === transcript.usage
+          prior.usage === transcript.usage &&
+          (prior.externalActionProposals?.length ?? 0) ===
+            (transcript.externalActionProposals?.length ?? 0)
         )
           transcripts.set(runId, prior);
       }

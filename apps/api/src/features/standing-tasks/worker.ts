@@ -1,14 +1,28 @@
+import { createHash } from 'node:crypto';
 import { normalize } from '@along/time-core';
+import { normalizeTime, type TimeContext } from '../time/public.js';
 import type { Pool, PoolClient } from 'pg';
+import type { ExternalAction } from '@along/contracts';
 import { withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { ApplicationError } from '../../platform/errors.js';
 import { resolveWorkerConcurrencyBudget, runBounded } from '../../platform/scheduling/fairness.js';
+import {
+  createExternalActionsBatch,
+  type BatchExternalActionItem,
+  type ExternalActionConfig,
+} from '../approvals/public.js';
+import {
+  listActiveEmailWriteGrants,
+  normalizeEmailAddressIdentity,
+  resolveEmailReplyCorrelation,
+  type EmailMessageEvidence,
+} from '../email-connectors/public.js';
 import {
   requestDeferredAccountInference,
   type ModelTransportFactory,
 } from '../model-providers/public.js';
 import { BackgroundPausedError } from '../oversight/public.js';
-import type { TimeContext } from '../time/public.js';
+import { utcSecondIso } from '../time/public.js';
 import type { AuthorityProof, StandingAuthority } from './authority.js';
 import { assess, assessmentPrompt, type Material } from './basis.js';
 import { saveDraft } from './delivery.js';
@@ -44,6 +58,7 @@ export type WorkerDeps = {
   gate: BackgroundPauseGate;
   authority: StandingAuthority;
   modelTransport?: ModelTransportFactory;
+  externalActionConfig?: ExternalActionConfig;
 };
 
 // Keep the missed-slot cutoff short. An admitted, durable run can wait behind
@@ -220,7 +235,13 @@ async function execute(deps: WorkerDeps, work: Work) {
   const { run, task } = work;
   const owner = run.owner_id;
   let stage = 'model_admission';
-  let input: { material: Material[]; proof: AuthorityProof } | undefined;
+  let input:
+    | {
+        material: Material[];
+        proof: AuthorityProof;
+        emailMessageSegments?: Array<Array<{ uid: number; text: string }>>;
+      }
+    | undefined;
   async function afterLocal(client: PoolClient) {
     const now = await executionPermit(deps, client, work);
     if (input) await authority.verifyLocal(client, owner, task.authority, input.proof);
@@ -245,10 +266,34 @@ async function execute(deps: WorkerDeps, work: Work) {
           input = await authority.read(owner, task.authority, guardLiveRead);
           await authority.verifyLive(owner, task.authority, input.proof, guardLiveRead);
           stage = 'model';
+          const policy = task.definition.actionProposalPolicy;
           return JSON.stringify({
             scope: task.definition.scope,
             output: task.definition.output,
             material: input.material,
+            // Only expose action schema when the owner explicitly enabled actionProposalPolicy (P1-04).
+            ...(policy?.enabled
+              ? {
+                  action_proposal_policy: {
+                    enabled: true,
+                    allowed_actions: policy.allowedActions,
+                    schemas: {
+                      ...(policy.allowedActions.includes('email_send')
+                        ? {
+                            email_send:
+                              '{"kind":"email_send","reply_mode":"standalone|single|thread","source":0,"quote":"原文连续引文","message_uid":123,"to":["a@b.com"],"subject":"...","body":"..."}',
+                          }
+                        : {}),
+                      ...(policy.allowedActions.includes('feishu_calendar_upsert')
+                        ? {
+                            feishu_calendar_upsert:
+                              '{"kind":"feishu_calendar_upsert","mode":"create","source":0,"quote":"原文连续引文","calendar_id":"primary","title":"...","description":"","start_raw_time_text":"...","end_raw_time_text":"...","participants":[],"invitation_effect":"none"}',
+                          }
+                        : {}),
+                    },
+                  },
+                }
+              : {}),
           });
         },
         async authorize(client) {
@@ -260,8 +305,279 @@ async function execute(deps: WorkerDeps, work: Work) {
     stage = 'accept_result';
     if (!input) throw new Error('standing task model ran without source evidence');
     const { material, proof } = input;
-    const outcome = assess(answer, material);
+    const policy = task.definition.actionProposalPolicy;
+    const allowedActions = policy?.enabled ? policy.allowedActions : [];
+    const outcome = assess(answer, material, { allowedActions });
     await authority.verifyLive(owner, task.authority, proof, guardLiveRead);
+
+    // Build exact per-material source mapping matching authority.ts append order:
+    // [office[0..n], email[0..m], memory[0..k]].
+    const emailProofs = proof.email ?? [];
+    const emailSegmentsByIdx = input?.emailMessageSegments ?? [];
+    const officeCount = proof.office.length;
+    const derivedEmailGrants = emailProofs.map((p) => ({
+      connection_id: p.connectionId,
+      connection_grant_revision: p.connectionGrantRevision,
+      folder_id: p.id,
+      folder_grant_revision: p.folderGrantRevision,
+      folder_name: p.folderName,
+      uid_validity: p.uidValidity,
+    }));
+    const resolveMaterialSource = (sourceIndex: number) => {
+      if (sourceIndex < officeCount) {
+        const off = task.authority.office[sourceIndex];
+        return off ? { kind: 'office' as const, id: off.id } : null;
+      }
+      const emailIdx = sourceIndex - officeCount;
+      if (emailIdx >= 0 && emailIdx < emailProofs.length) {
+        const ep = emailProofs[emailIdx]!;
+        const segments = emailSegmentsByIdx[emailIdx] ?? [];
+        return { kind: 'email' as const, id: ep.id, proof: ep, segments };
+      }
+      const mem = task.authority.memory[sourceIndex - officeCount - emailProofs.length];
+      return mem ? { kind: 'memory' as const, id: mem.id } : null;
+    };
+
+    // Resolve frozen SMTP sender address strictly from `email_write_grants` (P1-04).
+    const frozenEmailSender =
+      policy?.enabled &&
+      policy.allowedActions.includes('email_send') &&
+      policy.emailWriteConnectionId &&
+      policy.emailWriteGrantRevision
+        ? await withOwnerTransaction(pool, owner, async (client) => {
+            const grants = await listActiveEmailWriteGrants(client, owner);
+            const matched = grants.find(
+              (g) =>
+                g.connectionId.toLowerCase() === policy.emailWriteConnectionId!.toLowerCase() &&
+                g.grantRevision.toLowerCase() === policy.emailWriteGrantRevision!.toLowerCase(),
+            );
+            return matched ? normalizeEmailAddressIdentity(matched.senderAddress) : null;
+          })
+        : null;
+
+    const batchItems: BatchExternalActionItem[] = [];
+    if (policy?.enabled && outcome.actionProposals.length > 0) {
+      for (let ordinal = 0; ordinal < outcome.actionProposals.length; ordinal++) {
+        const proposal = outcome.actionProposals[ordinal]!;
+        const sourceInfo = resolveMaterialSource(proposal.source);
+        const quoteHash = createHash('sha256').update(proposal.quote).digest('hex');
+        if (proposal.kind === 'email_send') {
+          if (
+            !policy.emailWriteConnectionId ||
+            !policy.emailWriteGrantRevision ||
+            !frozenEmailSender
+          ) {
+            throw new ApplicationError(403, 'FORBIDDEN', '常事缺少绑定的有效 SMTP 写授权。');
+          }
+          // Any email_send citing an email material with reply_mode='standalone' is downgraded
+          // to an item-level identity block right here instead of throwing and aborting the
+          // entire standing batch (preserving valid drafts and sibling proposals) (P1-6).
+          if (sourceInfo?.kind === 'email' && proposal.reply_mode === 'standalone') {
+            batchItems.push({
+              kind: 'identity_blocked',
+              ordinal,
+              action_kind: 'email_send',
+              reason: /^(?:re|回复|答复)\s*[:：]/iu.test(proposal.subject.trim())
+                ? 'ambiguous_correlation_identity'
+                : 'missing_correlation_identity',
+            });
+            continue;
+          }
+          let matchedMsg: EmailMessageEvidence | null = null;
+          let matchedEmailProof: (typeof emailProofs)[number] | undefined;
+          const mustBindEmailEvidence =
+            proposal.reply_mode === 'single' || proposal.reply_mode === 'thread';
+          if (mustBindEmailEvidence) {
+            if (!sourceInfo || sourceInfo.kind !== 'email') {
+              batchItems.push({
+                kind: 'identity_blocked',
+                ordinal,
+                action_kind: 'email_send',
+                reason: 'missing_correlation_identity',
+              });
+              continue;
+            }
+            matchedEmailProof = sourceInfo.proof;
+            const folderMessages = matchedEmailProof.messages ?? [];
+            const segmentsByUid = new Map(sourceInfo.segments.map((s) => [s.uid, s.text]));
+            // If host returned structured per-message segments, match strictly against them.
+            // Never fall back to regex-splitting untrusted concatenated text (P0-05).
+            if (segmentsByUid.size === 0) {
+              batchItems.push({
+                kind: 'identity_blocked',
+                ordinal,
+                action_kind: 'email_send',
+                reason: 'missing_correlation_identity',
+              });
+              continue;
+            }
+            const quoteMatches = folderMessages.filter((m) => {
+              const segText = segmentsByUid.get(m.uid);
+              if (!segText || !segText.includes(proposal.quote)) return false;
+              if (proposal.message_uid !== undefined && m.uid !== proposal.message_uid)
+                return false;
+              return true;
+            });
+            if (quoteMatches.length === 0) {
+              batchItems.push({
+                kind: 'identity_blocked',
+                ordinal,
+                action_kind: 'email_send',
+                reason: 'missing_correlation_identity',
+              });
+              continue;
+            }
+            if (quoteMatches.length > 1) {
+              batchItems.push({
+                kind: 'identity_blocked',
+                ordinal,
+                action_kind: 'email_send',
+                reason: 'ambiguous_correlation_identity',
+              });
+              continue;
+            }
+            matchedMsg = quoteMatches[0]!;
+            const corrMode =
+              proposal.reply_mode === 'single' || proposal.reply_mode === 'thread'
+                ? proposal.reply_mode
+                : 'single';
+            const corr = resolveEmailReplyCorrelation(matchedMsg, corrMode);
+            if (corr.kind === 'blocked') {
+              batchItems.push({
+                kind: 'identity_blocked',
+                ordinal,
+                action_kind: 'email_send',
+                reason: corr.reason,
+              });
+              continue;
+            }
+          }
+          const action: ExternalAction = {
+            kind: 'email_send',
+            sender: frozenEmailSender,
+            envelope_recipients: [...new Set([...proposal.to, ...proposal.cc, ...proposal.bcc])],
+            to: proposal.to,
+            cc: proposal.cc,
+            bcc: proposal.bcc,
+            subject: proposal.subject,
+            body: proposal.body,
+          };
+          batchItems.push({
+            kind: 'proposal',
+            ordinal,
+            input: {
+              source: { kind: 'standing', run_id: run.id, ordinal },
+              target_connection_id: policy.emailWriteConnectionId,
+              target_grant_revision: policy.emailWriteGrantRevision,
+              action,
+              expires_at: new Date(Date.now() + 24 * 60 * 60_000),
+              source_claim: {
+                kind: 'standing',
+                standing_task_id: task.id,
+                standing_task_revision: task.revision,
+                standing_run_id: run.id,
+                ...(proposal.matter_key ? { matter_key: proposal.matter_key } : {}),
+                ...(sourceInfo ? { source_kind: sourceInfo.kind, source_id: sourceInfo.id } : {}),
+                source_quote_sha256: quoteHash,
+                reply_mode: proposal.reply_mode,
+                email_source:
+                  matchedMsg && matchedEmailProof
+                    ? {
+                        connection_id: matchedMsg.connectionId,
+                        connection_grant_revision: matchedEmailProof.connectionGrantRevision,
+                        folder_id: matchedMsg.folderId,
+                        folder_grant_revision: matchedEmailProof.folderGrantRevision,
+                        folder_name: matchedMsg.folderName,
+                        uid_validity: matchedMsg.uidValidity,
+                        uid: matchedMsg.uid,
+                        email_address_normalized: matchedMsg.emailAddressNormalized,
+                        message_id: matchedMsg.messageId,
+                        in_reply_to: [...matchedMsg.inReplyTo],
+                        references: [...matchedMsg.references],
+                        header_status: matchedMsg.headerStatus,
+                      }
+                    : null,
+                ...(derivedEmailGrants.length > 0
+                  ? { derived_email_grants: derivedEmailGrants }
+                  : {}),
+              },
+            },
+          });
+        } else if (proposal.kind === 'feishu_calendar_upsert') {
+          if (!policy.calendarWriteConnectionId || !policy.calendarWriteGrantRevision) {
+            throw new ApplicationError(403, 'FORBIDDEN', '常事缺少绑定的飞书日历写授权。');
+          }
+          if (!deps.time.available) {
+            throw new ApplicationError(503, 'NOT_READY', '时区规则暂不可用，无法归一化日程时间。');
+          }
+          const tz = proposal.timezone_hint ?? task.definition.timezone;
+          const anchor = utcSecondIso(run.created_at);
+          const resolveBound = (raw: string) => {
+            const result = normalizeTime(deps.time, {
+              raw_text: raw,
+              anchorReceivedAtUtc: anchor,
+              receivedAtUtc: anchor,
+              confirmedTimezone: tz,
+              foldChoice: task.definition.fold,
+            });
+            if (result.kind !== 'ok') {
+              throw new ApplicationError(
+                422,
+                'VALIDATION_ERROR',
+                '常事日程提案时间无效或无法归一。',
+              );
+            }
+            return {
+              wall_time: result.wall_time,
+              timezone_id: result.timezone_id,
+              utc: result.normalized.fire_at_utc,
+              display: `${result.wall_time} (${result.timezone_id})`,
+            };
+          };
+          const start = resolveBound(proposal.start_raw_time_text);
+          const end = resolveBound(proposal.end_raw_time_text);
+          if (Date.parse(end.utc) <= Date.parse(start.utc)) {
+            throw new ApplicationError(422, 'VALIDATION_ERROR', '日程结束时间必须晚于开始时间。');
+          }
+          const action: ExternalAction = {
+            kind: 'feishu_calendar_upsert',
+            mode: 'create',
+            calendar_id: proposal.calendar_id,
+            event_id: null,
+            base_version: null,
+            title: proposal.title,
+            description: proposal.description,
+            start,
+            end,
+            participants: [],
+            invitation_effect: proposal.invitation_effect,
+          };
+          batchItems.push({
+            kind: 'proposal',
+            ordinal,
+            input: {
+              source: { kind: 'standing', run_id: run.id, ordinal },
+              target_connection_id: policy.calendarWriteConnectionId,
+              target_grant_revision: policy.calendarWriteGrantRevision,
+              action,
+              expires_at: new Date(Date.now() + 24 * 60 * 60_000),
+              source_claim: {
+                kind: 'standing',
+                standing_task_id: task.id,
+                standing_task_revision: task.revision,
+                standing_run_id: run.id,
+                ...(proposal.matter_key ? { matter_key: proposal.matter_key } : {}),
+                ...(sourceInfo ? { source_kind: sourceInfo.kind, source_id: sourceInfo.id } : {}),
+                source_quote_sha256: quoteHash,
+                ...(derivedEmailGrants.length > 0
+                  ? { derived_email_grants: derivedEmailGrants }
+                  : {}),
+              },
+            },
+          });
+        }
+      }
+    }
     await withOwnerTransaction(pool, owner, async (client) => {
       const now = await afterLocal(client);
       const {
@@ -275,8 +591,46 @@ async function execute(deps: WorkerDeps, work: Work) {
       const deliver =
         !task.deliver_only_on_change ||
         (previous ? !previous.basis.equals(outcome.basis) : outcome.actionable);
-      await finishRun(client, run, deliver ? 'draft' : 'silent', null, now, outcome.basis);
-      if (deliver) await saveDraft(pool, client, task, run, proof, outcome.draft, deps.time, now);
+      let blockedItems: Awaited<ReturnType<typeof createExternalActionsBatch>>['blocked'] = [];
+      if (batchItems.length > 0) {
+        if (!deps.externalActionConfig) {
+          throw new ApplicationError(503, 'NOT_READY', '外部行动审批服务暂不可用。');
+        }
+        const batchResult = await createExternalActionsBatch(
+          client,
+          deps.externalActionConfig,
+          owner,
+          batchItems,
+        );
+        blockedItems = batchResult.blocked;
+      }
+      if (deliver) {
+        await finishRun(client, run, 'draft', null, now, outcome.basis);
+        await saveDraft(pool, client, task, run, proof, outcome.draft, deps.time, now);
+      } else if (blockedItems.length > 0) {
+        await finishRun(client, run, 'blocked', 'action_correlation_blocked', now);
+      } else {
+        await finishRun(client, run, 'silent', null, now, outcome.basis);
+      }
+      for (const block of blockedItems) {
+        await client.query(
+          `INSERT INTO standing_task_action_blocks(
+             owner_id, run_id, source_action_ordinal, action_kind,
+             action_correlation_key, blocked_by_approval_id, reason, recorded_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            owner,
+            run.id,
+            block.ordinal,
+            block.action_kind,
+            block.action_correlation_key,
+            block.blocked_by_approval_id,
+            block.reason,
+            now,
+          ],
+        );
+      }
     });
   } catch (error) {
     const block =

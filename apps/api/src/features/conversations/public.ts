@@ -93,12 +93,19 @@ export type { TerminalFactOptions } from './run/run-state.js';
 export { requireHistoryRun } from './history/history-repository.js';
 export { writeAuthorizedEvent } from './run/stream-authorization.js';
 export {
+  assertLocalEmailReadDisclosure,
+  assertLocalFeishuReadDisclosure,
   hasPendingPrivateTerminal,
   lockPendingPrivateDisclosure,
   PrivateDisclosureUnavailable,
+  readRunDurableDisclosureSources,
   releasePrivateDisclosure,
+  runRequiresAccountMemoryDisclosure,
+  runRequiresEmailDisclosure,
+  runRequiresFeishuDisclosure,
   stagePrivateDisclosure,
   verifyAccountMemoryDisclosure,
+  verifyEmailReadDisclosure,
 } from './run/private-disclosure.js';
 export {
   freezeR3Context,

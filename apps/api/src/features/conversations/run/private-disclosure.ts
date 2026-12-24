@@ -1,5 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
-import { withOwnerRead } from '../../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
+import { isActiveOwner } from '../../identity/public.js';
+import { lockOwner } from '../../model-providers/public.js';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { assertAccountMemoryForRun, verifyAccountMemoryForRun } from '../../memory/public.js';
 import { ApplicationError } from '../../../platform/errors.js';
@@ -9,8 +11,279 @@ import {
   matchFeishuBotDocxGrant,
   readFeishuBotObservationKey,
 } from '../../office-connectors/public.js';
+import {
+  createEmailConnectorService,
+  extractAcceptedEmailFolderRefs,
+  lockLocalEmailFolderGrant,
+  type StandingEmailAccess,
+} from '../../email-connectors/public.js';
+import { hasAccountMemoryForRun } from '../../memory/public.js';
 
-type DisclosureSource = 'account_memory' | 'feishu_docx';
+export type DisclosureSource = 'account_memory' | 'feishu_docx' | 'email_read' | 'multi_source';
+
+const EMAIL_DISCLOSURE_TOOLS = [
+  'email_search_read',
+  'propose_email_send',
+  'propose_feishu_calendar_event',
+] as const;
+
+export interface RunDurableDisclosureSources {
+  feishuDocx: boolean;
+  emailRead: boolean;
+  accountMemory: boolean;
+  feishuGrant: unknown;
+}
+
+/**
+ * Durable source-set fact query for long-term disclosure checks.
+ * Never depends solely on `feishu_pending_disclosures`, which is deleted on first delivery.
+ */
+export async function readRunDurableDisclosureSources(
+  client: PoolClient,
+  ownerId: string,
+  runId: string,
+): Promise<RunDurableDisclosureSources> {
+  const {
+    rows: [row],
+  } = await client.query<{
+    feishu_tool: boolean;
+    email_tool: boolean;
+    feishu_grant: unknown;
+  }>(
+    `SELECT
+       EXISTS (
+         SELECT 1 FROM tool_invocations
+         WHERE owner_id=$1 AND run_id=$2
+           AND tool_id='feishu_docx_read'
+           AND state='completed' AND outcome_kind='success'
+       ) AS feishu_tool,
+       EXISTS (
+         SELECT 1 FROM tool_invocations
+         WHERE owner_id=$1 AND run_id=$2
+           AND tool_id = ANY($3::text[])
+           AND state='completed' AND outcome_kind='success'
+       ) AS email_tool,
+       r.frozen_context->'feishuDocx' AS feishu_grant
+     FROM agent_runs r
+     WHERE r.owner_id=$1 AND r.id=$2`,
+    [ownerId, runId, [...EMAIL_DISCLOSURE_TOOLS]],
+  );
+  const accountMemory = await hasAccountMemoryForRun(client, { ownerId, runId });
+  const hasFeishuGrant = feishuBotDocxGrantSchema.safeParse(row?.feishu_grant).success;
+  return {
+    feishuDocx: Boolean(row?.feishu_tool || hasFeishuGrant),
+    emailRead: Boolean(row?.email_tool),
+    accountMemory,
+    feishuGrant: row?.feishu_grant ?? null,
+  };
+}
+
+interface RunEmailFolderRef {
+  connectionId: string;
+  connectionGrantRevision: string;
+  folderId: string;
+  folderGrantRevision: string;
+  folderName: string;
+  uidValidity: number | null;
+}
+
+/**
+ * Extract all accepted email folder grant refs from a Run's ledger (`email_search_read`
+ * accepted results) so disclosure re-verification checks current grant/folder/revisions
+ * without trusting model text or disguising email sources as `account_memory`.
+ */
+export async function readRunEmailDisclosureRefs(
+  client: PoolClient,
+  ownerId: string,
+  runId: string,
+): Promise<{ refs: RunEmailFolderRef[]; corrupt: boolean }> {
+  const { rows } = await client.query<{ accepted_result: unknown }>(
+    `SELECT accepted_result
+     FROM tool_invocations
+     WHERE owner_id=$1 AND run_id=$2
+       AND tool_id='email_search_read'
+       AND state='completed' AND outcome_kind='success'`,
+    [ownerId, runId],
+  );
+  const byKey = new Map<string, RunEmailFolderRef>();
+  let corrupt = false;
+  for (const row of rows) {
+    const extracted = extractAcceptedEmailFolderRefs(row.accepted_result);
+    if (!extracted) {
+      corrupt = true;
+      continue;
+    }
+    for (const ref of extracted) {
+      // Key by full identity + revisions + UIDVALIDITY so distinct grant generations
+      // of the same folder are NEVER overwritten by a later read.
+      const fullKey = [
+        ref.connectionId.toLowerCase(),
+        ref.folderId.toLowerCase(),
+        ref.connectionGrantRevision.toLowerCase(),
+        ref.folderGrantRevision.toLowerCase(),
+        ref.folderName,
+        ref.uidValidity === null ? 'null' : String(ref.uidValidity),
+      ].join(':');
+      byKey.set(fullKey, ref);
+    }
+  }
+  return { refs: [...byKey.values()], corrupt };
+}
+
+export async function assertLocalEmailReadDisclosure(
+  client: PoolClient,
+  ownerId: string,
+  runId: string,
+): Promise<boolean> {
+  const { refs, corrupt } = await readRunEmailDisclosureRefs(client, ownerId, runId);
+  if (corrupt) return false;
+  if (refs.length === 0) return true;
+  for (const ref of refs) {
+    const ok = await lockLocalEmailFolderGrant(client, ownerId, ref);
+    if (!ok) return false;
+  }
+  return true;
+}
+
+export async function assertLocalFeishuReadDisclosure(
+  client: PoolClient,
+  ownerId: string,
+  sessionId: string | null | undefined,
+  runId: string,
+): Promise<boolean> {
+  if (!sessionId) return false;
+  const durable = await readRunDurableDisclosureSources(client, ownerId, runId);
+  if (!durable.feishuDocx) return true;
+  const grant = feishuBotDocxGrantSchema.safeParse(durable.feishuGrant);
+  const config = loadFeishuBotDocxConfiguration();
+  return !!(
+    grant.success &&
+    config &&
+    readFeishuBotObservationKey(config) &&
+    (await matchFeishuBotDocxGrant(client, config, { ownerId, sessionId }, grant.data))
+  );
+}
+
+export async function runRequiresFeishuDisclosure(
+  pool: Pool,
+  ownerId: string,
+  runId: string,
+): Promise<boolean> {
+  return withOwnerRead(pool, ownerId, async (client) => {
+    const durable = await readRunDurableDisclosureSources(client, ownerId, runId);
+    return durable.feishuDocx;
+  });
+}
+
+export async function hasPendingEmailDisclosures(
+  pool: Pool,
+  ownerId: string,
+  runId: string,
+  seqs: readonly number[],
+): Promise<boolean> {
+  if (seqs.length === 0) return false;
+  return !!(
+    await withOwnerRead(pool, ownerId, (client) =>
+      client.query(
+        `SELECT 1 FROM feishu_pending_disclosures p
+         JOIN agent_runs r ON r.id=p.run_id
+         WHERE p.run_id=$1 AND p.event_seq = ANY($2::bigint[]) AND r.owner_id=$3
+           AND p.source_kind IN ('email_read','multi_source')
+         LIMIT 1`,
+        [runId, seqs, ownerId],
+      ),
+    )
+  ).rowCount;
+}
+
+export async function runRequiresEmailDisclosure(
+  pool: Pool,
+  ownerId: string,
+  runId: string,
+): Promise<boolean> {
+  return withOwnerRead(pool, ownerId, async (client) => {
+    const { refs, corrupt } = await readRunEmailDisclosureRefs(client, ownerId, runId);
+    return corrupt || refs.length > 0;
+  });
+}
+
+/**
+ * Shared out-of-tx online check + short-tx local re-verification for email-derived
+ * historical projections (`messages`, `events`, `tools-v1`). Never holds DB locks
+ * across IMAP verification, and never throws when credentials are revoked/unavailable.
+ */
+export async function checkRunExternalDisclosure(
+  pool: Pool,
+  ownerId: string,
+  runId: string,
+  options?: { sessionId?: string | null; checkFeishu?: boolean },
+): Promise<{ emailOk: boolean; feishuOk: boolean }> {
+  const needsEmail = await runRequiresEmailDisclosure(pool, ownerId, runId);
+  let emailOk = true;
+  if (needsEmail) {
+    try {
+      emailOk = await verifyEmailReadDisclosure(pool, ownerId, runId);
+    } catch {
+      emailOk = false;
+    }
+  }
+  const needsFeishu =
+    options?.checkFeishu === true && (await runRequiresFeishuDisclosure(pool, ownerId, runId));
+  if (!needsEmail && !needsFeishu) return { emailOk, feishuOk: true };
+  if (!emailOk && !needsFeishu) return { emailOk: false, feishuOk: true };
+  return withOwnerTransaction(pool, ownerId, async (client) => {
+    // Acquire `users FOR SHARE -> lockOwner` before locking any email/feishu rows.
+    if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) {
+      return { emailOk: false, feishuOk: false };
+    }
+    await lockOwner(client, ownerId);
+    return {
+      emailOk:
+        !emailOk || !needsEmail
+          ? emailOk
+          : await assertLocalEmailReadDisclosure(client, ownerId, runId),
+      feishuOk: needsFeishu
+        ? await assertLocalFeishuReadDisclosure(client, ownerId, options?.sessionId, runId)
+        : true,
+    };
+  });
+}
+
+export async function runRequiresAccountMemoryDisclosure(
+  pool: Pool,
+  ownerId: string,
+  runId: string,
+): Promise<boolean> {
+  return withOwnerRead(pool, ownerId, (client) =>
+    hasAccountMemoryForRun(client, { ownerId, runId }),
+  );
+}
+
+/** Out-of-transaction live IMAP folder + UIDVALIDITY check for email-derived disclosures. */
+export async function verifyEmailReadDisclosure(
+  pool: Pool,
+  ownerId: string,
+  runId: string,
+  emailStandingOverride?: StandingEmailAccess,
+): Promise<boolean> {
+  const { refs, corrupt } = await withOwnerRead(pool, ownerId, (client) =>
+    readRunEmailDisclosureRefs(client, ownerId, runId),
+  );
+  if (corrupt) return false;
+  if (refs.length === 0) return true;
+  const emailStanding = emailStandingOverride ?? createEmailConnectorService(pool).standing;
+  try {
+    for (const ref of refs) {
+      await emailStanding.verifyFolderGrantOnline(ownerId, ref);
+    }
+    return true;
+  } catch (error) {
+    if (error instanceof ApplicationError && error.errorCode === 'NOT_READY') {
+      throw new PrivateDisclosureUnavailable(error);
+    }
+    return false;
+  }
+}
 
 /** Pending events remain internal until an authorized sink accepts them. */
 export async function stagePrivateDisclosure(
@@ -57,7 +330,7 @@ export async function hasPendingAccountMemoryDisclosures(
         `SELECT 1 FROM feishu_pending_disclosures p
        JOIN agent_runs r ON r.id=p.run_id
        WHERE p.run_id=$1 AND p.event_seq = ANY($2::bigint[]) AND r.owner_id=$3
-         AND p.source_kind='account_memory'
+         AND p.source_kind IN ('account_memory','multi_source')
        LIMIT 1`,
         [runId, seqs, ownerId],
       ),
@@ -105,37 +378,88 @@ export async function evaluateLockedPrivateDisclosure(
   runId: string,
   pending: LockedPrivateDisclosure | undefined,
   memoryVerified: boolean,
-  memo?: { accountMemory?: boolean; feishuDocx?: boolean },
+  memo?: {
+    accountMemory?: boolean;
+    feishuDocx?: boolean;
+    emailRead?: boolean;
+    durable?: RunDurableDisclosureSources;
+  },
+  emailVerified = false,
+  isContentEvent = false,
 ): Promise<'public' | 'allowed' | 'withhold'> {
-  if (!pending) return 'public';
+  // Even after first-delivery deletes the pending row, content-bearing replays MUST
+  // still re-verify durable private sources instead of degrading to `public`.
+  const durable =
+    pending || isContentEvent
+      ? (memo?.durable ?? (await readRunDurableDisclosureSources(client, ownerId, runId)))
+      : undefined;
+  if (memo && durable) memo.durable = durable;
+  const hasDurablePrivate = Boolean(
+    durable && (durable.emailRead || durable.feishuDocx || durable.accountMemory),
+  );
+  if (!pending && !hasDurablePrivate) return 'public';
   if (!sessionId) return 'withhold';
-  if (pending.source_kind === 'account_memory') {
-    if (!memoryVerified) return 'withhold';
-    if (memo?.accountMemory !== undefined) return memo.accountMemory ? 'allowed' : 'withhold';
+
+  const checkMemory = async (): Promise<boolean> => {
+    if (!memoryVerified) return false;
+    if (memo?.accountMemory !== undefined) return memo.accountMemory;
     try {
       const ok = await assertAccountMemoryForRun(client, { ownerId, runId });
       if (memo) memo.accountMemory = ok;
-      return ok ? 'allowed' : 'withhold';
+      return ok;
     } catch (error) {
       if (error instanceof ApplicationError) {
         if (memo) memo.accountMemory = false;
-        return 'withhold';
+        return false;
       }
       throw error;
     }
-  }
-  if (pending.source_kind !== 'feishu_docx') return 'withhold';
-  if (memo?.feishuDocx !== undefined) return memo.feishuDocx ? 'allowed' : 'withhold';
-  const grant = feishuBotDocxGrantSchema.safeParse(pending.grant);
-  const config = loadFeishuBotDocxConfiguration();
-  const ok = !!(
-    grant.success &&
-    config &&
-    readFeishuBotObservationKey(config) &&
-    (await matchFeishuBotDocxGrant(client, config, { ownerId, sessionId }, grant.data))
+  };
+  const checkFeishu = async (): Promise<boolean> => {
+    if (memo?.feishuDocx !== undefined) return memo.feishuDocx;
+    const rawGrant = pending?.grant ?? durable?.feishuGrant;
+    const grant = feishuBotDocxGrantSchema.safeParse(rawGrant);
+    const config = loadFeishuBotDocxConfiguration();
+    const ok = !!(
+      grant.success &&
+      config &&
+      readFeishuBotObservationKey(config) &&
+      (await matchFeishuBotDocxGrant(client, config, { ownerId, sessionId }, grant.data))
+    );
+    if (memo) memo.feishuDocx = ok;
+    return ok;
+  };
+  const checkEmail = async (): Promise<boolean> => {
+    if (!emailVerified) return false;
+    if (memo?.emailRead !== undefined) return memo.emailRead;
+    const ok = await assertLocalEmailReadDisclosure(client, ownerId, runId);
+    if (memo) memo.emailRead = ok;
+    return ok;
+  };
+
+  // `account_memory` and `feishu_docx` are enforced while first-delivery `pending` exists
+  // so already-handed-off owner answers stay visible after later revocation/disconnect;
+  // `email_read` remains continuously re-verified on every content-bearing replay (P0-04).
+  const needsMemory = Boolean(
+    pending && (durable?.accountMemory || pending.source_kind === 'account_memory'),
   );
-  if (memo) memo.feishuDocx = ok;
-  return ok ? 'allowed' : 'withhold';
+  const emailState = await readRunEmailDisclosureRefs(client, ownerId, runId);
+  const needsEmail = Boolean(
+    emailState.corrupt || emailState.refs.length > 0 || pending?.source_kind === 'email_read',
+  );
+  const needsFeishu = Boolean(
+    pending && (durable?.feishuDocx || pending.source_kind === 'feishu_docx'),
+  );
+
+  // If marked multi_source or email_read/feishu_docx/account_memory, require EVERY
+  // source actually present on the Run (and fail closed if none could be identified).
+  if (!needsMemory && !needsEmail && !needsFeishu) {
+    return pending ? 'withhold' : 'public';
+  }
+  if (needsEmail && !(await checkEmail())) return 'withhold';
+  if (needsFeishu && !(await checkFeishu())) return 'withhold';
+  if (needsMemory && !(await checkMemory())) return 'withhold';
+  return 'allowed';
 }
 
 export async function hasPendingPrivateTerminal(client: PoolClient, runId: string) {
@@ -186,30 +510,19 @@ export async function privateDisclosureAccess(
   sessionId: string | null | undefined,
   event: ThreadEvent,
   memoryVerified: boolean,
+  emailVerified = false,
 ): Promise<'public' | 'allowed' | 'withhold'> {
   const pending = await lockPendingPrivateDisclosure(client, ownerId, event);
   if (!pending) return 'public';
   if (!sessionId) return 'withhold';
-  // The shared pending ledger tracks first delivery, not source authority. A memory
-  // projection and the legacy Docx grant have mutually exclusive admission paths.
-  if (pending.source_kind === 'account_memory') {
-    if (!memoryVerified) return 'withhold';
-    try {
-      return (await assertAccountMemoryForRun(client, { ownerId, runId: event.payload.run_id }))
-        ? 'allowed'
-        : 'withhold';
-    } catch (error) {
-      if (error instanceof ApplicationError) return 'withhold';
-      throw error;
-    }
-  }
-  if (pending.source_kind !== 'feishu_docx') return 'withhold';
-  const grant = feishuBotDocxGrantSchema.safeParse(pending.grant);
-  const config = loadFeishuBotDocxConfiguration();
-  return grant.success &&
-    config &&
-    readFeishuBotObservationKey(config) &&
-    (await matchFeishuBotDocxGrant(client, config, { ownerId, sessionId }, grant.data))
-    ? 'allowed'
-    : 'withhold';
+  return evaluateLockedPrivateDisclosure(
+    client,
+    ownerId,
+    sessionId,
+    event.payload.run_id,
+    { event_seq: event.seq, grant: pending.grant, source_kind: pending.source_kind },
+    memoryVerified,
+    undefined,
+    emailVerified,
+  );
 }

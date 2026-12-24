@@ -81,6 +81,71 @@ export async function readWriteGrant(
   return rows[0];
 }
 
+export interface ActiveCalendarWriteGrantOption {
+  connectionId: string;
+  grantRevision: string;
+  displayName: string | null;
+}
+
+export async function hasActiveCalendarWriteGrant(
+  client: PoolClient,
+  ownerId: string,
+): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM office_write_grants
+     WHERE owner_id = $1 AND purpose = 'calendar_write' AND status = 'connected'
+       AND access_ciphertext IS NOT NULL AND refresh_ciphertext IS NOT NULL
+       AND refresh_expires_at > clock_timestamp() LIMIT 1`,
+    [ownerId],
+  );
+  return Boolean(rowCount);
+}
+
+export async function readActiveCalendarWriteGrant(
+  client: PoolClient,
+  ownerId: string,
+): Promise<ActiveCalendarWriteGrantOption | null> {
+  const { rows } = await client.query<{
+    connection_id: string;
+    grant_revision: string;
+    display_name: string | null;
+  }>(
+    `SELECT connection_id, grant_revision, display_name
+     FROM office_write_grants
+     WHERE owner_id = $1 AND purpose = 'calendar_write' AND status = 'connected'
+       AND access_ciphertext IS NOT NULL AND refresh_ciphertext IS NOT NULL
+       AND refresh_expires_at > clock_timestamp()
+     LIMIT 1`,
+    [ownerId],
+  );
+  const row = rows[0];
+  return row
+    ? {
+        connectionId: row.connection_id,
+        grantRevision: row.grant_revision,
+        displayName: row.display_name,
+      }
+    : null;
+}
+
+export async function assertCalendarWriteGrant(
+  client: PoolClient,
+  ownerId: string,
+  connectionId: string,
+  grantRevision: string,
+): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM office_write_grants
+     WHERE owner_id = $1 AND purpose = 'calendar_write' AND connection_id = $2
+       AND grant_revision = $3 AND status = 'connected'
+       AND access_ciphertext IS NOT NULL AND refresh_ciphertext IS NOT NULL
+       AND refresh_expires_at > clock_timestamp()
+     FOR SHARE`,
+    [ownerId, connectionId, grantRevision],
+  );
+  return Boolean(rowCount);
+}
+
 export async function reserveWriteAuthorization(
   client: PoolClient,
   viewer: Viewer,

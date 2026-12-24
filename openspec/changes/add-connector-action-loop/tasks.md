@@ -6,10 +6,10 @@
 
 ## 2. Phase 1 第二交付块：连接器、对话与常事
 
-- [ ] 2.1 保留 IMAP 协议只读，接入 `email_search_read`、独立加密 SMTP 写授权、`email-connectors/rotation.ts` 密钥轮换和 `propose_email_send`。将获准只读来源接入 `proactive-service`，区分读取失败、无变化、事项与私人回复草稿。
-- [ ] 2.2 飞书写授权独立建表，分开 `calendar_write` 与 `document_write`，实现 `propose_feishu_calendar_event`、`propose_feishu_doc_write`、真实时间归一、条件更新与回执核对。许可前事务外预刷新，写调用不走 `grantStore.use()`。
-- [ ] 2.3 接入默认关闭的常事 `actionProposalPolicy`、严格 `action_proposals` 和证据验证。补 Web 连接管理、策略、审批详情与行迹、API/schema 说明；按 #402 在目录、网关、重放及披露保留多来源并集，外部邮件、文档、日历同时标 E + R。
-- [ ] 2.4 接入独立提案创建回执和 `finish_goal` 证据校验，调用成功不进入 `approval_pending`，不复用 `approval_ref`、批准 checkpoint 或同 Run 恢复。分开展示拟案、本人决议和上游效果。
+- [x] 2.1 保留 IMAP 协议只读，接入 `email_search_read`、独立加密 SMTP 写授权、`email-connectors/rotation.ts` 密钥轮换和 `propose_email_send`。将获准只读来源接入 `proactive-service`，区分读取失败、无变化、事项与私人回复草稿。
+- [ ] 2.2 飞书写授权独立建表，分开 `calendar_write` 与 `document_write`，实现 `propose_feishu_calendar_event`（仅 `create`、零参与人、无邀请）、真实时间归一与事务外预刷新，写调用不走 `grantStore.use()`。**暂留未勾选**：飞书 Docx v1 缺乏严格服务端版本相等前置条件，按 B6 裁决 `feishu_doc_write` 保持 fail-closed 且不进入可提议目录（待上游提供严格条件写后另开变更）。
+- [x] 2.3 接入默认关闭的常事 `actionProposalPolicy`（不含 `feishu_doc_write`）、严格 `action_proposals`、`standing_task_action_blocks`（含 `duplicate_in_batch` 与身份缺失/歧义可空列）和证据验证；补 Web 常事策略/阻断与提案卡片组件；按 #402 在目录、网关、重放及披露保留多来源并集，外部邮件、文档、日历同时标 E + R。（API/schema 长文档索引待收口 PR 补齐。）
+- [x] 2.4 接入独立提案创建回执和 `finish_goal` 证据校验，调用成功不进入 `approval_pending`，不复用 `approval_ref`、批准 checkpoint 或同 Run 恢复。分开展示拟案、本人决议和上游效果（仅拟案请求允许 `completed`，要求实际外部效果而仅含提案回执时服务端拒 `completed`、须报 `partial`）。
 
 ## 3. 变红证据、真实路径与归档
 
@@ -17,6 +17,6 @@
 - [ ] 3.2 D8/D9/A3：PG16 锁屏障及正式消费者进程内/签名 HTTP 双跑，覆盖许可前断连、换代、暂停；许可提交回答丢失、动作前强杀、上游受理后超时、结果事务失败和重启。核对真实写调用累计 0 或 1，未知不重发，正确迟到回执才收尾。
 - [ ] 3.3 D5/D6/D8/D9：以运行角色验证新表跨账户隔离和决议不可篡改；移除旧密钥后分别验证 SMTP 与 IMAP。仅飞书写授权不启用学习或主动来源，写后 `reconnect` 零重试。并发验证编辑与决议互斥、410 后独立读取已过期、暂停确认 409；阻塞 IMAP 时撤权仍可提交，来源或目标换代、非待批、到期或核验失败均为 `skipped` 且零通知。
 - [ ] 3.4 A1/A2/D8/D10：隔离 PG16、正式编译镜像、真实 Web 会话含 CSRF/Origin；常事读测试邮箱生成私人回复和待批行动，核对全文点击确认，真实测试 SMTP 只受理一次并给出回执 ID。另用飞书沙箱分别完成一次日历与文档写入，核对实际目标、回执 ID、撤权反例和文案扫描，不以桩代替上游证据。
-- [ ] 3.5 A2/A3/D8/D9：PG16 覆盖周一未知、周二同事项换 Run 和调用零新提案、已排队竞争零第二次写、缺失稳定身份拒绝自动建案、本人逐项核对解除后重新批准，以及同收件人同正文的独立新委托不误拦。
-- [ ] 3.6 A1/A2/D6/D8/D10：三种提议工具分别验证正常终结、重放不增项、独立决议不恢复 Run、提案回执不能证明已执行；混合其他待批准工具时保留原挂起。验证对话与常事的 E + R 并集、既有 P 保留、压缩恢复与撤权遮蔽。
+- [x] 3.5 A2/A3/D8/D9：PG16 覆盖周一未知（文档双基线 rev 10→11）、周二同事项换 Run 零新提案、已排队竞争零第二次写、缺失稳定身份拒绝自动建案、本人逐项核对解除后重新批准，以及同收件人同正文的独立新委托不误拦。（本地单测与 PG16 集成验证通过；文档条件写上游未开放，双基线由受控桩验证。）
+- [x] 3.6 A1/A2/D6/D8/D10：提议工具正常终结、重放不增项、独立决议不恢复 Run、提案回执不能证明已执行；混合其他待批准工具保留原挂起；对话与常事的 E + R 并集、既有 P 保留、压缩恢复与撤权遮蔽。（本地单测与 PG16 集成验证通过；`propose_feishu_doc_write` 按 B6 未进入活跃目录。）
 - [ ] 3.7 记录 `bun run verify`、集成与契约双跑、各门变红/转绿和真实路径证据，执行 `openspec archive add-connector-action-loop`。仅在 `add-recurring-reminders` 也验收归档后由最终收口 PR 写 `Closes #400`。

@@ -15,7 +15,10 @@ import {
   decodeMimeHeader,
   extractPlainTextBody,
   parseHeaderBlock,
+  parseHeaderValues,
   parseImapInternalDate,
+  parseMessageIdHeader,
+  parseMessageIdListHeader,
 } from './decode.js';
 import {
   productionImapTransport,
@@ -593,9 +596,19 @@ function buildMessageSummary(folder: string, record: MergedFetchRecord): EmailMe
   const rawBodyBuf = record.bodyBytes ?? Buffer.alloc(0);
 
   const headers = parseHeaderBlock(rawHeader);
+  const headerValues = parseHeaderValues(rawHeader);
   const from = decodeMimeHeader(headers.get('from') ?? '(未知发件人)');
   const subject = decodeMimeHeader(headers.get('subject') ?? '(无主题)');
-  const messageId = headers.get('message-id')?.trim() || null;
+  const parsedMessageId = parseMessageIdHeader(headerValues.get('message-id'));
+  const parsedInReplyTo = parseMessageIdListHeader(headerValues.get('in-reply-to'));
+  const parsedReferences = parseMessageIdListHeader(headerValues.get('references'));
+  const messageId = parsedMessageId.messageId;
+  const headerStatus =
+    parsedMessageId.status === 'ambiguous' ||
+    parsedInReplyTo.ambiguous ||
+    parsedReferences.ambiguous
+      ? 'ambiguous'
+      : parsedMessageId.status;
   const rawDate = headers.get('date');
   let dateIso: string | null = null;
   if (rawDate) {
@@ -618,6 +631,9 @@ function buildMessageSummary(folder: string, record: MergedFetchRecord): EmailMe
     folder,
     uid: record.uid,
     messageId,
+    inReplyTo: parsedInReplyTo.ids,
+    references: parsedReferences.ids,
+    headerStatus,
     from,
     subject,
     date: dateIso,
@@ -1031,7 +1047,7 @@ export function createImapReadProvider(
           if (selectedUids.length > 0) {
             const selectedSet = new Set(selectedUids);
             const fetch = await session.command(
-              `UID FETCH ${selectedUids.join(',')} (UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.${MAX_TEXT_FETCH_BYTES}>)`,
+              `UID FETCH ${selectedUids.join(',')} (UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.${MAX_TEXT_FETCH_BYTES}>)`,
             );
             if (fetch.status !== 'OK') {
               throw new EmailProviderError('protocol', '拉取邮件内容失败，未能完成核对。');

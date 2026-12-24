@@ -26,6 +26,11 @@ import { invokeRunObservation } from './observations/handler.js';
 import { invokeAttachmentSlice } from './attachment-slice.js';
 import { invokeSandboxRun } from './sandbox-run.js';
 import { invokeFeishuDocxRead } from './feishu/docx-read.js';
+import {
+  invokeEmailSearchRead,
+  runProposeEmailSend,
+  runProposeFeishuCalendarEvent,
+} from './external-actions/handlers.js';
 import { invokeLearnDocsSearch } from './remote-mcp/learn-search.js';
 import { invokeBrowserRead } from './browser-read.js';
 import { invokeBrowserDownload } from './browser-download.js';
@@ -114,6 +119,13 @@ export const handlers: Record<ToolId, Handler> = {
   workspace_grep: invokeWorkspaceRead,
   workspace_read: invokeWorkspaceRead,
   feishu_docx_read: invokeFeishuDocxRead,
+  email_search_read: invokeEmailSearchRead,
+  propose_email_send: local((_pool, client, ctx, input) =>
+    runProposeEmailSend(client, ctx, input.args, input.invocationId),
+  ),
+  propose_feishu_calendar_event: local((_pool, client, ctx, input) =>
+    runProposeFeishuCalendarEvent(client, ctx, input.args, input.invocationId),
+  ),
   learn_docs_search: invokeLearnDocsSearch,
   browser_read_public_page: invokeBrowserRead,
   browser_download_public_csv: invokeBrowserDownload,

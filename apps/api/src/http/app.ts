@@ -59,7 +59,10 @@ import {
   createEmailConnectorController,
   emailConnectorWriteScope,
 } from '../features/email-connectors/controller.js';
-import { createEmailConnectorService } from '../features/email-connectors/public.js';
+import {
+  createEmailConnectorService,
+  createEmailProactiveAccess,
+} from '../features/email-connectors/public.js';
 import {
   createRemoteMcpController,
   isMcpServerPatch,
@@ -355,6 +358,10 @@ export function createApp(deps: AppDeps) {
             pool: deps.pool,
             time: timeContext,
             office: deps.officeLearning,
+            email:
+              deps.pool && deps.emailConnector?.standing
+                ? createEmailProactiveAccess(deps.pool, deps.emailConnector.standing)
+                : undefined,
             projections: deps.activityProjections,
           },
           access,

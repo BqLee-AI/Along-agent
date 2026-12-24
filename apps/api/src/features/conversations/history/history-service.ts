@@ -19,6 +19,7 @@ import {
 import type { ConversationDeps } from '../contracts.js';
 import { getConversation, type ConversationRow } from '../run/messages.js';
 import { HistoryCursorSchema, type HistoryCursor } from '../schemas.js';
+import { checkRunExternalDisclosure } from '../run/private-disclosure.js';
 import {
   listConversationHistory,
   listMessageHistory,
@@ -187,18 +188,41 @@ export async function getConversationMessages(
   await requireHistoryConversation(pool, ownerId, conversationId, hideForeignExistence);
   const { limit, cursor: raw } = parsed.data;
   const cursor = cursorOf(raw, 'messages', ownerId, conversationId);
-  const { rows, attachmentsByMessage } = await withOwnerRead(pool, ownerId, async (client) => {
-    const pageRows = await listMessageHistory(client, { ownerId, conversationId, cursor, limit });
-    const messageIds = pageRows.slice(0, limit).map((row) => row.message_id);
-    const grouped = await listAttachmentsByMessageIds(client, ownerId, conversationId, messageIds);
-    return { rows: pageRows, attachmentsByMessage: grouped };
-  });
+  const { rows, attachmentsByMessage, sourceRunIds } = await withOwnerRead(
+    pool,
+    ownerId,
+    async (client) => {
+      const pageRows = await listMessageHistory(client, { ownerId, conversationId, cursor, limit });
+      const messageIds = pageRows.slice(0, limit).map((row) => row.message_id);
+      const grouped = await listAttachmentsByMessageIds(
+        client,
+        ownerId,
+        conversationId,
+        messageIds,
+      );
+      const runIds = [
+        ...new Set(
+          pageRows
+            .slice(0, limit)
+            .map((row) => row.source_run_id)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ];
+      return { rows: pageRows, attachmentsByMessage: grouped, sourceRunIds: runIds };
+    },
+  );
+  const maskedRunIds = new Set<string>();
+  for (const sRunId of sourceRunIds) {
+    const { emailOk } = await checkRunExternalDisclosure(pool, ownerId, sRunId);
+    if (!emailOk) maskedRunIds.add(sRunId);
+  }
   const items = rows.slice(0, limit).map((row) => {
     const attachments = attachmentsByMessage.get(row.message_id);
+    const redacted = Boolean(row.source_run_id && maskedRunIds.has(row.source_run_id));
     return {
       message_id: row.message_id,
       role: row.role,
-      content: row.content,
+      content: redacted ? '相关外部来源授权已变更或撤销，此消息正文已隐藏。' : row.content,
       created_at: row.created_at,
       ...(row.source_run_id ? { source_run_id: row.source_run_id } : {}),
       ...(row.reply_run_id ? { reply_run_id: row.reply_run_id } : {}),
@@ -262,6 +286,36 @@ export async function getConversationRuns(
   if (runId && rows.length === 0) throw notFound('Run not found');
   const page = rows.slice(0, limit);
   const runIds = page.map((row) => row.run_id);
+  // Continuously re-verify revocable external sources (`email_read`, `feishu_docx`) before
+  // projecting `external_action_proposal` receipts in `tools-v1` so revoked runs never leak
+  // approval IDs, action kinds, hashes, or expiry timestamps back to the UI (P1-5).
+  let filteredToolUsage = toolUsage;
+  if (toolUsage && toolUsage.size > 0) {
+    const proposalRunIds = [...toolUsage.entries()]
+      .filter(([, list]) => list.some((item) => item.kind === 'external_action_proposal'))
+      .map(([id]) => id);
+    if (proposalRunIds.length > 0) {
+      const revokedProposalRuns = new Set<string>();
+      for (const pRunId of proposalRunIds) {
+        const { emailOk, feishuOk } = await checkRunExternalDisclosure(pool, ownerId, pRunId, {
+          sessionId,
+          checkFeishu: true,
+        });
+        if (!emailOk || !feishuOk) revokedProposalRuns.add(pRunId);
+      }
+      if (revokedProposalRuns.size > 0) {
+        filteredToolUsage = new Map();
+        for (const [id, list] of toolUsage.entries()) {
+          if (!revokedProposalRuns.has(id)) {
+            filteredToolUsage.set(id, list);
+            continue;
+          }
+          const kept = list.filter((item) => item.kind !== 'external_action_proposal');
+          if (kept.length > 0) filteredToolUsage.set(id, kept);
+        }
+      }
+    }
+  }
   const [selections, wechat, research] = await Promise.all([
     withOwnerRead(pool, ownerId, (client) => getRunSelections(client, ownerId, runIds)),
     // New negotiated formats retain earlier WeChat and research projections.
@@ -290,7 +344,9 @@ export async function getConversationRuns(
     ...(row.browser_use ? { browser_use: true as const } : {}),
     ...(row.local_browser_lease_id ? { local_browser_lease_id: row.local_browser_lease_id } : {}),
     ...(research?.has(row.run_id) ? { public_web_research: research.get(row.run_id)! } : {}),
-    ...(toolUsage?.has(row.run_id) ? { tool_usage: toolUsage.get(row.run_id)! } : {}),
+    ...(filteredToolUsage?.has(row.run_id)
+      ? { tool_usage: filteredToolUsage.get(row.run_id)! }
+      : {}),
   }));
   const last = items.at(-1);
   return {

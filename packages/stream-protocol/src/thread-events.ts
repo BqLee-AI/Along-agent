@@ -42,7 +42,7 @@ export const MessageDeltaPayloadSchema = z
   })
   .strict();
 
-export const CardProposedPayloadSchema = z
+export const ReminderCardProposedPayloadSchema = z
   .object({
     conversation_id: uuidSchema,
     run_id: uuidSchema,
@@ -53,6 +53,25 @@ export const CardProposedPayloadSchema = z
     original_text: z.string().min(1).max(1000),
   })
   .strict();
+
+export const ExternalActionProposalCardPayloadSchema = z
+  .object({
+    conversation_id: uuidSchema,
+    run_id: uuidSchema,
+    card_id: z.string().min(1).max(200),
+    schema_version: z.literal('external_action_proposal/v1'),
+    approval_kind: z.literal('external_action'),
+    approval_id: uuidSchema,
+    action_kind: z.enum(['email_send', 'feishu_calendar_upsert', 'feishu_doc_write']),
+    presentation_hash: z.string().regex(/^[0-9a-f]{64}$/),
+    expires_at: z.string().min(1).max(100),
+  })
+  .strict();
+
+export const CardProposedPayloadSchema = z.union([
+  ReminderCardProposedPayloadSchema,
+  ExternalActionProposalCardPayloadSchema,
+]);
 
 export const ApprovalRequiredPayloadSchema = z
   .object({

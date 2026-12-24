@@ -10,6 +10,8 @@ import {
   loadRunTurnImages,
   recordChartInspection,
   recordRunExternalToolExposure,
+  runRequiresEmailDisclosure,
+  verifyEmailReadDisclosure,
   type LoadedTurnImage,
 } from '../../features/conversations/public.js';
 import {
@@ -29,7 +31,8 @@ import { allowsParallelReads } from '../tools/parallel-reads.js';
 import { ApplicationError, forbidden, stateConflict } from '../../platform/errors.js';
 import { codeRunnerConfigured } from '../../platform/code-runner-client.js';
 import { storageEnabled } from '../../features/storage/public.js';
-import { resolveRunSelection } from '../../features/model-providers/public.js';
+import { isActiveOwner } from '../../features/identity/public.js';
+import { lockOwner, resolveRunSelection } from '../../features/model-providers/public.js';
 import { readAccountMemoryForRun } from '../../features/memory/public.js';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { assertContextSourcesAuthorized } from '../tools/invocations/context-source.js';
@@ -68,6 +71,13 @@ export function createModelHandlers(environment: AttemptEnvironment) {
   } = environment;
   let offered: typeof tools | undefined;
   async function catalog(client: PoolClient) {
+    // Establish users FOR SHARE -> lockOwner BEFORE any memory/Bot/skill lock so
+    // Runs without frozen account memory never form personal_bots <-> lockOwner cycles.
+    if (context.personalBot) {
+      if (!(await isActiveOwner(client, context.ownerId, { lock: 'share' })))
+        throw forbidden('owner authorization revoked');
+      await lockOwner(client, context.ownerId);
+    }
     // Frozen memory takes the model owner lock. Bot edits hold it before locking the Bot.
     const policy = await readRunPolicy(client, context);
     const { states } = policy;
@@ -125,6 +135,19 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     // can introduce a new restriction after the initial catalog has frozen.
     if (skillScope)
       permittedTools = permittedTools.map((tool) => narrowListTasksDefinition(tool, names));
+    // Expose masked SMTP sender choices ONLY when this Run has frozen write grants
+    // and propose_email_send is active (zero bytes on ordinary Runs) (P1-03).
+    if (context.emailWriteTargets?.length && names.includes('propose_email_send')) {
+      const targetList = context.emailWriteTargets.map((t) => t.senderAddress).join(', ');
+      permittedTools = permittedTools.map((tool) =>
+        tool.name === 'propose_email_send'
+          ? {
+              ...tool,
+              description: `${tool.description} 可选发件地址（由宿主绑定代次）：${targetList}。`,
+            }
+          : tool,
+      );
+    }
     const skillCatalog = names.includes('load_skill') ? skillScope?.catalog : undefined;
     const hasLoadedSkill = Boolean(context.skillCatalog?.length && skillScope?.active.length);
     return {
@@ -560,6 +583,19 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         measured.input_meter.meter_revision === context.autoCompactPolicy.meterRevision &&
         measured.limit_reason === null;
       return measured;
+    }
+    // Verify live email source authorization OUTSIDE any PG transaction before
+    // submitting the next model turn so revoked email bodies never re-enter the model (P0-03).
+    if (
+      (await runRequiresEmailDisclosure(environment.pool, context.ownerId, context.runId)) &&
+      !(await verifyEmailReadDisclosure(
+        environment.pool,
+        context.ownerId,
+        context.runId,
+        context.emailStanding,
+      ))
+    ) {
+      throw forbidden('email observation authorization revoked');
     }
     const scheduled = await guarded(async (client) => {
       await assertActionAuthority(client);

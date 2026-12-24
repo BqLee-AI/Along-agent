@@ -170,6 +170,93 @@ export function parseHeaderBlock(raw: string): Map<string, string> {
   return headers;
 }
 
+/** Collect every raw occurrence of each header so duplicate Message-ID lines are detectable. */
+export function parseHeaderValues(raw: string): Map<string, string[]> {
+  const headers = new Map<string, string[]>();
+  const unfolded = raw.replace(/\r?\n[ \t]+/g, ' ');
+  for (const line of unfolded.split(/\r?\n/)) {
+    const colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    const key = line.slice(0, colon).trim().toLowerCase();
+    const value = line.slice(colon + 1).trim();
+    const existing = headers.get(key);
+    if (existing) existing.push(value);
+    else headers.set(key, [value]);
+  }
+  return headers;
+}
+
+// RFC 5322 msg-id identifier: preserve case of local-part and domain-literal identity.
+const MSG_ID_TOKEN_RE = /<([^<>\s\r\n\0]+)>/g;
+const VALID_MSG_ID_INNER_RE = /^[^<>\s\r\n\0@]+@[^<>\s\r\n\0@]+$/;
+
+function normalizeSingleMsgIdToken(inner: string): string | null {
+  const trimmed = inner.trim();
+  if (trimmed.length < 3 || trimmed.length > 998) return null;
+  if (!VALID_MSG_ID_INNER_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+/**
+ * Strictly parse RFC 5322 `Message-ID` header values without lowercasing.
+ * Duplicate headers, multiple tokens, or malformed values resolve to `ambiguous`.
+ */
+export function parseMessageIdHeader(rawValues: readonly string[] | undefined): {
+  messageId: string | null;
+  status: 'valid' | 'missing' | 'ambiguous';
+} {
+  if (!rawValues || rawValues.length === 0) return { messageId: null, status: 'missing' };
+  const nonEmpty = rawValues.map((v) => v.trim()).filter(Boolean);
+  if (nonEmpty.length === 0) return { messageId: null, status: 'missing' };
+  if (nonEmpty.length > 1) return { messageId: null, status: 'ambiguous' };
+  const raw = nonEmpty[0]!;
+  const bracketed = [...raw.matchAll(MSG_ID_TOKEN_RE)];
+  if (bracketed.length > 0) {
+    if (bracketed.length !== 1) return { messageId: null, status: 'ambiguous' };
+    const remainder = raw.replace(MSG_ID_TOKEN_RE, '').trim();
+    if (remainder.length > 0) return { messageId: null, status: 'ambiguous' };
+    const id = normalizeSingleMsgIdToken(bracketed[0]![1]!);
+    return id ? { messageId: id, status: 'valid' } : { messageId: null, status: 'ambiguous' };
+  }
+  const bare = normalizeSingleMsgIdToken(raw);
+  return bare ? { messageId: bare, status: 'valid' } : { messageId: null, status: 'ambiguous' };
+}
+
+/**
+ * Parse RFC 5322 `In-Reply-To` / `References` msg-id lists preserving exact identifier case.
+ * Duplicate lines or malformed content return an empty list marked `ambiguous`.
+ */
+export function parseMessageIdListHeader(rawValues: readonly string[] | undefined): {
+  ids: string[];
+  ambiguous: boolean;
+} {
+  if (!rawValues || rawValues.length === 0) return { ids: [], ambiguous: false };
+  const nonEmpty = rawValues.map((v) => v.trim()).filter(Boolean);
+  if (nonEmpty.length === 0) return { ids: [], ambiguous: false };
+  if (nonEmpty.length > 1) return { ids: [], ambiguous: true };
+  const raw = nonEmpty[0]!;
+  const bracketed = [...raw.matchAll(MSG_ID_TOKEN_RE)];
+  if (bracketed.length > 0) {
+    const remainder = raw.replace(MSG_ID_TOKEN_RE, '').trim();
+    if (remainder.length > 0) return { ids: [], ambiguous: true };
+    const ids: string[] = [];
+    for (const m of bracketed) {
+      const id = normalizeSingleMsgIdToken(m[1]!);
+      if (!id) return { ids: [], ambiguous: true };
+      if (!ids.includes(id)) ids.push(id);
+    }
+    return { ids: ids.slice(0, 32), ambiguous: false };
+  }
+  const parts = raw.split(/\s+/).filter(Boolean);
+  const ids: string[] = [];
+  for (const part of parts) {
+    const id = normalizeSingleMsgIdToken(part);
+    if (!id) return { ids: [], ambiguous: true };
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return { ids: ids.slice(0, 32), ambiguous: false };
+}
+
 function parseContentType(header: string | undefined): {
   mime: string;
   charset: string;

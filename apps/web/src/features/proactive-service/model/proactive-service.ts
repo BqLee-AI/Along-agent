@@ -6,6 +6,7 @@ const policy = z.object({
   enabled: z.boolean(),
   document: z.boolean(),
   calendar: z.boolean(),
+  email: z.boolean().default(false),
   memory: z.boolean(),
   draft: z.boolean(),
   channel: z.enum(['along', 'wechat']),
@@ -91,14 +92,18 @@ export type ProactiveFeedback =
   | { id: string; command: 'reply'; text: string }
   | { id: string; command: 'stop' | 'brief' | 'later' | 'todo' | 'continue' };
 
-async function get<T>(path: string, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+async function get<T>(
+  path: string,
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  signal?: AbortSignal,
+): Promise<T> {
   return parseApiData(
     readEnvelope(await fetch(`${base}${path}`, { signal, cache: 'no-store' })),
     schema,
   );
 }
 
-function post<T>(path: string, body: object, schema: z.ZodType<T>) {
+function post<T>(path: string, body: object, schema: z.ZodType<T, z.ZodTypeDef, unknown>) {
   return parseApiData(postWithCsrf(`${base}${path}`, body), schema);
 }
 
