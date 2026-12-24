@@ -1,6 +1,18 @@
 import {
   EnvelopeSchema,
   EXTENSION_PREFILL_REF_PATTERN,
+  LOCAL_BROWSER_MAX_RESULT_HTTP_BODY_BYTES,
+  type LocalBrowserApprovalDecided,
+  type LocalBrowserApprovalDecisionInput,
+  type LocalBrowserCommandResultAck,
+  type LocalBrowserCommandResultInput,
+  type LocalBrowserGrantOriginInput,
+  type LocalBrowserHeartbeatInput,
+  type LocalBrowserLeaseCreateInput,
+  type LocalBrowserLeaseList,
+  type LocalBrowserLeaseView,
+  type LocalBrowserNextCommandResponse,
+  type LocalBrowserRevokeInput,
   type MessageHistoryItem,
   type PageContext,
 } from '@along/contracts';
@@ -83,17 +95,23 @@ export class AlongExtensionClient {
       body?: unknown;
       idempotencyKey?: string;
       signal?: AbortSignal;
+      maxBodyBytes?: number;
     } = {},
   ): Promise<T> {
     const method = init.method ?? 'GET';
+    const maxBodyBytes = init.maxBodyBytes ?? MAX_JSON_BODY_BYTES;
     let serialized: string | undefined;
     if (init.body !== undefined) {
       serialized = JSON.stringify(init.body);
-      if (utf8Encoder.encode(serialized).byteLength > MAX_JSON_BODY_BYTES) {
+      if (utf8Encoder.encode(serialized).byteLength > maxBodyBytes) {
+        const limitLabel =
+          maxBodyBytes >= 1024 * 1024
+            ? `${(maxBodyBytes / (1024 * 1024)).toFixed(1)} MiB`
+            : `${Math.round(maxBodyBytes / 1024)} KiB`;
         throw new ExtensionApiError(
           413,
           'PAYLOAD_TOO_LARGE',
-          '请求内容超过 128 KiB 安全上限，请精简后再发送。',
+          `请求内容超过 ${limitLabel} 安全上限，请精简后再发送。`,
         );
       }
     }
@@ -260,6 +278,7 @@ export class AlongExtensionClient {
     conversationId: string;
     rawText: string;
     pageContext: PageContext | null;
+    localBrowserLeaseId?: string | null;
     idempotencyKey: string;
     onRunStarted?: (runId: string) => void;
     onEvent: (event: ThreadEvent) => void;
@@ -271,6 +290,7 @@ export class AlongExtensionClient {
       authorization_revision: 'delegation/1' as const,
       raw_text: input.rawText,
       ...(input.pageContext ? { page_context: input.pageContext } : {}),
+      ...(input.localBrowserLeaseId ? { local_browser_lease_id: input.localBrowserLeaseId } : {}),
     };
     const serialized = JSON.stringify(payload);
     if (utf8Encoder.encode(serialized).byteLength > MAX_JSON_BODY_BYTES) {
@@ -422,6 +442,109 @@ export class AlongExtensionClient {
       throw new ExtensionApiError(502, null, '服务端返回的预填引用格式无效。');
     }
     return data;
+  }
+
+  async createLocalBrowserLease(
+    input: LocalBrowserLeaseCreateInput,
+    signal?: AbortSignal,
+  ): Promise<LocalBrowserLeaseView> {
+    return this.requestJson<LocalBrowserLeaseView>('/api/v1/local-browser/leases', {
+      method: 'POST',
+      body: input,
+      signal,
+    });
+  }
+
+  async listLocalBrowserLeases(signal?: AbortSignal): Promise<LocalBrowserLeaseList> {
+    return this.requestJson<LocalBrowserLeaseList>('/api/v1/local-browser/leases', { signal });
+  }
+
+  async getLocalBrowserLease(
+    leaseId: string,
+    signal?: AbortSignal,
+  ): Promise<LocalBrowserLeaseView> {
+    return this.requestJson<LocalBrowserLeaseView>(
+      `/api/v1/local-browser/leases/${encodeURIComponent(leaseId)}`,
+      { signal },
+    );
+  }
+
+  async heartbeatLocalBrowserLease(
+    leaseId: string,
+    input: LocalBrowserHeartbeatInput,
+    signal?: AbortSignal,
+  ): Promise<LocalBrowserLeaseView> {
+    return this.requestJson<LocalBrowserLeaseView>(
+      `/api/v1/local-browser/leases/${encodeURIComponent(leaseId)}/heartbeat`,
+      { method: 'POST', body: input, signal },
+    );
+  }
+
+  async grantLocalBrowserOrigin(
+    leaseId: string,
+    input: LocalBrowserGrantOriginInput,
+    signal?: AbortSignal,
+  ): Promise<LocalBrowserLeaseView> {
+    return this.requestJson<LocalBrowserLeaseView>(
+      `/api/v1/local-browser/leases/${encodeURIComponent(leaseId)}/grant-origin`,
+      { method: 'POST', body: input, signal },
+    );
+  }
+
+  async revokeLocalBrowserLease(
+    leaseId: string,
+    input: LocalBrowserRevokeInput = {},
+    signal?: AbortSignal,
+  ): Promise<LocalBrowserLeaseView> {
+    return this.requestJson<LocalBrowserLeaseView>(
+      `/api/v1/local-browser/leases/${encodeURIComponent(leaseId)}/revoke`,
+      { method: 'POST', body: input, signal },
+    );
+  }
+
+  async pollNextLocalBrowserCommand(
+    leaseId: string,
+    waitMs = 20_000,
+    signal?: AbortSignal,
+  ): Promise<LocalBrowserNextCommandResponse> {
+    const qs = new URLSearchParams({ wait_ms: String(Math.max(0, Math.trunc(waitMs))) });
+    return this.requestJson<LocalBrowserNextCommandResponse>(
+      `/api/v1/local-browser/leases/${encodeURIComponent(leaseId)}/next-command?${qs.toString()}`,
+      { signal },
+    );
+  }
+
+  /**
+   * Submits a single command execution result (including an optional <= 800 KiB redacted
+   * screenshot) within the server's 1.5 MiB body budget. All other endpoints stay capped at 128 KiB.
+   */
+  async submitLocalBrowserCommandResult(
+    leaseId: string,
+    commandId: string,
+    input: LocalBrowserCommandResultInput,
+    signal?: AbortSignal,
+  ): Promise<LocalBrowserCommandResultAck> {
+    return this.requestJson<LocalBrowserCommandResultAck>(
+      `/api/v1/local-browser/leases/${encodeURIComponent(leaseId)}/commands/${encodeURIComponent(commandId)}/result`,
+      {
+        method: 'POST',
+        body: input,
+        signal,
+        maxBodyBytes: LOCAL_BROWSER_MAX_RESULT_HTTP_BODY_BYTES,
+      },
+    );
+  }
+
+  async decideLocalBrowserApproval(
+    leaseId: string,
+    approvalId: string,
+    input: LocalBrowserApprovalDecisionInput,
+    signal?: AbortSignal,
+  ): Promise<LocalBrowserApprovalDecided> {
+    return this.requestJson<LocalBrowserApprovalDecided>(
+      `/api/v1/local-browser/leases/${encodeURIComponent(leaseId)}/approvals/${encodeURIComponent(approvalId)}/decide`,
+      { method: 'POST', body: input, signal },
+    );
   }
 }
 

@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "在当前网页旁按需携带页面或选区上下文，与 Along 个人 Bot 协作。",
   "permissions": ["sidePanel", "activeTab", "scripting", "storage"],
+  "optional_permissions": ["debugger"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "action": {
     "default_title": "打开 Along 侧栏"

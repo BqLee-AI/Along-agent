@@ -1,6 +1,7 @@
 import './chrome-types.js';
 import {
   isAllowedPageContextUrl,
+  type LocalBrowserApprovalMode,
   type MessageHistoryItem,
   type PageContext,
 } from '@along/contracts';
@@ -77,6 +78,7 @@ export function mountSidepanel(
     openTab: customDeps?.openTab ?? openBrowserTab,
     fetchImpl: customDeps?.fetchImpl,
     uuid: customDeps?.uuid,
+    localBrowser: customDeps?.localBrowser,
   });
 
   // Mount persistent DOM containers ONCE so typing, IME composition, and SSE deltas
@@ -427,6 +429,176 @@ export function mountSidepanel(
   );
   timeline.append(noBotHintEl, emptyHintEl, messageListEl, streamingBubbleEl);
 
+  // --- Local Browser Tab Takeover Control Bar (above composer, independent of page-context pills) ---
+  const localModeOptionHigh = el('option', { value: 'high_impact' }, ['高风险动作前确认']);
+  const localModeOptionEvery = el('option', { value: 'every_action' }, ['每步操作都确认']);
+  const localModeSelect = el(
+    'select',
+    {
+      id: 'along-local-mode-select',
+      class: 'local-mode-select',
+      'aria-label': '本机接管确认模式',
+    },
+    [localModeOptionHigh, localModeOptionEvery],
+  );
+  localModeSelect.addEventListener('change', () => {
+    const mode: LocalBrowserApprovalMode =
+      localModeSelect.value === 'every_action' ? 'every_action' : 'high_impact';
+    controller.setLocalBrowserApprovalMode(mode);
+  });
+
+  const localTakeoverBtn = el(
+    'button',
+    {
+      id: 'along-local-takeover-btn',
+      type: 'button',
+      class: 'local-btn local-btn-brand',
+    },
+    ['接管当前标签页'],
+  );
+  localTakeoverBtn.addEventListener('click', () => {
+    void controller.startLocalBrowserTakeover();
+  });
+
+  const localIdleRow = el('div', { id: 'along-local-idle-row', class: 'local-bar-row' }, [
+    el('div', { class: 'local-bar-heading' }, [
+      el('span', { class: 'local-bar-title' }, ['本机标签页接管']),
+      localModeSelect,
+    ]),
+    localTakeoverBtn,
+  ]);
+
+  const localOriginBadge = el('span', {
+    id: 'along-local-origin',
+    class: 'badge badge-brand local-origin-badge',
+  });
+  const localActivityEl = el('span', {
+    id: 'along-local-activity',
+    class: 'local-activity-text',
+  });
+  const localStopBtn = el(
+    'button',
+    {
+      id: 'along-local-stop-btn',
+      type: 'button',
+      class: 'local-btn local-btn-danger',
+    },
+    ['停止控制'],
+  );
+  localStopBtn.addEventListener('click', () => {
+    void controller.stopLocalBrowserTakeover('user_stopped');
+  });
+
+  const localActiveRow = el(
+    'div',
+    { id: 'along-local-active-row', class: 'local-bar-row local-bar-active', hidden: true },
+    [
+      el('div', { class: 'local-active-meta' }, [
+        el('div', { class: 'local-active-top' }, [
+          el('span', { class: 'local-live-dot', 'aria-hidden': 'true' }),
+          localOriginBadge,
+        ]),
+        localActivityEl,
+      ]),
+      localStopBtn,
+    ],
+  );
+
+  const localOriginPromptText = el('div', {
+    id: 'along-local-origin-prompt-text',
+    class: 'local-prompt-text',
+  });
+  const localGrantOriginBtn = el(
+    'button',
+    {
+      id: 'along-local-grant-origin-btn',
+      type: 'button',
+      class: 'local-btn local-btn-brand',
+    },
+    ['允许继续控制此站点'],
+  );
+  localGrantOriginBtn.addEventListener('click', () => {
+    void controller.grantLocalBrowserOrigin();
+  });
+  const localOriginCard = el(
+    'div',
+    { id: 'along-local-origin-card', class: 'local-prompt-card local-prompt-warn', hidden: true },
+    [localOriginPromptText, el('div', { class: 'local-prompt-actions' }, [localGrantOriginBtn])],
+  );
+
+  const localApprovalSummary = el('div', {
+    id: 'along-local-approval-summary',
+    class: 'local-approval-summary',
+  });
+  const localApprovalTarget = el('div', {
+    id: 'along-local-approval-target',
+    class: 'local-approval-meta',
+  });
+  const localApprovalUrl = el('div', {
+    id: 'along-local-approval-url',
+    class: 'local-approval-meta local-approval-url',
+  });
+  const localApprovalReason = el('div', {
+    id: 'along-local-approval-reason',
+    class: 'local-approval-reason',
+  });
+  const localApproveBtn = el(
+    'button',
+    {
+      id: 'along-local-approve-btn',
+      type: 'button',
+      class: 'local-btn local-btn-brand',
+    },
+    ['批准'],
+  );
+  localApproveBtn.addEventListener('click', () => {
+    void controller.decideLocalBrowserPendingAction('approve');
+  });
+  const localDenyBtn = el(
+    'button',
+    {
+      id: 'along-local-deny-btn',
+      type: 'button',
+      class: 'local-btn local-btn-ghost',
+    },
+    ['拒绝'],
+  );
+  localDenyBtn.addEventListener('click', () => {
+    void controller.decideLocalBrowserPendingAction('deny');
+  });
+  const localApprovalCard = el(
+    'div',
+    {
+      id: 'along-local-approval-card',
+      class: 'local-prompt-card local-prompt-danger',
+      hidden: true,
+    },
+    [
+      el('div', { class: 'local-approval-badge' }, ['高风险动作确认']),
+      localApprovalSummary,
+      localApprovalTarget,
+      localApprovalUrl,
+      localApprovalReason,
+      el('div', { class: 'local-prompt-actions' }, [localDenyBtn, localApproveBtn]),
+    ],
+  );
+
+  const localFeedbackEl = el('div', {
+    id: 'along-local-feedback',
+    class: 'local-feedback',
+    hidden: true,
+  });
+
+  const localBrowserBar = el(
+    'section',
+    {
+      id: 'along-local-browser-bar',
+      class: 'local-browser-bar',
+      'aria-label': '本机标签页接管控制条',
+    },
+    [localIdleRow, localActiveRow, localOriginCard, localApprovalCard, localFeedbackEl],
+  );
+
   // --- Unified Floating Composer Card ---
   const composerDock = el('div', { class: 'composer-dock' });
   const composer = el('form', { class: 'composer-box' });
@@ -509,7 +681,7 @@ export function mountSidepanel(
     event.preventDefault();
     void controller.sendMessage();
   });
-  composerDock.append(composer);
+  composerDock.append(localBrowserBar, composer);
 
   workspaceView.append(createBotSheet, timeline, composerDock);
   shell.append(header, errorBox, noticeBox, pairingView, workspaceView);
@@ -767,6 +939,12 @@ export function mountSidepanel(
       }
       setBotMenuOpen(false);
       setCreateSheetOpen(false);
+      localIdleRow.hidden = false;
+      localActiveRow.hidden = true;
+      localOriginCard.hidden = true;
+      localApprovalCard.hidden = true;
+      localFeedbackEl.hidden = true;
+      localFeedbackEl.textContent = '';
       lastMemoryReceipts = null;
       return;
     }
@@ -831,6 +1009,64 @@ export function mountSidepanel(
     attachSelBtn.className =
       state.attachedPage?.mode === 'selection' ? 'tool-pill tool-pill-active' : 'tool-pill';
 
+    // Local browser single-tab takeover bar
+    const lb = state.localBrowser;
+    const lbActive = lb.phase === 'active' || lb.phase === 'stopping';
+    localIdleRow.hidden = lbActive;
+    localActiveRow.hidden = !lbActive;
+    localModeSelect.value = lb.approvalMode;
+    localModeSelect.disabled = lb.phase !== 'idle';
+    localTakeoverBtn.disabled = lb.phase !== 'idle';
+    localTakeoverBtn.textContent = lb.phase === 'requesting' ? '正在授权…' : '接管当前标签页';
+
+    if (lbActive && lb.lease) {
+      let currentOrigin = lb.lease.initial_origin;
+      try {
+        currentOrigin = new URL(lb.lease.current_url).origin;
+      } catch {
+        currentOrigin = lb.lease.initial_origin;
+      }
+      localOriginBadge.textContent = currentOrigin;
+      localActivityEl.textContent = lb.activityLabel || '已接管当前标签页';
+      localStopBtn.disabled = lb.phase === 'stopping';
+      localStopBtn.textContent = lb.phase === 'stopping' ? '正在停止…' : '停止控制';
+    }
+
+    if (lbActive && lb.originPrompt) {
+      localOriginCard.hidden = false;
+      localOriginPromptText.textContent = `页面已跳转到新站点：${lb.originPrompt.origin}`;
+      localGrantOriginBtn.disabled = lb.grantingOrigin;
+      localGrantOriginBtn.textContent = lb.grantingOrigin ? '正在放行…' : '允许继续控制此站点';
+    } else {
+      localOriginCard.hidden = true;
+    }
+
+    if (lbActive && lb.pendingAction) {
+      localApprovalCard.hidden = false;
+      localApprovalSummary.textContent = lb.pendingAction.summary;
+      localApprovalTarget.textContent = `目标控件：${lb.pendingAction.target_label || lb.pendingAction.action_type}（${lb.pendingAction.action_type}）`;
+      localApprovalUrl.textContent = `页面：${lb.pendingAction.target_url}`;
+      localApprovalReason.textContent = `原因：${lb.pendingAction.risk_reason}`;
+      localApproveBtn.disabled = lb.decidingApproval;
+      localDenyBtn.disabled = lb.decidingApproval;
+      localApproveBtn.textContent = lb.decidingApproval ? '提交中…' : '批准';
+    } else {
+      localApprovalCard.hidden = true;
+    }
+
+    if (lb.error) {
+      localFeedbackEl.hidden = false;
+      localFeedbackEl.className = 'local-feedback local-feedback-error';
+      localFeedbackEl.textContent = lb.error;
+    } else if (lb.notice) {
+      localFeedbackEl.hidden = false;
+      localFeedbackEl.className = 'local-feedback local-feedback-info';
+      localFeedbackEl.textContent = lb.notice;
+    } else {
+      localFeedbackEl.hidden = true;
+      localFeedbackEl.textContent = '';
+    }
+
     // Sync textarea only when controller cleared or replaced draft programmatically
     if (textarea.value !== state.draftText && !composing) {
       textarea.value = state.draftText;
@@ -845,6 +1081,11 @@ export function mountSidepanel(
   }
 
   controller.subscribe(render);
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', () => {
+      void controller.stopLocalBrowserTakeover('panel_closed');
+    });
+  }
   void controller.initialize();
   return controller;
 }

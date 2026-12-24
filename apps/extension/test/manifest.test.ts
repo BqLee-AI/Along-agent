@@ -12,6 +12,7 @@ describe('MV3 extension manifest and build artifacts', () => {
     const manifest = JSON.parse(await readFile(publicManifestPath, 'utf8')) as {
       manifest_version: number;
       permissions?: string[];
+      optional_permissions?: string[];
       host_permissions?: string[];
       optional_host_permissions?: string[];
       content_scripts?: unknown[];
@@ -28,11 +29,13 @@ describe('MV3 extension manifest and build artifacts', () => {
       'sidePanel',
       'storage',
     ]);
+    expect(manifest.permissions).not.toContain('debugger');
     expect(manifest.permissions).not.toContain('history');
     expect(manifest.permissions).not.toContain('tabs');
     expect(manifest.permissions).not.toContain('cookies');
     expect(manifest.permissions).not.toContain('webNavigation');
     expect(manifest.permissions).not.toContain('<all_urls>');
+    expect(manifest.optional_permissions).toEqual(['debugger']);
     expect(manifest.host_permissions).toBeUndefined();
     expect(manifest.optional_host_permissions).toEqual(['http://*/*', 'https://*/*']);
     expect(manifest.content_scripts).toBeUndefined();
@@ -42,6 +45,8 @@ describe('MV3 extension manifest and build artifacts', () => {
     const src = await readFile(join(extensionRoot, 'src', 'background.ts'), 'utf8');
     expect(src).not.toContain('tabs.onUpdated');
     expect(src).not.toContain('tabs.onActivated');
+    expect(src).not.toContain('tabs.onRemoved');
+    expect(src).not.toContain('debugger.');
     expect(src).not.toContain('webNavigation');
     expect(src).not.toContain('history.');
   });
@@ -66,5 +71,6 @@ describe('MV3 extension manifest and build artifacts', () => {
     const distManifest = JSON.parse(await readFile(join(distDir, 'manifest.json'), 'utf8'));
     expect(distManifest.manifest_version).toBe(3);
     expect(distManifest.permissions).toEqual(['sidePanel', 'activeTab', 'scripting', 'storage']);
+    expect(distManifest.optional_permissions).toEqual(['debugger']);
   });
 });

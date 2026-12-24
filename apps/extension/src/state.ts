@@ -1,4 +1,9 @@
-import type { MessageHistoryItem, PageContext, PageContextMode } from '@along/contracts';
+import type {
+  LocalBrowserApprovalMode,
+  MessageHistoryItem,
+  PageContext,
+  PageContextMode,
+} from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import {
   AlongExtensionClient,
@@ -18,6 +23,11 @@ import {
   validatePairingToken,
   type ConfigStorage,
 } from './config.js';
+import {
+  LocalBrowserController,
+  type LocalBrowserControllerDeps,
+  type LocalBrowserState,
+} from './local-browser-controller.js';
 import { truncateCodePointsSafe, type PageCaptureResult } from './page-context.js';
 
 export interface SidepanelState {
@@ -48,6 +58,7 @@ export interface SidepanelState {
   tokenClearNonce: number;
   creatingBot: boolean;
   capturingPage: boolean;
+  localBrowser: LocalBrowserState;
 }
 
 export interface SidepanelControllerDeps {
@@ -56,6 +67,7 @@ export interface SidepanelControllerDeps {
   fetchImpl?: FetchLike;
   openTab?: (url: string) => Promise<void>;
   uuid?: () => string;
+  localBrowser?: LocalBrowserControllerDeps;
 }
 
 interface PendingSendIntent {
@@ -137,29 +149,45 @@ export class SidepanelController {
     null;
   private memoryKeys = new Map<string, string>();
   private listeners = new Set<(state: SidepanelState) => void>();
+  private readonly localBrowserController: LocalBrowserController;
 
-  state: SidepanelState = {
-    status: 'unpaired',
-    instanceOrigin: DEFAULT_INSTANCE_ORIGIN,
-    apiOrigin: null,
-    user: null,
-    bots: [],
-    selectedBotId: null,
-    conversationId: null,
-    messages: [],
-    draftText: '',
-    attachedPage: null,
-    streaming: null,
-    pendingHistoryRefresh: null,
-    notice: null,
-    error: null,
-    memoryReceipts: {},
-    tokenClearNonce: 0,
-    creatingBot: false,
-    capturingPage: false,
-  };
+  state: SidepanelState;
 
-  constructor(private readonly deps: SidepanelControllerDeps) {}
+  constructor(private readonly deps: SidepanelControllerDeps) {
+    this.localBrowserController = new LocalBrowserController({
+      ...deps.localBrowser,
+      uuid: deps.localBrowser?.uuid ?? deps.uuid,
+      onUnauthorized: async () => {
+        await this.handleUnauthorized();
+      },
+    });
+    this.state = {
+      status: 'unpaired',
+      instanceOrigin: DEFAULT_INSTANCE_ORIGIN,
+      apiOrigin: null,
+      user: null,
+      bots: [],
+      selectedBotId: null,
+      conversationId: null,
+      messages: [],
+      draftText: '',
+      attachedPage: null,
+      streaming: null,
+      pendingHistoryRefresh: null,
+      notice: null,
+      error: null,
+      memoryReceipts: {},
+      tokenClearNonce: 0,
+      creatingBot: false,
+      capturingPage: false,
+      localBrowser: this.localBrowserController.state,
+    };
+    this.localBrowserController.subscribe((localBrowser) => {
+      if (this.state.localBrowser !== localBrowser) {
+        this.emit({ localBrowser });
+      }
+    });
+  }
 
   subscribe(listener: (state: SidepanelState) => void): () => void {
     this.listeners.add(listener);
@@ -239,6 +267,10 @@ export class SidepanelController {
     const wipedGen = this.bumpAuth();
     this.client = null;
     this.memoryKeys.clear();
+    void this.localBrowserController.stopTakeover('unauthorized', {
+      skipRevoke: true,
+      notice: null,
+    });
     // Wipe in-memory state and trigger immediate DOM token-input clearing before awaiting storage I/O.
     this.emit({
       status: 'unpaired',
@@ -376,6 +408,7 @@ export class SidepanelController {
 
   async disconnect(): Promise<void> {
     const gen = this.bumpAuth();
+    await this.localBrowserController.stopTakeover('user_disconnected', { notice: null });
     this.client = null;
     this.memoryKeys.clear();
     this.emit({
@@ -568,6 +601,31 @@ export class SidepanelController {
   removeAttachedPage(): void {
     this.captureSeq += 1;
     this.emit({ capturingPage: false, attachedPage: null, notice: null });
+  }
+
+  setLocalBrowserApprovalMode(mode: LocalBrowserApprovalMode): void {
+    this.localBrowserController.setApprovalMode(mode);
+  }
+
+  async startLocalBrowserTakeover(): Promise<boolean> {
+    const client = this.client;
+    if (!client || this.state.status !== 'ready') {
+      this.emit({ error: '请先完成 Along 扩展配对后再开启本机标签页接管。' });
+      return false;
+    }
+    return this.localBrowserController.startTakeover(client);
+  }
+
+  async stopLocalBrowserTakeover(reason = 'user_stopped'): Promise<void> {
+    await this.localBrowserController.stopTakeover(reason);
+  }
+
+  async grantLocalBrowserOrigin(origin?: string): Promise<boolean> {
+    return this.localBrowserController.grantOrigin(origin);
+  }
+
+  async decideLocalBrowserPendingAction(decision: 'approve' | 'deny'): Promise<boolean> {
+    return this.localBrowserController.decidePendingAction(decision);
   }
 
   private async submitServerCancel(
@@ -788,10 +846,12 @@ export class SidepanelController {
         }
       };
 
+      const activeLocalLeaseId = this.localBrowserController.activeLeaseId;
       const { runId } = await client.sendMessageStream({
         conversationId,
         rawText: text,
         pageContext: attached,
+        ...(activeLocalLeaseId ? { localBrowserLeaseId: activeLocalLeaseId } : {}),
         idempotencyKey,
         onRunStarted: markAdmitted,
         onEvent,
