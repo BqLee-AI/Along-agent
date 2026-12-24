@@ -55,6 +55,7 @@ export async function lockRunBotScope(
     frozen_web_search_grant: string | null;
     frozen_browser_download: boolean;
     frozen_browser_use: boolean;
+    frozen_desktop_use: boolean;
     frozen_mcp_tools: unknown;
     frozen_attachment_slice: boolean;
     frozen_sandbox_run: boolean;
@@ -66,6 +67,8 @@ export async function lockRunBotScope(
                      false) AS frozen_browser_download,
             COALESCE(r.frozen_context ? 'browserUse' AND r.tools_allowlist ? 'browser_use',
                      false) AS frozen_browser_use,
+            COALESCE(r.frozen_context ? 'desktopUse' AND r.tools_allowlist ? 'desktop_use',
+                     false) AS frozen_desktop_use,
             r.frozen_context->'mcpTools' AS frozen_mcp_tools,
             COALESCE(r.tools_allowlist ? 'read_attachment_slice' AND EXISTS (
               SELECT 1 FROM message_attachments ma
@@ -93,6 +96,7 @@ export async function lockRunBotScope(
         row.frozen_web_search_grant === CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT) &&
       (id !== 'browser_download_public_csv' || row.frozen_browser_download) &&
       (id !== 'browser_use' || row.frozen_browser_use) &&
+      (id !== 'desktop_use' || row.frozen_desktop_use) &&
       (id !== 'read_attachment_slice' || row.frozen_attachment_slice) &&
       (id !== 'sandbox_run' || row.frozen_sandbox_run),
   );

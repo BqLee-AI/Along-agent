@@ -1,6 +1,7 @@
 import { Elysia } from 'elysia';
 import type { Pool } from 'pg';
 import {
+  DesktopApprovalDecideResponseSchema,
   DesktopAuditListSchema,
   DesktopDeviceCreatedSchema,
   DesktopDeviceListSchema,
@@ -14,8 +15,9 @@ import { ApplicationError, validationError } from '../../platform/errors.js';
 import { listDesktopActionEvents } from './audit.js';
 import { createDesktopDevice, listDesktopDevices, revokeDesktopDevice } from './devices.js';
 import type { DesktopAgentHub } from './hub.js';
+import { decideDesktopApproval } from './sessions.js';
 
-export const desktopWriteScopes = ['/api/v1/desktop/devices'] as const;
+export const desktopWriteScopes = ['/api/v1/desktop/devices', '/api/v1/desktop/sessions'] as const;
 
 export function createDesktopController(
   deps: { pool: Pool | null; desktopHub?: DesktopAgentHub },
@@ -86,5 +88,19 @@ export function createDesktopController(
         );
       },
       { response: responses(DesktopAuditListSchema) },
+    )
+    .post(
+      '/api/v1/desktop/sessions/:sessionId/approvals/:approvalId/actions/decide',
+      async ({ request, params, body }) => {
+        const actor = await requireSigned(request);
+        return okEnvelope(
+          await decideDesktopApproval(deps.pool, actor, params.sessionId, params.approvalId, body),
+          access.requestId(request),
+        );
+      },
+      {
+        parse: access.parser(),
+        response: responses(DesktopApprovalDecideResponseSchema),
+      },
     );
 }

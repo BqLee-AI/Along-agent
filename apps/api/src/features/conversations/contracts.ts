@@ -71,4 +71,5 @@ export interface RunContext {
   trustedExecutionContext?: TrustedExecutionContext;
   mcpTools?: readonly FrozenMcpTool[];
   modelImageInput?: boolean | null;
+  desktopUse?: { device_id: string; app_scope?: string[] };
 }

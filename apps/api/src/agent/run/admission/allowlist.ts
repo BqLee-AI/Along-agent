@@ -180,6 +180,8 @@ export function resolveBrowserAndSearchAllowlist(
     input: SendMessageBody;
     /** Effective interactive browser target (explicit `input.browser_use` or naturally triggered). */
     browserUse?: { url: string };
+    /** Explicit paired local desktop target (`input.desktop_use`). */
+    desktopUse?: { device_id: string; app_scope?: string[] };
     serverOwned: boolean;
     suppliedFeishuUrl: string | null;
     hasFeishuDocx: boolean;
@@ -202,11 +204,14 @@ export function resolveBrowserAndSearchAllowlist(
   const { input, text, serverOwned, allowedTools } = options;
   const browserUse = options.browserUse ?? input.browser_use;
   const interactiveBrowser = Boolean(browserUse);
+  const desktopUse = options.desktopUse ?? input.desktop_use;
   if (allowedTools.has(MEMORY_SOURCE_TOOL_ID)) allowlist = [...allowlist, MEMORY_SOURCE_TOOL_ID];
-  const hasBrowserLink = !interactiveBrowser && serverOwned && !browserLinks(text).next().done;
+  const hasBrowserLink =
+    !interactiveBrowser && !desktopUse && serverOwned && !browserLinks(text).next().done;
   const downloadRequested =
     serverOwned &&
     !interactiveBrowser &&
+    !desktopUse &&
     !options.suppliedFeishuUrl &&
     !input.files &&
     !input.attachment_ids?.length &&
@@ -246,6 +251,7 @@ export function resolveBrowserAndSearchAllowlist(
   const browserSearch =
     serverOwned &&
     !interactiveBrowser &&
+    !desktopUse &&
     !downloadRequested &&
     !hasBrowserLink &&
     !options.suppliedFeishuUrl &&
@@ -269,6 +275,8 @@ export function resolveBrowserAndSearchAllowlist(
     ];
   // Untrusted interactive pages cannot drive other Bot capabilities in this Run.
   if (interactiveBrowser) allowlist = ['browser_use'];
+  // Local desktop control runs with an exclusive `desktop_use` allowlist (no workspace/connector writes).
+  if (desktopUse) allowlist = ['desktop_use'];
   // Drop sandbox_run if the runner service is not configured,
   // Run is not server-owned, or Feishu private document is attached.
   if (

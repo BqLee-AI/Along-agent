@@ -13,6 +13,8 @@ import type {
   BrowserUsePayload,
   EmailSearchReadPayload,
   ExternalActionProposalReceipt,
+  DesktopApprovalPayload,
+  DesktopUsePayload,
   FrozenMcpTool,
   FrozenSkillCandidate,
   HarnessApprovalDecision,
@@ -43,6 +45,8 @@ import type {
 import type { RunOwnership } from '../execution/driver/ownership.js';
 import type { AccountMemoryDisclosureScope } from '../../features/memory/public.js';
 import type { RemoteMcpServiceOptions } from '../../features/remote-mcp/public.js';
+import type { DesktopAgentHub } from '../../features/desktop/public.js';
+import type { InMemoryDesktopImagePart } from '../../features/model-providers/public.js';
 import type { z } from 'zod';
 
 export const DELEGATION_WORKSPACE_READ_TOOL_IDS = [
@@ -104,6 +108,7 @@ export type ToolId =
   | 'browser_read_public_page'
   | 'browser_download_public_csv'
   | 'browser_use'
+  | 'desktop_use'
   | 'browser_search_public_web'
   | 'browser_research_public_web'
   | 'read_attachment_slice'
@@ -180,6 +185,10 @@ export interface ToolContext extends RunToolPolicyContext {
   formLearnQuery?: (signal: AbortSignal) => Promise<string | null>;
   r3Context?: HarnessR3Context;
   browserApproval?: Extract<HarnessApprovalDecision, { kind: 'browser' }>;
+  desktopApproval?: Extract<HarnessApprovalDecision, { kind: 'desktop' }>;
+  desktopHub?: DesktopAgentHub;
+  desktopUse?: { device_id: string; app_scope?: string[] };
+  modelImageInput?: boolean | null;
   /** In-memory single-turn handoff for redacted browser screenshots (never written to PG or snapshot v4). */
   onEphemeralBrowserImage?: (image: {
     invocationId: string;
@@ -188,6 +197,8 @@ export interface ToolContext extends RunToolPolicyContext {
     redacted: boolean;
     som: boolean;
   }) => void;
+  /** In-memory sliding-window handoff for desktop observation JPEG frames (never persisted to PG/snapshot v4). */
+  onEphemeralDesktopImage?: (image: InMemoryDesktopImagePart) => void;
   documentEdit?: {
     base_read_invocation_id: string;
     relative_path: string;
@@ -343,6 +354,8 @@ export type ToolPayload =
   | DocumentApprovalPayload
   | BrowserApprovalPayload
   | BrowserUsePayload
+  | DesktopApprovalPayload
+  | DesktopUsePayload
   | ClarifyPayload
   | TimeErrorPayload
   | ListTasksPayload

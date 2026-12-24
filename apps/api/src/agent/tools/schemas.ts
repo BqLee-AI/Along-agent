@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import {
   BrowserUseActionSchema,
+  DesktopUseActionSchema,
   PublicWebSearchQuerySchema,
   ReadAttachmentSliceInputSchema,
   ReadMemorySourceInputSchema,
@@ -177,6 +178,7 @@ export const TOOL_INPUT_SCHEMAS = {
   browser_read_public_page: z.object({ url: z.string().startsWith('https://').max(2048) }).strict(),
   browser_download_public_csv: z.object({}).strict(),
   browser_use: BrowserUseActionSchema,
+  desktop_use: DesktopUseActionSchema,
   browser_search_public_web: z.object({ query: PublicWebSearchQuerySchema }).strict(),
   email_search_read: z
     .object({

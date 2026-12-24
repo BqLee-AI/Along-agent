@@ -507,6 +507,12 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       )
         ? candidateBrowserImage
         : undefined;
+    const ephemeralDesktopParts =
+      effectiveImageInput === true &&
+      !context.compactControl &&
+      (attemptState.ephemeralDesktopImages?.length ?? 0) > 0
+        ? attemptState.ephemeralDesktopImages!.slice(-2)
+        : undefined;
     const resolveTurnImageIndex = (messages: typeof effective.messages): number | undefined => {
       if (!turnImageParts?.length || !currentInput) return undefined;
       for (let i = messages.length - 1; i >= 0; i--) {
@@ -526,6 +532,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         : {}),
       ...(ephemeralChartPart ? { chartImage: ephemeralChartPart } : {}),
       ...(ephemeralBrowserPart ? { browserImage: ephemeralBrowserPart } : {}),
+      ...(ephemeralDesktopParts ? { desktopImages: ephemeralDesktopParts } : {}),
     });
     let measurement = await transport.measure(
       {

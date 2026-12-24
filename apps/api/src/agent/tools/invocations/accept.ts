@@ -285,6 +285,11 @@ export async function accept(
     // External action proposals NEVER suspend the Run or set approval_id/approval_ref.
     approvalId = null;
   }
+  if (result.status === 'ok' && result.result.kind === 'desktop_approval') {
+    if (row.tool_id !== 'desktop_use') throw stateConflict('invalid desktop approval tool');
+    // The pending approval event was appended atomically by the acceptance callback.
+    approvalId = result.result.approval.approval_id;
+  }
   if (
     result.status === 'ok' &&
     (result.result.kind === 'context_slice' ||
@@ -432,6 +437,7 @@ export async function gate(
           'cancel_followup',
           'browser_download_public_csv',
           'browser_use',
+          'desktop_use',
         ].includes(row.tool_id)
         ? { lock: 'share' }
         : {},

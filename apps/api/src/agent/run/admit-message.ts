@@ -198,6 +198,7 @@ export async function startConversationRun(
     ...(input.news_edition_id ? { newsEditionId: input.news_edition_id } : {}),
     ...(input.skill ? { skill: input.skill } : {}),
     ...(input.browser_use ? { browserUse: input.browser_use } : {}),
+    ...(input.desktop_use ? { desktopUse: input.desktop_use } : {}),
     ...(input.clarification_of_run_id
       ? { clarificationOfRunId: input.clarification_of_run_id }
       : {}),
@@ -217,6 +218,7 @@ export async function startConversationRun(
     (input.files ||
       input.workspace_ids ||
       input.browser_use ||
+      input.desktop_use ||
       input.skill ||
       input.news_edition_id)
   ) {
@@ -460,6 +462,20 @@ export async function startConversationRun(
             '当前绑定模型不支持图片输入，请切换支持视觉输入的模型后重试。',
           );
         }
+        if (input.desktop_use) {
+          if (!allowedTools.has('desktop_use'))
+            throw forbidden('desktop control permission is not enabled for this Bot', {
+              reason: 'BOT_TOOL_PERMISSION_REQUIRED',
+              missing_permissions: [{ tool_id: 'desktop_use', label: '本机桌面操控' }],
+            });
+          if (selected.image_input !== true) {
+            throw new ApplicationError(
+              422,
+              'UNSUPPORTED_MODALITY',
+              '当前绑定模型不支持图片输入（image_input != true），无法启动本机桌面任务。',
+            );
+          }
+        }
 
         const preferences = await readUserPreferences(client, ownerId);
         let confirmedTimezone = timezone ?? preferences?.timezone_id ?? null;
@@ -544,6 +560,8 @@ export async function startConversationRun(
         const maxTokens = deps.harness.maxTokens;
         const serverOwned = !!ownership;
         const explicitBrowserUse = input.browser_use;
+        const desktopUse = input.desktop_use;
+        if (desktopUse && !serverOwned) throw unavailable();
         if (explicitBrowserUse) {
           if (!serverOwned) throw unavailable();
           if (!allowedTools.has('browser_use'))
@@ -556,6 +574,7 @@ export async function startConversationRun(
         const preliminaryWechatTask =
           serverOwned &&
           !explicitBrowserUse &&
+          !desktopUse &&
           !input.news_edition_id &&
           !input.card_ref &&
           !input.clarification_of_run_id &&
@@ -566,6 +585,7 @@ export async function startConversationRun(
         const preliminaryDownloadRequested =
           serverOwned &&
           !explicitBrowserUse &&
+          !desktopUse &&
           !suppliedFeishuUrl &&
           !input.files &&
           !input.attachment_ids?.length &&
@@ -579,25 +599,26 @@ export async function startConversationRun(
           preliminaryWechatTask === null &&
           requestsBrowserDownload(text);
         const browserConfigured = isImOrigin ? false : browserRunnerConfigured();
-        const naturalBrowserMatch = isImOrigin
-          ? null
-          : resolveNaturalBrowserUse({
-              text,
-              hasExplicitBrowserUse: Boolean(explicitBrowserUse),
-              hasFiles: Boolean(input.files),
-              hasAttachments: claimedAttachments.length > 0,
-              hasNewsEdition: Boolean(input.news_edition_id),
-              hasCardRef: Boolean(input.card_ref),
-              hasClarification: Boolean(input.clarification_of_run_id),
-              hasTargetContinuation: Boolean(targetContinuation),
-              hasWorkspaceIds: Boolean(input.workspace_ids?.length),
-              suppliedFeishuUrl,
-              downloadRequested: preliminaryDownloadRequested,
-              hasSkill: Boolean(skill),
-              hasWechatTask: preliminaryWechatTask !== null,
-              serverOwned,
-              allowedTools,
-            });
+        const naturalBrowserMatch =
+          isImOrigin || desktopUse
+            ? null
+            : resolveNaturalBrowserUse({
+                text,
+                hasExplicitBrowserUse: Boolean(explicitBrowserUse),
+                hasFiles: Boolean(input.files),
+                hasAttachments: claimedAttachments.length > 0,
+                hasNewsEdition: Boolean(input.news_edition_id),
+                hasCardRef: Boolean(input.card_ref),
+                hasClarification: Boolean(input.clarification_of_run_id),
+                hasTargetContinuation: Boolean(targetContinuation),
+                hasWorkspaceIds: Boolean(input.workspace_ids?.length),
+                suppliedFeishuUrl,
+                downloadRequested: preliminaryDownloadRequested,
+                hasSkill: Boolean(skill),
+                hasWechatTask: preliminaryWechatTask !== null,
+                serverOwned,
+                allowedTools,
+              });
         // Naturally triggered interactive browsing only engages when the isolated runner is
         // configured and qualified; otherwise ordinary chat proceeds without a 503 failure.
         const effectiveBrowserUse =
@@ -616,6 +637,7 @@ export async function startConversationRun(
           !input.attachment_ids?.length &&
           !input.news_edition_id &&
           !effectiveBrowserUse &&
+          !desktopUse &&
           !input.card_ref &&
           !input.skill &&
           !input.clarification_of_run_id
@@ -627,7 +649,11 @@ export async function startConversationRun(
           });
         }
         const feishuUrl =
-          !isImOrigin && !effectiveBrowserUse && allowedTools.has('feishu_docx_read') && sessionId
+          !isImOrigin &&
+          !effectiveBrowserUse &&
+          !desktopUse &&
+          allowedTools.has('feishu_docx_read') &&
+          sessionId
             ? suppliedFeishuUrl
             : null;
         const feishuConfig = feishuUrl ? loadFeishuBotDocxConfiguration() : null;
@@ -660,10 +686,11 @@ export async function startConversationRun(
         });
         const browserUse = effectiveBrowserUse;
         const interactiveBrowser = Boolean(browserUse);
-        const maxIterations = interactiveBrowser
-          ? resolveBrowserMaxIterations(deps.harness.maxIterations)
-          : deps.harness.maxIterations;
-        const wechatTask = interactiveBrowser ? null : preliminaryWechatTask;
+        const maxIterations =
+          interactiveBrowser || desktopUse
+            ? resolveBrowserMaxIterations(deps.harness.maxIterations)
+            : deps.harness.maxIterations;
+        const wechatTask = interactiveBrowser || desktopUse ? null : preliminaryWechatTask;
         // Keep the submitted message/key intact. Only this Run's execution view
         // loses the delivery clause, and attached data remains in its envelope.
         const executionInputText =
@@ -672,6 +699,7 @@ export async function startConversationRun(
           text,
           input,
           ...(browserUse ? { browserUse } : {}),
+          ...(desktopUse ? { desktopUse } : {}),
           serverOwned,
           suppliedFeishuUrl,
           hasFeishuDocx: Boolean(feishuDocx),
@@ -725,6 +753,7 @@ export async function startConversationRun(
           !input.clarification_of_run_id &&
           !targetContinuation &&
           !interactiveBrowser &&
+          !desktopUse &&
           !downloadRequested &&
           wechatTask === null
             ? await freezeAssignedSkillCatalog(client, ownerId, bot.config.skill_ids ?? [])
@@ -744,6 +773,7 @@ export async function startConversationRun(
           !input.files &&
           !input.attachment_ids?.length &&
           !interactiveBrowser &&
+          !desktopUse &&
           !downloadRequested &&
           Boolean(bot.config.mcp_bindings?.length);
         let frozenMcpTools = mcpEligible
@@ -879,6 +909,7 @@ export async function startConversationRun(
             : {}),
           ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
           ...(browserUse ? { browserUse } : {}),
+          ...(desktopUse ? { desktopUse } : {}),
           ...(missingPermissions.length ? { missingPermissions } : {}),
           ...(frozenMcpTools.length > 0 ? { mcpTools: frozenMcpTools } : {}),
           ...((!targetContinuation || targetContinuation.createdArtifactReadAllowed) &&
@@ -970,6 +1001,7 @@ export async function startConversationRun(
           !input.workspace_ids &&
           !skill &&
           !interactiveBrowser &&
+          !desktopUse &&
           !hasBrowserLink &&
           !downloadRequested &&
           !isBlockingReminderDirective(text) &&
@@ -1080,6 +1112,7 @@ export async function startConversationRun(
           trustedExecutionContext,
           timeContext: deps.timeContext,
           modelImageInput: selected.image_input,
+          ...(desktopUse ? { desktopUse } : {}),
         };
         buildHarnessStart(runContext, null, [], null);
         return { conversationId: conversation.id, runId, context: runContext };

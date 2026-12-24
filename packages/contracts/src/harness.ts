@@ -4,6 +4,11 @@ import {
   BrowserApprovalPayloadSchema,
   BrowserUsePayloadSchema,
 } from './browser-use.js';
+import {
+  DesktopApprovalDecisionSchema,
+  DesktopApprovalPayloadSchema,
+  DesktopUsePayloadSchema,
+} from './desktop.js';
 import { workspaceSummarySchema, workspaceResultSchema } from './workspaces.js';
 import {
   DocumentApprovalDecisionSchema,
@@ -665,6 +670,8 @@ export const HarnessToolPayloadSchema = z.union([
   BrowserDownloadPublicCsvPayloadSchema,
   BrowserUsePayloadSchema,
   BrowserApprovalPayloadSchema,
+  DesktopUsePayloadSchema,
+  DesktopApprovalPayloadSchema,
   BrowserSearchPublicWebPayloadSchema,
   BrowserResearchPublicWebPayloadSchema,
   AttachmentSlicePayloadSchema,
@@ -1113,6 +1120,7 @@ export const HarnessApprovalDecisionSchema = z.union([
   HarnessTaskApprovalDecisionSchema,
   HarnessDocumentApprovalDecisionSchema,
   BrowserApprovalDecisionSchema,
+  DesktopApprovalDecisionSchema,
 ]);
 export const HarnessR3ContextStartSchema = z
   .object({
@@ -1274,6 +1282,7 @@ export const RunViewSchema = z
     status: RunStatusSchema,
     browser_report: BrowserReportSchema.optional(),
     browser_use: z.literal(true).optional(),
+    desktop_use: z.literal(true).optional(),
     missing_permissions: z.array(MissingBotPermissionSchema).min(1).max(8).optional(),
     sandbox_artifacts: z.array(SandboxArtifactViewSchema).max(64).optional(),
     wechat_delivery: z
@@ -1289,7 +1298,7 @@ export const RunViewSchema = z
             checkpoint_id: uuid,
             invocation_id: uuid,
             approval_id: uuid,
-            approval_kind: z.enum(['document', 'browser']),
+            approval_kind: z.enum(['document', 'browser', 'desktop']),
           })
           .strict(),
       ])

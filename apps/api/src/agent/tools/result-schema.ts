@@ -21,7 +21,8 @@ export function resultKind(result: ToolResult): string {
   if (
     payload.kind === 'approval' ||
     payload.kind === 'document_approval' ||
-    payload.kind === 'browser_approval'
+    payload.kind === 'browser_approval' ||
+    payload.kind === 'desktop_approval'
   )
     return 'approval_pending';
   if (payload.kind === 'clarify') return 'clarification';

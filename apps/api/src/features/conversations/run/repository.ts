@@ -74,6 +74,7 @@ export interface FrozenContext {
   };
   browserDownloadBlock?: RunContext['browserDownloadBlock'];
   browserUse?: { url: string };
+  desktopUse?: { device_id: string; app_scope?: string[] };
   missingPermissions?: MissingBotPermission[];
   createResolutionRevision?: 'create-resolution/1' | 'create-resolution/2';
   authorization_revision?: 'delegation/1';

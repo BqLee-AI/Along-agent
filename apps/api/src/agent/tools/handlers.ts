@@ -35,6 +35,7 @@ import { invokeLearnDocsSearch } from './remote-mcp/learn-search.js';
 import { invokeBrowserRead } from './browser-read.js';
 import { invokeBrowserDownload } from './browser-download.js';
 import { invokeBrowserUse } from './browser-use.js';
+import { invokeDesktopUse } from './desktop-use.js';
 import { invokeBrowserSearch } from './browser-search.js';
 import { invokeBrowserResearch } from './browser-research.js';
 import { runLoadSkill } from './skill-scope.js';
@@ -130,6 +131,7 @@ export const handlers: Record<ToolId, Handler> = {
   browser_read_public_page: invokeBrowserRead,
   browser_download_public_csv: invokeBrowserDownload,
   browser_use: invokeBrowserUse,
+  desktop_use: invokeDesktopUse,
   browser_search_public_web: invokeBrowserSearch,
   browser_research_public_web: invokeBrowserResearch,
   workspace_propose_replace: local((_pool, client, ctx, input) =>
