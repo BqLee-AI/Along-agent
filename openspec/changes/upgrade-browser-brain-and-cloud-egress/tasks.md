@@ -1,9 +1,9 @@
 ## 1. Phase 1-1：云端出口止血与批量静态资源放行（0 迁移）
 
-- [ ] 1.1 在 `apps/browser-runner/{http,public-page,interactive-egress,interactive,egress,runner}.mjs` 中实现受控 `gzip`/`br` 解压、分类响应限额（文档/脚本/JSON 4 MiB、图片/字体 8 MiB）、真实网络字节/解码内存峰值计量、并发背压与细粒度错误码分类（固定公开读页与 CSV 报告维持原限额不变）
-- [ ] 1.2 在 `interactive.mjs`、`interactive-egress.mjs` 收集被拦外部静态资源依赖摘要，实现无关遥测静默抑制与按组批量精确资源放行（保留无凭据、不提升为站点写权限及 SSRF/DNS/TLS 硬约束）
-- [ ] 1.3 更新 `packages/contracts/src/browser-use.ts`、`apps/api/src/features/conversations/browser-use.ts` 与 `apps/web/src/features/conversations/view/browser-task-panel.tsx` 支持资源依赖汇总展示与一键批量放行，同步更新 `apps/web/test/` 严格契约夹具
-- [ ] 1.4 补齐 `apps/browser-runner/test/` 确定性与真实 Chromium 回归测试（含压缩炸弹/超限有界失败、SSRF/DNS/TLS 零退化，所有测试 HTTP server 先 `close()` 再 `closeAllConnections()`）
+- [x] 1.1 在 `apps/browser-runner/{http,public-page,interactive-egress,interactive,egress,runner}.mjs` 中实现受控 `gzip`/`br` 解压、分类响应限额（文档/脚本/JSON 4 MiB、图片/字体 8 MiB）、真实网络字节/解码内存峰值计量、并发背压与细粒度错误码分类（固定公开读页与 CSV 报告维持原限额不变）
+- [x] 1.2 在 `interactive.mjs`、`interactive-egress.mjs` 收集被拦外部静态资源依赖摘要，实现无关遥测静默抑制与按组批量精确资源放行（保留无凭据、不提升为站点写权限及 SSRF/DNS/TLS 硬约束）
+- [x] 1.3 更新 `packages/contracts/src/browser-use.ts`、`apps/api/src/features/conversations/browser-use.ts` 与 `apps/web/src/features/conversations/view/browser-task-panel.tsx` 支持资源依赖汇总展示与一键批量放行，同步更新 `apps/web/test/` 严格契约夹具
+- [x] 1.4 补齐 `apps/browser-runner/test/` 确定性与真实 Chromium 回归测试（含压缩炸弹/超限有界失败、SSRF/DNS/TLS 零退化，所有测试 HTTP server 先 `close()` 再 `closeAllConnections()`）
 
 ## 2. Phase 1-2：双轨共用大脑（感知、脱敏视觉复用 `#424`、动作原语与预算投影）
 

@@ -564,3 +564,462 @@ test('qualification disposes probe without opening egress session or consuming l
   assert.deepEqual(await browser.handle({ op: 'qualify' }, signal), { qualified: true });
   assert.equal(pipes.length, 2);
 });
+
+test('outbound queue buffers bursts over 12 without immediate 429, honors abort, and caps at 24', async (t) => {
+  const pendingExchanges = [];
+  const pipes = [];
+  const browser = new InteractiveBrowser(
+    async (input, signal) => {
+      if (input.control === 'open') return { generation: randomUUID() };
+      if (input.control === 'retire') return { retired: input.sessionId };
+      if (input.control === 'qualify') return { qualified: true };
+      const deferred = Promise.withResolvers();
+      const abort = () => deferred.reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      pendingExchanges.push({
+        url: input.url,
+        resolve: () => {
+          signal.removeEventListener('abort', abort);
+          deferred.resolve({
+            status: 200,
+            headers: [],
+            body: Buffer.from('ok').toString('base64'),
+          });
+        },
+      });
+      return deferred.promise;
+    },
+    {
+      launch: async (_signal, onSpawn) => {
+        const pipe = new MockPipe(await mkdtemp(join(tmpdir(), 'along-interactive-queue-')));
+        pipes.push(pipe);
+        onSpawn?.(pipe);
+        return pipe;
+      },
+    },
+  );
+  t.after(() => browser.close());
+  const sessionId = randomUUID();
+  await browser.handle({ sessionId, op: 'start', url: `${origin}/` }, AbortSignal.timeout(3_000));
+  const pipe = pipes[0];
+  const session = browser.sessions.get(sessionId);
+  // Fire 37 concurrent GET requests: 12 active + 24 queued + 1 overflow (429 -> failRequest).
+  for (let i = 0; i < 37; i++) {
+    pipe.emit(
+      'event',
+      'Fetch.requestPaused',
+      {
+        requestId: `req-${i}`,
+        resourceType: 'Script',
+        request: { url: `${origin}/asset-${i}.js`, method: 'GET', headers: {} },
+      },
+      source,
+    );
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(pendingExchanges.length, 12);
+  assert.equal(session.outbound, 12);
+  assert.equal(session.outboundQueue.length, 24);
+  const failed = pipe.calls.filter(({ method }) => method === 'Fetch.failRequest');
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0].params.requestId, 'req-36');
+  // Drain all 36 admitted requests batch by batch.
+  let released = 0;
+  while (released < 36) {
+    assert.ok(pendingExchanges.length > released, `Expected queued request #${released} to wake`);
+    pendingExchanges[released++].resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(session.outbound, 0);
+  assert.equal(session.outboundQueue.length, 0);
+  const fulfilled = pipe.calls.filter(({ method }) => method === 'Fetch.fulfillRequest');
+  assert.equal(fulfilled.length, 36);
+  // Aborting a queued waiter removes it cleanly without leaking slots.
+  const baseCount = pendingExchanges.length;
+  for (let i = 0; i < 12; i++) {
+    pipe.emit(
+      'event',
+      'Fetch.requestPaused',
+      {
+        requestId: `hold-${i}`,
+        resourceType: 'Script',
+        request: { url: `${origin}/hold-${i}.js`, method: 'GET', headers: {} },
+      },
+      source,
+    );
+  }
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(session.outbound, 12);
+  const cancelQueued = new AbortController();
+  const abortedForward = session.forward(
+    session.active,
+    'queued-abort',
+    {
+      url: `${origin}/aborted.js`,
+      origin,
+      scope: 'site',
+      method: 'GET',
+      type: 'Script',
+      headers: {},
+    },
+    cancelQueued.signal,
+  );
+  assert.equal(session.outboundQueue.length, 1);
+  cancelQueued.abort(new Error('caller_cancelled'));
+  await assert.rejects(abortedForward, /caller_cancelled/u);
+  assert.equal(session.outboundQueue.length, 0);
+  for (let i = baseCount; i < pendingExchanges.length; i++) pendingExchanges[i].resolve();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(session.outbound, 0);
+});
+
+test('sentBytes counts decoded payload bytes rather than base64 length under the 64 MiB cap', async (t) => {
+  const chunk = Buffer.alloc(10 * 1024 * 1024).toString('base64'); // 10 MiB decoded (~13.33 MiB base64)
+  const pipes = [];
+  const browser = new InteractiveBrowser(
+    async (input) => {
+      if (input.control === 'open') return { generation: randomUUID() };
+      if (input.control === 'retire') return { retired: input.sessionId };
+      return { status: 200, headers: [], body: chunk };
+    },
+    {
+      launch: async (_signal, onSpawn) => {
+        const pipe = new MockPipe(await mkdtemp(join(tmpdir(), 'along-interactive-bytes-')));
+        pipes.push(pipe);
+        onSpawn?.(pipe);
+        return pipe;
+      },
+    },
+  );
+  t.after(() => browser.close());
+  const sessionId = randomUUID();
+  await browser.handle({ sessionId, op: 'start', url: `${origin}/` }, AbortSignal.timeout(3_000));
+  const pipe = pipes[0];
+  // 6 requests x 10 MiB = 60 MiB decoded (80 MiB base64 > 64 MiB), all 6 should succeed.
+  for (let i = 0; i < 6; i++) {
+    pipe.emit(
+      'event',
+      'Fetch.requestPaused',
+      {
+        requestId: `big-${i}`,
+        resourceType: 'Image',
+        request: { url: `${origin}/img-${i}.png`, method: 'GET', headers: {} },
+      },
+      source,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  assert.equal(pipe.calls.filter(({ method }) => method === 'Fetch.fulfillRequest').length, 6);
+  // 7th pushes decoded total to 70 MiB (> 64 MiB), so 8th is rejected.
+  for (let i = 6; i < 8; i++) {
+    pipe.emit(
+      'event',
+      'Fetch.requestPaused',
+      {
+        requestId: `big-${i}`,
+        resourceType: 'Image',
+        request: { url: `${origin}/img-${i}.png`, method: 'GET', headers: {} },
+      },
+      source,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  assert.equal(pipe.calls.filter(({ method }) => method === 'Fetch.fulfillRequest').length, 7);
+  assert.equal(pipe.calls.filter(({ method }) => method === 'Fetch.failRequest').length, 1);
+});
+
+test('telemetry requests are silently suppressed without taking pending, blockedEffect, or blockedOrigin', async (t) => {
+  const { browser, client, pipes } = fixture(t);
+  const a = client('telemetry');
+  await a.start();
+  const pipe = pipes[0];
+  const session = browser.sessions.get(a.id);
+  const operation = { tab: session.active, releasing: false, acceptsDownload: true };
+  session.operation = operation;
+  try {
+    // Emit telemetry requests (Ping, same-origin POST telemetry, cross-origin analytics)
+    for (const [requestId, resourceType, url, method] of [
+      ['t1', 'Ping', `${origin}/ping`, 'POST'],
+      ['t2', 'Fetch', `${origin}/api/telemetry`, 'POST'],
+      ['t3', 'Fetch', 'https://www.google-analytics.com/g/collect?v=2', 'POST'],
+      ['t4', 'CSPViolationReport', `${origin}/csp`, 'POST'],
+    ]) {
+      pipe.emit(
+        'event',
+        'Fetch.requestPaused',
+        {
+          requestId,
+          resourceType,
+          request: {
+            url,
+            method,
+            headers: { 'content-type': 'application/octet-stream' },
+            hasPostData: true,
+            postData: 'telemetry-blob',
+          },
+        },
+        source,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(session.pending, undefined);
+    assert.equal(operation.blockedEffect, undefined);
+    assert.equal(session.blockedOrigin, undefined);
+    assert.equal(session.blockedResources.size, 0);
+    // Real user POST still claims the single pending slot cleanly.
+    pipe.emit(
+      'event',
+      'Fetch.requestPaused',
+      {
+        requestId: 'real-post',
+        resourceType: 'Fetch',
+        request: {
+          url: `${origin}/submit`,
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          hasPostData: true,
+          postData: '{"ok":true}',
+        },
+      },
+      source,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(session.pending?.preview.url, `${origin}/submit`);
+    assert.equal(operation.blockedEffect, undefined);
+    // Business endpoints like POST /api/collect and GET /analytics/data.json must not be misclassified as telemetry.
+    await session.dropPending();
+    pipe.emit(
+      'event',
+      'Fetch.requestPaused',
+      {
+        requestId: 'biz-collect',
+        resourceType: 'Fetch',
+        request: {
+          url: `${origin}/api/collect`,
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          hasPostData: true,
+          postData: '{"itemId":42}',
+        },
+      },
+      source,
+    );
+    pipe.emit(
+      'event',
+      'Fetch.requestPaused',
+      {
+        requestId: 'ext-analytics-get',
+        resourceType: 'Fetch',
+        request: {
+          url: 'https://partner.example/analytics/data.json',
+          method: 'GET',
+          headers: {},
+        },
+      },
+      source,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(session.pending?.preview.url, `${origin}/api/collect`);
+    assert.equal(session.blockedOrigin, 'https://partner.example');
+  } finally {
+    session.operation = undefined;
+  }
+});
+
+test('safe CORS OPTIONS preflight on an authorized site forwards without holding pending', async (t) => {
+  const { browser, client, pipes, controls } = fixture(t);
+  const a = client('cors');
+  await a.start();
+  const pipe = pipes[0];
+  const session = browser.sessions.get(a.id);
+  pipe.emit(
+    'event',
+    'Fetch.requestPaused',
+    {
+      requestId: 'opt-ok',
+      resourceType: 'Preflight',
+      request: {
+        url: `${origin}/api/delete-item`,
+        method: 'OPTIONS',
+        headers: {
+          Origin: origin,
+          'Access-Control-Request-Method': 'DELETE',
+          'Access-Control-Request-Headers': 'content-type',
+        },
+      },
+    },
+    source,
+  );
+  pipe.emit(
+    'event',
+    'Fetch.requestPaused',
+    {
+      requestId: 'opt-unauth',
+      resourceType: 'Preflight',
+      request: {
+        url: 'https://other.example/api/item',
+        method: 'OPTIONS',
+        headers: {
+          Origin: origin,
+          'Access-Control-Request-Method': 'POST',
+        },
+      },
+    },
+    source,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(session.pending, undefined);
+  assert.ok(
+    pipe.calls.some(
+      ({ method, params }) => method === 'Fetch.fulfillRequest' && params.requestId === 'opt-ok',
+    ),
+  );
+  assert.ok(
+    controls.some((item) => item.method === 'OPTIONS' && item.url === `${origin}/api/delete-item`),
+  );
+  assert.ok(
+    pipe.calls.some(
+      ({ method, params }) => method === 'Fetch.failRequest' && params.requestId === 'opt-unauth',
+    ),
+  );
+  assert.equal(session.sites.has('https://other.example'), false);
+});
+
+test('blocked static resources are collected, sanitized, capped at 64, reset on navigation, and batch-granted atomically', async (t) => {
+  const { browser, client, pipes } = fixture(t);
+  const a = client('assets');
+  await a.start();
+  const pipe = pipes[0];
+  const cdnA = 'https://cdn-a.example';
+  const cdnB = 'https://cdn-b.example';
+  // Emit valid passive resources, duplicate, secret query param, and active requests.
+  for (const [requestId, resourceType, url, method] of [
+    ['r1', 'Script', `${cdnA}/app.js`, 'GET'],
+    ['r2', 'Script', `${cdnA}/app.js`, 'GET'], // duplicate
+    ['r3', 'Stylesheet', `${cdnA}/app.css?v=2`, 'GET'],
+    ['r4', 'Image', `${cdnB}/logo.png`, 'GET'],
+    ['r5', 'Script', `${cdnA}/leak.js?token=secret123`, 'GET'], // sensitive query key excluded
+    ['r6', 'Fetch', `${cdnA}/api/data`, 'GET'], // non-passive excluded
+    ['r7', 'Document', 'https://outside.example/frame', 'GET'], // non-passive excluded, sets blockedOrigin
+  ]) {
+    pipe.emit(
+      'event',
+      'Fetch.requestPaused',
+      { requestId, resourceType, request: { url, method, headers: {} } },
+      source,
+    );
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const before = await a.call({ op: 'state' });
+  assert.equal(before.blockedOrigin, 'https://outside.example');
+  assert.deepEqual(before.blockedResources, [
+    { origin: cdnA, url: `${cdnA}/app.js`, type: 'Script' },
+    { origin: cdnA, url: `${cdnA}/app.css?v=2`, type: 'Stylesheet' },
+    { origin: cdnB, url: `${cdnB}/logo.png`, type: 'Image' },
+  ]);
+  // Atomic validation: one mismatched origin rejects the whole batch with zero mutation.
+  await assert.rejects(
+    a.call({
+      op: 'grant',
+      scope: 'resources',
+      resources: [
+        { origin: cdnA, url: `${cdnA}/app.js` },
+        { origin: cdnA, url: `${cdnB}/logo.png` },
+      ],
+    }),
+    code(400, 'invalid_request'),
+  );
+  assert.equal((await a.call({ op: 'state' })).blockedResources.length, 3);
+  // Valid batch grant adds all 3, keeps origins read-only ('resource'), clears granted items, keeps outside blockedOrigin.
+  const after = await a.call({
+    op: 'grant',
+    scope: 'resources',
+    resources: before.blockedResources.map(({ origin: itemOrigin, url }) => ({
+      origin: itemOrigin,
+      url,
+    })),
+  });
+  assert.equal(after.blockedResources, undefined);
+  assert.equal(after.blockedOrigin, 'https://outside.example');
+  const session = browser.sessions.get(a.id);
+  assert.equal(session.sites.get(cdnA), 'resource');
+  assert.equal(session.sites.get(cdnB), 'resource');
+  // Passive granted resource now succeeds, while active fetch on cdnA is still blocked.
+  pipe.emit(
+    'event',
+    'Fetch.requestPaused',
+    {
+      requestId: 'r-ok',
+      resourceType: 'Script',
+      request: { url: `${cdnA}/app.js`, method: 'GET', headers: {} },
+    },
+    source,
+  );
+  pipe.emit(
+    'event',
+    'Fetch.requestPaused',
+    {
+      requestId: 'r-deny',
+      resourceType: 'Fetch',
+      request: { url: `${cdnA}/app.js`, method: 'GET', headers: {} },
+    },
+    source,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(
+    pipe.calls.some(
+      ({ method, params }) => method === 'Fetch.fulfillRequest' && params.requestId === 'r-ok',
+    ),
+  );
+  assert.ok(
+    pipe.calls.some(
+      ({ method, params }) => method === 'Fetch.failRequest' && params.requestId === 'r-deny',
+    ),
+  );
+  // Cap at 64 entries and reset on navigation.
+  for (let i = 0; i < 70; i++) {
+    pipe.emit(
+      'event',
+      'Fetch.requestPaused',
+      {
+        requestId: `cap-${i}`,
+        resourceType: 'Image',
+        request: { url: `${cdnB}/pic-${i}.png`, method: 'GET', headers: {} },
+      },
+      source,
+    );
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal((await a.call({ op: 'state' })).blockedResources.length, 64);
+  // Navigation resets blockedResources.
+  await a.act({ type: 'navigate', url: `${origin}/next-page` });
+  assert.equal((await a.call({ op: 'state' })).blockedResources, undefined);
+  // Session supports up to 192 resource URLs and 24 sites, and rejects the 193rd / 25th atomically.
+  for (let batch = 0; batch < 3; batch++) {
+    const count = batch === 2 ? 61 : 64;
+    const items = Array.from({ length: count }, (_, i) => ({
+      origin: cdnB,
+      url: `${cdnB}/batch${batch}-${i}.png`,
+    }));
+    await a.call({ op: 'grant', scope: 'resources', resources: items });
+  }
+  assert.equal(session.resourceUrls.size, 192);
+  await assert.rejects(
+    a.call({
+      op: 'grant',
+      scope: 'resources',
+      resources: [{ origin: cdnB, url: `${cdnB}/overflow-193.png` }],
+    }),
+    code(400, 'invalid_request'),
+  );
+  // Currently 3 sites (origin, cdnA, cdnB); adding 21 reaches 24, 25th fails.
+  for (let i = 0; i < 21; i++) {
+    await a.call({ op: 'grant', origin: `https://site-${i}.example`, scope: 'site' });
+  }
+  assert.equal(session.sites.size, 24);
+  await assert.rejects(
+    a.call({ op: 'grant', origin: 'https://site-25.example', scope: 'site' }),
+    code(400, 'invalid_request'),
+  );
+});

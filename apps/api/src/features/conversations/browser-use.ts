@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import {
+  BrowserBlockedResourceSchema,
+  BrowserOriginSchema,
+  BrowserResourceGrantItemSchema,
   BrowserUseUrlSchema,
+  type BrowserBlockedResource,
   type BrowserUseAction,
   type HarnessApprovalDecision,
 } from '@along/contracts';
@@ -25,7 +29,7 @@ const maxFileBytes = 1024 * 1024;
 const digest = z.string().regex(/^[0-9a-f]{64}$/u);
 const uuid = z.string().uuid();
 const generation = z.number().int().positive();
-const origin = BrowserUseUrlSchema.refine((url) => URL.parse(url)?.origin === url);
+const origin = BrowserOriginSchema;
 const humanInput = z.discriminatedUnion('type', [
   z
     .object({ type: z.literal('click'), x: z.number().min(0).max(1), y: z.number().min(0).max(1) })
@@ -34,7 +38,7 @@ const humanInput = z.discriminatedUnion('type', [
   z.object({ type: z.literal('key'), key: z.string().max(30) }).strict(),
   z.object({ type: z.literal('scroll'), delta: z.number().min(-1500).max(1500) }).strict(),
 ]);
-const ControlSchema = z.discriminatedUnion('op', [
+const ControlSchema = z.union([
   z.object({ op: z.literal('takeover') }).strict(),
   z.object({ op: z.literal('return'), generation }).strict(),
   z.object({ op: z.literal('human'), generation, origin, input: humanInput }).strict(),
@@ -44,6 +48,13 @@ const ControlSchema = z.discriminatedUnion('op', [
       origin,
       scope: z.enum(['site', 'resource']),
       resourceUrl: BrowserUseUrlSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal('grant'),
+      scope: z.literal('resources'),
+      resources: z.array(BrowserResourceGrantItemSchema).min(1).max(64),
     })
     .strict(),
   z
@@ -89,6 +100,7 @@ const runnerReply = z
     generation: generation.optional(),
     pending: pending.optional(),
     blockedOrigin: origin.optional(),
+    blockedResources: z.array(BrowserBlockedResourceSchema).max(64).optional(),
     result: z.unknown().optional(),
     image: z
       .string()
@@ -118,6 +130,7 @@ type BrowserView = {
   generation?: number;
   image?: string;
   blockedOrigin?: string;
+  blockedResources?: BrowserBlockedResource[];
   pending?: Pending & { status?: Decision['status'] };
   files: File[];
 };
@@ -436,6 +449,7 @@ async function projectBrowser(
   if (!reply || 'error' in reply) return { state: 'unavailable', origin: null, files };
   const view: BrowserView = { state: reply.state, origin: reply.origin, files };
   if (reply.blockedOrigin) view.blockedOrigin = reply.blockedOrigin;
+  if (reply.blockedResources?.length) view.blockedResources = reply.blockedResources;
   if (reply.state === 'human') {
     if (reply.generation !== undefined) view.generation = reply.generation;
     if (reply.image) view.image = reply.image;

@@ -20,6 +20,7 @@ import {
   effectMethods,
   formPreview,
   hasPresentableEffectHeaders,
+  isSafeCorsPreflight,
   MAX_EFFECT_BYTES,
   outboundHeaders,
   resourceAllowed,
@@ -34,13 +35,33 @@ const maxProcesses = 32;
 // blank sandboxed tab can exceed 300 MiB by this measure.
 const maxMemoryKiB = 512 * 1024;
 const maxTabs = 4;
-const maxSites = 12;
+const maxSites = 24;
+const maxResourceUrls = 192;
+const maxBlockedResources = 64;
 const maxFrames = 6;
-const maxRequests = 240;
+const maxRequests = 600;
 const maxActions = 180;
-const maxTransfer = 24 * 1024 * 1024;
+const maxTransfer = 64 * 1024 * 1024;
+const maxOutbound = 12;
+const maxOutboundQueue = 24;
 const maxModelImageBase64 = 160_000;
 const maxHumanImageBytes = 700 * 1024;
+const telemetryTypes = new Set(['Ping', 'CSPViolationReport']);
+// Pure analytics/beacon ingestion hosts that must never consume the sole
+// approval slot or pollute user-facing blocked-origin/resource prompts.
+const telemetryHost =
+  /(?:^|\.)(?:google-analytics\.com|googletagmanager\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com|clarity\.ms|hotjar\.io|nr-data\.net|browser-intake(?:-us5)?-datadoghq\.(?:com|eu)|ingest(?:\.[a-z0-9-]+)?\.sentry\.io)$|^(?:analytics\.google\.com|api\.segment\.io|cdn\.segment\.com|api2?\.amplitude\.com|api(?:-js)?\.mixpanel\.com|hm\.baidu\.com|bat\.bing\.com|analytics\.tiktok\.com|connect\.facebook\.net)$/iu;
+// Narrow path fallback to unambiguous browser telemetry endpoints on write-like
+// methods so business APIs (e.g. POST /api/collect, GET /analytics/data.json) are never dropped.
+const telemetryPath =
+  /(?:^|\/)(?:telemetry|beacon|csp-report|report-uri|cdn-cgi\/rum|_vercel\/(?:insights|speed-insights)\/)(?:\/|$|\.)/iu;
+
+function isTelemetryRequest(url, type, method) {
+  if (telemetryTypes.has(type)) return true;
+  if (type === 'Document') return false;
+  if (telemetryHost.test(url.hostname)) return true;
+  return !safeMethods.has(method) && telemetryPath.test(url.pathname);
+}
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const invalid = () => new HttpError(400, 'invalid_request');
 const lost = () => new HttpError(410, 'browser_session_lost');
@@ -96,15 +117,29 @@ function parseOperation(input) {
   };
   const op = input?.op;
   if (!Object.hasOwn(fields, op)) throw invalid();
-  const optional =
-    op === 'release'
-      ? ['human']
-      : op === 'deny'
-        ? ['human', 'digest']
-        : op === 'grant' && input.scope === 'resource'
-          ? ['resourceUrl']
-          : [];
-  exactKeys(input, ['sessionId', 'op', ...fields[op]], optional);
+  if (op === 'grant' && input.scope === 'resources') {
+    exactKeys(input, ['sessionId', 'op', 'scope', 'resources']);
+    if (
+      !Array.isArray(input.resources) ||
+      input.resources.length < 1 ||
+      input.resources.length > maxBlockedResources
+    )
+      throw invalid();
+    for (const item of input.resources) {
+      exactKeys(item, ['origin', 'url']);
+      if (!isText(item.origin, 2048) || !isText(item.url, 2048)) throw invalid();
+    }
+  } else {
+    const optional =
+      op === 'release'
+        ? ['human']
+        : op === 'deny'
+          ? ['human', 'digest']
+          : op === 'grant' && input.scope === 'resource'
+            ? ['resourceUrl']
+            : [];
+    exactKeys(input, ['sessionId', 'op', ...fields[op]], optional);
+  }
   if (typeof input.sessionId !== 'string' || !uuid.test(input.sessionId)) throw invalid();
   if (op === 'start' && !isText(input.url, 2048)) throw invalid();
   if (
@@ -116,6 +151,7 @@ function parseOperation(input) {
     throw invalid();
   if (
     op === 'grant' &&
+    input.scope !== 'resources' &&
     (!isText(input.origin, 2048) ||
       !['site', 'resource'].includes(input.scope) ||
       (input.scope === 'resource' && !isText(input.resourceUrl, 2048)))
@@ -398,6 +434,7 @@ class BrowserSession {
     this.ownerId = ownerId;
     this.sites = new Map([[origin, 'site']]);
     this.resourceUrls = new Set();
+    this.blockedResources = new Map();
     this.mode = 'model';
     this.ended = new AbortController();
     this.activity = new AbortController();
@@ -411,6 +448,7 @@ class BrowserSession {
     this.sentBytes = 0;
     this.actions = 0;
     this.outbound = 0;
+    this.outboundQueue = [];
     this.executing = 0;
     this.epoch = 0;
     this.humanReturned = 0;
@@ -501,6 +539,7 @@ class BrowserSession {
     this.tabs.clear();
     this.frames.clear();
     this.refs.clear();
+    this.blockedResources.clear();
     this.pending = undefined;
     this.downloads.clear();
     const retirement = Promise.resolve()
@@ -628,7 +667,10 @@ class BrowserSession {
     for (const [id, frame] of this.frames) if (frame.target === target) this.frames.delete(id);
     if (this.pending?.target === target || this.pending?.target.tab === target)
       this.pending = undefined;
-    if (this.active === target) this.active = this.tabs.values().next().value;
+    if (this.active === target) {
+      this.active = this.tabs.values().next().value;
+      this.blockedResources.clear();
+    }
     this.invalidate();
     this.bump();
   }
@@ -659,6 +701,7 @@ class BrowserSession {
           target.loaderId = frame.loaderId;
           target.privateView = this.mode === 'human';
           target.title = '';
+          if (target === this.active) this.blockedResources.clear();
         }
       }
       if (this.pending?.target === target) void this.dropPending();
@@ -694,6 +737,7 @@ class BrowserSession {
     while (!this.tabs.has(targetId)) await this.waitActivity(signal);
     const tab = await raceSignal(this.tabs.get(targetId).ready, signal);
     this.active = tab;
+    this.blockedResources.clear();
     this.invalidate();
     return tab;
   }
@@ -725,6 +769,9 @@ class BrowserSession {
       ...(this.mode === 'human' ? { generation: this.epoch } : {}),
       ...(this.pending ? { pending: this.pending.preview } : {}),
       ...(this.blockedOrigin ? { blockedOrigin: this.blockedOrigin } : {}),
+      ...(this.blockedResources.size
+        ? { blockedResources: [...this.blockedResources.values()] }
+        : {}),
       ...extra,
     };
   }
@@ -752,7 +799,8 @@ class BrowserSession {
           // Keep the prior generation active until prior input is quiescent
           // and the pending request and element references are invalidated.
           await this.dropPending();
-          if (this.executing || this.outbound) throw conflict('browser_busy');
+          if (this.executing || this.outbound || this.outboundQueue.length)
+            throw conflict('browser_busy');
           this.invalidate();
           if (next === 'human') {
             if (!this.origin()) throw denied();
@@ -775,6 +823,35 @@ class BrowserSession {
           return await this.withImage(signal);
         }
         case 'grant': {
+          if (request.scope === 'resources') {
+            // Validate every resource entry and budget before mutating session state.
+            const parsed = [];
+            const newSites = new Set();
+            const newUrls = new Set();
+            for (const item of request.resources) {
+              const itemOrigin = publicUrl(item.origin).origin;
+              const itemUrl = publicUrl(item.url);
+              if (item.origin !== itemOrigin || itemUrl.origin !== itemOrigin) throw invalid();
+              if (!this.sites.has(itemOrigin)) newSites.add(itemOrigin);
+              if (!this.resourceUrls.has(itemUrl.href)) newUrls.add(itemUrl.href);
+              parsed.push({ origin: itemOrigin, href: itemUrl.href });
+            }
+            if (
+              this.sites.size + newSites.size > maxSites ||
+              this.resourceUrls.size + newUrls.size > maxResourceUrls
+            )
+              throw invalid();
+            const grantedOrigins = new Set();
+            for (const { origin: itemOrigin, href } of parsed) {
+              this.resourceUrls.add(href);
+              if (!this.sites.has(itemOrigin)) this.sites.set(itemOrigin, 'resource');
+              this.blockedResources.delete(href);
+              grantedOrigins.add(itemOrigin);
+            }
+            if (this.blockedOrigin && grantedOrigins.has(this.blockedOrigin))
+              this.blockedOrigin = undefined;
+            return this.state();
+          }
           const origin = publicUrl(request.origin).origin;
           if (request.origin !== origin || (!this.sites.has(origin) && this.sites.size >= maxSites))
             throw invalid();
@@ -782,13 +859,19 @@ class BrowserSession {
             const url = publicUrl(request.resourceUrl);
             if (
               url.origin !== origin ||
-              (!this.resourceUrls.has(url.href) && this.resourceUrls.size >= 64)
+              (!this.resourceUrls.has(url.href) && this.resourceUrls.size >= maxResourceUrls)
             )
               throw invalid();
             // An origin alone cannot authorize a page-controlled path/query to carry data there.
             this.resourceUrls.add(url.href);
             if (!this.sites.has(origin)) this.sites.set(origin, 'resource');
-          } else this.sites.set(origin, 'site');
+            this.blockedResources.delete(url.href);
+          } else {
+            this.sites.set(origin, 'site');
+            for (const [href, item] of this.blockedResources) {
+              if (item.origin === origin) this.blockedResources.delete(href);
+            }
+          }
           if (this.blockedOrigin === origin) this.blockedOrigin = undefined;
           return this.state();
         }
@@ -867,7 +950,18 @@ class BrowserSession {
           ? 'resource'
           : undefined;
     const method = request.method;
+    if (isTelemetryRequest(url, type, method)) return this.fail(target, requestId);
     if (!scope || (scope === 'resource' && !resourceAllowed(method, type))) {
+      if (
+        !scope &&
+        target.tab === this.active &&
+        resourceAllowed(method, type) &&
+        ![...url.searchParams.keys()].some((key) => secretKey.test(key)) &&
+        !this.blockedResources.has(url.href) &&
+        this.blockedResources.size < maxBlockedResources
+      ) {
+        this.blockedResources.set(url.href, { origin: url.origin, url: url.href, type });
+      }
       if (!this.blockedOrigin || type === 'Document') this.blockedOrigin = url.origin;
       this.bump();
       return this.fail(target, requestId);
@@ -875,7 +969,11 @@ class BrowserSession {
     const headers = outboundHeaders(request.headers, scope);
     const input = { url: url.href, origin: url.origin, scope, method, type, headers };
     const readMethod = safeMethods.has(method);
-    if (readMethod && !this.operation?.commandControl && !commandUrl(url)) {
+    const hasBody = Boolean(
+      request.hasPostData || request.postData || request.postDataEntries?.length,
+    );
+    const preflight = isSafeCorsPreflight(method, scope, headers, hasBody);
+    if (preflight || (readMethod && !this.operation?.commandControl && !commandUrl(url))) {
       return this.forward(target, requestId, input, this.signal(AbortSignal.timeout(8000))).catch(
         () => this.fail(target, requestId),
       );
@@ -984,15 +1082,55 @@ class BrowserSession {
     return { bytes, display: { text, sensitive: secretKey.test(text) } };
   }
 
-  async forward(target, requestId, input, signal) {
-    if (this.outbound >= 12 || this.sentBytes > maxTransfer)
+  acquireOutbound(signal) {
+    signal.throwIfAborted();
+    if (this.sentBytes > maxTransfer) throw new HttpError(429, 'network_budget_exhausted');
+    if (this.outbound < maxOutbound) {
+      this.outbound++;
+      this.bump();
+      return Promise.resolve();
+    }
+    if (this.outboundQueue.length >= maxOutboundQueue)
       throw new HttpError(429, 'network_budget_exhausted');
-    this.outbound++;
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        resolve: () => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        },
+        reject,
+      };
+      const onAbort = () => {
+        const index = this.outboundQueue.indexOf(waiter);
+        if (index !== -1) this.outboundQueue.splice(index, 1);
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.outboundQueue.push(waiter);
+      this.bump();
+    });
+  }
+
+  releaseOutbound() {
+    const next = this.outboundQueue.shift();
+    if (next) {
+      // Hand the slot directly to the next queued request so this.outbound stays
+      // non-zero without a quiet-window gap while queued work is still pending.
+      next.resolve();
+      this.bump();
+      return;
+    }
+    this.outbound--;
     this.bump();
+  }
+
+  async forward(target, requestId, input, signal) {
+    await this.acquireOutbound(signal);
     try {
       signal.throwIfAborted();
+      if (this.sentBytes > maxTransfer) throw new HttpError(429, 'network_budget_exhausted');
       const result = await this.browser.exchange(input, signal);
-      this.sentBytes += result.body.length;
+      this.sentBytes += Buffer.byteLength(result.body, 'base64');
       signal.throwIfAborted();
       await target.send(
         'Fetch.fulfillRequest',
@@ -1006,8 +1144,7 @@ class BrowserSession {
       );
       return result.status;
     } finally {
-      this.outbound--;
-      this.bump();
+      this.releaseOutbound();
     }
   }
 
@@ -1378,6 +1515,7 @@ class BrowserSession {
       this.invalidate();
       if (action.type === 'switch_tab') {
         this.active = await raceSignal(selected.ready, signal);
+        this.blockedResources.clear();
         await this.root('Target.activateTarget', { targetId: selected.id }, signal);
       } else {
         await this.root('Target.closeTarget', { targetId: selected.id }, signal);
@@ -1389,17 +1527,16 @@ class BrowserSession {
     await raceSignal(tab.ready, signal);
     if (action.type === 'navigate') {
       this.invalidate();
-      return this.perform(
-        tab,
-        (execution) => this.navigate(tab, publicUrl(action.url), execution),
-        signal,
-      );
+      const nextUrl = publicUrl(action.url);
+      if (this.sites.get(nextUrl.origin) === 'site') this.blockedResources.clear();
+      return this.perform(tab, (execution) => this.navigate(tab, nextUrl, execution), signal);
     }
     // A document used for credential entry stays private across same-document
     // routing and history restoration. Explicit new navigation remains allowed.
     if (this.privateDocument(tab)) throw conflict('private_view_active');
     if (action.type === 'back') {
       this.invalidate();
+      this.blockedResources.clear();
       return this.perform(
         tab,
         async (execution) => {

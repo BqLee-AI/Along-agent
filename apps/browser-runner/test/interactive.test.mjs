@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { Readable } from 'node:stream';
 import test from 'node:test';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { BrowserPipe } from '../browser-pipe.mjs';
 import { InteractiveBrowser } from '../interactive.mjs';
 import { fetchInteractive, interactiveAuthority } from '../interactive-egress.mjs';
@@ -588,5 +589,106 @@ test(
     );
     await assert.rejects(call({ op: 'start', url: source }), code(409, 'browser_already_started'));
     assert.equal(requests.filter(({ method }) => method === 'POST').length, 0);
+  },
+);
+
+test(
+  'real Chromium decodes gzip/br assets, suppresses telemetry beacons, forwards CORS preflights, and batch-grants blocked static resources without elevating to site access',
+  { timeout: 30_000 },
+  async (t) => {
+    const { requests, call, act, ref } = fixture(t, (url, request) => {
+      if (url.origin === cdn && url.pathname === '/bundle.js') {
+        const js = brotliCompressSync(
+          Buffer.from('document.querySelector("#status").textContent = "CDN script ok";'),
+        );
+        return {
+          type: 'application/javascript; charset=utf-8',
+          headers: { 'content-encoding': 'br', 'content-length': String(js.length) },
+          body: js,
+        };
+      }
+      if (url.origin === cdn && url.pathname === '/theme.css') {
+        const css = deflateSync(Buffer.from('body { color: #111; }'));
+        return {
+          type: 'text/css; charset=utf-8',
+          headers: { 'content-encoding': 'deflate', 'content-length': String(css.length) },
+          body: css,
+        };
+      }
+      if (url.origin === outside && url.pathname === '/cors-submit') {
+        if (request.method === 'OPTIONS') {
+          return {
+            status: 204,
+            type: 'text/plain',
+            headers: {
+              'access-control-allow-origin': source,
+              'access-control-allow-methods': 'POST, OPTIONS',
+              'access-control-allow-headers': 'content-type',
+            },
+          };
+        }
+        return {
+          status: 200,
+          type: 'application/json',
+          headers: { 'access-control-allow-origin': source },
+          body: '{"ok":true}',
+        };
+      }
+      const html = gzipSync(
+        Buffer.from(`<!doctype html><title>Compressed SPA</title>
+        <link rel="stylesheet" href="${cdn}/theme.css">
+        <script src="${cdn}/bundle.js"></script>
+        <p id="status">CDN blocked</p>
+        <button id="go">Submit now</button>
+        <script>
+          navigator.sendBeacon('/ping-beacon', 'metric=1');
+          document.querySelector('#go').onclick = () => {
+            navigator.sendBeacon('/ping-click', 'click=1');
+            fetch('${outside}/cors-submit', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: '{"ok":true}',
+            }).catch(() => {});
+          };
+        </script>`),
+      );
+      return {
+        type: 'text/html; charset=utf-8',
+        headers: { 'content-encoding': 'gzip', 'content-length': String(html.length) },
+        body: html,
+      };
+    });
+    const started = await call({ op: 'start', url: source });
+    assert.equal(started.pending, undefined);
+    const sorted = [...(started.blockedResources ?? [])].sort((a, b) => a.url.localeCompare(b.url));
+    assert.deepEqual(sorted, [
+      { origin: cdn, url: `${cdn}/bundle.js`, type: 'Script' },
+      { origin: cdn, url: `${cdn}/theme.css`, type: 'Stylesheet' },
+    ]);
+    assert.match((await act('observe')).result.text, /CDN blocked/);
+    const granted = await call({
+      op: 'grant',
+      scope: 'resources',
+      resources: started.blockedResources.map(({ origin: itemOrigin, url }) => ({
+        origin: itemOrigin,
+        url,
+      })),
+    });
+    assert.equal(granted.blockedResources, undefined);
+    await act('navigate', { url: `${source}/reloaded` });
+    assert.match((await act('observe')).result.text, /CDN script ok/);
+    // CDN remains read-only passive resource scope, never elevated to site navigation.
+    assert.equal((await act('navigate', { url: `${cdn}/bundle.js` })).blockedOrigin, cdn);
+    // Grant outside as site so CORS preflight OPTIONS forwards while real POST stays frozen.
+    await call({ op: 'grant', origin: outside, scope: 'site' });
+    const { pending } = await act('click', { ref: await ref('Submit now') });
+    assert.equal(pending.method, 'POST');
+    assert.equal(pending.url, `${outside}/cors-submit`);
+    assert.equal(pending.body, '{"ok":true}');
+    assert.ok(
+      requests.some(({ method, url }) => method === 'OPTIONS' && url === `${outside}/cors-submit`),
+    );
+    assert.equal(requests.filter(({ method }) => method === 'POST').length, 0);
+    assert.ok(!requests.some(({ url }) => url.includes('/ping-')));
   },
 );
