@@ -85,6 +85,35 @@ const disconnectSchema = z.strictObject({
   revision: uuid,
 });
 
+const smtpTlsMode = z.enum(['smtps', 'starttls']);
+const smtpHostSchema = z.string().trim().min(1, '请输入 SMTP 主机地址。').max(255);
+const smtpPortSchema = z.number().int().min(1).max(65535);
+const smtpProbeSchema = z.discriminatedUnion('mode', [
+  z.strictObject({
+    mode: z.literal('credentials'),
+    senderAddress: emailAddressSchema,
+    smtpHost: smtpHostSchema,
+    smtpPort: smtpPortSchema,
+    tlsMode: smtpTlsMode,
+    password: passwordSchema,
+  }),
+  z.strictObject({
+    mode: z.literal('saved'),
+    revision: uuid,
+  }),
+]);
+const smtpUpsertSchema = z.strictObject({
+  revision: uuid.optional(),
+  senderAddress: emailAddressSchema,
+  smtpHost: smtpHostSchema,
+  smtpPort: smtpPortSchema,
+  tlsMode: smtpTlsMode,
+  credential: credentialUpdateSchema,
+});
+const smtpRevokeSchema = z.strictObject({
+  revision: uuid,
+});
+
 function routeId(raw: string): string {
   const parsed = uuid.safeParse(raw);
   if (!parsed.success) throw notFound('找不到该邮箱连接。');
@@ -154,6 +183,54 @@ export function createEmailConnectorController(
         const { service, actor, input } = await parseBody(request, updateSchema, true);
         return okEnvelope(
           await service.update(actor, routeId(params.id), input),
+          access.requestId(request),
+        );
+      },
+      { parse: 'none' },
+    )
+    .post(
+      `${base}/:id/disable-read`,
+      async ({ request, params, set }) => {
+        set.headers['cache-control'] = 'no-store';
+        const { service, actor, input } = await parseBody(request, disconnectSchema, false);
+        return okEnvelope(
+          await service.disableRead(actor, routeId(params.id), input.revision),
+          access.requestId(request),
+        );
+      },
+      { parse: 'none' },
+    )
+    .post(
+      `${base}/:id/write/probe`,
+      async ({ request, params, set }) => {
+        set.headers['cache-control'] = 'no-store';
+        const { service, actor, input } = await parseBody(request, smtpProbeSchema, true);
+        return okEnvelope(
+          await service.write.probe(actor, routeId(params.id), input),
+          access.requestId(request),
+        );
+      },
+      { parse: 'none' },
+    )
+    .post(
+      `${base}/:id/write`,
+      async ({ request, params, set }) => {
+        set.headers['cache-control'] = 'no-store';
+        const { service, actor, input } = await parseBody(request, smtpUpsertSchema, true);
+        return okEnvelope(
+          await service.write.upsert(actor, routeId(params.id), input),
+          access.requestId(request),
+        );
+      },
+      { parse: 'none' },
+    )
+    .post(
+      `${base}/:id/write/revoke`,
+      async ({ request, params, set }) => {
+        set.headers['cache-control'] = 'no-store';
+        const { service, actor, input } = await parseBody(request, smtpRevokeSchema, false);
+        return okEnvelope(
+          await service.write.revoke(actor, routeId(params.id), input.revision),
           access.requestId(request),
         );
       },

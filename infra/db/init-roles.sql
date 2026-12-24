@@ -118,4 +118,15 @@ BEGIN
       EXECUTE format('GRANT SELECT ON TABLE %I.news_wechat_pairings TO along_app, along_worker', target_schema);
     END IF;
   END IF;
+  -- 0093: connector write grants least-privilege guards.
+  IF to_regclass(format('%I.email_write_grants', target_schema)) IS NOT NULL THEN
+    EXECUTE format('REVOKE ALL ON TABLE %1$I.email_write_grants, %1$I.office_write_grants, %1$I.office_write_oauth, %1$I.office_write_device_attempts FROM along_app, along_worker', target_schema);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE ON TABLE %1$I.email_write_grants, %1$I.office_write_grants TO along_app', target_schema);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %1$I.office_write_oauth, %1$I.office_write_device_attempts TO along_app', target_schema);
+    EXECUTE format('GRANT SELECT ON TABLE %1$I.email_write_grants, %1$I.office_write_grants, %1$I.office_write_oauth, %1$I.office_write_device_attempts TO along_worker', target_schema);
+    EXECUTE format('GRANT UPDATE (credential_ciphertext, last_verified_at, last_error_code, updated_at) ON TABLE %I.email_write_grants TO along_worker', target_schema);
+    EXECUTE format('GRANT UPDATE (access_ciphertext, refresh_ciphertext, access_expires_at, refresh_expires_at, status, updated_at) ON TABLE %I.office_write_grants TO along_worker', target_schema);
+    EXECUTE format('GRANT UPDATE (verifier) ON TABLE %I.office_write_oauth TO along_worker', target_schema);
+    EXECUTE format('GRANT UPDATE (device_ciphertext) ON TABLE %I.office_write_device_attempts TO along_worker', target_schema);
+  END IF;
 END $$;

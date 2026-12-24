@@ -78,7 +78,8 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
         emailConnector &&
         (path.length === 3 ||
           (path.length === 4 && path[3] === 'probe') ||
-          (path.length === 5 && path[4] === 'update'))))
+          (path.length === 5 && (path[4] === 'update' || path[4] === 'write')) ||
+          (path.length === 6 && path[4] === 'write' && path[5] === 'probe'))))
   ) {
     headers.set('x-along-local-model-proxy', process.env.ALONG_LOCAL_MODEL_PROXY_TOKEN);
   }
@@ -126,7 +127,8 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
     const value = upstream.headers.get(name);
     if (value) responseHeaders.set(name, value);
   }
-  if (path.join('/') === 'v1/office/learning/callback') {
+  const joinedPath = path.join('/');
+  if (joinedPath === 'v1/office/learning/callback' || joinedPath === 'v1/office/write/callback') {
     // The OAuth code is in the incoming URL; never send it as a Referer on the return trip.
     responseHeaders.set('referrer-policy', 'no-referrer');
     responseHeaders.set('cache-control', 'no-store');
@@ -143,6 +145,7 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
   const feishuBot = path[1] === 'office' && path[2] === 'feishu' && path[3] === 'bot';
   const searchBudgetAdmin = path.length === 3 && path[1] === 'admin' && path[2] === 'search-budget';
   const browserTask = path[1] === 'conversations' && path[2] === 'runs' && path[4] === 'browser';
+  const officeWrite = path[1] === 'office' && path[2] === 'write';
   if (
     path[0] === 'v1' &&
     (path[1] === 'auth' ||
@@ -152,6 +155,7 @@ async function proxy(req: NextRequest, context: RouteContext): Promise<Response>
       feishuBot ||
       searchBudgetAdmin ||
       tencentDocs ||
+      officeWrite ||
       emailConnector ||
       browserTask)
   ) {

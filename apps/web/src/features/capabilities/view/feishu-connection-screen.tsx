@@ -14,6 +14,7 @@ import {
 } from '../model/feishu-connection';
 import { PageHeading } from '@/shared/ui/page';
 import { OfficeLearningPanel } from '@/features/office-learning/view/office-learning-panel';
+import { FeishuWritePanel } from './feishu-write-panel';
 
 export function FeishuBotConnection({ layout = 'row' }: { layout?: 'row' | 'tile' }) {
   const [bot, setBot] = useState<FeishuBotStatus>();
@@ -333,6 +334,7 @@ export function FeishuConnectionScreen() {
           返回连接应用
         </Button>
         <OfficeLearningPanel />
+        <FeishuWritePanel />
         <FeishuBotConnection />
       </div>
     </div>

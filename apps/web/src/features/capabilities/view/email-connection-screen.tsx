@@ -25,6 +25,7 @@ import {
 import { useEmailConnector } from '../viewmodel/use-email-connector';
 import { EmailOnboardingDialog } from './email-onboarding-dialog';
 import { EmailProviderIcon } from './email-provider-icon';
+import { EmailWritePanel } from './email-write-panel';
 
 const cardSurface = 'rounded-2xl border border-separator bg-surface p-5 space-y-4';
 const help = 'type-body-sm text-muted-foreground';
@@ -39,7 +40,9 @@ const pendingText = {
   probe: '正在验证邮箱并读取文件夹列表…',
   save: '正在核验文件夹并加密保存只读范围…',
   update: '正在更新个人邮箱只读设置…',
-  disconnect: '正在断开连接并撤销授权…',
+  disableRead: '正在停用只读读取并撤销 IMAP 范围…',
+  revokeWrite: '正在撤销 SMTP 发信授权…',
+  disconnect: '正在断开整个连接并撤销读写授权…',
 } as const;
 
 export function EmailConnectionScreen() {
@@ -133,6 +136,9 @@ export function EmailConnectionScreen() {
           <h2 className="type-label-sm text-muted-foreground">已连接的邮箱</h2>
           {connectedItems.map((conn) => {
             const isEditing = vm.editing?.id === conn.id;
+            const readConnected = conn.status === 'connected';
+            const confirmingDisableRead = vm.confirmDisableReadId === conn.id;
+            const confirmingRevokeWrite = vm.confirmRevokeWriteId === conn.id;
             const confirmingDisconnect = vm.confirmDisconnectId === conn.id;
             const providerId = matchEmailProviderPresetId(conn);
             const errorLabel = conn.lastErrorCode
@@ -153,7 +159,7 @@ export function EmailConnectionScreen() {
                         <h3 className="type-title-md min-w-0 [overflow-wrap:anywhere]">
                           {conn.label ? `${conn.label} · ${conn.emailAddress}` : conn.emailAddress}
                         </h3>
-                        <Badge variant="glass">只读已连接</Badge>
+                        <Badge variant="glass">{readConnected ? '只读已连接' : '读取已停用'}</Badge>
                       </div>
                       <p className={help}>
                         回看近 {conn.lookbackDays} 天 · 单次最多 {conn.maxMessagesPerRead} 封 ·{' '}
@@ -189,20 +195,34 @@ export function EmailConnectionScreen() {
                       >
                         去「常事」设置巡检
                       </Button>
-                      <Button
-                        type="button"
-                        variant="glass"
-                        size="sm"
-                        className={touch}
-                        disabled={busy}
-                        onClick={() => {
-                          setEditAdvancedOpen(providerId === 'custom');
-                          setShowEditPassword(false);
-                          vm.startEdit(conn);
-                        }}
-                      >
-                        编辑范围与设置
-                      </Button>
+                      {readConnected && (
+                        <Button
+                          type="button"
+                          variant="glass"
+                          size="sm"
+                          className={touch}
+                          disabled={busy}
+                          onClick={() => {
+                            setEditAdvancedOpen(providerId === 'custom');
+                            setShowEditPassword(false);
+                            vm.startEdit(conn);
+                          }}
+                        >
+                          编辑范围与设置
+                        </Button>
+                      )}
+                      {readConnected && !confirmingDisableRead && (
+                        <Button
+                          type="button"
+                          variant="clear"
+                          size="sm"
+                          className={touch}
+                          disabled={busy}
+                          onClick={() => vm.setConfirmDisableReadId(conn.id)}
+                        >
+                          停用读取
+                        </Button>
+                      )}
                       {!confirmingDisconnect && (
                         <Button
                           type="button"
@@ -212,21 +232,93 @@ export function EmailConnectionScreen() {
                           disabled={busy}
                           onClick={() => vm.setConfirmDisconnectId(conn.id)}
                         >
-                          断开连接
+                          断开整个连接
                         </Button>
                       )}
                     </div>
                   )}
                 </div>
 
-                {confirmingDisconnect && (
+                {confirmingDisableRead && (
                   <div
                     role="alertdialog"
-                    aria-label="确认断开个人邮箱"
+                    aria-label="确认停用邮箱读取"
                     className="space-y-3 rounded-2xl border border-separator bg-muted/40 p-4"
                   >
                     <p className="type-body-sm text-foreground">
-                      断开后将立即清除已加密保存的授权码并撤销全部文件夹范围。关联「常事」将停止读取，已生成的邮箱私人草稿也会停止披露。
+                      停用读取将清除 IMAP
+                      凭据并撤销全部文件夹范围，关联「常事」将停止读取；已独立配置的 SMTP
+                      发信授权不受影响。
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        color="danger"
+                        size="sm"
+                        className={touch}
+                        disabled={busy}
+                        onClick={() => void vm.disableRead(conn)}
+                      >
+                        确认停用读取
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="glass"
+                        size="sm"
+                        className={touch}
+                        disabled={busy}
+                        onClick={() => vm.setConfirmDisableReadId(null)}
+                      >
+                        取消
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {confirmingRevokeWrite && (
+                  <div
+                    role="alertdialog"
+                    aria-label="确认撤销 SMTP 发信授权"
+                    className="space-y-3 rounded-2xl border border-separator bg-muted/40 p-4"
+                  >
+                    <p className="type-body-sm text-foreground">
+                      撤销发信将清除 SMTP 凭据并换代，旧批准将无法继续发送；原有的只读 IMAP
+                      范围仍可继续使用。
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        color="danger"
+                        size="sm"
+                        className={touch}
+                        disabled={busy}
+                        onClick={() => void vm.revokeWrite(conn)}
+                      >
+                        确认撤销发信
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="glass"
+                        size="sm"
+                        className={touch}
+                        disabled={busy}
+                        onClick={() => vm.setConfirmRevokeWriteId(null)}
+                      >
+                        取消
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {confirmingDisconnect && (
+                  <div
+                    role="alertdialog"
+                    aria-label="确认断开整个邮箱连接"
+                    className="space-y-3 rounded-2xl border border-separator bg-muted/40 p-4"
+                  >
+                    <p className="type-body-sm text-foreground">
+                      断开整个连接将在同一事务中撤销只读 IMAP 与独立 SMTP
+                      发信全部授权并清除两类凭据。关联「常事」将停止读取，已生成的邮箱私人草稿也会停止披露。
                     </p>
                     <div className="flex flex-wrap gap-2">
                       <Button
@@ -237,7 +329,7 @@ export function EmailConnectionScreen() {
                         disabled={busy}
                         onClick={() => void vm.disconnect(conn)}
                       >
-                        确认断开并撤销授权
+                        确认断开并撤销全部授权
                       </Button>
                       <Button
                         type="button"
@@ -251,6 +343,16 @@ export function EmailConnectionScreen() {
                       </Button>
                     </div>
                   </div>
+                )}
+
+                {!isEditing && (
+                  <EmailWritePanel
+                    ownerId={vm.ownerId!}
+                    conn={conn}
+                    disabled={busy}
+                    onSaved={vm.load}
+                    onRequestRevoke={() => vm.setConfirmRevokeWriteId(conn.id)}
+                  />
                 )}
 
                 {isEditing && vm.editing && (

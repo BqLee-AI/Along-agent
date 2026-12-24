@@ -76,5 +76,6 @@ export type {
   TargetWriteAuthority,
   CreateExternalActionInput,
   ExternalActionDeps,
+  ExternalActionOutcome,
   BoundUpstreamReceipt,
 } from './external-actions/store.js';

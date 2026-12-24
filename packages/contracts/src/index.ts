@@ -164,6 +164,7 @@ export * from './followup-notices.js';
 export * from './chat-files.js';
 export * from './approvals.js';
 export * from './external-action-approvals.js';
+export * from './connector-write-grants.js';
 export * from './recurring-reminders.js';
 export * from './goals.js';
 export * from './model-providers.js';

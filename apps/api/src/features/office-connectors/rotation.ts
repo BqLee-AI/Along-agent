@@ -9,11 +9,16 @@ import {
   credentialRotationCodec,
   encryptCredential,
 } from '../model-providers/public.js';
+import type { OfficeWritePurpose } from '@along/contracts';
 import {
   botSecretPurpose,
   deviceCredentialPurpose,
   officeGrantPurpose,
   officeRefreshLockKey,
+  officeWriteDevicePurpose,
+  officeWriteGrantPurpose,
+  officeWriteOAuthVerifierPurpose,
+  officeWriteRefreshLockKey,
   oauthVerifierPurpose,
   openOAuthVerifier,
   tencentCredentialPurpose,
@@ -183,5 +188,126 @@ export async function rotateOfficeCredentials(pool: Pool, options: RotationOptio
       );
     },
   });
-  return sumRotationCounts([tencent, bot, grants, oauth, device]);
+  const writeGrants = await rotateCredentialTable<{
+    owner_id: string;
+    purpose: OfficeWritePurpose;
+    connection_id: string;
+    grant_revision: string;
+    app_id: string | null;
+    open_id: string | null;
+    access_ciphertext: string | null;
+    refresh_ciphertext: string | null;
+  }>(pool, options, {
+    table: 'office_write_grants',
+    keyColumns: ['owner_id', 'purpose'],
+    projection:
+      'owner_id,purpose,connection_id,grant_revision,app_id,open_id,access_ciphertext,refresh_ciphertext',
+    resourceType: 'office_write_grant',
+    resourceId: (row) => row.purpose,
+    async beforeLock(client, row) {
+      await client.query(
+        'SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',
+        officeWriteRefreshLockKey(row.owner_id, row.purpose),
+      );
+    },
+    rewrite(row, field) {
+      if (row.access_ciphertext !== null)
+        field(
+          'access_ciphertext',
+          credentialRotationCodec(
+            feishuKey,
+            row.owner_id,
+            officeWriteGrantPurpose(
+              requireApp(row.app_id),
+              row.purpose,
+              row.connection_id,
+              row.grant_revision,
+              requireApp(row.open_id),
+              'access',
+            ),
+          ),
+        );
+      if (row.refresh_ciphertext !== null)
+        field(
+          'refresh_ciphertext',
+          credentialRotationCodec(
+            feishuKey,
+            row.owner_id,
+            officeWriteGrantPurpose(
+              requireApp(row.app_id),
+              row.purpose,
+              row.connection_id,
+              row.grant_revision,
+              requireApp(row.open_id),
+              'refresh',
+            ),
+          ),
+        );
+    },
+  });
+  const writeOauth = await rotateCredentialTable<{
+    owner_id: string;
+    purpose: OfficeWritePurpose;
+    state_hash: string;
+    verifier: string;
+  }>(pool, options, {
+    table: 'office_write_oauth',
+    keyColumns: ['owner_id', 'purpose'],
+    projection: 'owner_id,purpose,state_hash,verifier',
+    resourceType: 'office_write_oauth',
+    resourceId: (row) => row.purpose,
+    rewrite(row, field) {
+      field(
+        'verifier',
+        credentialRotationCodec(
+          feishuKey,
+          row.owner_id,
+          officeWriteOAuthVerifierPurpose(row.purpose, row.state_hash),
+        ),
+      );
+    },
+  });
+  const writeDevice = await rotateCredentialTable<{
+    owner_id: string;
+    purpose: OfficeWritePurpose;
+    attempt_id: string;
+    device_ciphertext: string;
+    authorization_app_id: string | null;
+  }>(pool, options, {
+    table: 'office_write_device_attempts',
+    keyColumns: ['owner_id', 'purpose'],
+    projection: `owner_id,purpose,attempt_id,device_ciphertext,
+      (SELECT authorization_app_id FROM office_write_grants g
+        WHERE g.owner_id=office_write_device_attempts.owner_id AND g.purpose=office_write_device_attempts.purpose) AS authorization_app_id`,
+    resourceType: 'office_write_device_attempt',
+    resourceId: (row) => row.attempt_id,
+    async beforeLock(client, row) {
+      const { rowCount } = await client.query(
+        'SELECT 1 FROM office_write_grants WHERE owner_id=$1 AND purpose=$2 FOR UPDATE',
+        [row.owner_id, row.purpose],
+      );
+      return rowCount === 1;
+    },
+    rewrite(row, field) {
+      const appId = requireApp(row.authorization_app_id ?? process.env.FEISHU_APP_ID);
+      field(
+        'device_ciphertext',
+        credentialRotationCodec(
+          feishuKey,
+          row.owner_id,
+          officeWriteDevicePurpose(appId, row.purpose, row.attempt_id),
+        ),
+      );
+    },
+  });
+  return sumRotationCounts([
+    tencent,
+    bot,
+    grants,
+    oauth,
+    device,
+    writeGrants,
+    writeOauth,
+    writeDevice,
+  ]);
 }

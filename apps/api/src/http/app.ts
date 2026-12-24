@@ -47,6 +47,11 @@ import { adminSearchBudgetPath, createSearchBudgetController } from './search-bu
 import { createFeishuController } from '../features/office-connectors/controller.js';
 import { createOfficeLearningController } from '../features/office-connectors/learning/controller.js';
 import {
+  createOfficeWriteController,
+  officeWriteScope,
+} from '../features/office-connectors/write/controller.js';
+import { createOfficeWriteService } from '../features/office-connectors/public.js';
+import {
   createEmailConnectorController,
   emailConnectorWriteScope,
 } from '../features/email-connectors/controller.js';
@@ -99,6 +104,8 @@ export function createApp(deps: AppDeps) {
   const timeContext = deps.timeContext ?? loadTimeContext(deps.tzdbVersion);
   const emailConnector =
     deps.emailConnector ?? (deps.pool ? createEmailConnectorService(deps.pool) : undefined);
+  const officeWrite =
+    deps.officeWrite ?? (deps.pool ? createOfficeWriteService(deps.pool) : undefined);
   const remoteMcp =
     deps.remoteMcp ??
     (deps.pool ? createRemoteMcpService(deps.pool, deps.remoteMcpOptions) : undefined);
@@ -109,6 +116,7 @@ export function createApp(deps: AppDeps) {
     '/api/v1/news',
     '/api/v1/office/tencent-docs',
     '/api/v1/office/learning',
+    officeWriteScope,
     emailConnectorWriteScope,
     mcpServerWriteScope,
     '/api/v1/proactive-service',
@@ -307,6 +315,7 @@ export function createApp(deps: AppDeps) {
       .use(createMemoryController(deps.memoryService, access))
       .use(createFeishuController(deps.pool, access))
       .use(createOfficeLearningController(deps.officeLearning ?? null, access))
+      .use(createOfficeWriteController(officeWrite ?? null, access))
       .use(createEmailConnectorController(emailConnector, access))
       .use(createRemoteMcpController(remoteMcp, access))
       .use(createProactiveServiceController(deps.proactiveService ?? null, access))

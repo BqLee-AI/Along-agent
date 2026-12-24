@@ -4,7 +4,7 @@ import type { TimeContext } from '../features/time/public.js';
 import type { RunDriver } from '../agent/execution/driver/driver.js';
 import type { ConversationDeps } from '../agent/execution/contracts.js';
 import type { MemoryService } from '../features/memory/public.js';
-import type { OfficeLearning } from '../features/office-connectors/public.js';
+import type { OfficeLearning, OfficeWriteService } from '../features/office-connectors/public.js';
 import type { EmailConnectorService } from '../features/email-connectors/public.js';
 import type { BotToolCatalogBudgetValidator } from '../features/bots/public.js';
 import type { RemoteMcpService, RemoteMcpServiceOptions } from '../features/remote-mcp/public.js';
@@ -37,6 +37,7 @@ export interface AppDeps {
   apiRateLimitKey?: Buffer;
   memoryService?: MemoryService;
   officeLearning?: OfficeLearning | undefined;
+  officeWrite?: OfficeWriteService | undefined;
   emailConnector?: EmailConnectorService | undefined;
   remoteMcp?: RemoteMcpService | undefined;
   /** Test-only outbound policy/transport DI for managed MCP runtime execution; never populated from user input or env. */

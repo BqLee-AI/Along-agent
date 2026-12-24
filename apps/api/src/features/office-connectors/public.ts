@@ -38,3 +38,26 @@ export type {
   StandingOfficeProof,
   StandingOfficeSource,
 } from './learning/public.js';
+export {
+  createOfficeWriteService,
+  officeWritePath,
+  type OfficeWriteService,
+} from './write/index.js';
+export {
+  createFeishuWriteClient,
+  FeishuWriteError,
+  loadWriteConfig,
+  writeScopes,
+  type FeishuWriteClient,
+  type WriteTransport,
+} from './write/feishu-write.js';
+export {
+  createOfficeWriteGrantStore,
+  LocalWriteAccessChanged,
+  type OfficeWriteGrantStore,
+} from './write/grants.js';
+export {
+  createFeishuCalendarWriteCapability,
+  createFeishuDocWriteCapability,
+  parseDocWriteTarget,
+} from './write/adapters.js';

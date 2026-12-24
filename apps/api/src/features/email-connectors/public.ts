@@ -55,4 +55,38 @@ export {
   type EmailBoundaryConnection,
   type EmailBoundarySummary,
 } from './boundary.js';
-export { rotateEmailCredentials } from './rotation.js';
+export {
+  rotateEmailCredentials,
+  rotateEmailReadCredentials,
+  rotateEmailWriteCredentials,
+} from './rotation.js';
+export {
+  emailCredentialKey as emailWriteCredentialKey,
+  openEmailWriteCredential,
+  sealEmailWriteCredential,
+  type EmailWriteCredentialBinding,
+} from './smtp/crypto.js';
+export {
+  buildFrozenRfc5322Message,
+  extractUpstreamSmtpReceiptId,
+  isVerifiableSmtpQueueId,
+  probeSmtpConnection,
+  sendFrozenSmtpEmailOnce,
+  type FrozenSmtpMessage,
+  type SmtpConnectionTarget,
+  type SmtpSendOutcome,
+} from './smtp/client.js';
+export {
+  normalizeSmtpHost,
+  productionSmtpTransport,
+  resolveAndValidateSmtpHost,
+  type ResolvedSmtpDestination,
+  type SmtpTransport,
+} from './smtp/transport.js';
+export {
+  createEmailWriteService,
+  type EmailWriteService,
+  type ProbeEmailWriteInput,
+  type UpsertEmailWriteInput,
+} from './smtp/service.js';
+export { createEmailSendActionCapability } from './smtp/action-adapter.js';

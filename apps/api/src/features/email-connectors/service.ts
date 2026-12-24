@@ -31,7 +31,15 @@ import {
   type EmailReadProvider,
   type EmailTlsMode,
 } from './provider.js';
+import type { EmailWriteGrantView } from '@along/contracts';
 import { createStandingEmailAccess, type StandingEmailAccess } from './standing.js';
+import {
+  createEmailWriteService,
+  loadEmailWriteGrantViews,
+  revokeEmailWriteGrantInTx,
+  type EmailWriteService,
+} from './smtp/service.js';
+import type { SmtpTransport } from './smtp/transport.js';
 
 export interface EmailActor {
   ownerId: string;
@@ -56,7 +64,8 @@ export interface EmailConnectionView {
   folders: EmailFolderView[];
   lookbackDays: number;
   maxMessagesPerRead: number;
-  status: 'connected';
+  status: 'connected' | 'revoked';
+  writeGrant: EmailWriteGrantView | null;
   revision: string;
   lastVerifiedAt: string | null;
   lastErrorCode: string | null;
@@ -204,7 +213,11 @@ function normalizeFolders(
   return out;
 }
 
-function toView(row: ConnectionRow, folders: readonly FolderRow[]): EmailConnectionView {
+function toView(
+  row: ConnectionRow,
+  folders: readonly FolderRow[],
+  writeGrant: EmailWriteGrantView | null = null,
+): EmailConnectionView {
   return {
     id: row.id,
     providerKind: row.provider_kind,
@@ -221,7 +234,8 @@ function toView(row: ConnectionRow, folders: readonly FolderRow[]): EmailConnect
     })),
     lookbackDays: row.lookback_days,
     maxMessagesPerRead: row.max_messages_per_read,
-    status: 'connected',
+    status: row.status,
+    writeGrant,
     revision: row.revision,
     lastVerifiedAt: row.last_verified_at?.toISOString() ?? null,
     lastErrorCode: row.last_error_code,
@@ -305,17 +319,33 @@ export interface EmailConnectorService {
     id: string,
     input: UpdateEmailConnectionInput,
   ): Promise<EmailConnectionView>;
+  disableRead(
+    actor: EmailActor,
+    id: string,
+    revision: string,
+  ): Promise<{ disabled: true; id: string }>;
   disconnect(
     actor: EmailActor,
     id: string,
     revision: string,
   ): Promise<{ disconnected: true; id: string }>;
   readonly standing: StandingEmailAccess;
+  readonly write: EmailWriteService;
 }
 
 export async function countEmailConnections(client: PoolClient, ownerId: string): Promise<number> {
+  // P2-04: count every mailbox that remains live for EITHER read (IMAP) OR write (SMTP),
+  // matching list() so disabling read on an active SMTP connection never frees quota.
   const { rows } = await client.query<{ count: number }>(
-    `SELECT count(*)::int AS count FROM email_connections WHERE owner_id=$1 AND status='connected'`,
+    `SELECT count(*)::int AS count FROM email_connections c
+     WHERE c.owner_id=$1
+       AND (c.status='connected' OR EXISTS (
+         SELECT 1 FROM email_write_grants w
+         WHERE w.owner_id = c.owner_id
+           AND w.connection_id = c.id
+           AND w.purpose = 'email_send'
+           AND w.status = 'connected'
+       ))`,
     [ownerId],
   );
   return rows[0]!.count;
@@ -323,9 +353,10 @@ export async function countEmailConnections(client: PoolClient, ownerId: string)
 
 export function createEmailConnectorService(
   pool: Pool,
-  deps: { provider?: EmailReadProvider; clock?: () => Date } = {},
+  deps: { provider?: EmailReadProvider; smtpTransport?: SmtpTransport; clock?: () => Date } = {},
 ): EmailConnectorService {
   const provider = deps.provider ?? createImapReadProvider();
+  const write = createEmailWriteService(pool, { transport: deps.smtpTransport });
 
   async function recordProbeFailure(
     ownerId: string,
@@ -350,18 +381,25 @@ export function createEmailConnectorService(
         await requireSignedViewer(client, actor);
         const { rows } = await client.query<ConnectionRow>(
           `SELECT * FROM email_connections
-           WHERE owner_id = $1 AND status = 'connected'
+           WHERE owner_id = $1
+             AND (status = 'connected' OR EXISTS (
+               SELECT 1 FROM email_write_grants w
+               WHERE w.owner_id = email_connections.owner_id
+                 AND w.connection_id = email_connections.id
+                 AND w.purpose = 'email_send'
+                 AND w.status = 'connected'
+             ))
            ORDER BY created_at ASC, id ASC`,
           [actor.ownerId],
         );
-        const folders = await loadActiveFolders(
-          client,
-          actor.ownerId,
-          rows.map((r) => r.id),
-        );
+        const ids = rows.map((r) => r.id);
+        const folders = await loadActiveFolders(client, actor.ownerId, ids);
+        const writeGrants = await loadEmailWriteGrantViews(client, actor.ownerId, ids);
         return {
           ownerId: actor.ownerId,
-          items: rows.map((row) => toView(row, folders.get(row.id) ?? [])),
+          items: rows.map((row) =>
+            toView(row, folders.get(row.id) ?? [], writeGrants.get(row.id) ?? null),
+          ),
         };
       });
     },
@@ -810,6 +848,14 @@ export function createEmailConnectorService(
         );
 
         if (targetChanged) {
+          // B2: changing mailbox business identity must revoke any active SMTP write grant
+          // so prior send authorization can never silently carry over to a new identity.
+          if (
+            normalizeEmailAddressIdentity(locked.email_address) !==
+            normalizeEmailAddressIdentity(nextEmail)
+          ) {
+            await revokeEmailWriteGrantInTx(client, actor.ownerId, id, 'identity_changed');
+          }
           // Revoke all old folder grants and create fresh ones under the new target.
           await client.query(
             `UPDATE email_connection_folders
@@ -861,11 +907,12 @@ export function createEmailConnectorService(
           metadata: { action: 'update' },
         });
         const savedFolders = (await loadActiveFolders(client, actor.ownerId, [id])).get(id) ?? [];
-        return toView(updated!, savedFolders);
+        const writeGrants = await loadEmailWriteGrantViews(client, actor.ownerId, [id]);
+        return toView(updated!, savedFolders, writeGrants.get(id) ?? null);
       });
     },
 
-    async disconnect(actor, id, revision) {
+    async disableRead(actor, id, revision) {
       return withOwnerTransaction(pool, actor.ownerId, async (client) => {
         await requireSignedViewer(client, actor, true);
         const locked = await loadOwnedConnection(client, actor.ownerId, id, true);
@@ -898,6 +945,77 @@ export function createEmailConnectorService(
           actorId: actor.ownerId,
           resourceType: 'email_connection',
           resourceId: id,
+          metadata: { action: 'disable_read' },
+        });
+        // B2: intentionally leave email_write_grants untouched.
+        return { disabled: true as const, id };
+      });
+    },
+
+    async disconnect(actor, id, revision) {
+      return withOwnerTransaction(pool, actor.ownerId, async (client) => {
+        await requireSignedViewer(client, actor, true);
+        if (!isUuid(id)) throw notFound('找不到该邮箱连接。');
+        const {
+          rows: [locked],
+        } = await client.query<ConnectionRow>(
+          `SELECT * FROM email_connections WHERE owner_id = $1 AND id = $2 FOR UPDATE`,
+          [actor.ownerId, id],
+        );
+        if (!locked) throw notFound('找不到该邮箱连接。');
+        const {
+          rows: [activeWrite],
+        } = await client.query<{ status: string }>(
+          `SELECT status FROM email_write_grants
+           WHERE owner_id = $1 AND connection_id = $2 AND purpose = 'email_send' AND status = 'connected' FOR UPDATE`,
+          [actor.ownerId, id],
+        );
+        if (locked.status !== 'connected' && !activeWrite) {
+          throw notFound('找不到该邮箱连接。');
+        }
+        if (locked.revision !== revision) {
+          throw stateConflict('邮箱连接配置已变更，请刷新后重试。', {
+            reason: 'EMAIL_CONNECTION_CHANGED',
+          });
+        }
+        // Always rotate parent connection revision on full disconnect (even if read was already
+        // disabled) so any concurrent SMTP upsert comparing parentRevision fails closed (P1-01).
+        if (locked.status === 'connected') {
+          await client.query(
+            `UPDATE email_connections
+             SET status = 'revoked',
+                 credential_ciphertext = NULL,
+                 revoked_at = clock_timestamp(),
+                 revision = $3,
+                 grant_revision = $4,
+                 updated_at = clock_timestamp()
+             WHERE owner_id = $1 AND id = $2`,
+            [actor.ownerId, id, randomUUID(), randomUUID()],
+          );
+          await client.query(
+            `UPDATE email_connection_folders
+             SET status = 'revoked', revoked_at = clock_timestamp()
+             WHERE owner_id = $1 AND connection_id = $2 AND status = 'active'`,
+            [actor.ownerId, id],
+          );
+        } else {
+          await client.query(
+            `UPDATE email_connections
+             SET revision = $3,
+                 updated_at = clock_timestamp()
+             WHERE owner_id = $1 AND id = $2`,
+            [actor.ownerId, id, randomUUID()],
+          );
+        }
+        // B2: full disconnect revokes BOTH read and write credentials and rotates both revisions atomically.
+        await revokeEmailWriteGrantInTx(client, actor.ownerId, id, 'full_disconnect');
+        await recordSecurityAuditEvent(client, {
+          eventType: 'credential.email',
+          outcome: 'succeeded',
+          ownerId: actor.ownerId,
+          actorId: actor.ownerId,
+          resourceType: 'email_connection',
+          resourceId: id,
           metadata: { action: 'disconnect' },
         });
         return { disconnected: true as const, id };
@@ -905,5 +1023,6 @@ export function createEmailConnectorService(
     },
 
     standing: createStandingEmailAccess(pool, provider, deps.clock),
+    write,
   };
 }
