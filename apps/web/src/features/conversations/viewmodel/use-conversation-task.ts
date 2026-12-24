@@ -16,6 +16,7 @@ import type {
   DocumentApprovalDetail,
   ConversationRunHistoryItem,
   MessageHistoryItem,
+  MissingBotPermission,
   ModelSelection,
   RunView,
   SkillMetadata,
@@ -92,6 +93,7 @@ import {
 } from '../model/chat-attachments';
 import { browserStartUrl, browserToolId, postBrowserTask } from '../model/browser-task';
 import type { BrowserCommand, BrowserTaskState } from '../model/browser-task';
+import { extractMissingPermissionRejection } from '../view/bot-permission-guide';
 import { useBrowserEnabled } from './use-browser-enabled';
 import { useMultimodalCapabilities } from './use-multimodal-capabilities';
 import { useConversationComposer } from './use-conversation-composer';
@@ -173,6 +175,7 @@ export interface ConversationTask {
   selected: Identity | null;
   error: string | null;
   modelConflictKind?: ModelAdmissionConflictKind | null;
+  missingPermissionsRejection?: readonly MissingBotPermission[] | null;
   readError: string | null;
   busy: boolean;
   reading: boolean;
@@ -547,7 +550,10 @@ export function useConversationTask({
   );
   // Store the rejection instead of a second flag that could survive a later unrelated error.
   const [error, setError] = useState<
-    string | { modelConflictKind: ModelAdmissionConflictKind } | null
+    | string
+    | { modelConflictKind: ModelAdmissionConflictKind }
+    | { missingPermissions: MissingBotPermission[]; message: string }
+    | null
   >(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1042,16 +1048,24 @@ export function useConversationTask({
       if (mounted.current && !request.signal.aborted && version === selectionVersion.current) {
         const skillConflict = text !== undefined && skillAdmissionConflict(failure);
         const modelConflict = text !== undefined ? modelAdmissionConflict(failure) : null;
+        const missingPermissionRejection =
+          text !== undefined ? extractMissingPermissionRejection(failure) : null;
         const rejected =
           skillConflict ||
           modelConflict !== null ||
+          missingPermissionRejection !== null ||
           (failure instanceof ApiReadError &&
             ([400, 401, 403, 404, 422].includes(failure.status) ||
               (failure.status === 503 && failure.code === 'NOT_READY')));
         setError(
           modelConflict
             ? { modelConflictKind: modelConflict }
-            : `${failure instanceof Error ? failure.message : '连接中断。'}${skillConflict ? ' 原请求未被接受；请刷新技能、改选版本，或选择不使用技能后再发送。' : rejected ? ' 原请求未被接受；请核对输入、权限或资源后明确提交。' : ' 请读取原运行事实；连接中断不等于完成或取消。'}`,
+            : missingPermissionRejection
+              ? {
+                  missingPermissions: missingPermissionRejection,
+                  message: `当前 Bot 尚未开启「${missingPermissionRejection.map((item) => item.label).join('、')}」权限，原请求未被接受；可前往 Bot 设置开启后再试。`,
+                }
+              : `${failure instanceof Error ? failure.message : '连接中断。'}${skillConflict ? ' 原请求未被接受；请刷新技能、改选版本，或选择不使用技能后再发送。' : rejected ? ' 原请求未被接受；请核对输入、权限或资源后明确提交。' : ' 请读取原运行事实；连接中断不等于完成或取消。'}`,
         );
         if (text !== undefined && !selectedRef.current) {
           setSendUncertain(!rejected);
@@ -2161,9 +2175,18 @@ export function useConversationTask({
     selected,
     error:
       error && typeof error === 'object'
-        ? modelAdmissionConflictMessage(error.modelConflictKind)
+        ? 'modelConflictKind' in error
+          ? modelAdmissionConflictMessage(error.modelConflictKind)
+          : error.message
         : error,
-    modelConflictKind: error && typeof error === 'object' ? error.modelConflictKind : null,
+    modelConflictKind:
+      error && typeof error === 'object' && 'modelConflictKind' in error
+        ? error.modelConflictKind
+        : null,
+    missingPermissionsRejection:
+      error && typeof error === 'object' && 'missingPermissions' in error
+        ? error.missingPermissions
+        : null,
     readError,
     busy,
     reading,

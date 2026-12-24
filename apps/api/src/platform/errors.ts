@@ -31,8 +31,8 @@ export function unauthorized(message = 'unauthorized'): ApplicationError {
   return new ApplicationError(401, 'UNAUTHENTICATED', message);
 }
 
-export function forbidden(message = 'forbidden'): ApplicationError {
-  return new ApplicationError(403, 'FORBIDDEN', message);
+export function forbidden(message = 'forbidden', details?: unknown): ApplicationError {
+  return new ApplicationError(403, 'FORBIDDEN', message, details);
 }
 
 // CSRF guard failure (issue #27): POST without a valid X-CSRF-Token.

@@ -95,6 +95,7 @@ export default function PersonalBotPane({
       : null);
   const activeBotId = wrongParent ? null : (bot?.id ?? (loading && !error ? botId : null));
   const [editor, setEditor] = useState<'create' | string | null>(null);
+  const [editorSection, setEditorSection] = useState<'identity' | 'capabilities'>('identity');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const creatingBot = editor === 'create';
   // Keep history mounted for the active Bot while validating a conversation or switching to a known Bot.
@@ -430,7 +431,10 @@ export default function PersonalBotPane({
           newsEditionId={newsEditionId}
           headerActions={headerActions}
           history={history}
-          onOpenSettings={() => setEditor(bot.id)}
+          onOpenSettings={(section = 'identity') => {
+            setEditorSection(section);
+            setEditor(bot.id);
+          }}
           sidebar={sidebarExpanded}
           onCreated={(id) => {
             setNewIntent({ id, intent: initialIntent });
@@ -447,7 +451,12 @@ export default function PersonalBotPane({
               actions={headerActions}
               bot={previewBot ?? undefined}
               onEditBot={
-                previewBot && !previewBot.read_only ? () => setEditor(previewBot.id) : undefined
+                previewBot && !previewBot.read_only
+                  ? () => {
+                      setEditorSection('identity');
+                      setEditor(previewBot.id);
+                    }
+                  : undefined
               }
             />
             <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col justify-center gap-5 overflow-y-auto px-5 py-10">
@@ -554,8 +563,9 @@ export default function PersonalBotPane({
       ) : null}
       {bot && !bot.read_only && editor === bot.id ? (
         <PersonalBotSettings
-          key={`settings:${bot.id}`}
+          key={`settings:${bot.id}:${editorSection}`}
           bot={bot}
+          initialSection={editorSection}
           inDialog
           onClose={() => setEditor(null)}
           onSaved={saved}
@@ -647,7 +657,7 @@ function BotConversations({
   newsEditionId?: string;
   headerActions?: ReactNode;
   history: ConversationHistoryResource;
-  onOpenSettings: () => void;
+  onOpenSettings: (section?: 'identity' | 'capabilities') => void;
   sidebar: boolean;
   onCreated: (id: string) => void;
 }) {
@@ -686,7 +696,7 @@ function BotConversations({
   function header(blockNewConversation: boolean) {
     return (
       <>
-        <BotHeader actions={headerActions} bot={bot} onEditBot={onOpenSettings}>
+        <BotHeader actions={headerActions} bot={bot} onEditBot={() => onOpenSettings('identity')}>
           <div className={sidebar ? 'contents lg:hidden' : 'contents'}>
             <ConversationHistory history={history} />
           </div>
@@ -746,7 +756,8 @@ function BotConversations({
           newsEditionId={newsEditionId}
           creatingConversation={creating}
           header={header}
-          onEditBot={onOpenSettings}
+          onEditBot={() => onOpenSettings('identity')}
+          onEditBotPermissions={() => onOpenSettings('capabilities')}
           onMessageAdmitted={() => {
             // Check live refs at admission time (not send-start closure state) so loading
             // deeper history pages while a message is in flight is never discarded by a reset.

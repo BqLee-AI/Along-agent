@@ -4,6 +4,7 @@ import type {
   ExecutionKind,
   FrozenMcpTool,
   FrozenSkillCandidate,
+  MissingBotPermission,
   RunView,
   CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   WorkspaceGrant,
@@ -68,6 +69,7 @@ export interface FrozenContext {
   };
   browserDownloadBlock?: RunContext['browserDownloadBlock'];
   browserUse?: { url: string };
+  missingPermissions?: MissingBotPermission[];
   createResolutionRevision?: 'create-resolution/1' | 'create-resolution/2';
   authorization_revision?: 'delegation/1';
   execution_lifecycle?: RunLifecycle;

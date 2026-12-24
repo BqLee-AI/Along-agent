@@ -212,6 +212,12 @@ export function bootstrapPrompts(
     system(
       'A denied or failed tool observation is not a successful receipt: describe its concrete error truthfully in a blocked/not_done outcome with no receipt_refs for that error. Never claim it saved a setting or created a reminder. Preserve the previous default when the requested timezone is unsupported; do not substitute a different zone. You may complete the structured blocked result without asking permission again.',
     );
+    if (trusted.missing_permissions?.length) {
+      const labels = trusted.missing_permissions.map((item) => item.label).join('、');
+      system(
+        `Current Bot lacks permission for requested capabilities: ${labels}. Directly inform the user which permission is missing and its purpose, tell them to click "前往 Bot 设置开启权限" in the chat UI to enable it, and never claim or pretend the action was executed.`,
+      );
+    }
   }
   if (tools.has('remember_memory') || tools.has('recall_memories')) {
     system(
