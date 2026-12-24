@@ -78,33 +78,124 @@ export async function lockActiveChannelBinding(
   return rows[0] ?? null;
 }
 
+export type InboundAuthLockMode = 'share' | 'route_write' | 'binding_refresh';
+
+export interface LockedInboundAuthorization {
+  binding_id: string;
+  default_bot_id: string;
+  active_conversation_id: string | null;
+  platform_user_id: string;
+  credential_ciphertext: string;
+  enabled_at: Date;
+  enabled_at_utc: string;
+}
+
+/**
+ * Lock channel_bindings THEN channel_inbound_authorizations explicitly at the
+ * exact required strength up front to eliminate FOR SHARE -> UPDATE deadlocks.
+ */
 export async function lockActiveInboundAuthorization(
   client: PoolClient,
   ownerId: string,
   channelKind: ChannelKind,
   bindingId: string,
-) {
-  const { rows } = await client.query<{
+  mode: InboundAuthLockMode = 'share',
+): Promise<LockedInboundAuthorization | null> {
+  const bindingLock = mode === 'binding_refresh' ? 'FOR NO KEY UPDATE' : 'FOR SHARE';
+  const authLock = mode === 'route_write' ? 'FOR NO KEY UPDATE' : 'FOR SHARE';
+  const {
+    rows: [binding],
+  } = await client.query<{
+    id: string;
+    platform_user_id: string;
+    credential_ciphertext: string;
+    status: 'active' | 'needs_rebind' | 'revoked';
+  }>(
+    `SELECT id, platform_user_id, credential_ciphertext, status
+       FROM channel_bindings
+      WHERE owner_id = $1 AND channel_kind = $2 AND id = $3 AND revoked_at IS NULL
+      ${bindingLock}`,
+    [ownerId, channelKind, bindingId],
+  );
+  if (!binding || binding.status !== 'active') return null;
+
+  const {
+    rows: [auth],
+  } = await client.query<{
     binding_id: string;
     default_bot_id: string;
     active_conversation_id: string | null;
-    platform_user_id: string;
+    enabled_at: Date;
+    enabled_at_utc: string;
   }>(
-    `SELECT a.binding_id, a.default_bot_id, a.active_conversation_id, b.platform_user_id
-     FROM channel_bindings b
-     JOIN channel_inbound_authorizations a
-       ON (a.owner_id, a.channel_kind, a.binding_id) = (b.owner_id, b.channel_kind, b.id)
-     WHERE b.owner_id = $1
-       AND b.channel_kind = $2
-       AND b.id = $3
-       AND b.revoked_at IS NULL
-       AND b.status = 'active'
-       AND a.enabled = true
-       AND a.revoked_at IS NULL
-     FOR SHARE OF b, a`,
+    `SELECT binding_id,
+            default_bot_id,
+            active_conversation_id,
+            enabled_at,
+            to_char(enabled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS enabled_at_utc
+       FROM channel_inbound_authorizations
+      WHERE owner_id = $1
+        AND channel_kind = $2
+        AND binding_id = $3
+        AND enabled = true
+        AND revoked_at IS NULL
+      ${authLock}`,
     [ownerId, channelKind, bindingId],
   );
-  return rows[0] ?? null;
+  if (!auth) return null;
+
+  return {
+    binding_id: auth.binding_id,
+    default_bot_id: auth.default_bot_id,
+    active_conversation_id: auth.active_conversation_id,
+    platform_user_id: binding.platform_user_id,
+    credential_ciphertext: binding.credential_ciphertext,
+    enabled_at: auth.enabled_at,
+    enabled_at_utc: auth.enabled_at_utc,
+  };
+}
+
+/**
+ * Layer-3 helper called strictly AFTER channel_bindings FOR SHARE inside outbound
+ * permit transactions so channel_deliveries never re-locks channel_bindings.
+ */
+export async function lockActiveInboundAuthRow(
+  client: PoolClient,
+  ownerId: string,
+  channelKind: ChannelKind,
+  bindingId: string,
+): Promise<{
+  enabled: boolean;
+  revoked_at: Date | null;
+  enabled_at: Date | null;
+  enabled_at_utc: string | null;
+  default_bot_id: string | null;
+  active_conversation_id: string | null;
+} | null> {
+  const {
+    rows: [row],
+  } = await client.query<{
+    enabled: boolean;
+    revoked_at: Date | null;
+    enabled_at: Date | null;
+    enabled_at_utc: string | null;
+    default_bot_id: string | null;
+    active_conversation_id: string | null;
+  }>(
+    `SELECT enabled,
+            revoked_at,
+            enabled_at,
+            CASE WHEN enabled_at IS NOT NULL
+              THEN to_char(enabled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+            END AS enabled_at_utc,
+            default_bot_id,
+            active_conversation_id
+       FROM channel_inbound_authorizations
+      WHERE owner_id = $1 AND channel_kind = $2 AND binding_id = $3
+      FOR SHARE`,
+    [ownerId, channelKind, bindingId],
+  );
+  return row ?? null;
 }
 
 function isPlatformUserConflict(error: unknown): boolean {

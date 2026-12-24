@@ -21,6 +21,7 @@ import {
   findIdempotency,
   getConversation,
   insertIdempotency,
+  insertImConversation,
   insertMessage,
   insertMessageAttachments,
   insertMessagePageContext,
@@ -43,6 +44,7 @@ import {
 } from '../../features/identity/public.js';
 import { enqueueLearningMessage, freezeAccountMemoryForRun } from '../../features/memory/public.js';
 import { lockOwner, resolveSelection } from '../../features/model-providers/public.js';
+import { backgroundPauseGate, BackgroundPausedError } from '../../features/oversight/public.js';
 import { readEdition } from '../../features/news-briefings/public.js';
 import {
   freezeFeishuBotDocxGrant,
@@ -83,9 +85,11 @@ import {
   buildInitialAllowlist,
   hasExplicitPositiveReminderDirective,
   narrowExtensionAllowlist,
+  narrowImAllowlist,
   narrowPrivateSourceAllowlist,
   resolveBrowserAndSearchAllowlist,
   EXTENSION_MINIMAL_TOOL_ALLOWLIST,
+  IM_MINIMAL_TOOL_ALLOWLIST,
   PAGE_CONTEXT_SAFE_TOOL_IDS,
 } from './admission/allowlist.js';
 import { resolveAdmissionContinuation } from './admission/continuation.js';
@@ -120,9 +124,36 @@ export function resolveBrowserMaxIterations(
 export {
   hasExplicitPositiveReminderDirective,
   EXTENSION_MINIMAL_TOOL_ALLOWLIST,
+  IM_MINIMAL_TOOL_ALLOWLIST,
   PAGE_CONTEXT_SAFE_TOOL_IDS,
   narrowExtensionAllowlist,
+  narrowImAllowlist,
 };
+
+export interface AdmitChannelSource {
+  channelKind: 'wechat_ilink';
+  bindingId: string;
+  authEnabledAt: string;
+  inboundMessageId: string;
+  expectedBotId: string;
+  /** When true, inserts the conversation with input.conversation_id inside the tx and sets route atomically. */
+  createConversationIfMissing?: boolean;
+  /**
+   * Shared finalizer executed inside all 3 branches (create, replay, 23505 recovery).
+   * Must follow Layer-2 (channel_inbound_messages FOR UPDATE) -> Layer-3 (bindings -> auth).
+   */
+  finalize: (
+    client: PoolClient,
+    facts: {
+      branch: 'create' | 'replay' | 'conflict_recovery';
+      conversationId: string;
+      runId: string;
+      botId: string;
+      replyDeliveryId: string;
+      createdConversation: boolean;
+    },
+  ) => Promise<void>;
+}
 
 // Runs before any SSE byte is written, so validation/idempotency failures can
 // still use the JSON envelope.
@@ -138,12 +169,27 @@ export async function startConversationRun(
     extensionTokenId?: string | null;
     authKind?: ViewerAuthKind;
     /** Optional IM admission origin so WeChat-admitted Runs merge into im_run_reply (#401). */
-    channelOrigin?: { authKind: string; channelKind?: string; bindingId?: string };
+    channelOrigin?: {
+      authKind: string;
+      channelKind?: string;
+      bindingId?: string;
+      authEnabledAt?: string;
+      inboundMessageId?: string;
+    };
+    channelSource?: AdmitChannelSource;
   },
 ): Promise<StartResult> {
   const extensionTokenId = viewer?.extensionTokenId ?? null;
   const authKind = viewer?.authKind;
   const fromExtension = authKind === 'extension_token';
+  const channelSource = viewer?.channelSource;
+  const isImOrigin =
+    Boolean(channelSource) ||
+    (viewer?.channelOrigin?.authKind === 'channel_im' &&
+      viewer?.channelOrigin?.channelKind === 'wechat_ilink');
+  if (channelSource && !deps.runDriver) {
+    throw notReady('IM inbound requires server-owned Run driver');
+  }
   const parsed = SendMessageBodySchema.safeParse(body);
   if (!parsed.success) throw validationError('invalid message body');
   const input = parsed.data;
@@ -172,20 +218,34 @@ export async function startConversationRun(
   const payloadHash = payloadHashOf(requestHash, input.card_ref);
   const pool = requirePool(deps);
   if (input.attachment_ids?.length) {
-    if (fromExtension) {
-      throw forbidden('extension token cannot submit binary attachments');
+    if (fromExtension || isImOrigin) {
+      throw forbidden('this channel cannot submit binary attachments');
     }
     if (!storageEnabled()) {
       throw notReady('object storage unavailable');
     }
   }
+  if (
+    isImOrigin &&
+    (input.files ||
+      input.page_context ||
+      input.workspace_ids ||
+      input.browser_use ||
+      input.local_browser_lease_id ||
+      input.skill ||
+      input.news_edition_id)
+  ) {
+    throw forbidden('unsupported input fields for IM channel');
+  }
   // Opening reads may need live source checks. Finish those before holding admission locks
   // so the first user reply sees the assistant message in its frozen conversation history.
-  await ensureBotOpening(pool, ownerId, input.conversation_id, {
-    office: deps.officeLearning,
-    factory: deps.modelTransport,
-    signal,
-  });
+  if (!(isImOrigin && channelSource?.createConversationIfMissing)) {
+    await ensureBotOpening(pool, ownerId, input.conversation_id, {
+      office: deps.officeLearning,
+      factory: deps.modelTransport,
+      signal,
+    });
+  }
   if (await deps.proactiveService?.isMatterConversation(ownerId, input.conversation_id))
     throw stateConflict('请在此事项会话中提交反馈。');
   const existingBeforePrepare = await withOwnerRead(pool, ownerId, (client) =>
@@ -214,10 +274,37 @@ export async function startConversationRun(
     }
   }
 
-  const replayOf = async (client: PoolClient, existing: IdempotencyRow) => {
+  const finalizeReplay = async (
+    client: PoolClient,
+    existing: IdempotencyRow,
+    branch: 'replay' | 'conflict_recovery',
+  ) => {
     const eventHash = await readChatEventHash(client, ownerId, existing.run_id);
     if (eventHash === undefined ? existing.request_hash !== requestHash : eventHash !== payloadHash)
       throw stateConflict('idempotency key reused with a different body');
+    if (channelSource) {
+      const { deliveryId } = await freezeRunWechat(client, {
+        ownerId,
+        runId: existing.run_id,
+        botName: '',
+        channelOrigin: {
+          authKind: 'channel_im',
+          channelKind: channelSource.channelKind,
+          bindingId: channelSource.bindingId,
+          authEnabledAt: channelSource.authEnabledAt,
+          inboundMessageId: channelSource.inboundMessageId,
+        },
+      });
+      if (!deliveryId) throw stateConflict('IM reply delivery missing on replay');
+      await channelSource.finalize(client, {
+        branch,
+        conversationId: existing.conversation_id,
+        runId: existing.run_id,
+        botId: channelSource.expectedBotId,
+        replyDeliveryId: deliveryId,
+        createdConversation: false,
+      });
+    }
     return { conversationId: existing.conversation_id, runId: existing.run_id, context: null };
   };
   let started: { conversationId: string; runId: string; context: RunContext | null };
@@ -236,8 +323,27 @@ export async function startConversationRun(
           JSON.stringify([ownerId, key]),
         ]);
         const existing = await findIdempotency(client, ownerId, key);
-        if (existing) return replayOf(client, existing);
-        const conversation = await getConversation(client, input.conversation_id);
+        if (existing) return finalizeReplay(client, existing, 'replay');
+        // Model selection and idle control admission share owner -> conversation
+        // lock order; resolveSelection reuses this transaction-scoped lock.
+        await lockOwner(client, ownerId);
+        if (isImOrigin && (await backgroundPauseGate.isBackgroundPaused(client, ownerId))) {
+          throw new BackgroundPausedError();
+        }
+        let createdConversation = false;
+        let conversation = await getConversation(client, input.conversation_id);
+        if (!conversation && channelSource?.createConversationIfMissing) {
+          const targetBot = await lockPersonalBot(client, ownerId, channelSource.expectedBotId);
+          if (!targetBot) throw notFound('Bot not found');
+          assertWritableHistory(Boolean(targetBot.read_only));
+          await insertImConversation(client, {
+            id: input.conversation_id,
+            ownerId,
+            botId: targetBot.id,
+          });
+          createdConversation = true;
+          conversation = await getConversation(client, input.conversation_id);
+        }
         if (!conversation) throw notFound('conversation not found');
         if (conversation.owner_id !== ownerId) {
           if (fromExtension) throw notFound('conversation not found');
@@ -247,11 +353,11 @@ export async function startConversationRun(
         if (ownership) await ownership.assert(client, candidateRunId);
         if (!deps.harness)
           throw new ApplicationError(503, 'HARNESS_UNAVAILABLE', '原生 Agent 暂不可用。');
-        // Model selection and idle control admission share owner -> conversation
-        // lock order; resolveSelection reuses this transaction-scoped lock.
-        await lockOwner(client, ownerId);
         const bot = await lockPersonalBot(client, ownerId, conversation.bot_id);
         if (!bot) throw notFound('Bot not found');
+        if (channelSource && bot.id !== channelSource.expectedBotId) {
+          throw stateConflict('IM default Bot changed during admission');
+        }
         if (input.skill && !bot.config.skill_ids?.includes(input.skill.id))
           throw stateConflict('所选技能已取消分配，请重新选择。', { reason: 'SKILL_NOT_ASSIGNED' });
         const admittedSkill = input.skill
@@ -274,10 +380,11 @@ export async function startConversationRun(
         const requestedWorkspaces = input.workspace_ids ?? [];
         if (requestedWorkspaces.some((id) => !allowedWorkspaces.has(id)))
           throw forbidden('workspace outside Bot scope');
-        // Extension-originated runs never implicitly inherit or freeze Bot workspace grants.
-        let workspaceSet = !fromExtension
-          ? await resolveAvailableWorkspaceGrants(client, ownerId, input.workspace_ids)
-          : { grants: [], summaries: [] };
+        // Extension-originated and IM-originated runs never implicitly inherit Bot workspace grants.
+        let workspaceSet =
+          !fromExtension && !isImOrigin
+            ? await resolveAvailableWorkspaceGrants(client, ownerId, input.workspace_ids)
+            : { grants: [], summaries: [] };
         workspaceSet = {
           grants: workspaceSet.grants.filter((grant) => allowedWorkspaces.has(grant.workspace_id)),
           summaries: workspaceSet.summaries.filter((item) =>
@@ -402,6 +509,33 @@ export async function startConversationRun(
           });
         }
 
+        if (isImOrigin && input.clarification_of_run_id && channelSource) {
+          // Locked Contract #4: IM clarification continuation may only reference a safe
+          // IM-originated Run from the exact same binding and auth generation.
+          const { rowCount: safeSource } = await client.query(
+            `SELECT 1 FROM agent_runs r
+              WHERE r.owner_id=$1 AND r.conversation_id=$2 AND r.id=$3
+                AND r.execution='harness'
+                AND r.frozen_context->'channelOrigin'->>'authKind'='channel_im'
+                AND r.frozen_context->'channelOrigin'->>'channelKind'=$4
+                AND r.frozen_context->'channelOrigin'->>'bindingId'=$5
+                AND r.frozen_context->'channelOrigin'->>'authEnabledAt'=$6
+                AND NOT EXISTS (SELECT 1 FROM feishu_pending_disclosures p WHERE p.run_id=r.id)
+                AND NOT EXISTS (SELECT 1 FROM run_artifacts ra WHERE ra.owner_id=r.owner_id AND ra.conversation_id=r.conversation_id AND ra.run_id=r.id)
+                AND NOT EXISTS (SELECT 1 FROM messages restricted WHERE restricted.owner_id=r.owner_id AND restricted.conversation_id=r.conversation_id AND restricted.source_run_id=r.id)`,
+            [
+              ownerId,
+              conversation.id,
+              input.clarification_of_run_id,
+              channelSource.channelKind,
+              channelSource.bindingId,
+              channelSource.authEnabledAt,
+            ],
+          );
+          if (!safeSource) {
+            throw forbidden('clarification source is outside IM authorization scope');
+          }
+        }
         const continuation = await resolveAdmissionContinuation(client, {
           ownerId,
           conversationId: conversation.id,
@@ -410,8 +544,8 @@ export async function startConversationRun(
           receivedAtUtc,
           confirmedTimezone,
           input,
-          fromExtension,
-          allowedWorkspaces,
+          fromExtension: fromExtension || isImOrigin,
+          allowedWorkspaces: isImOrigin ? new Set<string>() : allowedWorkspaces,
           workspaceSet,
           allowlist,
           timeContext: deps.timeContext,
@@ -489,28 +623,29 @@ export async function startConversationRun(
           !skill &&
           preliminaryWechatTask === null &&
           requestsBrowserDownload(text);
-        const browserConfigured = browserRunnerConfigured();
-        const naturalBrowserMatch = localBrowserLeaseId
-          ? null
-          : resolveNaturalBrowserUse({
-              text,
-              fromExtension,
-              hasExplicitBrowserUse: Boolean(explicitBrowserUse),
-              hasPageContext: Boolean(input.page_context),
-              hasFiles: Boolean(input.files),
-              hasAttachments: claimedAttachments.length > 0,
-              hasNewsEdition: Boolean(input.news_edition_id),
-              hasCardRef: Boolean(input.card_ref),
-              hasClarification: Boolean(input.clarification_of_run_id),
-              hasTargetContinuation: Boolean(targetContinuation),
-              hasWorkspaceIds: Boolean(input.workspace_ids?.length),
-              suppliedFeishuUrl,
-              downloadRequested: preliminaryDownloadRequested,
-              hasSkill: Boolean(skill),
-              hasWechatTask: preliminaryWechatTask !== null,
-              serverOwned,
-              allowedTools,
-            });
+        const browserConfigured = isImOrigin ? false : browserRunnerConfigured();
+        const naturalBrowserMatch =
+          isImOrigin || localBrowserLeaseId
+            ? null
+            : resolveNaturalBrowserUse({
+                text,
+                fromExtension,
+                hasExplicitBrowserUse: Boolean(explicitBrowserUse),
+                hasPageContext: Boolean(input.page_context),
+                hasFiles: Boolean(input.files),
+                hasAttachments: claimedAttachments.length > 0,
+                hasNewsEdition: Boolean(input.news_edition_id),
+                hasCardRef: Boolean(input.card_ref),
+                hasClarification: Boolean(input.clarification_of_run_id),
+                hasTargetContinuation: Boolean(targetContinuation),
+                hasWorkspaceIds: Boolean(input.workspace_ids?.length),
+                suppliedFeishuUrl,
+                downloadRequested: preliminaryDownloadRequested,
+                hasSkill: Boolean(skill),
+                hasWechatTask: preliminaryWechatTask !== null,
+                serverOwned,
+                allowedTools,
+              });
         // Naturally triggered interactive browsing only engages when the isolated runner is
         // configured and qualified; otherwise ordinary chat proceeds without a 503 failure.
         const effectiveBrowserUse =
@@ -523,6 +658,7 @@ export async function startConversationRun(
         // Only an actual new user utterance can become learning evidence. Structured
         // inputs, binary attachments, and interactive browser runs may contain private or untrusted material.
         if (
+          !isImOrigin &&
           !suppliedFeishuUrl &&
           !input.files &&
           !input.attachment_ids?.length &&
@@ -542,6 +678,7 @@ export async function startConversationRun(
         }
         const feishuUrl =
           !fromExtension &&
+          !isImOrigin &&
           !effectiveBrowserUse &&
           !localBrowserLeaseId &&
           allowedTools.has('feishu_docx_read') &&
@@ -564,6 +701,7 @@ export async function startConversationRun(
             : null;
         const allowSandboxRun =
           !fromExtension &&
+          !isImOrigin &&
           Boolean(ownership) &&
           !feishuDocx &&
           allowedTools.has('sandbox_run') &&
@@ -613,7 +751,9 @@ export async function startConversationRun(
           allowedTools,
           botConfig: bot.config,
         });
-        allowlist = browserAndSearch.allowlist;
+        allowlist = isImOrigin
+          ? narrowImAllowlist(browserAndSearch.allowlist)
+          : browserAndSearch.allowlist;
         const {
           hasBrowserLink,
           downloadRequested,
@@ -647,6 +787,7 @@ export async function startConversationRun(
         // Eligible ordinary turns discover skill metadata only. Parent skill locks
         // precede all MCP locks; no selection is restored from a later live revision.
         const skillCatalog =
+          !isImOrigin &&
           !skill &&
           !fromExtension &&
           !input.page_context &&
@@ -670,10 +811,11 @@ export async function startConversationRun(
           : ('compact-memory/1' as const);
 
         // Freeze eligible managed MCP bindings under the already-held Bot FOR SHARE lock
-        // (locking mcp_servers in sorted id order). Hard-exclude extension, page_context,
+        // (locking mcp_servers in sorted id order). Hard-exclude extension, IM, page_context,
         // feishuDocx, attached files/binary attachments, browser_use, and browser_download runs.
         const mcpEligible =
           !fromExtension &&
+          !isImOrigin &&
           !input.page_context &&
           !feishuDocx &&
           !input.files &&
@@ -800,6 +942,16 @@ export async function startConversationRun(
           modelImageInput: selected.image_input,
           ...(hasDocumentAttachments ? { hasDocumentAttachments: true } : {}),
           ...(allowlist.includes('sandbox_run') ? { sandboxEnabled: true } : {}),
+          ...(channelSource
+            ? {
+                channelOrigin: {
+                  authKind: 'channel_im' as const,
+                  channelKind: channelSource.channelKind,
+                  bindingId: channelSource.bindingId,
+                  authEnabledAt: channelSource.authEnabledAt,
+                },
+              }
+            : {}),
         };
         const { r3Context, contextPolicy } = await initializeRun(
           client,
@@ -820,7 +972,15 @@ export async function startConversationRun(
             leaseToken: ownership?.token,
             selected,
             modelContextPolicy,
-            freezeChatHistory: true,
+            ...(channelSource
+              ? {
+                  freezeImHistory: {
+                    channelKind: channelSource.channelKind,
+                    bindingId: channelSource.bindingId,
+                    authEnabledAt: channelSource.authEnabledAt,
+                  },
+                }
+              : { freezeChatHistory: true }),
             ...(wechatTask === null ? {} : { executionInputText }),
           },
         );
@@ -884,13 +1044,39 @@ export async function startConversationRun(
             );
           }
         }
-        if (wechatTask !== null)
+        if (channelSource) {
+          // Always enqueue the single canonical im_run_reply:<run_id>:wechat_ilink delivery
+          // for IM-admitted Runs (merging any "查完发我微信" clause) and execute the final
+          // Layer-2 -> Layer-3 authorization, Bot, and route fence before commit.
+          const { deliveryId } = await freezeRunWechat(client, {
+            ownerId,
+            runId,
+            botName: bot.config.name,
+            channelOrigin: {
+              authKind: 'channel_im',
+              channelKind: channelSource.channelKind,
+              bindingId: channelSource.bindingId,
+              authEnabledAt: channelSource.authEnabledAt,
+              inboundMessageId: channelSource.inboundMessageId,
+            },
+          });
+          if (!deliveryId) throw stateConflict('IM reply delivery missing');
+          await channelSource.finalize(client, {
+            branch: 'create',
+            conversationId: conversation.id,
+            runId,
+            botId: bot.id,
+            replyDeliveryId: deliveryId,
+            createdConversation,
+          });
+        } else if (wechatTask !== null) {
           await freezeRunWechat(client, {
             ownerId,
             runId,
             botName: bot.config.name,
             ...(viewer?.channelOrigin ? { channelOrigin: viewer.channelOrigin } : {}),
           });
+        }
         await deleteExpiredIdempotency(client, ownerId, key);
         await insertIdempotency(client, {
           ownerId,
@@ -954,7 +1140,7 @@ export async function startConversationRun(
         if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
           throw forbidden('owner authorization revoked');
         const binding = await findIdempotency(client, ownerId, key);
-        return binding ? replayOf(client, binding) : null;
+        return binding ? finalizeReplay(client, binding, 'conflict_recovery') : null;
       });
       if (!existing) throw err;
       started = existing;

@@ -107,6 +107,26 @@ export async function insertProactiveConversation(
   return rows[0]!.id;
 }
 
+/**
+ * Create a conversation owned by an IM inbound command or first-route admission
+ * inside the caller's existing transaction (never opens its own transaction).
+ */
+export async function insertImConversation(
+  client: PoolClient,
+  { id, ownerId, botId }: { id?: string; ownerId: string; botId: string },
+): Promise<string> {
+  const { rows } = id
+    ? await client.query<{ id: string }>(
+        'INSERT INTO conversations (id, owner_id, bot_id) VALUES ($1, $2, $3) RETURNING id',
+        [id, ownerId, botId],
+      )
+    : await client.query<{ id: string }>(
+        'INSERT INTO conversations (id, owner_id, bot_id) VALUES (gen_random_uuid(), $1, $2) RETURNING id',
+        [ownerId, botId],
+      );
+  return rows[0]!.id;
+}
+
 export async function publishBotOpening(
   client: PoolClient,
   { ownerId, botId, conversationId, claimId }: OpeningClaim,

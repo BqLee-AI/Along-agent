@@ -4,7 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import { withOwnerRead, withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { ownerRankSql } from '../../platform/scheduling/fairness.js';
 import { isActiveOwner } from '../identity/public.js';
-import { lockActiveChannelBinding } from './bindings.js';
+import { lockActiveChannelBinding, lockActiveInboundAuthRow } from './bindings.js';
 import { deriveClientId } from './idempotency.js';
 import { lockNotificationPreference } from './preferences.js';
 import { sendWechatIlink } from './providers/wechat-ilink.js';
@@ -478,6 +478,28 @@ export async function deliverOneChannelItem(
       );
       if (!binding) return skip('binding_revoked');
       if (binding.status !== 'active') return skip('binding_needs_rebind');
+
+      if (row.source_kind === 'im_run_reply' || row.source_kind === 'im_cmd_reply') {
+        const frozenEnabledAt = row.metadata_json.auth_enabled_at;
+        if (
+          typeof frozenEnabledAt !== 'string' ||
+          !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(frozenEnabledAt)
+        ) {
+          return skip('invalid_inbound_auth_metadata');
+        }
+        const auth = await lockActiveInboundAuthRow(
+          client,
+          row.owner_id,
+          row.channel_kind,
+          row.binding_id,
+        );
+        if (!auth || !auth.enabled || auth.revoked_at !== null || !auth.enabled_at_utc) {
+          return skip('inbound_auth_disabled');
+        }
+        if (auth.enabled_at_utc !== frozenEnabledAt) {
+          return skip('inbound_auth_generation_changed');
+        }
+      }
 
       // Acquire preference FOR SHARE strictly AFTER channel_bindings FOR SHARE to keep
       // Layer-3 lock ordering identical to bind/unbind/preference mutations (requires 0094).

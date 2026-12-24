@@ -25,15 +25,20 @@ import { ApiReadError } from '@/shared/http/client';
 import { instant, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { ErrorNotice, PageHeading } from '@/shared/ui/page';
 import {
+  listWechatBots,
   pairWechat,
   pollWechat,
   readNewsCsrf,
   readWechat,
+  readWechatInbound,
   readWechatPreferences,
   testWechat,
   unbindWechat,
+  writeWechatInbound,
   writeWechatPreference,
+  type WechatBotOption,
   type WechatChannelPreferences,
+  type WechatInboundState,
   type WechatPair,
   type WechatPoll,
   type WechatTestStatus,
@@ -202,6 +207,9 @@ export function WechatConnectionScreen() {
   const reduced = useReducedContentMotion();
   const [bindingId, setBindingId] = useState<string | null>();
   const [preferences, setPreferences] = useState<WechatChannelPreferences | null>(null);
+  const [inbound, setInbound] = useState<WechatInboundState | null>(null);
+  const [bots, setBots] = useState<WechatBotOption[]>([]);
+  const [selectedBotId, setSelectedBotId] = useState<string>('');
   const [revision, setRevision] = useState(0);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogMode, setDialogMode] = useState<'onboard' | 'manage'>('onboard');
@@ -234,11 +242,27 @@ export function WechatConnectionScreen() {
         setBindingId(value.binding_id);
         if (!value.binding_id) {
           setPreferences(null);
+          setInbound(null);
           return;
         }
-        void readWechatPreferences(controller.signal).then(
-          (prefs) => {
-            if (!controller.signal.aborted) setPreferences(prefs);
+        void Promise.all([
+          readWechatPreferences(controller.signal),
+          readWechatInbound(controller.signal),
+          listWechatBots(controller.signal),
+        ]).then(
+          ([prefs, inboundState, botList]) => {
+            if (controller.signal.aborted) return;
+            setPreferences(prefs);
+            setInbound(inboundState);
+            setBots(botList);
+            setSelectedBotId((prev) =>
+              inboundState.default_bot_id &&
+              botList.some((b) => b.id === inboundState.default_bot_id)
+                ? inboundState.default_bot_id
+                : prev && botList.some((b) => b.id === prev)
+                  ? prev
+                  : (botList[0]?.id ?? ''),
+            );
           },
           (failure) => {
             if (!controller.signal.aborted) setError(failureMessage(failure));
@@ -468,12 +492,80 @@ export function WechatConnectionScreen() {
     });
   }
 
+  function updateInbound(enabled: boolean, botId?: string) {
+    const targetBotId = botId ?? selectedBotId;
+    if (!bindingId) {
+      setError('当前未检测到有效的微信绑定，请刷新状态后重试。');
+      return;
+    }
+    if (enabled && !targetBotId) {
+      setError('开启双向微信对话前，请选择一个可用的默认助手并确认当前微信绑定。');
+      return;
+    }
+    const previousBotId = inbound?.default_bot_id ?? selectedBotId;
+    void perform(async (signal) => {
+      try {
+        const saved = await writeWechatInbound(
+          enabled
+            ? { enabled: true, binding_id: bindingId, default_bot_id: targetBotId }
+            : { enabled: false, binding_id: bindingId },
+          await readNewsCsrf(signal),
+          signal,
+        );
+        if (signal.aborted) return;
+        setInbound(saved);
+        if (saved.default_bot_id) setSelectedBotId(saved.default_bot_id);
+        setMessage(
+          saved.enabled
+            ? '已开启双向微信对话（仅限本人私聊，不支持回复确认审批）。'
+            : '已关闭双向微信对话。',
+        );
+      } catch (failure) {
+        if (signal.aborted) return;
+        if (
+          failure instanceof ApiReadError &&
+          (failure.status === 409 || failure.code === 'STATE_CONFLICT')
+        ) {
+          try {
+            const latest = await readWechat(signal);
+            if (!signal.aborted) {
+              setBindingId(latest.binding_id);
+              if (!latest.binding_id) {
+                setPreferences(null);
+                setInbound(null);
+                setSelectedBotId('');
+              } else {
+                const [latestPrefs, latestInbound] = await Promise.all([
+                  readWechatPreferences(signal),
+                  readWechatInbound(signal),
+                ]);
+                if (!signal.aborted) {
+                  setPreferences(latestPrefs);
+                  setInbound(latestInbound);
+                  setSelectedBotId(latestInbound.default_bot_id ?? '');
+                }
+              }
+            }
+          } catch {
+            setRevision((value) => value + 1);
+          }
+          setError('微信绑定或授权状态已变更，已刷新最新状态，请确认后重试。');
+          return;
+        }
+        // Revert optimistic selection to the server-confirmed default Bot on non-409 failure.
+        if (previousBotId) setSelectedBotId(previousBotId);
+        throw failure;
+      }
+    });
+  }
+
   function unbind() {
     void perform(async (signal) => {
       const result = await unbindWechat(await readNewsCsrf(signal), signal);
       if (signal.aborted) return;
       setBindingId(result.binding_id);
       setPreferences(null);
+      setInbound(null);
       setConfirmUnbind(false);
       setDialogOpen(false);
       setMessage('微信已解绑。');
@@ -660,6 +752,83 @@ export function WechatConnectionScreen() {
                   </div>
                   <p className="text-[11px] leading-4 text-muted-foreground">
                     关闭再重新开启不会补发旧的待发送记录；解绑或换绑后需重新开启。
+                  </p>
+                </div>
+
+                <div className="space-y-2.5 rounded-xl border border-separator bg-muted/25 p-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-sm font-medium text-foreground">双向微信对话</p>
+                      <p className="text-xs text-muted-foreground">
+                        默认关闭；仅限本人微信私聊发起对话与 /new、/bot、/stop
+                        指令，不支持群聊或回复确认审批。
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant={inbound?.enabled ? 'solid' : 'glass'}
+                      size="sm"
+                      aria-pressed={Boolean(inbound?.enabled)}
+                      disabled={
+                        busy ||
+                        confirmUnbind ||
+                        inbound === null ||
+                        inbound.binding_status === 'needs_rebind' ||
+                        (!inbound.enabled && !selectedBotId)
+                      }
+                      onClick={() => updateInbound(!inbound?.enabled)}
+                    >
+                      {inbound?.enabled ? '已开启' : '已关闭'}
+                    </Button>
+                  </div>
+                  {inbound?.binding_status === 'needs_rebind' && (
+                    <p
+                      role="alert"
+                      className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs text-foreground"
+                    >
+                      当前微信会话已失效，请解除绑定后重新扫码绑定，再按需重新开启双向对话。
+                    </p>
+                  )}
+                  <div className="flex items-center justify-between gap-3 border-t border-separator/70 pt-2.5">
+                    <label
+                      htmlFor="wechat-inbound-default-bot"
+                      className="shrink-0 text-xs font-medium text-foreground"
+                    >
+                      默认助手
+                    </label>
+                    <select
+                      id="wechat-inbound-default-bot"
+                      className="h-8 min-w-0 flex-1 rounded-control border border-border bg-surface px-2.5 text-xs text-foreground focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                      value={selectedBotId}
+                      disabled={
+                        busy ||
+                        confirmUnbind ||
+                        bots.length === 0 ||
+                        inbound?.binding_status === 'needs_rebind'
+                      }
+                      onChange={(event) => {
+                        const nextBotId = event.target.value;
+                        if (inbound?.enabled) {
+                          // When enabled, wait for server confirmation before moving displayed default Bot.
+                          if (nextBotId) updateInbound(true, nextBotId);
+                        } else {
+                          setSelectedBotId(nextBotId);
+                        }
+                      }}
+                    >
+                      {bots.length === 0 ? (
+                        <option value="">暂无可用助手</option>
+                      ) : (
+                        bots.map((bot) => (
+                          <option key={bot.id} value={bot.id}>
+                            {bot.name}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                  <p className="text-[11px] leading-4 text-muted-foreground">
+                    关闭后不会投递旧待发回复；解绑或换绑不继承本授权。微信仅可使用受限基础能力与本人提醒工具，不读取工作区、飞书文档、记忆或附件。
                   </p>
                 </div>
 

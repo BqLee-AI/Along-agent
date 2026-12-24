@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { isDeepStrictEqual } from 'node:util';
 import {
+  prepareImRunWechatReply,
   prepareRunWechatResult,
   type ExternalReplyProjection,
 } from '../agent/execution/result/wechat-summary.js';
@@ -17,6 +18,7 @@ import {
 } from '../features/approvals/public.js';
 import {
   runChannelDeliveryTick,
+  verifyInboundCmdReplySource,
   type ChannelDeliveryCandidate,
   type ChannelSendAuditSubject,
   type ChannelSendResult,
@@ -96,6 +98,7 @@ export async function listCutoverChannelCandidates(
         AND d.eligible_at <= clock_timestamp()
         AND (
           d.source_kind = 'reminder'
+          OR d.source_kind = 'im_cmd_reply'
           OR (
             d.source_kind = 'approval_notice'
             AND d.metadata_json->>'approval_kind' IN ('reminder', 'document')
@@ -206,6 +209,7 @@ export async function runUnifiedChannelDeliveryTick(
   deps: UnifiedChannelDeliveryDeps = {},
 ): Promise<{ recovered: number; processed: number }> {
   const projectReply = deps.projectReply ?? prepareRunWechatResult;
+  const projectImReply = deps.projectReply ?? prepareImRunWechatReply;
   const externalActionProjection = createExternalActionApprovalProjection({
     pool,
     config: deps.externalActionConfig ?? {},
@@ -277,8 +281,11 @@ export async function runUnifiedChannelDeliveryTick(
       case 'news':
         return verifyNewsDeliverySource(client, candidate);
       case 'bot_run':
-      case 'im_run_reply':
         return verifyBotRunDeliverySource(client, candidate, projectReply);
+      case 'im_run_reply':
+        return verifyBotRunDeliverySource(client, candidate, projectImReply);
+      case 'im_cmd_reply':
+        return verifyInboundCmdReplySource(client, candidate);
       case 'standing':
         return deps.standingTasks
           ? deps.standingTasks.verifyWechatDelivery(client, candidate)

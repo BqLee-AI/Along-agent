@@ -2,6 +2,7 @@ import type { ContextPolicy } from '@along/contracts';
 import type { PoolClient } from 'pg';
 import {
   ensureRunContextPolicy,
+  freezeImR3Context,
   freezeR3Context,
   insertAttempt,
   insertRun,
@@ -33,21 +34,44 @@ export async function initializeRun(
     selected?: ResolvedSelection;
     modelContextPolicy?: ContextPolicy;
     freezeChatHistory?: boolean;
+    freezeImHistory?: {
+      channelKind: string;
+      bindingId: string;
+      authEnabledAt: string;
+    };
     executionInputText?: string;
   },
 ) {
   const { ownerId, runId, conversationId, inputMessageId } = run;
-  const { attemptId, leaseToken, selected, modelContextPolicy, freezeChatHistory } = options;
+  const {
+    attemptId,
+    leaseToken,
+    selected,
+    modelContextPolicy,
+    freezeChatHistory,
+    freezeImHistory,
+  } = options;
   await insertRun(client, { ...run, agentRevision: AGENT_REVISION });
-  const r3Context = freezeChatHistory
-    ? await freezeR3Context(client, {
+  const r3Context = freezeImHistory
+    ? await freezeImR3Context(client, {
         ownerId,
         runId,
         conversationId,
         userMessageId: inputMessageId,
+        channelKind: freezeImHistory.channelKind,
+        bindingId: freezeImHistory.bindingId,
+        authEnabledAt: freezeImHistory.authEnabledAt,
         executionInputText: options.executionInputText,
       })
-    : undefined;
+    : freezeChatHistory
+      ? await freezeR3Context(client, {
+          ownerId,
+          runId,
+          conversationId,
+          userMessageId: inputMessageId,
+          executionInputText: options.executionInputText,
+        })
+      : undefined;
   if (selected) await bindRunSelection(client, ownerId, runId, selected);
   const contextPolicy = modelContextPolicy
     ? await ensureRunContextPolicy(client, ownerId, runId, modelContextPolicy)

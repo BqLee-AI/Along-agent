@@ -13,7 +13,11 @@ import {
   unauthorized,
   validationError,
 } from '../../platform/errors.js';
-import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/public.js';
+import {
+  isActiveOwner,
+  lockViewerAccess,
+  type ViewerAuthKind,
+} from '../../features/identity/public.js';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { getDocumentApproval } from '../../features/approvals/public.js';
 import {
@@ -229,6 +233,28 @@ export async function getRunView(
   });
 }
 
+export interface CancelChannelSource {
+  channelKind: 'wechat_ilink';
+  bindingId: string;
+  authEnabledAt: string;
+  /**
+   * Called strictly AFTER users (S), attempt (U), agent_runs (U), IM origin check,
+   * and conversations (U), and strictly BEFORE any cancellation write or notify.
+   * Return 'no_action' (e.g. route switched, already handled replay, or already terminal)
+   * to skip all cancellation mutations and post-commit aborts while committing the reply.
+   * Throw a controlled error to roll back the entire transaction if inbound auth was revoked.
+   */
+  verifyAndMark: (
+    client: PoolClient,
+    facts: {
+      runId: string;
+      conversationId: string;
+      statusBefore: RunView['status'];
+      duplicate: boolean;
+    },
+  ) => Promise<'cancel' | 'no_action'>;
+}
+
 export async function cancelConversationRun(
   deps: ConversationDeps,
   ownerId: string,
@@ -244,18 +270,44 @@ export async function cancelConversationRun(
   sessionId: string | null = null,
   extensionTokenId: string | null = null,
   authKind?: ViewerAuthKind,
+  channelSource?: CancelChannelSource,
 ): Promise<RunView> {
   const parsed = CancelRunBodySchema.safeParse(body);
   if (!parsed.success) throw validationError('invalid cancel body');
   const input = parsed.data;
   const reason = input.reason ?? 'user_cancelled';
+  let shouldAbortExecutions = true;
   const result = await withLatest(
     deps,
     ownerId,
     conversationId,
     runId,
     async (client, locked) => {
-      if (
+      if (channelSource) {
+        // Explicit account check: withLatest(..., false) skips lockRun's owner check.
+        if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) {
+          throw forbidden('owner authorization revoked');
+        }
+        // IM /stop may ONLY cancel Runs originating from this exact IM binding & generation,
+        // and NEVER Runs carrying browserUse (preventing irreversible callBrowserRunner retire under channel locks).
+        const origin = locked.run.frozen_context?.channelOrigin;
+        if (
+          !origin ||
+          origin.authKind !== 'channel_im' ||
+          origin.channelKind !== channelSource.channelKind ||
+          origin.bindingId !== channelSource.bindingId ||
+          origin.authEnabledAt !== channelSource.authEnabledAt ||
+          Boolean(locked.run.frozen_context?.browserUse)
+        ) {
+          throw forbidden('IM /stop cannot cancel this Run');
+        }
+        // Acquire conversations FOR UPDATE BEFORE entering Layer-2/Layer-3 channel locks
+        // to match commitTerminalFacts' lock order (run-state.ts:100-103).
+        await client.query('SELECT 1 FROM conversations WHERE id=$1 AND owner_id=$2 FOR UPDATE', [
+          conversationId,
+          ownerId,
+        ]);
+      } else if (
         (authKind === 'extension_token' || extensionTokenId !== null) &&
         !(await lockViewerAccess(client, ownerId, sessionId, extensionTokenId, authKind))
       )
@@ -276,6 +328,19 @@ export async function cancelConversationRun(
       ).rows[0];
       if (previous && (previous.run_id !== runId || previous.reason !== reason))
         throw stateConflict('cancel idempotency key conflict');
+      if (channelSource) {
+        // Authorize and record inbound command BEFORE mutating any Run/pause/compact state.
+        const verdict = await channelSource.verifyAndMark(client, {
+          runId,
+          conversationId,
+          statusBefore: locked.run.status,
+          duplicate: Boolean(previous),
+        });
+        if (verdict === 'no_action') {
+          shouldAbortExecutions = false;
+          return viewOf(client, locked, !!deps.modelTransport, sessionId);
+        }
+      }
       // The archived replay must stop before cancellation touches pauses or Run state.
       if (previous && locked.readOnly)
         return viewOf(client, locked, !!deps.modelTransport, sessionId);
@@ -359,7 +424,7 @@ export async function cancelConversationRun(
     false,
   );
   // Qualification has already been revoked durably before model/pipe abort.
-  if (result.status === 'cancelled') {
+  if (shouldAbortExecutions && result.status === 'cancelled') {
     activeExecutions.get(runId)?.abort();
     for (const controller of sessionAborts.get(runId) ?? []) controller.abort();
   }

@@ -1,10 +1,11 @@
-export { startConversationRun } from './admit-message.js';
+export { startConversationRun, type AdmitChannelSource } from './admit-message.js';
 export { startIdleCompact } from '../compact/start-idle-compact.js';
 export {
   getRunView,
   cancelConversationRun,
   resumeConversationRun,
   inspectReleaseWaiting,
+  type CancelChannelSource,
 } from './run-actions.js';
 export { requestConversationPause, continueConversationPause } from './pause.js';
 export { requestRuntimeCompactPause, getCompactReceipt } from '../compact/runtime-compact.js';

@@ -1166,6 +1166,22 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
       expect(await readRunWechatStatus(db.pool, { ownerId, runId: runningRun })).toBe('pending');
 
       // 3. P1-1: real production im_run_reply merge entry + real Worker 429 retry + accepted send + HTTP ?format=wechat-v1.
+      const imBotId = await seedPersonalBot(db.pool, ownerId, { config: { name: 'IM Bot' } });
+      const {
+        rows: [imAuth],
+      } = await withOwnerTransaction(db.pool, ownerId, (client) =>
+        client.query<{ enabled_at_utc: string }>(
+          `INSERT INTO channel_inbound_authorizations (
+             owner_id, channel_kind, binding_id, enabled, default_bot_id, enabled_at
+           )
+           VALUES ($1, 'wechat_ilink', $2, true, $3, clock_timestamp())
+           ON CONFLICT (owner_id, channel_kind, binding_id) DO UPDATE SET
+             enabled = true, default_bot_id = EXCLUDED.default_bot_id, enabled_at = clock_timestamp(), revoked_at = NULL
+           RETURNING to_char(enabled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS enabled_at_utc`,
+          [ownerId, bindingId, imBotId],
+        ),
+      );
+      const imAuthEnabledAt = imAuth!.enabled_at_utc;
       const imRun = await seedRun('done');
       await withTransaction(db.pool, (client) =>
         insertAttempt(client, {
@@ -1180,14 +1196,24 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
           ownerId,
           runId: imRun,
           botName: 'B',
-          channelOrigin: { authKind: 'channel_im', channelKind: 'wechat_ilink', bindingId },
+          channelOrigin: {
+            authKind: 'channel_im',
+            channelKind: 'wechat_ilink',
+            bindingId,
+            authEnabledAt: imAuthEnabledAt,
+          },
         });
         // Idempotent second call must not create duplicate im_run_reply or bot_run rows.
         await freezeRunWechat(client, {
           ownerId,
           runId: imRun,
           botName: 'B-renamed',
-          channelOrigin: { authKind: 'channel_im', channelKind: 'wechat_ilink', bindingId },
+          channelOrigin: {
+            authKind: 'channel_im',
+            channelKind: 'wechat_ilink',
+            bindingId,
+            authEnabledAt: imAuthEnabledAt,
+          },
         });
       });
       const imRows = await db.pool.query<{ source_kind: string; idempotency_key: string }>(
@@ -1233,7 +1259,12 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
           ownerId,
           runId: imSingleRun,
           botName: 'B',
-          channelOrigin: { authKind: 'channel_im', channelKind: 'wechat_ilink', bindingId },
+          channelOrigin: {
+            authKind: 'channel_im',
+            channelKind: 'wechat_ilink',
+            bindingId,
+            authEnabledAt: imAuthEnabledAt,
+          },
         }),
       );
       let singleSendCount = 0;
@@ -1404,7 +1435,12 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
           ownerId,
           runId: pausedImRun,
           botName: 'B',
-          channelOrigin: { authKind: 'channel_im', channelKind: 'wechat_ilink', bindingId },
+          channelOrigin: {
+            authKind: 'channel_im',
+            channelKind: 'wechat_ilink',
+            bindingId,
+            authEnabledAt: imAuthEnabledAt,
+          },
         });
         await enqueueChannelDelivery(c, {
           ownerId,

@@ -14,6 +14,11 @@ const CHANNEL_VERSION = '3.0.0';
 const APP_HEADERS = { 'iLink-App-Id': 'bot', 'iLink-App-ClientVersion': '196608' };
 // Leave room for the start notification inside the Native Host's 35-second request.
 export const WECHAT_ILINK_POLL_TIMEOUT_MS = 30_000;
+/**
+ * Separate timeout budget for steady-state inbound /ilink/bot/getupdates long-polling.
+ * Distinct from pairing status polling (30s) and generic outbound POSTs (15s).
+ */
+export const WECHAT_ILINK_GETUPDATES_TIMEOUT_MS = 25_000;
 const REQUEST_TIMEOUT_MS = 15_000;
 
 /**
@@ -214,6 +219,181 @@ export function openWechatIlinkPairing(
   ciphertext: string,
 ): WechatIlinkPairing {
   return pairingSchema.parse(openSecret('pairing', ownerId, id, ciphertext));
+}
+
+export type WechatIlinkInboundMessage = {
+  externalMessageId: string;
+  timestampMs: number;
+  contextToken: string;
+  kind: 'text' | 'unsupported';
+  text?: string;
+};
+
+export type WechatIlinkInboundDrop = {
+  reason:
+    | 'invalid_envelope'
+    | 'non_private_or_group'
+    | 'sender_mismatch'
+    | 'missing_message_id'
+    | 'missing_timestamp'
+    | 'missing_context_token';
+};
+
+export type WechatIlinkUpdatesResult =
+  | {
+      ok: true;
+      nextCursor: string;
+      messages: WechatIlinkInboundMessage[];
+      drops: WechatIlinkInboundDrop[];
+    }
+  | {
+      ok: false;
+      kind: 'session_expired' | 'protocol_error' | 'transport_error';
+      failureCode: string;
+    };
+
+/**
+ * Quote large integer ID/timestamp JSON fields before JSON.parse so 64-bit upstream
+ * identifiers never lose precision beyond Number.MAX_SAFE_INTEGER.
+ */
+export function parseWechatJsonLossless(rawText: string): unknown {
+  const safe = rawText.replace(
+    /("(?:message_id|msg_id|msg_svr_id|svr_id|client_id|seq|create_time_ms|create_time)"\s*:\s*)(-?\d{16,})(?=\s*[,}\]])/g,
+    '$1"$2"',
+  );
+  return JSON.parse(safe) as unknown;
+}
+
+function normalizeStableId(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 && trimmed.length <= 200 ? trimmed : null;
+  }
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+    return String(value);
+  }
+  return null;
+}
+
+function normalizeUpstreamTimestampMs(record: Record<string, unknown>): number | null {
+  const rawMs = record.create_time_ms;
+  if (rawMs !== undefined && rawMs !== null) {
+    const value = typeof rawMs === 'string' && /^\d{12,16}$/.test(rawMs) ? Number(rawMs) : rawMs;
+    if (typeof value === 'number' && Number.isFinite(value) && value > 946_684_800_000) {
+      return Math.trunc(value);
+    }
+    return null;
+  }
+  const rawSec = record.create_time;
+  if (rawSec !== undefined && rawSec !== null) {
+    const value = typeof rawSec === 'string' && /^\d{9,12}$/.test(rawSec) ? Number(rawSec) : rawSec;
+    if (typeof value === 'number' && Number.isFinite(value) && value > 946_684_800) {
+      return Math.trunc(value * 1000);
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Extract an inbound message from a single iLink /ilink/bot/getupdates entry.
+ * Q7 adapter contract: upstream ID/timestamp field names MUST be confirmed against
+ * real iLink traffic during §4.4 verification; never fabricate a content-hash ID
+ * or default a missing timestamp to local clock time (fail-closed).
+ */
+export function parseWechatIlinkInboundEntry(
+  candidate: unknown,
+  expectedRecipient: string,
+): { ok: true; message: WechatIlinkInboundMessage } | { ok: false; drop: WechatIlinkInboundDrop } {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return { ok: false, drop: { reason: 'invalid_envelope' } };
+  }
+  const rec = candidate as Record<string, unknown>;
+  if (rec.message_type !== 1) {
+    return { ok: false, drop: { reason: 'non_private_or_group' } };
+  }
+  if (rec.group_id !== undefined && rec.group_id !== null && rec.group_id !== '') {
+    return { ok: false, drop: { reason: 'non_private_or_group' } };
+  }
+  if (rec.from_user_id !== expectedRecipient) {
+    return { ok: false, drop: { reason: 'sender_mismatch' } };
+  }
+  const externalMessageId =
+    normalizeStableId(rec.msg_id) ??
+    normalizeStableId(rec.message_id) ??
+    normalizeStableId(rec.msg_svr_id) ??
+    normalizeStableId(rec.svr_id) ??
+    normalizeStableId(rec.seq);
+  if (!externalMessageId) {
+    return { ok: false, drop: { reason: 'missing_message_id' } };
+  }
+  const timestampMs = normalizeUpstreamTimestampMs(rec);
+  if (timestampMs === null) {
+    return { ok: false, drop: { reason: 'missing_timestamp' } };
+  }
+  const contextToken =
+    typeof rec.context_token === 'string' && rec.context_token.length > 0
+      ? rec.context_token
+      : null;
+  if (!contextToken) {
+    return { ok: false, drop: { reason: 'missing_context_token' } };
+  }
+  const itemList = Array.isArray(rec.item_list) ? rec.item_list : [];
+  const textParts: string[] = [];
+  let hasNonText = false;
+  for (const rawItem of itemList) {
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      hasNonText = true;
+      continue;
+    }
+    const item = rawItem as { type?: unknown; text_item?: { text?: unknown } };
+    if (item.type === 1 && typeof item.text_item?.text === 'string') {
+      textParts.push(item.text_item.text);
+    } else {
+      hasNonText = true;
+    }
+  }
+  if (textParts.length > 0 && !hasNonText) {
+    return {
+      ok: true,
+      message: {
+        externalMessageId,
+        timestampMs,
+        contextToken,
+        kind: 'text',
+        text: textParts.join('\n'),
+      },
+    };
+  }
+  return {
+    ok: true,
+    message: {
+      externalMessageId,
+      timestampMs,
+      contextToken,
+      kind: 'unsupported',
+    },
+  };
+}
+
+/**
+ * Re-seal an existing binding ciphertext with a refreshed context_token while
+ * preserving the binding's origin, token, botId, and recipient unchanged.
+ */
+export function refreshWechatIlinkContextToken(
+  ownerId: string,
+  bindingId: string,
+  ciphertext: string,
+  expectedRecipient: string,
+  contextToken: string,
+): string {
+  const credential = deliveryCredentialSchema.parse(
+    openSecret('binding', ownerId, bindingId, ciphertext),
+  );
+  if (credential.recipient !== expectedRecipient) {
+    throw new Error('recipient mismatch');
+  }
+  return sealWechatIlinkBinding(ownerId, bindingId, { ...credential, contextToken });
 }
 
 export function createWechatIlinkProvider(
@@ -449,11 +629,89 @@ export function createWechatIlinkProvider(
     },
 
     send,
+
+    async pullUpdates(
+      ciphertext: string,
+      ownerId: string,
+      bindingId: string,
+      expectedRecipient: string,
+      cursor: string,
+      options?: { timeoutMs?: number },
+    ): Promise<WechatIlinkUpdatesResult> {
+      let url: URL;
+      let init: RequestInit;
+      try {
+        const credential = deliveryCredentialSchema.parse(
+          openSecret('binding', ownerId, bindingId, ciphertext),
+        );
+        if (credential.recipient !== expectedRecipient) {
+          return { ok: false, kind: 'protocol_error', failureCode: 'recipient_mismatch' };
+        }
+        url = new URL('/ilink/bot/getupdates', trustedOrigin(credential.origin));
+        const timeoutMs = options?.timeoutMs ?? WECHAT_ILINK_GETUPDATES_TIMEOUT_MS;
+        init = {
+          ...post({ base_info: baseInfo, get_updates_buf: cursor }, credential.token),
+          signal: AbortSignal.timeout(timeoutMs),
+        };
+      } catch {
+        return { ok: false, kind: 'protocol_error', failureCode: 'credential_unavailable' };
+      }
+
+      try {
+        const response = await fetcher(url, init);
+        if (!response.ok) {
+          return { ok: false, kind: 'transport_error', failureCode: `http_${response.status}` };
+        }
+        const parsedRaw = parseWechatJsonLossless(await response.text());
+        const updates = updatesSchema.safeParse(parsedRaw);
+        if (!updates.success) {
+          return { ok: false, kind: 'protocol_error', failureCode: 'invalid_updates_envelope' };
+        }
+        if (updates.data.ret === -14 || updates.data.errcode === -14) {
+          return { ok: false, kind: 'session_expired', failureCode: 'ilink_-14' };
+        }
+        if (
+          (updates.data.ret !== undefined && updates.data.ret !== 0) ||
+          (updates.data.errcode !== undefined && updates.data.errcode !== 0)
+        ) {
+          return {
+            ok: false,
+            kind: 'protocol_error',
+            failureCode: `ilink_${updates.data.errcode ?? updates.data.ret}`,
+          };
+        }
+        const messages: WechatIlinkInboundMessage[] = [];
+        const drops: WechatIlinkInboundDrop[] = [];
+        for (const candidate of updates.data.msgs ?? []) {
+          const parsed = parseWechatIlinkInboundEntry(candidate, expectedRecipient);
+          if (parsed.ok) messages.push(parsed.message);
+          else drops.push(parsed.drop);
+        }
+        return {
+          ok: true,
+          nextCursor: updates.data.get_updates_buf || cursor,
+          messages,
+          drops,
+        };
+      } catch {
+        return { ok: false, kind: 'transport_error', failureCode: 'transport_error' };
+      }
+    },
   } satisfies ChannelAdapter & {
     begin(): Promise<{ pairing: WechatIlinkPairing; qrDataUrl: string }>;
     poll(pairing: WechatIlinkPairing, pin?: string): Promise<WechatIlinkPoll>;
+    pullUpdates(
+      ciphertext: string,
+      ownerId: string,
+      bindingId: string,
+      expectedRecipient: string,
+      cursor: string,
+      options?: { timeoutMs?: number },
+    ): Promise<WechatIlinkUpdatesResult>;
   };
 }
 
 // Callers must hold a committed send permit (or explicit user-triggered /test check) before calling.
-export const sendWechatIlink = createWechatIlinkProvider((input, init) => fetch(input, init)).send;
+const defaultWechatProvider = createWechatIlinkProvider((input, init) => fetch(input, init));
+export const sendWechatIlink = defaultWechatProvider.send;
+export const pullWechatIlinkUpdates = defaultWechatProvider.pullUpdates;

@@ -43,6 +43,7 @@ import { createMemoryController, memoryWriteScopes } from '../features/memory/co
 import { syncDefaultAccountMemoryGrantInTx } from '../features/memory/public.js';
 import { createNewsController } from '../features/news-briefings/controller.js';
 import {
+  channelInboundWritePath,
   channelPreferenceWritePath,
   createChannelsController,
 } from '../features/channels/controller.js';
@@ -225,6 +226,8 @@ export function createApp(deps: AppDeps) {
           (request.method === 'DELETE' && pathname === '/api/v1/channels/wechat');
         const channelPrefWrite =
           request.method === 'PUT' && pathname === channelPreferenceWritePath;
+        const channelInboundWrite =
+          request.method === 'PUT' && pathname === channelInboundWritePath;
         const skillPatch = isSkillPatch(request.method, pathname);
         const mcpServerPatch = isMcpServerPatch(request.method, pathname);
         const storageDelete =
@@ -235,6 +238,7 @@ export function createApp(deps: AppDeps) {
         if (
           !newsWrite &&
           !channelPrefWrite &&
+          !channelInboundWrite &&
           !storageDelete &&
           !workspaceDelete &&
           !skillPatch &&
@@ -247,6 +251,7 @@ export function createApp(deps: AppDeps) {
         if (
           newsWrite ||
           channelPrefWrite ||
+          channelInboundWrite ||
           storageDelete ||
           workspaceDelete ||
           skillPatch ||
