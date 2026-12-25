@@ -52,6 +52,60 @@ function sha256(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex');
 }
 
+function sandboxFrozenContext(overrides: Record<string, unknown> = {}) {
+  const now = new Date().toISOString();
+  return {
+    confirmedTimezone: null,
+    anchorReceivedAtUtc: now,
+    receivedAtUtc: now,
+    foldChoice: 'none' as const,
+    rulesetId: 'test',
+    tzdbVersion: '2025a',
+    aliasVersion: 'unavailable',
+    available: false,
+    workspaceGrant: null,
+    authorizationRevision: 'delegation/1' as const,
+    sandboxMounts: [],
+    sandboxInputSources: [],
+    ...overrides,
+  };
+}
+
+function sandboxOkResult(stdout = 'ok', durationMs = 10, runtime: 'node' | 'python' = 'node') {
+  return {
+    status: 'ok' as const,
+    result: {
+      kind: 'sandbox_run' as const,
+      runtime,
+      status: 'ok' as const,
+      exit_code: 0 as const,
+      duration_ms: durationMs,
+      stdout,
+      stderr: '',
+      stdout_truncated: false,
+      stderr_truncated: false,
+      artifacts: [],
+      untrusted_source: 'sandbox_output' as const,
+    },
+  };
+}
+
+function runnerOkJson(jobId: unknown, overrides: Record<string, unknown> = {}) {
+  return {
+    job_id: jobId,
+    status: 'ok',
+    exit_code: 0,
+    stdout: 'ok',
+    stderr: '',
+    stdout_truncated: false,
+    stderr_truncated: false,
+    duration_ms: 15,
+    artifacts: [],
+    rejected_outputs: [],
+    ...overrides,
+  };
+}
+
 class MemoryStorage implements ObjectStorage {
   readonly objects = new Map<string, { bytes: Buffer; contentType: string; sha256: string }>();
   async put(key: string, bytes: Buffer, contentType: string, digest: string): Promise<void> {
@@ -88,9 +142,6 @@ dbTests(
     const workerRole = `along_worker_sb_${suffix}`;
     const appPw = randomBytes(18).toString('hex');
     const workerPw = randomBytes(18).toString('hex');
-    let testUrl: string;
-    let appUrl: string;
-    let workerUrl: string;
     let pool: pg.Pool;
     let appPool: pg.Pool;
     let workerPool: pg.Pool;
@@ -102,7 +153,7 @@ dbTests(
       const url = new URL(connectionString!);
       url.pathname = `/${dbName}`;
       url.search = '';
-      testUrl = url.toString();
+      const testUrl = url.toString();
 
       const migrator = new pg.Client({ connectionString: testUrl });
       await migrator.connect();
@@ -112,11 +163,9 @@ dbTests(
         for (const file of files) {
           await migrator.query(await readFile(new URL(file, migrationsDir), 'utf8'));
         }
-        const initRoles = await readFile(
-          new URL('../../../../infra/db/init-roles.sql', import.meta.url),
-          'utf8',
+        await migrator.query(
+          await readFile(new URL('../../../../infra/db/init-roles.sql', import.meta.url), 'utf8'),
         );
-        await migrator.query(initRoles);
         await migrator.query(
           `CREATE ROLE "${appRole}" NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS LOGIN PASSWORD '${appPw}' IN ROLE along_app`,
         );
@@ -130,15 +179,13 @@ dbTests(
       const app = new URL(testUrl);
       app.username = appRole;
       app.password = appPw;
-      appUrl = app.toString();
       const worker = new URL(testUrl);
       worker.username = workerRole;
       worker.password = workerPw;
-      workerUrl = worker.toString();
 
       pool = new pg.Pool({ connectionString: testUrl, max: 8 });
-      appPool = new pg.Pool({ connectionString: appUrl, max: 8 });
-      workerPool = new pg.Pool({ connectionString: workerUrl, max: 4 });
+      appPool = new pg.Pool({ connectionString: app.toString(), max: 8 });
+      workerPool = new pg.Pool({ connectionString: worker.toString(), max: 4 });
 
       for (const key of [
         'OBJECT_STORAGE_ENDPOINT',
@@ -168,13 +215,88 @@ dbTests(
       await admin.end();
     });
 
-    async function seedRun(ownerId: string) {
+    type SeededRun = {
+      ownerId: string;
+      botId: string;
+      convId: string;
+      msgId: string;
+      runId: string;
+      attemptId: string;
+      invId: string;
+    };
+
+    const insertSandboxInvocation = async (
+      tx: pg.PoolClient,
+      s: SeededRun,
+      options: {
+        id?: string;
+        callKey: string;
+        attemptId?: string;
+        args?: unknown;
+        frozen?: Record<string, unknown>;
+        completedResult?: unknown;
+      },
+    ) => {
+      const id = options.id ?? randomUUID();
+      const attemptId = options.attemptId ?? s.attemptId;
+      const digest = digestInvocationArgs(options.args ?? {});
+      const frozen = JSON.stringify(sandboxFrozenContext(options.frozen));
+      const reqId = randomUUID();
+      if (options.completedResult !== undefined) {
+        await tx.query(
+          `INSERT INTO tool_invocations
+             (invocation_id, owner_id, conversation_id, run_id, call_key, first_attempt_id,
+              first_request_id, tool_id, args_hash, args_bytes, execution_kind, frozen_context,
+              state, outcome_kind, result_version, accepted_result, accepted_attempt_id,
+              accepted_request_id, accepted_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'sandbox_run',$8,$9,'non_transactional',$10::jsonb,
+                   'completed','success',1,$11::jsonb,$6,$7,now())`,
+          [
+            id,
+            s.ownerId,
+            s.convId,
+            s.runId,
+            options.callKey,
+            attemptId,
+            reqId,
+            digest.argsHash,
+            digest.argsBytes,
+            frozen,
+            JSON.stringify(options.completedResult),
+          ],
+        );
+      } else {
+        await tx.query(
+          `INSERT INTO tool_invocations
+             (invocation_id, owner_id, conversation_id, run_id, call_key, first_attempt_id,
+              first_request_id, tool_id, args_hash, args_bytes, execution_kind, frozen_context, state)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'sandbox_run',$8,$9,'non_transactional',$10::jsonb,'reserved')`,
+          [
+            id,
+            s.ownerId,
+            s.convId,
+            s.runId,
+            options.callKey,
+            attemptId,
+            reqId,
+            digest.argsHash,
+            digest.argsBytes,
+            frozen,
+          ],
+        );
+      }
+      return id;
+    };
+
+    async function seedRun(ownerId: string): Promise<SeededRun> {
       const botId = randomUUID();
       const convId = randomUUID();
       const msgId = randomUUID();
       const runId = randomUUID();
       const attemptId = randomUUID();
       const invId = randomUUID();
+      const seeded: SeededRun = { ownerId, botId, convId, msgId, runId, attemptId, invId };
+      const now = new Date().toISOString();
       await withOwnerTransaction(pool, ownerId, async (client) => {
         await client.query(
           'INSERT INTO users(id, auth_email) VALUES ($1, $2) ON CONFLICT DO NOTHING',
@@ -182,7 +304,7 @@ dbTests(
         );
         await client.query(
           `INSERT INTO identity_account_admissions(user_id, source, admitted_at)
-         VALUES ($1,'installation_admin',now()) ON CONFLICT DO NOTHING`,
+           VALUES ($1,'installation_admin',now()) ON CONFLICT DO NOTHING`,
           [ownerId],
         );
         await client.query(
@@ -208,14 +330,14 @@ dbTests(
         ]);
         await client.query(
           `INSERT INTO messages(id, owner_id, conversation_id, role, content, request_id)
-         VALUES ($1,$2,$3,'user','make a chart',$4)`,
+           VALUES ($1,$2,$3,'user','make a chart',$4)`,
           [msgId, ownerId, convId, randomUUID()],
         );
         await client.query(
           `INSERT INTO agent_runs
-           (id, owner_id, conversation_id, input_message_id, agent_revision, mode, execution, status,
-            budget_max_iterations, budget_max_tokens, tools_allowlist, frozen_context)
-         VALUES ($1,$2,$3,$4,'v1','chat','harness','running',10,10000,$5::jsonb,$6::jsonb)`,
+             (id, owner_id, conversation_id, input_message_id, agent_revision, mode, execution, status,
+              budget_max_iterations, budget_max_tokens, tools_allowlist, frozen_context)
+           VALUES ($1,$2,$3,$4,'v1','chat','harness','running',10,10000,$5::jsonb,$6::jsonb)`,
           [
             runId,
             ownerId,
@@ -228,8 +350,8 @@ dbTests(
               execution_lifecycle: 'server-owned',
               sandboxEnabled: true,
               confirmedTimezone: null,
-              anchorReceivedAtUtc: new Date().toISOString(),
-              receivedAtUtc: new Date().toISOString(),
+              anchorReceivedAtUtc: now,
+              receivedAtUtc: now,
               foldChoice: 'none',
               rulesetId: 'test',
               tzdbVersion: '2025a',
@@ -238,627 +360,126 @@ dbTests(
           ],
         );
         await client.query(
-          `INSERT INTO run_attempts(id, owner_id, run_id, attempt_no, status)
-         VALUES ($1,$2,$3,1,'running')`,
+          `INSERT INTO run_attempts(id, owner_id, run_id, attempt_no, status) VALUES ($1,$2,$3,1,'running')`,
           [attemptId, ownerId, runId],
         );
-        await client.query(
-          `INSERT INTO tool_invocations
-           (invocation_id, owner_id, conversation_id, run_id, call_key, first_attempt_id,
-            first_request_id, tool_id, args_hash, args_bytes, execution_kind, frozen_context, state)
-         VALUES ($1,$2,$3,$4,'harness/1',$5,$6,'sandbox_run',$7,2,'non_transactional',$8::jsonb,'reserved')`,
-          [
-            invId,
-            ownerId,
-            convId,
-            runId,
-            attemptId,
-            randomUUID(),
-            digestInvocationArgs({}).argsHash,
-            JSON.stringify({
-              confirmedTimezone: null,
-              anchorReceivedAtUtc: new Date().toISOString(),
-              receivedAtUtc: new Date().toISOString(),
-              foldChoice: 'none',
-              rulesetId: 'test',
-              tzdbVersion: '2025a',
-              aliasVersion: 'unavailable',
-              available: false,
-              workspaceGrant: null,
-              authorizationRevision: 'delegation/1',
-              sandboxMounts: [],
-              sandboxInputSources: [],
-            }),
-          ],
-        );
+        await insertSandboxInvocation(client, seeded, { id: invId, callKey: 'harness/1' });
       });
-      return { ownerId, botId, convId, msgId, runId, attemptId, invId };
+      return seeded;
     }
 
-    it('enforces run_artifacts / run_chart_inspections RLS, composite FKs, and real along_app/along_worker privileges', async () => {
-      const a = await seedRun(randomUUID());
-      const b = await seedRun(randomUUID());
-      const objId = randomUUID();
-      const chartBytes = makePng();
-      const digest = sha256(chartBytes);
-
-      let artifactId = '';
-      await withOwnerTransaction(appPool, a.ownerId, async (client) => {
-        await client.query(
-          `INSERT INTO stored_objects
-           (id, owner_id, category, storage_key, original_filename, content_type, byte_size, sha256, status, bound)
-         VALUES ($1,$2,'sandbox_artifact',$3,'chart.png','image/png',$4,$5,'committed',true)`,
-          [
-            objId,
-            a.ownerId,
-            `owners/${a.ownerId}/sandbox_artifact/${objId}`,
-            chartBytes.length,
-            digest,
-          ],
-        );
-        const inserted = await insertRunArtifacts(client, {
-          ownerId: a.ownerId,
-          conversationId: a.convId,
-          runId: a.runId,
-          invocationId: a.invId,
-          artifacts: [
-            {
-              objectId: objId,
-              filename: 'chart.png',
-              contentType: 'image/png',
-              byteSize: chartBytes.length,
-              sha256: digest,
-              kind: 'image',
-            },
-          ],
-        });
-        artifactId = inserted[0]!.id;
-        await recordChartInspection(client, {
-          ownerId: a.ownerId,
-          runId: a.runId,
-          artifactId,
-          invocationId: a.invId,
-        });
-        const seen = await listInspectedChartArtifactIds(client, a.ownerId, a.runId);
-        expect(seen.has(artifactId)).toBe(true);
-      });
-
-      // Cross-owner RLS isolation on along_app
-      const bRows = await withOwnerRead(
-        appPool,
-        b.ownerId,
-        async (client) =>
-          (await client.query('SELECT id FROM run_artifacts WHERE id=$1', [artifactId])).rows,
-      );
-      expect(bRows).toEqual([]);
-
-      // P2-2: Composite FK precise red tests using a real valid stored_objects.id,
-      // mutating ONE FK dimension at a time and asserting SQLSTATE 23503 + exact constraint name.
-      const extraObjId = randomUUID();
-      await withOwnerTransaction(appPool, a.ownerId, async (client) => {
-        await client.query(
-          `INSERT INTO stored_objects
-           (id, owner_id, category, storage_key, original_filename, content_type, byte_size, sha256, status, bound)
-         VALUES ($1,$2,'sandbox_artifact',$3,'extra.png','image/png',$4,$5,'committed',true)`,
-          [
-            extraObjId,
-            a.ownerId,
-            `owners/${a.ownerId}/sandbox_artifact/${extraObjId}`,
-            chartBytes.length,
-            digest,
-          ],
-        );
-      });
-      const fkCases: Array<{
-        label: string;
-        ownerId: string;
-        convId: string;
-        runId: string;
-        invId: string;
-        objectId: string;
-        constraintMatch: RegExp;
-      }> = [
-        {
-          label: 'wrong run_id',
-          ownerId: a.ownerId,
-          convId: a.convId,
-          runId: b.runId,
-          invId: a.invId,
-          objectId: extraObjId,
-          constraintMatch: /^run_artifacts_run_id_owner_id_conversation_id_fkey$/,
+    const toolContextFor = (
+      s: SeededRun,
+      ownership: RunOwnership,
+      overrides: Record<string, unknown> = {},
+    ) => {
+      const now = new Date().toISOString();
+      return {
+        ownerId: s.ownerId,
+        conversationId: s.convId,
+        runId: s.runId,
+        attemptId: s.attemptId,
+        ownership,
+        requestId: randomUUID(),
+        allowlist: ['list_tasks', 'sandbox_run'],
+        authorizationRevision: 'delegation/1' as const,
+        confirmedTimezone: null,
+        anchorReceivedAtUtc: now,
+        receivedAtUtc: now,
+        foldChoice: 'none' as const,
+        timeContext: {
+          available: false as const,
+          ruleset_id: 'test',
+          tzdb_version: '2025a',
+          missing: [],
         },
-        {
-          label: 'wrong invocation_id',
-          ownerId: a.ownerId,
-          convId: a.convId,
-          runId: a.runId,
-          invId: b.invId,
-          objectId: extraObjId,
-          constraintMatch: /^run_artifacts_owner_id_conversation_id_run_id_inv/,
-        },
-        {
-          label: 'cross owner_id',
-          ownerId: b.ownerId,
-          convId: b.convId,
-          runId: b.runId,
-          invId: b.invId,
-          objectId: extraObjId,
-          constraintMatch: /^run_artifacts_owner_id_object_id_fkey$/,
-        },
-      ];
-      for (const tc of fkCases) {
-        let caught: { code?: string; constraint?: string } | undefined;
-        try {
-          await withOwnerTransaction(appPool, tc.ownerId, async (client) => {
-            await client.query(
-              `INSERT INTO run_artifacts
-               (id, owner_id, conversation_id, run_id, invocation_id, object_id,
-                filename, content_type, byte_size, sha256, kind)
-             VALUES ($1,$2,$3,$4,$5,$6,'x.png','image/png',$7,$8,'image')`,
-              [
-                randomUUID(),
-                tc.ownerId,
-                tc.convId,
-                tc.runId,
-                tc.invId,
-                tc.objectId,
-                chartBytes.length,
-                digest,
-              ],
-            );
-          });
-        } catch (err) {
-          caught = err as { code?: string; constraint?: string };
-        }
-        expect(caught?.code, tc.label).toBe('23503');
-        expect(caught?.constraint, tc.label).toMatch(tc.constraintMatch);
-      }
-
-      // along_app cannot UPDATE or DELETE run_artifacts
-      await expect(
-        withOwnerTransaction(appPool, a.ownerId, (client) =>
-          client.query("UPDATE run_artifacts SET filename='hack.png' WHERE id=$1", [artifactId]),
-        ),
-      ).rejects.toThrow(/permission denied/i);
-      await expect(
-        withOwnerTransaction(appPool, a.ownerId, (client) =>
-          client.query('DELETE FROM run_artifacts WHERE id=$1', [artifactId]),
-        ),
-      ).rejects.toThrow(/permission denied/i);
-
-      // along_worker can SELECT but cannot INSERT run_artifacts
-      const workerSeen = await withOwnerRead(
-        workerPool,
-        a.ownerId,
-        async (client) =>
-          (await client.query('SELECT id FROM run_artifacts WHERE id=$1', [artifactId])).rows,
-      );
-      expect(workerSeen).toHaveLength(1);
-      await expect(
-        withOwnerTransaction(workerPool, a.ownerId, (client) =>
-          client.query(
-            `INSERT INTO run_artifacts
-             (id, owner_id, conversation_id, run_id, invocation_id, object_id,
-              filename, content_type, byte_size, sha256, kind)
-           VALUES ($1,$2,$3,$4,$5,$6,'w.png','image/png',10,$7,'image')`,
-            [randomUUID(), a.ownerId, a.convId, a.runId, a.invId, randomUUID(), digest],
-          ),
-        ),
-      ).rejects.toThrow(/permission denied/i);
-    });
-
-    it('excludes sandbox_run, run_artifacts, and message_attachments from WeChat terminal summary (with positive control)', async () => {
-      const seedDoneRun = async () => {
-        const s = await seedRun(randomUUID());
-        await withOwnerTransaction(appPool, s.ownerId, async (client) => {
-          await client.query(
-            `UPDATE agent_runs SET status='done', goal_result=$2::jsonb WHERE id=$1`,
-            [
-              s.runId,
-              JSON.stringify({
-                status: 'completed',
-                answer: '任务已完成，共整理 3 条结果。',
-                outcomes: [
-                  {
-                    description: '已核对并汇总结果',
-                    status: 'achieved',
-                    receipt_refs: [],
-                  },
-                ],
-                clarification: null,
-              }),
-            ],
-          );
-        });
-        return s;
+        ...overrides,
       };
+    };
 
-      // P2-1: True positive control — clean done Run MUST produce a non-null summary.
-      const clean = await seedDoneRun();
-      const positive = await withOwnerRead(appPool, clean.ownerId, (client) =>
+    const acquireAndBind = async (s: SeededRun) => {
+      const ownership = await RunOwnership.tryAcquire(appPool, s.runId, s.ownerId);
+      if (!ownership) throw new Error('expected RunOwnership');
+      await withOwnerTransaction(appPool, s.ownerId, (tx) =>
+        tx.query('UPDATE run_attempts SET lease_token=$2 WHERE id=$1', [
+          s.attemptId,
+          ownership.token,
+        ]),
+      );
+      return ownership;
+    };
+
+    const insertCommittedObject = async (
+      tx: pg.PoolClient,
+      ownerId: string,
+      category: 'sandbox_artifact' | 'attachment',
+      filename: string,
+      contentType: string,
+      byteSize: number,
+      digest: string,
+    ) => {
+      const objId = randomUUID();
+      await tx.query(
+        `INSERT INTO stored_objects
+           (id, owner_id, category, storage_key, original_filename, content_type, byte_size, sha256, status, bound)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'committed',true)`,
+        [
+          objId,
+          ownerId,
+          category,
+          `owners/${ownerId}/${category}/${objId}`,
+          filename,
+          contentType,
+          byteSize,
+          digest,
+        ],
+      );
+      return objId;
+    };
+
+    const readWechatSummary = (s: SeededRun) =>
+      withOwnerRead(appPool, s.ownerId, (client) =>
         prepareRunWechatResult(
           client,
-          { ownerId: clean.ownerId, conversationId: clean.convId, runId: clean.runId },
+          { ownerId: s.ownerId, conversationId: s.convId, runId: s.runId },
           'Sandbox Bot',
         ),
       );
-      expect(positive).not.toBeNull();
-      expect(positive).toContain('任务已完成');
 
-      // Negative control 1: completed artifact-less failed sandbox_run call.
-      const withFailedSandbox = await seedDoneRun();
-      await withOwnerTransaction(appPool, withFailedSandbox.ownerId, async (client) => {
-        await client.query(`UPDATE tool_invocations SET state='unknown' WHERE invocation_id=$1`, [
-          withFailedSandbox.invId,
-        ]);
-        await client.query(
-          `UPDATE tool_invocations
-           SET state='completed', outcome_kind='failed', result_version=1,
-               accepted_result=$2::jsonb, accepted_attempt_id=$3,
-               accepted_request_id=$4, accepted_at=now()
-         WHERE invocation_id=$1`,
-          [
-            withFailedSandbox.invId,
-            JSON.stringify({
-              status: 'failed',
-              error: { code: 'SANDBOX_RUNTIME_ERROR', message: 'boom' },
-            }),
-            withFailedSandbox.attemptId,
-            randomUUID(),
-          ],
-        );
-      });
-      expect(
-        await withOwnerRead(appPool, withFailedSandbox.ownerId, (client) =>
-          prepareRunWechatResult(
-            client,
-            {
-              ownerId: withFailedSandbox.ownerId,
-              conversationId: withFailedSandbox.convId,
-              runId: withFailedSandbox.runId,
-            },
-            'Sandbox Bot',
-          ),
-        ),
-      ).toBeNull();
+    const readUsage = (ownerId: string) =>
+      withOwnerRead(
+        appPool,
+        ownerId,
+        async (tx) =>
+          (
+            await tx.query(
+              'SELECT committed_bytes, pending_bytes, object_count FROM owner_storage_usage WHERE owner_id=$1',
+              [ownerId],
+            )
+          ).rows[0],
+      );
 
-      // Negative control 2: run_artifacts row alone (without changing tool_invocations state).
-      const withArtifact = await seedDoneRun();
-      const artObjId = randomUUID();
-      const pngBytes = makePng();
-      const pngDigest = sha256(pngBytes);
-      await withOwnerTransaction(appPool, withArtifact.ownerId, async (client) => {
-        await client.query(
-          `INSERT INTO stored_objects
-           (id, owner_id, category, storage_key, original_filename, content_type, byte_size, sha256, status, bound)
-         VALUES ($1,$2,'sandbox_artifact',$3,'a.png','image/png',$4,$5,'committed',true)`,
-          [
-            artObjId,
-            withArtifact.ownerId,
-            `owners/${withArtifact.ownerId}/sandbox_artifact/${artObjId}`,
-            pngBytes.length,
-            pngDigest,
-          ],
-        );
-        await insertRunArtifacts(client, {
-          ownerId: withArtifact.ownerId,
-          conversationId: withArtifact.convId,
-          runId: withArtifact.runId,
-          invocationId: withArtifact.invId,
-          artifacts: [
-            {
-              objectId: artObjId,
-              filename: 'a.png',
-              contentType: 'image/png',
-              byteSize: pngBytes.length,
-              sha256: pngDigest,
-              kind: 'image',
-            },
-          ],
-        });
-      });
-      expect(
-        await withOwnerRead(appPool, withArtifact.ownerId, (client) =>
-          prepareRunWechatResult(
-            client,
-            {
-              ownerId: withArtifact.ownerId,
-              conversationId: withArtifact.convId,
-              runId: withArtifact.runId,
-            },
-            'Sandbox Bot',
-          ),
-        ),
-      ).toBeNull();
+    const readInvState = (s: SeededRun) =>
+      withOwnerRead(
+        appPool,
+        s.ownerId,
+        async (c) =>
+          (await c.query('SELECT state FROM tool_invocations WHERE invocation_id=$1', [s.invId]))
+            .rows[0].state,
+      );
 
-      // Negative control 3: message_attachments on input message.
-      const withAttachment = await seedDoneRun();
-      const attObjId = randomUUID();
-      await withOwnerTransaction(appPool, withAttachment.ownerId, async (client) => {
-        await client.query(
-          `INSERT INTO stored_objects
-           (id, owner_id, category, storage_key, original_filename, content_type, byte_size, sha256, status, bound)
-         VALUES ($1,$2,'attachment',$3,'in.pdf','application/pdf',16,$4,'committed',true)`,
-          [
-            attObjId,
-            withAttachment.ownerId,
-            `owners/${withAttachment.ownerId}/attachment/${attObjId}`,
-            pngDigest,
-          ],
-        );
-        await client.query(
-          `INSERT INTO message_attachments
-           (id, owner_id, conversation_id, message_id, object_id, position, filename, content_type, byte_size, sha256, kind, parse_status, extracted_meta)
-         VALUES ($1,$2,$3,$4,$5,0,'in.pdf','application/pdf',16,$6,'pdf','ready','{}'::jsonb)`,
-          [
-            randomUUID(),
-            withAttachment.ownerId,
-            withAttachment.convId,
-            withAttachment.msgId,
-            attObjId,
-            pngDigest,
-          ],
-        );
-      });
-      expect(
-        await withOwnerRead(appPool, withAttachment.ownerId, (client) =>
-          prepareRunWechatResult(
-            client,
-            {
-              ownerId: withAttachment.ownerId,
-              conversationId: withAttachment.convId,
-              runId: withAttachment.runId,
-            },
-            'Sandbox Bot',
-          ),
-        ),
-      ).toBeNull();
-    });
-
-    it('stages, batch-commits in sorted lock order, idempotently releases pending, GCs expired, and blocks client commit/downloadUrl', async () => {
-      const server = Bun.serve({
-        port: 0,
-        async fetch(req) {
-          const key = new URL(req.url).pathname.replace(/^\/bucket\//, '');
-          if (req.method === 'PUT') {
-            const bytes = Buffer.from(await req.arrayBuffer());
-            await memStorage.put(
-              key,
-              bytes,
-              req.headers.get('content-type') || 'application/octet-stream',
-              sha256(bytes),
-            );
-            return new Response(null, { status: 200, headers: { etag: '"e1"' } });
-          }
-          if (req.method === 'HEAD') {
-            const meta = await memStorage.head(key);
-            if (!meta) return new Response(null, { status: 404 });
-            return new Response(null, {
-              status: 200,
-              headers: { 'content-length': String(meta.byteSize), etag: meta.etag! },
-            });
-          }
-          if (req.method === 'DELETE') {
-            await memStorage.delete(key);
-            return new Response(null, { status: 204 });
-          }
-          return new Response(null, { status: 404 });
-        },
-      });
-      process.env.OBJECT_STORAGE_ENDPOINT = `http://127.0.0.1:${server.port}`;
-      process.env.OBJECT_STORAGE_BUCKET = 'bucket';
-      process.env.OBJECT_STORAGE_ACCESS_KEY_ID = 'test';
-      process.env.OBJECT_STORAGE_SECRET_ACCESS_KEY = 'secret-test-key';
-      process.env.OBJECT_STORAGE_FORCE_PATH_STYLE = 'true';
-
-      try {
-        const ownerId = randomUUID();
-        await withOwnerTransaction(pool, ownerId, (c) =>
-          c.query('INSERT INTO users(id, auth_email) VALUES ($1,$2)', [
-            ownerId,
-            `${ownerId}@st.test`,
-          ]),
-        );
-
-        // 1. Stage 2 pending sandbox_artifact objects; commitUpload & downloadUrl must both refuse.
-        const p1 = await stagePendingBytes(
-          appPool,
-          ownerId,
-          'sandbox_artifact',
-          Buffer.from('one'),
-          'text/plain',
-          { filename: 'one.txt' },
-        );
-        const p2 = await stagePendingBytes(
-          appPool,
-          ownerId,
-          'sandbox_artifact',
-          Buffer.from('two2'),
-          'text/plain',
-          { filename: 'two.txt' },
-        );
-        await expect(commitUpload(appPool, ownerId, p1.id)).rejects.toThrow();
-
-        // 2. Single sorted batch commitStoredBytes moves both to committed/bound=true.
-        await withOwnerTransaction(appPool, ownerId, (tx) =>
-          commitStoredBytes(tx, ownerId, [p2.id, p1.id]),
-        );
-        await expect(downloadUrl(appPool, ownerId, p1.id)).rejects.toThrow();
-
-        // 3. Releasing already-committed objects is a safe no-op (zero refund, status stays committed).
-        await releasePendingObjects(appPool, ownerId, [p1.id, p2.id]);
-        const usageAfter = await withOwnerRead(
-          appPool,
-          ownerId,
-          async (tx) =>
-            (
-              await tx.query(
-                'SELECT committed_bytes, pending_bytes, object_count FROM owner_storage_usage WHERE owner_id=$1',
-                [ownerId],
-              )
-            ).rows[0],
-        );
-        expect(Number(usageAfter.committed_bytes)).toBe(7);
-        expect(Number(usageAfter.pending_bytes)).toBe(0);
-        expect(usageAfter.object_count).toBe(2);
-
-        // 4. Explicit pending release refunds pending_bytes exactly once.
-        const p3 = await stagePendingBytes(
-          appPool,
-          ownerId,
-          'sandbox_artifact',
-          Buffer.from('12345'),
-          'text/plain',
-          { filename: 'three.txt' },
-        );
-        await releasePendingObjects(appPool, ownerId, [p3.id]);
-        await releasePendingObjects(appPool, ownerId, [p3.id]);
-        const usageReleased = await withOwnerRead(
-          appPool,
-          ownerId,
-          async (tx) =>
-            (
-              await tx.query('SELECT pending_bytes FROM owner_storage_usage WHERE owner_id=$1', [
-                ownerId,
-              ])
-            ).rows[0],
-        );
-        expect(Number(usageReleased.pending_bytes)).toBe(0);
-
-        // 5. Expired pending object is reclaimed by runStorageGcTick.
-        const p4 = await stagePendingBytes(
-          appPool,
-          ownerId,
-          'sandbox_artifact',
-          Buffer.from('abcdef'),
-          'text/plain',
-          { filename: 'four.txt' },
-        );
-        await withOwnerTransaction(pool, ownerId, (tx) =>
-          tx.query("UPDATE stored_objects SET expires_at=now()-interval '1 minute' WHERE id=$1", [
-            p4.id,
-          ]),
-        );
-        await runStorageGcTick(pool, memStorage, { deleteGraceSeconds: 0 });
-        const usageGc = await withOwnerRead(
-          appPool,
-          ownerId,
-          async (tx) =>
-            (
-              await tx.query('SELECT pending_bytes FROM owner_storage_usage WHERE owner_id=$1', [
-                ownerId,
-              ])
-            ).rows[0],
-        );
-        expect(Number(usageGc.pending_bytes)).toBe(0);
-      } finally {
-        server.stop(true);
-      }
-    });
-
-    it('rejects concurrent same-owner sandbox advisory lock without NUL bytes and supports live-authority acceptance excluding only self unknown', async () => {
-      const s = await seedRun(randomUUID());
-      const keys = ownerSandboxLockKeys(s.ownerId);
-      const holder = await pool.connect();
-      const contender = await pool.connect();
-      try {
-        expect(
-          (await holder.query('SELECT pg_try_advisory_lock($1::int,$2::int) AS ok', [...keys]))
-            .rows[0].ok,
-        ).toBe(true);
-        expect(
-          (await contender.query('SELECT pg_try_advisory_lock($1::int,$2::int) AS ok', [...keys]))
-            .rows[0].ok,
-        ).toBe(false);
-        expect(
-          (await holder.query('SELECT pg_advisory_unlock($1::int,$2::int) AS ok', [...keys]))
-            .rows[0].ok,
-        ).toBe(true);
-      } finally {
-        holder.release();
-        contender.release();
-      }
-
-      const ownership = await RunOwnership.tryAcquire(appPool, s.runId, s.ownerId);
-      expect(ownership).not.toBeNull();
-      try {
-        await withOwnerTransaction(appPool, s.ownerId, (tx) =>
-          tx.query('UPDATE run_attempts SET lease_token=$2 WHERE id=$1', [
-            s.attemptId,
-            ownership!.token,
-          ]),
-        );
-        let executed = false;
-        let cleaned = false;
-        const outcome = await executeNonTransactionalInvocation(
-          appPool,
-          {
-            ownerId: s.ownerId,
-            conversationId: s.convId,
-            runId: s.runId,
-            attemptId: s.attemptId,
-            ownership: ownership!,
-            requestId: randomUUID(),
-            allowlist: ['list_tasks', 'sandbox_run'],
-            authorizationRevision: 'delegation/1',
-            confirmedTimezone: null,
-            anchorReceivedAtUtc: new Date().toISOString(),
-            receivedAtUtc: new Date().toISOString(),
-            foldChoice: 'none',
-            timeContext: {
-              available: false,
-              ruleset_id: 'test',
-              tzdb_version: '2025a',
-              missing: [],
-            },
-          },
-          { invocationId: s.invId, toolId: 'sandbox_run', args: {} },
-          {
-            acceptanceMode: 'require_live_authority',
-            execute: async (binding) => {
-              executed = true;
-              // Simulate cancellation committing BEFORE acceptance transaction starts.
-              await withOwnerTransaction(pool, s.ownerId, (tx) =>
-                tx.query("UPDATE agent_runs SET status='cancelled' WHERE id=$1", [s.runId]),
-              );
-              return {
-                ...binding,
-                evidenceRef: 'sandbox:test:ok',
-                result: {
-                  status: 'ok',
-                  result: {
-                    kind: 'sandbox_run',
-                    runtime: 'node',
-                    status: 'ok',
-                    exit_code: 0,
-                    duration_ms: 10,
-                    stdout: 'hi',
-                    stderr: '',
-                    stdout_truncated: false,
-                    stderr_truncated: false,
-                    artifacts: [],
-                    untrusted_source: 'sandbox_output',
-                  },
-                },
-              };
-            },
-            prepareAccept: async () => ({
-              finalize: async () => {
-                throw new Error('must never finalize after cancellation');
-              },
-              cleanup: async () => {
-                cleaned = true;
-              },
-            }),
-          },
-        );
-        expect(outcome.status).toBe('denied');
-        expect(executed).toBe(true);
-        expect(cleaned).toBe(true);
-      } finally {
-        await ownership!.close();
-      }
-    });
+    const readDispatchAudits = (s: SeededRun) =>
+      withOwnerRead(
+        appPool,
+        s.ownerId,
+        async (c) =>
+          (
+            await c.query(
+              "SELECT 1 FROM tool_calls WHERE invocation_id=$1 AND record_kind='dispatch'",
+              [s.invId],
+            )
+          ).rows,
+      );
 
     function startS3Stub() {
       const server = Bun.serve({
@@ -916,7 +537,6 @@ dbTests(
       ) => Promise<{ status: number; json: Record<string, unknown> }>,
     ) {
       const socketPath = path.join(os.tmpdir(), `along-sb-${randomUUID().slice(0, 8)}.sock`);
-      const secret = 'test-runner-secret-0123456789abcdef0123456789';
       await unlink(socketPath).catch(() => undefined);
       const server = createHttpServer((req, res) => {
         const chunks: Buffer[] = [];
@@ -946,7 +566,7 @@ dbTests(
         server.listen(socketPath, resolve);
       });
       process.env.SANDBOX_RUNNER_SOCKET = socketPath;
-      process.env.SANDBOX_RUNNER_AUTH_SECRET = secret;
+      process.env.SANDBOX_RUNNER_AUTH_SECRET = 'test-runner-secret-0123456789abcdef0123456789';
       return {
         socketPath,
         close: async () => {
@@ -958,6 +578,390 @@ dbTests(
         },
       };
     }
+
+    it('enforces run_artifacts / run_chart_inspections RLS, composite FKs, and real along_app/along_worker privileges', async () => {
+      const a = await seedRun(randomUUID());
+      const b = await seedRun(randomUUID());
+      const chartBytes = makePng();
+      const digest = sha256(chartBytes);
+
+      let artifactId = '';
+      await withOwnerTransaction(appPool, a.ownerId, async (client) => {
+        const objId = await insertCommittedObject(
+          client,
+          a.ownerId,
+          'sandbox_artifact',
+          'chart.png',
+          'image/png',
+          chartBytes.length,
+          digest,
+        );
+        const inserted = await insertRunArtifacts(client, {
+          ownerId: a.ownerId,
+          conversationId: a.convId,
+          runId: a.runId,
+          invocationId: a.invId,
+          artifacts: [
+            {
+              objectId: objId,
+              filename: 'chart.png',
+              contentType: 'image/png',
+              byteSize: chartBytes.length,
+              sha256: digest,
+              kind: 'image',
+            },
+          ],
+        });
+        artifactId = inserted[0]!.id;
+        await recordChartInspection(client, {
+          ownerId: a.ownerId,
+          runId: a.runId,
+          artifactId,
+          invocationId: a.invId,
+        });
+        expect(
+          (await listInspectedChartArtifactIds(client, a.ownerId, a.runId)).has(artifactId),
+        ).toBe(true);
+      });
+
+      // Cross-owner RLS isolation on along_app
+      expect(
+        await withOwnerRead(
+          appPool,
+          b.ownerId,
+          async (client) =>
+            (await client.query('SELECT id FROM run_artifacts WHERE id=$1', [artifactId])).rows,
+        ),
+      ).toEqual([]);
+
+      // P2-2: Composite FK precise red tests using a real valid stored_objects.id,
+      // mutating ONE FK dimension at a time and asserting SQLSTATE 23503 + exact constraint name.
+      const extraObjId = await withOwnerTransaction(appPool, a.ownerId, (client) =>
+        insertCommittedObject(
+          client,
+          a.ownerId,
+          'sandbox_artifact',
+          'extra.png',
+          'image/png',
+          chartBytes.length,
+          digest,
+        ),
+      );
+      const fkCases = [
+        {
+          label: 'wrong run_id',
+          ownerId: a.ownerId,
+          convId: a.convId,
+          runId: b.runId,
+          invId: a.invId,
+          constraintMatch: /^run_artifacts_run_id_owner_id_conversation_id_fkey$/,
+        },
+        {
+          label: 'wrong invocation_id',
+          ownerId: a.ownerId,
+          convId: a.convId,
+          runId: a.runId,
+          invId: b.invId,
+          constraintMatch: /^run_artifacts_owner_id_conversation_id_run_id_inv/,
+        },
+        {
+          label: 'cross owner_id',
+          ownerId: b.ownerId,
+          convId: b.convId,
+          runId: b.runId,
+          invId: b.invId,
+          constraintMatch: /^run_artifacts_owner_id_object_id_fkey$/,
+        },
+      ];
+      for (const tc of fkCases) {
+        let caught: { code?: string; constraint?: string } | undefined;
+        try {
+          await withOwnerTransaction(appPool, tc.ownerId, (client) =>
+            client.query(
+              `INSERT INTO run_artifacts
+                 (id, owner_id, conversation_id, run_id, invocation_id, object_id,
+                  filename, content_type, byte_size, sha256, kind)
+               VALUES ($1,$2,$3,$4,$5,$6,'x.png','image/png',$7,$8,'image')`,
+              [
+                randomUUID(),
+                tc.ownerId,
+                tc.convId,
+                tc.runId,
+                tc.invId,
+                extraObjId,
+                chartBytes.length,
+                digest,
+              ],
+            ),
+          );
+        } catch (err) {
+          caught = err as { code?: string; constraint?: string };
+        }
+        expect(caught?.code, tc.label).toBe('23503');
+        expect(caught?.constraint, tc.label).toMatch(tc.constraintMatch);
+      }
+
+      // along_app cannot UPDATE or DELETE run_artifacts
+      await expect(
+        withOwnerTransaction(appPool, a.ownerId, (client) =>
+          client.query("UPDATE run_artifacts SET filename='hack.png' WHERE id=$1", [artifactId]),
+        ),
+      ).rejects.toThrow(/permission denied/i);
+      await expect(
+        withOwnerTransaction(appPool, a.ownerId, (client) =>
+          client.query('DELETE FROM run_artifacts WHERE id=$1', [artifactId]),
+        ),
+      ).rejects.toThrow(/permission denied/i);
+
+      // along_worker can SELECT but cannot INSERT run_artifacts
+      expect(
+        await withOwnerRead(
+          workerPool,
+          a.ownerId,
+          async (client) =>
+            (await client.query('SELECT id FROM run_artifacts WHERE id=$1', [artifactId])).rows,
+        ),
+      ).toHaveLength(1);
+      await expect(
+        withOwnerTransaction(workerPool, a.ownerId, (client) =>
+          client.query(
+            `INSERT INTO run_artifacts
+               (id, owner_id, conversation_id, run_id, invocation_id, object_id,
+                filename, content_type, byte_size, sha256, kind)
+             VALUES ($1,$2,$3,$4,$5,$6,'w.png','image/png',10,$7,'image')`,
+            [randomUUID(), a.ownerId, a.convId, a.runId, a.invId, randomUUID(), digest],
+          ),
+        ),
+      ).rejects.toThrow(/permission denied/i);
+    });
+
+    it('excludes sandbox_run, run_artifacts, and message_attachments from WeChat terminal summary (with positive control)', async () => {
+      const seedDoneRun = async () => {
+        const s = await seedRun(randomUUID());
+        await withOwnerTransaction(appPool, s.ownerId, (client) =>
+          client.query(`UPDATE agent_runs SET status='done', goal_result=$2::jsonb WHERE id=$1`, [
+            s.runId,
+            JSON.stringify({
+              status: 'completed',
+              answer: '任务已完成，共整理 3 条结果。',
+              outcomes: [{ description: '已核对并汇总结果', status: 'achieved', receipt_refs: [] }],
+              clarification: null,
+            }),
+          ]),
+        );
+        return s;
+      };
+
+      // P2-1: True positive control — clean done Run MUST produce a non-null summary.
+      const positive = await readWechatSummary(await seedDoneRun());
+      expect(positive).not.toBeNull();
+      expect(positive).toContain('任务已完成');
+
+      // Negative control 1: completed artifact-less failed sandbox_run call.
+      const withFailedSandbox = await seedDoneRun();
+      await withOwnerTransaction(appPool, withFailedSandbox.ownerId, async (client) => {
+        await client.query(`UPDATE tool_invocations SET state='unknown' WHERE invocation_id=$1`, [
+          withFailedSandbox.invId,
+        ]);
+        await client.query(
+          `UPDATE tool_invocations
+           SET state='completed', outcome_kind='failed', result_version=1,
+               accepted_result=$2::jsonb, accepted_attempt_id=$3,
+               accepted_request_id=$4, accepted_at=now()
+           WHERE invocation_id=$1`,
+          [
+            withFailedSandbox.invId,
+            JSON.stringify({
+              status: 'failed',
+              error: { code: 'SANDBOX_RUNTIME_ERROR', message: 'boom' },
+            }),
+            withFailedSandbox.attemptId,
+            randomUUID(),
+          ],
+        );
+      });
+      expect(await readWechatSummary(withFailedSandbox)).toBeNull();
+
+      // Negative control 2: run_artifacts row alone (without changing tool_invocations state).
+      const withArtifact = await seedDoneRun();
+      const pngBytes = makePng();
+      const pngDigest = sha256(pngBytes);
+      await withOwnerTransaction(appPool, withArtifact.ownerId, async (client) => {
+        const artObjId = await insertCommittedObject(
+          client,
+          withArtifact.ownerId,
+          'sandbox_artifact',
+          'a.png',
+          'image/png',
+          pngBytes.length,
+          pngDigest,
+        );
+        await insertRunArtifacts(client, {
+          ownerId: withArtifact.ownerId,
+          conversationId: withArtifact.convId,
+          runId: withArtifact.runId,
+          invocationId: withArtifact.invId,
+          artifacts: [
+            {
+              objectId: artObjId,
+              filename: 'a.png',
+              contentType: 'image/png',
+              byteSize: pngBytes.length,
+              sha256: pngDigest,
+              kind: 'image',
+            },
+          ],
+        });
+      });
+      expect(await readWechatSummary(withArtifact)).toBeNull();
+
+      // Negative control 3: message_attachments on input message.
+      const withAttachment = await seedDoneRun();
+      await withOwnerTransaction(appPool, withAttachment.ownerId, async (client) => {
+        const attObjId = await insertCommittedObject(
+          client,
+          withAttachment.ownerId,
+          'attachment',
+          'in.pdf',
+          'application/pdf',
+          16,
+          pngDigest,
+        );
+        await client.query(
+          `INSERT INTO message_attachments
+             (id, owner_id, conversation_id, message_id, object_id, position, filename, content_type, byte_size, sha256, kind, parse_status, extracted_meta)
+           VALUES ($1,$2,$3,$4,$5,0,'in.pdf','application/pdf',16,$6,'pdf','ready','{}'::jsonb)`,
+          [
+            randomUUID(),
+            withAttachment.ownerId,
+            withAttachment.convId,
+            withAttachment.msgId,
+            attObjId,
+            pngDigest,
+          ],
+        );
+      });
+      expect(await readWechatSummary(withAttachment)).toBeNull();
+    });
+
+    it('stages, batch-commits in sorted lock order, idempotently releases pending, GCs expired, and blocks client commit/downloadUrl', async () => {
+      const server = startS3Stub();
+      try {
+        const ownerId = randomUUID();
+        await withOwnerTransaction(pool, ownerId, (c) =>
+          c.query('INSERT INTO users(id, auth_email) VALUES ($1,$2)', [
+            ownerId,
+            `${ownerId}@st.test`,
+          ]),
+        );
+
+        // 1. Stage 2 pending sandbox_artifact objects; commitUpload & downloadUrl must both refuse.
+        const stage = (content: string, filename: string) =>
+          stagePendingBytes(
+            appPool,
+            ownerId,
+            'sandbox_artifact',
+            Buffer.from(content),
+            'text/plain',
+            {
+              filename,
+            },
+          );
+        const p1 = await stage('one', 'one.txt');
+        const p2 = await stage('two2', 'two.txt');
+        await expect(commitUpload(appPool, ownerId, p1.id)).rejects.toThrow();
+
+        // 2. Single sorted batch commitStoredBytes moves both to committed/bound=true.
+        await withOwnerTransaction(appPool, ownerId, (tx) =>
+          commitStoredBytes(tx, ownerId, [p2.id, p1.id]),
+        );
+        await expect(downloadUrl(appPool, ownerId, p1.id)).rejects.toThrow();
+
+        // 3. Releasing already-committed objects is a safe no-op (zero refund, status stays committed).
+        await releasePendingObjects(appPool, ownerId, [p1.id, p2.id]);
+        const usageAfter = await readUsage(ownerId);
+        expect(Number(usageAfter.committed_bytes)).toBe(7);
+        expect(Number(usageAfter.pending_bytes)).toBe(0);
+        expect(usageAfter.object_count).toBe(2);
+
+        // 4. Explicit pending release refunds pending_bytes exactly once.
+        const p3 = await stage('12345', 'three.txt');
+        await releasePendingObjects(appPool, ownerId, [p3.id]);
+        await releasePendingObjects(appPool, ownerId, [p3.id]);
+        expect(Number((await readUsage(ownerId)).pending_bytes)).toBe(0);
+
+        // 5. Expired pending object is reclaimed by runStorageGcTick.
+        const p4 = await stage('abcdef', 'four.txt');
+        await withOwnerTransaction(pool, ownerId, (tx) =>
+          tx.query("UPDATE stored_objects SET expires_at=now()-interval '1 minute' WHERE id=$1", [
+            p4.id,
+          ]),
+        );
+        await runStorageGcTick(pool, memStorage, { deleteGraceSeconds: 0 });
+        expect(Number((await readUsage(ownerId)).pending_bytes)).toBe(0);
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    it('rejects concurrent same-owner sandbox advisory lock without NUL bytes and supports live-authority acceptance excluding only self unknown', async () => {
+      const s = await seedRun(randomUUID());
+      const keys = ownerSandboxLockKeys(s.ownerId);
+      const holder = await pool.connect();
+      const contender = await pool.connect();
+      try {
+        expect(
+          (await holder.query('SELECT pg_try_advisory_lock($1::int,$2::int) AS ok', [...keys]))
+            .rows[0].ok,
+        ).toBe(true);
+        expect(
+          (await contender.query('SELECT pg_try_advisory_lock($1::int,$2::int) AS ok', [...keys]))
+            .rows[0].ok,
+        ).toBe(false);
+        expect(
+          (await holder.query('SELECT pg_advisory_unlock($1::int,$2::int) AS ok', [...keys]))
+            .rows[0].ok,
+        ).toBe(true);
+      } finally {
+        holder.release();
+        contender.release();
+      }
+
+      const ownership = await acquireAndBind(s);
+      try {
+        let executed = false;
+        let cleaned = false;
+        const outcome = await executeNonTransactionalInvocation(
+          appPool,
+          toolContextFor(s, ownership),
+          { invocationId: s.invId, toolId: 'sandbox_run', args: {} },
+          {
+            acceptanceMode: 'require_live_authority',
+            execute: async (binding) => {
+              executed = true;
+              // Simulate cancellation committing BEFORE acceptance transaction starts.
+              await withOwnerTransaction(pool, s.ownerId, (tx) =>
+                tx.query("UPDATE agent_runs SET status='cancelled' WHERE id=$1", [s.runId]),
+              );
+              return { ...binding, evidenceRef: 'sandbox:test:ok', result: sandboxOkResult('hi') };
+            },
+            prepareAccept: async () => ({
+              finalize: async () => {
+                throw new Error('must never finalize after cancellation');
+              },
+              cleanup: async () => {
+                cleaned = true;
+              },
+            }),
+          },
+        );
+        expect(outcome.status).toBe('denied');
+        expect(executed).toBe(true);
+        expect(cleaned).toBe(true);
+      } finally {
+        await ownership.close();
+      }
+    });
 
     it('P1-8 #1: queues/cancels/times out real acquireOwnerSandboxSlot keeping reserved with zero dispatch audit', async () => {
       const s = await seedRun(randomUUID());
@@ -991,80 +995,29 @@ dbTests(
       } finally {
         await holder.release();
       }
-
-      const row = (
-        await withOwnerRead(appPool, s.ownerId, (c) =>
-          c.query('SELECT state FROM tool_invocations WHERE invocation_id=$1', [s.invId]),
-        )
-      ).rows[0];
-      expect(row.state).toBe('reserved');
-      const audits = (
-        await withOwnerRead(appPool, s.ownerId, (c) =>
-          c.query("SELECT 1 FROM tool_calls WHERE invocation_id=$1 AND record_kind='dispatch'", [
-            s.invId,
-          ]),
-        )
-      ).rows;
-      expect(audits).toHaveLength(0);
+      expect(await readInvState(s)).toBe('reserved');
+      expect(await readDispatchAudits(s)).toHaveLength(0);
 
       // Also verify real invokeSandboxRun path keeps reserved with 0 dispatch audits when slot wait is cancelled.
       const s3 = startS3Stub();
-      const runner = await startRunnerStub(async () => ({
-        status: 200,
-        json: { status: 'ok' },
-      }));
+      const runner = await startRunnerStub(async () => ({ status: 200, json: { status: 'ok' } }));
       const hold2 = await acquireOwnerSandboxSlot(appPool, s.ownerId, new AbortController().signal);
-      const own = await RunOwnership.tryAcquire(appPool, s.runId, s.ownerId);
+      const own = await acquireAndBind(s);
       try {
-        await withOwnerTransaction(appPool, s.ownerId, (tx) =>
-          tx.query('UPDATE run_attempts SET lease_token=$2 WHERE id=$1', [s.attemptId, own!.token]),
-        );
         const abort2 = new AbortController();
         const t2 = setTimeout(() => abort2.abort(new Error('slot cancelled')), 100);
         await expect(
-          invokeSandboxRun(
-            appPool,
-            {
-              ownerId: s.ownerId,
-              conversationId: s.convId,
-              runId: s.runId,
-              attemptId: s.attemptId,
-              ownership: own!,
-              signal: abort2.signal,
-              requestId: randomUUID(),
-              allowlist: ['list_tasks', 'sandbox_run'],
-              authorizationRevision: 'delegation/1',
-              confirmedTimezone: null,
-              anchorReceivedAtUtc: new Date().toISOString(),
-              receivedAtUtc: new Date().toISOString(),
-              foldChoice: 'none',
-              timeContext: {
-                available: false,
-                ruleset_id: 't',
-                tzdb_version: '2025a',
-                missing: [],
-              },
-            },
-            { invocationId: s.invId, toolId: 'sandbox_run', args: { runtime: 'node', code: '1' } },
-          ),
+          invokeSandboxRun(appPool, toolContextFor(s, own, { signal: abort2.signal }), {
+            invocationId: s.invId,
+            toolId: 'sandbox_run',
+            args: { runtime: 'node', code: '1' },
+          }),
         ).rejects.toThrow();
         clearTimeout(t2);
-        const row2 = (
-          await withOwnerRead(appPool, s.ownerId, (c) =>
-            c.query('SELECT state FROM tool_invocations WHERE invocation_id=$1', [s.invId]),
-          )
-        ).rows[0];
-        expect(row2.state).toBe('reserved');
-        const audits2 = (
-          await withOwnerRead(appPool, s.ownerId, (c) =>
-            c.query("SELECT 1 FROM tool_calls WHERE invocation_id=$1 AND record_kind='dispatch'", [
-              s.invId,
-            ]),
-          )
-        ).rows;
-        expect(audits2).toHaveLength(0);
+        expect(await readInvState(s)).toBe('reserved');
+        expect(await readDispatchAudits(s)).toHaveLength(0);
       } finally {
-        await own!.close();
+        await own.close();
         await hold2.release();
         await runner.close();
         s3.stop(true);
@@ -1081,15 +1034,8 @@ dbTests(
         if (mode === 'busy') return { status: 503, json: { error: 'busy' } };
         return {
           status: 200,
-          json: {
-            job_id: body.job_id,
-            status: 'ok',
-            exit_code: 0,
+          json: runnerOkJson(body.job_id, {
             stdout: 'chart created',
-            stderr: '',
-            stdout_truncated: false,
-            stderr_truncated: false,
-            duration_ms: 15,
             artifacts: [
               {
                 name: 'chart.png',
@@ -1098,165 +1044,52 @@ dbTests(
                 bytes_base64: pngBytes.toString('base64'),
               },
             ],
-            rejected_outputs: [],
-          },
+          }),
         };
       });
 
       const s = await seedRun(randomUUID());
-      const ownership = await RunOwnership.tryAcquire(appPool, s.runId, s.ownerId);
-      expect(ownership).not.toBeNull();
+      const ownership = await acquireAndBind(s);
       try {
-        await withOwnerTransaction(appPool, s.ownerId, (tx) =>
-          tx.query('UPDATE run_attempts SET lease_token=$2 WHERE id=$1', [
-            s.attemptId,
-            ownership!.token,
-          ]),
-        );
         const toolArgs = { runtime: 'python', code: 'print(1)' };
-        const toolDigest = digestInvocationArgs(toolArgs);
-        const endToEndInv = randomUUID();
-        await withOwnerTransaction(appPool, s.ownerId, (tx) =>
-          tx.query(
-            `INSERT INTO tool_invocations
-             (invocation_id, owner_id, conversation_id, run_id, call_key, first_attempt_id,
-              first_request_id, tool_id, args_hash, args_bytes, execution_kind, frozen_context, state)
-           VALUES ($1,$2,$3,$4,'harness/e2e',$5,$6,'sandbox_run',$7,$8,'non_transactional',$9::jsonb,'reserved')`,
-            [
-              endToEndInv,
-              s.ownerId,
-              s.convId,
-              s.runId,
-              s.attemptId,
-              randomUUID(),
-              toolDigest.argsHash,
-              toolDigest.argsBytes,
-              JSON.stringify({
-                confirmedTimezone: null,
-                anchorReceivedAtUtc: new Date().toISOString(),
-                receivedAtUtc: new Date().toISOString(),
-                foldChoice: 'none',
-                rulesetId: 'test',
-                tzdbVersion: '2025a',
-                aliasVersion: 'unavailable',
-                available: false,
-                workspaceGrant: null,
-                authorizationRevision: 'delegation/1',
-                sandboxMounts: [],
-                sandboxInputSources: [],
-              }),
-            ],
-          ),
+        const endToEndInv = await withOwnerTransaction(appPool, s.ownerId, (tx) =>
+          insertSandboxInvocation(tx, s, { callKey: 'harness/e2e', args: toolArgs }),
         );
-        const outcome = await invokeSandboxRun(
-          appPool,
-          {
-            ownerId: s.ownerId,
-            conversationId: s.convId,
-            runId: s.runId,
-            attemptId: s.attemptId,
-            ownership: ownership!,
-            requestId: randomUUID(),
-            allowlist: ['list_tasks', 'sandbox_run'],
-            authorizationRevision: 'delegation/1',
-            confirmedTimezone: null,
-            anchorReceivedAtUtc: new Date().toISOString(),
-            receivedAtUtc: new Date().toISOString(),
-            foldChoice: 'none',
-            timeContext: {
-              available: false,
-              ruleset_id: 'test',
-              tzdb_version: '2025a',
-              missing: [],
-            },
-          },
-          { invocationId: endToEndInv, toolId: 'sandbox_run', args: toolArgs },
-        );
+        const outcome = await invokeSandboxRun(appPool, toolContextFor(s, ownership), {
+          invocationId: endToEndInv,
+          toolId: 'sandbox_run',
+          args: toolArgs,
+        });
         expect(outcome.status).toBe('ok');
         if (outcome.status !== 'ok' || outcome.result.kind !== 'sandbox_run') {
           throw new Error('expected ok sandbox_run result');
         }
         expect(outcome.result.artifacts).toHaveLength(1);
         const artifactId = outcome.result.artifacts[0]!.artifact_id;
-        const downloaded = await downloadRunArtifact(appPool, {
-          ownerId: s.ownerId,
-          runId: s.runId,
-          artifactId,
-        });
-        expect(downloaded.bytes.equals(pngBytes)).toBe(true);
+        expect(
+          (
+            await downloadRunArtifact(appPool, { ownerId: s.ownerId, runId: s.runId, artifactId })
+          ).bytes.equals(pngBytes),
+        ).toBe(true);
         await expect(
-          downloadRunArtifact(appPool, {
-            ownerId: randomUUID(),
-            runId: s.runId,
-            artifactId,
-          }),
+          downloadRunArtifact(appPool, { ownerId: randomUUID(), runId: s.runId, artifactId }),
         ).rejects.toMatchObject({ code: 403 });
 
         // P1-5: Runner 503 busy (job never started) records typed SANDBOX_UNAVAILABLE failure, not unknown.
         mode = 'busy';
-        const busyInv = randomUUID();
-        await withOwnerTransaction(appPool, s.ownerId, (tx) =>
-          tx.query(
-            `INSERT INTO tool_invocations
-             (invocation_id, owner_id, conversation_id, run_id, call_key, first_attempt_id,
-              first_request_id, tool_id, args_hash, args_bytes, execution_kind, frozen_context, state)
-           VALUES ($1,$2,$3,$4,'harness/2',$5,$6,'sandbox_run',$7,$8,'non_transactional',$9::jsonb,'reserved')`,
-            [
-              busyInv,
-              s.ownerId,
-              s.convId,
-              s.runId,
-              s.attemptId,
-              randomUUID(),
-              toolDigest.argsHash,
-              toolDigest.argsBytes,
-              JSON.stringify({
-                confirmedTimezone: null,
-                anchorReceivedAtUtc: new Date().toISOString(),
-                receivedAtUtc: new Date().toISOString(),
-                foldChoice: 'none',
-                rulesetId: 'test',
-                tzdbVersion: '2025a',
-                aliasVersion: 'unavailable',
-                available: false,
-                workspaceGrant: null,
-                authorizationRevision: 'delegation/1',
-                sandboxMounts: [],
-                sandboxInputSources: [],
-              }),
-            ],
-          ),
+        const busyInv = await withOwnerTransaction(appPool, s.ownerId, (tx) =>
+          insertSandboxInvocation(tx, s, { callKey: 'harness/2', args: toolArgs }),
         );
-        const busyOutcome = await invokeSandboxRun(
-          appPool,
-          {
-            ownerId: s.ownerId,
-            conversationId: s.convId,
-            runId: s.runId,
-            attemptId: s.attemptId,
-            ownership: ownership!,
-            requestId: randomUUID(),
-            allowlist: ['list_tasks', 'sandbox_run'],
-            authorizationRevision: 'delegation/1',
-            confirmedTimezone: null,
-            anchorReceivedAtUtc: new Date().toISOString(),
-            receivedAtUtc: new Date().toISOString(),
-            foldChoice: 'none',
-            timeContext: {
-              available: false,
-              ruleset_id: 'test',
-              tzdb_version: '2025a',
-              missing: [],
-            },
-          },
-          { invocationId: busyInv, toolId: 'sandbox_run', args: toolArgs },
-        );
+        const busyOutcome = await invokeSandboxRun(appPool, toolContextFor(s, ownership), {
+          invocationId: busyInv,
+          toolId: 'sandbox_run',
+          args: toolArgs,
+        });
         expect(busyOutcome.status).toBe('failed');
-        if (busyOutcome.status === 'failed') {
+        if (busyOutcome.status === 'failed')
           expect(busyOutcome.error.code).toBe('SANDBOX_UNAVAILABLE');
-        }
       } finally {
-        await ownership!.close();
+        await ownership.close();
         await runner.close();
         s3.stop(true);
       }
@@ -1283,30 +1116,18 @@ dbTests(
         });
         return {
           status: 200,
-          json: {
-            job_id: body.job_id,
-            status: 'ok',
-            exit_code: 0,
-            stdout: 'too late',
-            stderr: '',
-            stdout_truncated: false,
-            stderr_truncated: false,
-            duration_ms: 10000,
-            artifacts: [],
-            rejected_outputs: [],
-          },
+          json: runnerOkJson(body.job_id, { stdout: 'too late', duration_ms: 10000 }),
         };
       });
 
       const s = await seedRun(randomUUID());
       const sessionId = randomUUID();
-      await withOwnerTransaction(pool, s.ownerId, async (tx) => {
-        await tx.query(
-          `INSERT INTO sessions(id, user_id, token_hash, expires_at)
-           VALUES ($1,$2,$3,now()+interval '1 hour')`,
+      await withOwnerTransaction(pool, s.ownerId, (tx) =>
+        tx.query(
+          `INSERT INTO sessions(id, user_id, token_hash, expires_at) VALUES ($1,$2,$3,now()+interval '1 hour')`,
           [sessionId, s.ownerId, sha256(Buffer.from(sessionId))],
-        );
-      });
+        ),
+      );
       await closeSignalHub(appPool);
 
       // P1-3: liveBotAllows checks EVERY workspace mount in frozen sandboxMounts.
@@ -1317,6 +1138,7 @@ dbTests(
           [s.botId],
         ),
       );
+      const now = new Date().toISOString();
       const wsAllowed = await withOwnerTransaction(appPool, s.ownerId, (tx) =>
         liveBotAllows(
           tx,
@@ -1329,8 +1151,8 @@ dbTests(
             allowlist: ['sandbox_run'],
             authorizationRevision: 'delegation/1',
             confirmedTimezone: null,
-            anchorReceivedAtUtc: new Date().toISOString(),
-            receivedAtUtc: new Date().toISOString(),
+            anchorReceivedAtUtc: now,
+            receivedAtUtc: now,
             foldChoice: 'none',
             timeContext: { available: false, ruleset_id: 't', tzdb_version: '2025a', missing: [] },
           },
@@ -1348,17 +1170,7 @@ dbTests(
             approval_id: null,
             result_version: null,
             accepted_result: null,
-            frozen_context: {
-              confirmedTimezone: null,
-              anchorReceivedAtUtc: new Date().toISOString(),
-              receivedAtUtc: new Date().toISOString(),
-              foldChoice: 'none',
-              rulesetId: 't',
-              tzdbVersion: '2025a',
-              aliasVersion: 'unavailable',
-              available: false,
-              workspaceGrant: null,
-              authorizationRevision: 'delegation/1',
+            frozen_context: sandboxFrozenContext({
               sandboxMounts: [
                 {
                   source: 'workspace',
@@ -1372,74 +1184,23 @@ dbTests(
                 },
               ],
               sandboxInputSources: ['private_local'],
-            },
+            }),
           },
         ),
       );
       expect(wsAllowed).toBe(false);
 
-      const ownership = await RunOwnership.tryAcquire(appPool, s.runId, s.ownerId);
+      const ownership = await acquireAndBind(s);
       try {
-        await withOwnerTransaction(appPool, s.ownerId, (tx) =>
-          tx.query('UPDATE run_attempts SET lease_token=$2 WHERE id=$1', [
-            s.attemptId,
-            ownership!.token,
-          ]),
-        );
         const toolArgs = { runtime: 'node', code: 'setTimeout(()=>{},10000)' };
-        const revDigest = digestInvocationArgs(toolArgs);
-        const revInv = randomUUID();
-        await withOwnerTransaction(appPool, s.ownerId, (tx) =>
-          tx.query(
-            `INSERT INTO tool_invocations
-             (invocation_id, owner_id, conversation_id, run_id, call_key, first_attempt_id,
-              first_request_id, tool_id, args_hash, args_bytes, execution_kind, frozen_context, state)
-           VALUES ($1,$2,$3,$4,'harness/rev',$5,$6,'sandbox_run',$7,$8,'non_transactional',$9::jsonb,'reserved')`,
-            [
-              revInv,
-              s.ownerId,
-              s.convId,
-              s.runId,
-              s.attemptId,
-              randomUUID(),
-              revDigest.argsHash,
-              revDigest.argsBytes,
-              JSON.stringify({
-                confirmedTimezone: null,
-                anchorReceivedAtUtc: new Date().toISOString(),
-                receivedAtUtc: new Date().toISOString(),
-                foldChoice: 'none',
-                rulesetId: 'test',
-                tzdbVersion: '2025a',
-                aliasVersion: 'unavailable',
-                available: false,
-                workspaceGrant: null,
-                authorizationRevision: 'delegation/1',
-                sandboxMounts: [],
-                sandboxInputSources: [],
-              }),
-            ],
-          ),
+        const revInv = await withOwnerTransaction(appPool, s.ownerId, (tx) =>
+          insertSandboxInvocation(tx, s, { callKey: 'harness/rev', args: toolArgs }),
         );
-        const inFlight = invokeSandboxRun(
-          appPool,
-          {
-            ownerId: s.ownerId,
-            conversationId: s.convId,
-            runId: s.runId,
-            attemptId: s.attemptId,
-            ownership: ownership!,
-            requestId: randomUUID(),
-            allowlist: ['list_tasks', 'sandbox_run'],
-            authorizationRevision: 'delegation/1',
-            confirmedTimezone: null,
-            anchorReceivedAtUtc: new Date().toISOString(),
-            receivedAtUtc: new Date().toISOString(),
-            foldChoice: 'none',
-            timeContext: { available: false, ruleset_id: 't', tzdb_version: '2025a', missing: [] },
-          },
-          { invocationId: revInv, toolId: 'sandbox_run', args: toolArgs },
-        );
+        const inFlight = invokeSandboxRun(appPool, toolContextFor(s, ownership), {
+          invocationId: revInv,
+          toolId: 'sandbox_run',
+          args: toolArgs,
+        });
         await startedPromise;
         // Real updatePersonalBot revokes sandbox_run and emits bot_changed after COMMIT.
         await updatePersonalBot(
@@ -1458,12 +1219,11 @@ dbTests(
           },
           true,
         );
-        const outcome = await inFlight;
-        expect(outcome.status).toBe('unknown');
+        expect((await inFlight).status).toBe('unknown');
         expect(killedJobIds.length).toBeGreaterThanOrEqual(1);
       } finally {
         releaseJob?.();
-        await ownership!.close();
+        await ownership.close();
         await runner.close();
         s3.stop(true);
       }
@@ -1471,17 +1231,14 @@ dbTests(
 
     it('P1-8 #3: enforces 6-call sandbox_run quota persistently across attempts', async () => {
       const s3 = startS3Stub();
-      const runner = await startRunnerStub(async () => ({
-        status: 503,
-        json: { error: 'busy' },
-      }));
+      const runner = await startRunnerStub(async () => ({ status: 503, json: { error: 'busy' } }));
       const s = await seedRun(randomUUID());
       const ownership = await RunOwnership.tryAcquire(appPool, s.runId, s.ownerId);
       try {
-        const attempt1 = s.attemptId;
         const attempt2 = randomUUID();
+        let seventhId = '';
         await withOwnerTransaction(appPool, s.ownerId, async (tx) => {
-          await tx.query("UPDATE run_attempts SET status='fenced_out' WHERE id=$1", [attempt1]);
+          await tx.query("UPDATE run_attempts SET status='fenced_out' WHERE id=$1", [s.attemptId]);
           await tx.query(
             `INSERT INTO run_attempts(id, owner_id, run_id, attempt_no, status, lease_token)
              VALUES ($1,$2,$3,2,'running',$4)`,
@@ -1489,122 +1246,24 @@ dbTests(
           );
           for (let i = 0; i < SANDBOX_MAX_CALLS_PER_RUN; i++) {
             // Split 6 prior completed calls across two distinct attempts (3 on attempt 1 + 3 on attempt 2).
-            const ownerAttempt = i < 3 ? attempt1 : attempt2;
-            await tx.query(
-              `INSERT INTO tool_invocations
-               (invocation_id, owner_id, conversation_id, run_id, call_key, first_attempt_id,
-                first_request_id, tool_id, args_hash, args_bytes, execution_kind, frozen_context,
-                state, outcome_kind, result_version, accepted_result, accepted_attempt_id,
-                accepted_request_id, accepted_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,'sandbox_run',$8,2,'non_transactional',$9::jsonb,
-                     'completed','success',1,$10::jsonb,$6,$7,now())`,
-              [
-                randomUUID(),
-                s.ownerId,
-                s.convId,
-                s.runId,
-                `quota/${i}`,
-                ownerAttempt,
-                randomUUID(),
-                digestInvocationArgs({}).argsHash,
-                JSON.stringify({
-                  confirmedTimezone: null,
-                  anchorReceivedAtUtc: new Date().toISOString(),
-                  receivedAtUtc: new Date().toISOString(),
-                  foldChoice: 'none',
-                  rulesetId: 'test',
-                  tzdbVersion: '2025a',
-                  aliasVersion: 'unavailable',
-                  available: false,
-                  workspaceGrant: null,
-                  authorizationRevision: 'delegation/1',
-                  sandboxMounts: [],
-                  sandboxInputSources: [],
-                }),
-                JSON.stringify({
-                  status: 'ok',
-                  result: {
-                    kind: 'sandbox_run',
-                    runtime: 'node',
-                    status: 'ok',
-                    exit_code: 0,
-                    duration_ms: 1,
-                    stdout: 'ok',
-                    stderr: '',
-                    stdout_truncated: false,
-                    stderr_truncated: false,
-                    artifacts: [],
-                    untrusted_source: 'sandbox_output',
-                  },
-                }),
-              ],
-            );
+            await insertSandboxInvocation(tx, s, {
+              callKey: `quota/${i}`,
+              attemptId: i < 3 ? s.attemptId : attempt2,
+              completedResult: sandboxOkResult('ok', 1),
+            });
           }
-          const seventhArgs = { runtime: 'node', code: '1' };
-          const seventhDigest = digestInvocationArgs(seventhArgs);
-          const seventhId = randomUUID();
-          await tx.query(
-            `INSERT INTO tool_invocations
-             (invocation_id, owner_id, conversation_id, run_id, call_key, first_attempt_id,
-              first_request_id, tool_id, args_hash, args_bytes, execution_kind, frozen_context, state)
-           VALUES ($1,$2,$3,$4,'quota/7',$5,$6,'sandbox_run',$7,$8,'non_transactional',$9::jsonb,'reserved')`,
-            [
-              seventhId,
-              s.ownerId,
-              s.convId,
-              s.runId,
-              attempt2,
-              randomUUID(),
-              seventhDigest.argsHash,
-              seventhDigest.argsBytes,
-              JSON.stringify({
-                confirmedTimezone: null,
-                anchorReceivedAtUtc: new Date().toISOString(),
-                receivedAtUtc: new Date().toISOString(),
-                foldChoice: 'none',
-                rulesetId: 'test',
-                tzdbVersion: '2025a',
-                aliasVersion: 'unavailable',
-                available: false,
-                workspaceGrant: null,
-                authorizationRevision: 'delegation/1',
-                sandboxMounts: [],
-                sandboxInputSources: [],
-              }),
-            ],
-          );
-          (s as { seventhId?: string; attempt2?: string }).seventhId = seventhId;
-          (s as { seventhId?: string; attempt2?: string }).attempt2 = attempt2;
+          seventhId = await insertSandboxInvocation(tx, s, {
+            callKey: 'quota/7',
+            attemptId: attempt2,
+            args: { runtime: 'node', code: '1' },
+          });
         });
         await expect(
-          invokeSandboxRun(
-            appPool,
-            {
-              ownerId: s.ownerId,
-              conversationId: s.convId,
-              runId: s.runId,
-              attemptId: (s as { attempt2?: string }).attempt2!,
-              ownership: ownership!,
-              requestId: randomUUID(),
-              allowlist: ['list_tasks', 'sandbox_run'],
-              authorizationRevision: 'delegation/1',
-              confirmedTimezone: null,
-              anchorReceivedAtUtc: new Date().toISOString(),
-              receivedAtUtc: new Date().toISOString(),
-              foldChoice: 'none',
-              timeContext: {
-                available: false,
-                ruleset_id: 't',
-                tzdb_version: '2025a',
-                missing: [],
-              },
-            },
-            {
-              invocationId: (s as { seventhId?: string }).seventhId!,
-              toolId: 'sandbox_run',
-              args: { runtime: 'node', code: '1' },
-            },
-          ),
+          invokeSandboxRun(appPool, toolContextFor(s, ownership!, { attemptId: attempt2 }), {
+            invocationId: seventhId,
+            toolId: 'sandbox_run',
+            args: { runtime: 'node', code: '1' },
+          }),
         ).rejects.toMatchObject({ code: 429, errorCode: 'BUDGET_EXCEEDED' });
       } finally {
         await ownership!.close();
@@ -1626,59 +1285,19 @@ dbTests(
           'text/plain',
           { filename: 'rb.txt' },
         );
-        const ownA = await RunOwnership.tryAcquire(appPool, sA.runId, sA.ownerId);
+        const ownA = await acquireAndBind(sA);
         try {
-          await withOwnerTransaction(appPool, sA.ownerId, (tx) =>
-            tx.query('UPDATE run_attempts SET lease_token=$2 WHERE id=$1', [
-              sA.attemptId,
-              ownA!.token,
-            ]),
-          );
           await expect(
             executeNonTransactionalInvocation(
               appPool,
-              {
-                ownerId: sA.ownerId,
-                conversationId: sA.convId,
-                runId: sA.runId,
-                attemptId: sA.attemptId,
-                ownership: ownA!,
-                requestId: randomUUID(),
-                allowlist: ['list_tasks', 'sandbox_run'],
-                authorizationRevision: 'delegation/1',
-                confirmedTimezone: null,
-                anchorReceivedAtUtc: new Date().toISOString(),
-                receivedAtUtc: new Date().toISOString(),
-                foldChoice: 'none',
-                timeContext: {
-                  available: false,
-                  ruleset_id: 't',
-                  tzdb_version: '2025a',
-                  missing: [],
-                },
-              },
+              toolContextFor(sA, ownA),
               { invocationId: sA.invId, toolId: 'sandbox_run', args: {} },
               {
                 acceptanceMode: 'require_live_authority',
                 execute: async (binding) => ({
                   ...binding,
                   evidenceRef: 'sandbox:rb:ok',
-                  result: {
-                    status: 'ok',
-                    result: {
-                      kind: 'sandbox_run',
-                      runtime: 'node',
-                      status: 'ok',
-                      exit_code: 0,
-                      duration_ms: 5,
-                      stdout: 'ok',
-                      stderr: '',
-                      stdout_truncated: false,
-                      stderr_truncated: false,
-                      artifacts: [],
-                      untrusted_source: 'sandbox_output',
-                    },
-                  },
+                  result: sandboxOkResult('ok', 5),
                 }),
                 prepareAccept: async () => ({
                   finalize: async (tx) => {
@@ -1693,96 +1312,44 @@ dbTests(
               },
             ),
           ).rejects.toThrow(/division by zero/i);
-          const usageA = (
-            await withOwnerRead(appPool, sA.ownerId, (tx) =>
-              tx.query(
-                'SELECT pending_bytes, committed_bytes FROM owner_storage_usage WHERE owner_id=$1',
-                [sA.ownerId],
-              ),
-            )
-          ).rows[0];
+          const usageA = await readUsage(sA.ownerId);
           expect(Number(usageA.pending_bytes)).toBe(0);
           expect(Number(usageA.committed_bytes)).toBe(0);
         } finally {
-          await ownA!.close();
+          await ownA.close();
         }
 
         // Case B: True lost COMMIT response on real RunOwnership -> server committed `completed`,
         // client loses ownership, recovery via fresh withOwnerTransaction returns actual accepted result!
         const sB = await seedRun(randomUUID());
-        const ownB = await RunOwnership.tryAcquire(appPool, sB.runId, sB.ownerId);
+        const ownB = await acquireAndBind(sB);
         try {
-          await withOwnerTransaction(appPool, sB.ownerId, (tx) =>
-            tx.query('UPDATE run_attempts SET lease_token=$2 WHERE id=$1', [
-              sB.attemptId,
-              ownB!.token,
-            ]),
-          );
           const internalClient = (ownB as unknown as { client: pg.PoolClient }).client;
           const origQuery = internalClient.query.bind(internalClient);
           let commits = 0;
           (internalClient as unknown as { query: (...args: unknown[]) => unknown }).query = (
             ...args: unknown[]
           ) => {
-            if (args[0] === 'COMMIT') {
-              commits++;
-              if (commits === 3) {
-                // Execute the REAL COMMIT on PG16, then drop the response to simulate network loss.
-                return (
-                  origQuery(
-                    ...(args as Parameters<typeof origQuery>),
-                  ) as unknown as Promise<unknown>
-                ).then(() => {
-                  throw new Error('simulated lost COMMIT response');
-                });
-              }
+            if (args[0] === 'COMMIT' && ++commits === 3) {
+              // Execute the REAL COMMIT on PG16, then drop the response to simulate network loss.
+              return (
+                origQuery(...(args as Parameters<typeof origQuery>)) as unknown as Promise<unknown>
+              ).then(() => {
+                throw new Error('simulated lost COMMIT response');
+              });
             }
             return origQuery(...(args as Parameters<typeof origQuery>));
           };
           const recovered = await executeNonTransactionalInvocation(
             appPool,
-            {
-              ownerId: sB.ownerId,
-              conversationId: sB.convId,
-              runId: sB.runId,
-              attemptId: sB.attemptId,
-              ownership: ownB!,
-              requestId: randomUUID(),
-              allowlist: ['list_tasks', 'sandbox_run'],
-              authorizationRevision: 'delegation/1',
-              confirmedTimezone: null,
-              anchorReceivedAtUtc: new Date().toISOString(),
-              receivedAtUtc: new Date().toISOString(),
-              foldChoice: 'none',
-              timeContext: {
-                available: false,
-                ruleset_id: 't',
-                tzdb_version: '2025a',
-                missing: [],
-              },
-            },
+            toolContextFor(sB, ownB),
             { invocationId: sB.invId, toolId: 'sandbox_run', args: {} },
             {
               acceptanceMode: 'require_live_authority',
               execute: async (binding) => ({
                 ...binding,
                 evidenceRef: 'sandbox:commit-lost:ok',
-                result: {
-                  status: 'ok',
-                  result: {
-                    kind: 'sandbox_run',
-                    runtime: 'node',
-                    status: 'ok',
-                    exit_code: 0,
-                    duration_ms: 8,
-                    stdout: 'committed_fact',
-                    stderr: '',
-                    stdout_truncated: false,
-                    stderr_truncated: false,
-                    artifacts: [],
-                    untrusted_source: 'sandbox_output',
-                  },
-                },
+                result: sandboxOkResult('committed_fact', 8),
               }),
             },
           );
@@ -1792,7 +1359,7 @@ dbTests(
             expect(recovered.result.stdout).toBe('committed_fact');
           }
         } finally {
-          await ownB!.close();
+          await ownB.close();
         }
       } finally {
         s3.stop(true);
@@ -1812,8 +1379,7 @@ dbTests(
           'image/png',
           { filename: 'plot.png', expectedSha256: sha256(pngBytes) },
         );
-        let artifactId = '';
-        await withOwnerTransaction(appPool, s.ownerId, async (tx) => {
+        const artifactId = await withOwnerTransaction(appPool, s.ownerId, async (tx) => {
           await commitStoredBytes(tx, s.ownerId, [staged.id]);
           const rows = await insertRunArtifacts(tx, {
             ownerId: s.ownerId,
@@ -1831,7 +1397,7 @@ dbTests(
               },
             ],
           });
-          artifactId = rows[0]!.id;
+          return rows[0]!.id;
         });
 
         const obsMessage = {
@@ -1844,15 +1410,7 @@ dbTests(
             result: {
               status: 'ok',
               result: {
-                kind: 'sandbox_run',
-                runtime: 'python',
-                status: 'ok',
-                exit_code: 0,
-                duration_ms: 10,
-                stdout: 'done',
-                stderr: '',
-                stdout_truncated: false,
-                stderr_truncated: false,
+                ...sandboxOkResult('done', 10, 'python').result,
                 artifacts: [
                   {
                     artifact_id: artifactId,
@@ -1865,7 +1423,6 @@ dbTests(
                     created_at: new Date().toISOString(),
                   },
                 ],
-                untrusted_source: 'sandbox_output',
               },
             },
           }),
@@ -1876,8 +1433,7 @@ dbTests(
         await withOwnerTransaction(pool, s.ownerId, async (tx) => {
           await tx.query('SET CONSTRAINTS model_provider_current_version_fk DEFERRED');
           await tx.query(
-            `INSERT INTO model_providers(id, owner_id, name, enabled, current_version_id)
-             VALUES ($1,$2,'Test Provider',true,$3)`,
+            `INSERT INTO model_providers(id, owner_id, name, enabled, current_version_id) VALUES ($1,$2,'Test Provider',true,$3)`,
             [providerId, s.ownerId, versionId],
           );
           await tx.query(
@@ -1886,8 +1442,7 @@ dbTests(
             [versionId, s.ownerId, providerId],
           );
           await tx.query(
-            `INSERT INTO model_provider_models(provider_id, model_id, image_input)
-             VALUES ($1,'m1',true)`,
+            `INSERT INTO model_provider_models(provider_id, model_id, image_input) VALUES ($1,'m1',true)`,
             [providerId],
           );
           await tx.query(
@@ -1913,6 +1468,7 @@ dbTests(
           measuredForCompact: false,
           modelStream: null,
         };
+        const now = new Date().toISOString();
         const handlers = createModelHandlers({
           pool: appPool,
           deps: {
@@ -1942,9 +1498,7 @@ dbTests(
                 authorizeDispatch: (enqueue: () => void) => Promise<void>,
               ) {
                 seenChartCounts.push(input.chartImage ? 1 : 0);
-                if (runAuthorize) {
-                  await authorizeDispatch(() => undefined);
-                }
+                if (runAuthorize) await authorizeDispatch(() => undefined);
                 yield {
                   type: 'complete',
                   reply: {
@@ -1965,8 +1519,8 @@ dbTests(
             authorizationRevision: 'delegation/1',
             modelImageInput: true,
             confirmedTimezone: null,
-            anchorReceivedAtUtc: new Date().toISOString(),
-            receivedAtUtc: new Date().toISOString(),
+            anchorReceivedAtUtc: now,
+            receivedAtUtc: now,
             foldChoice: 'none',
             timeContext: loadTimeContext('2025a'),
             maxIterations: 5,
@@ -1997,22 +1551,20 @@ dbTests(
           remaining_tokens: 10000,
           max_output_tokens: 128,
         };
+        const readInspected = () =>
+          withOwnerRead(appPool, s.ownerId, (tx) =>
+            listInspectedChartArtifactIds(tx, s.ownerId, s.runId),
+          );
         // 1. Multiple measure_context calls must NOT consume run_chart_inspections.
         await handlers.model({ ...baseReq, type: 'measure_context' } as never);
         await handlers.model({ ...baseReq, type: 'measure_context' } as never);
-        let inspected = await withOwnerRead(appPool, s.ownerId, (tx) =>
-          listInspectedChartArtifactIds(tx, s.ownerId, s.runId),
-        );
-        expect(inspected.size).toBe(0);
+        expect((await readInspected()).size).toBe(0);
 
         // 2. Model step WITHOUT authorizeDispatch completing must NOT consume.
         runAuthorize = false;
         modelState.nextPermit = true;
         await handlers.model({ ...baseReq, type: 'model' } as never, randomUUID());
-        inspected = await withOwnerRead(appPool, s.ownerId, (tx) =>
-          listInspectedChartArtifactIds(tx, s.ownerId, s.runId),
-        );
-        expect(inspected.size).toBe(0);
+        expect((await readInspected()).size).toBe(0);
 
         // 3. Real authorizeDispatch consumes the single inspection slot atomically.
         runAuthorize = true;
@@ -2021,21 +1573,19 @@ dbTests(
           { ...baseReq, remaining_tokens: 9998, type: 'model' } as never,
           randomUUID(),
         );
-        inspected = await withOwnerRead(appPool, s.ownerId, (tx) =>
-          listInspectedChartArtifactIds(tx, s.ownerId, s.runId),
-        );
-        expect(inspected.has(artifactId)).toBe(true);
+        expect((await readInspected()).has(artifactId)).toBe(true);
 
         // 4. Duplicate recordChartInspection must return false (never consume twice).
-        const dupClaim = await withOwnerTransaction(appPool, s.ownerId, (tx) =>
-          recordChartInspection(tx, {
-            ownerId: s.ownerId,
-            runId: s.runId,
-            artifactId,
-            invocationId: s.invId,
-          }),
-        );
-        expect(dupClaim).toBe(false);
+        expect(
+          await withOwnerTransaction(appPool, s.ownerId, (tx) =>
+            recordChartInspection(tx, {
+              ownerId: s.ownerId,
+              runId: s.runId,
+              artifactId,
+              invocationId: s.invId,
+            }),
+          ),
+        ).toBe(false);
 
         // 5. Subsequent measure_context (e.g. after pause/resume) must NOT re-inject the chart.
         const beforeCount = seenChartCounts.length;
@@ -2062,11 +1612,8 @@ dbTests(
 
     it('re-verifies disclosure after dispatch COMMIT response loss when row is already completed', async () => {
       const s = await seedRun(randomUUID());
-      const own = await RunOwnership.tryAcquire(appPool, s.runId, s.ownerId);
+      const own = await acquireAndBind(s);
       try {
-        await withOwnerTransaction(appPool, s.ownerId, (tx) =>
-          tx.query('UPDATE run_attempts SET lease_token=$2 WHERE id=$1', [s.attemptId, own!.token]),
-        );
         const internalClient = (own as unknown as { client: pg.PoolClient }).client;
         const origQuery = internalClient.query.bind(internalClient);
         (internalClient as unknown as { query: (...args: unknown[]) => unknown }).query = (
@@ -2086,22 +1633,7 @@ dbTests(
                     WHERE invocation_id=$1`,
                   [
                     s.invId,
-                    JSON.stringify({
-                      status: 'ok',
-                      result: {
-                        kind: 'sandbox_run',
-                        runtime: 'node',
-                        status: 'ok',
-                        exit_code: 0,
-                        duration_ms: 4,
-                        stdout: 'dispatch_lost_recovered',
-                        stderr: '',
-                        stdout_truncated: false,
-                        stderr_truncated: false,
-                        artifacts: [],
-                        untrusted_source: 'sandbox_output',
-                      },
-                    }),
+                    JSON.stringify(sandboxOkResult('dispatch_lost_recovered', 4)),
                     s.attemptId,
                     randomUUID(),
                   ],
@@ -2121,21 +1653,7 @@ dbTests(
         };
         const outcome = await executeNonTransactionalInvocation(
           appPool,
-          {
-            ownerId: s.ownerId,
-            conversationId: s.convId,
-            runId: s.runId,
-            attemptId: s.attemptId,
-            ownership: own!,
-            requestId: randomUUID(),
-            allowlist: ['list_tasks', 'sandbox_run'],
-            authorizationRevision: 'delegation/1',
-            confirmedTimezone: null,
-            anchorReceivedAtUtc: new Date().toISOString(),
-            receivedAtUtc: new Date().toISOString(),
-            foldChoice: 'none',
-            timeContext: { available: false, ruleset_id: 't', tzdb_version: '2025a', missing: [] },
-          },
+          toolContextFor(s, own),
           { invocationId: s.invId, toolId: 'sandbox_run', args: {} },
           {
             acceptanceMode: 'require_live_authority',
@@ -2146,7 +1664,7 @@ dbTests(
         );
         expect(outcome.status).toBe('denied');
       } finally {
-        await own!.close();
+        await own.close();
       }
     });
   },
