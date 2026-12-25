@@ -5,6 +5,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   buildRealtimeUpstreamTarget,
   OutboundError,
+  outboundWsConnect,
 } from '../src/features/model-providers/public.js';
 import { connectOutboundWsWithOptions } from '../src/platform/net/outbound-ws.js';
 
@@ -226,6 +227,52 @@ describe('SSRF-safe outbound-ws connector and realtime target derivation', () =>
       ).rejects.toMatchObject({ category: 'connection' });
     } finally {
       server.close();
+    }
+  });
+
+  test('outboundWsConnect honors MODEL_PROVIDER_ALLOWED_FAKE_DNS_ORIGINS for wss:// while still blocking ws:// and unlisted origins', async () => {
+    const prevFake = process.env.MODEL_PROVIDER_ALLOWED_FAKE_DNS_ORIGINS;
+    let dialed = 0;
+    const fakeTransport = {
+      resolve: async () => [{ address: '198.18.0.79', family: 4 }],
+      httpRequest: () => {
+        dialed += 1;
+        throw new Error('dialed_http');
+      },
+      httpsRequest: () => {
+        dialed += 1;
+        throw new Error('dialed_https');
+      },
+    };
+    try {
+      process.env.MODEL_PROVIDER_ALLOWED_FAKE_DNS_ORIGINS = 'https://relay.example.test';
+      // Unlisted origin stays blocked before dial.
+      await expect(
+        outboundWsConnect('wss://other.example.test/v1/realtime', {
+          transport: fakeTransport,
+          timeoutMs: 1000,
+        }),
+      ).rejects.toMatchObject({ category: 'blocked_address' });
+      // Plaintext ws:// stays blocked even for listed origin.
+      await expect(
+        outboundWsConnect('ws://relay.example.test/v1/realtime', {
+          transport: fakeTransport,
+          timeoutMs: 1000,
+        }),
+      ).rejects.toMatchObject({ category: 'blocked_address' });
+      expect(dialed).toBe(0);
+
+      // Listed https:// origin permits wss:// over 198.18.x.x fake-IP and proceeds to TLS dial.
+      await expect(
+        outboundWsConnect('wss://relay.example.test/v1/realtime', {
+          transport: fakeTransport,
+          timeoutMs: 1000,
+        }),
+      ).rejects.toThrow('dialed_https');
+      expect(dialed).toBe(1);
+    } finally {
+      if (prevFake === undefined) delete process.env.MODEL_PROVIDER_ALLOWED_FAKE_DNS_ORIGINS;
+      else process.env.MODEL_PROVIDER_ALLOWED_FAKE_DNS_ORIGINS = prevFake;
     }
   });
 });

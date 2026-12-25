@@ -12,5 +12,9 @@ export function externalFailure(error: unknown): never {
     incompatible: [502, 'MODEL_PROVIDER_INCOMPATIBLE'],
   } as const;
   const [status, code] = codes[error.category];
-  throw new ApplicationError(status, code, 'model provider request failed');
+  const message =
+    error.category === 'blocked_address'
+      ? '目标地址被出站安全策略拦截（若本机开启了代理 Fake-IP 198.18.0.0/15 或私网中转，请在服务端配置 MODEL_PROVIDER_ALLOWED_FAKE_DNS_ORIGINS / MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS 放行该 origin）'
+      : 'model provider request failed';
+  throw new ApplicationError(status, code, message);
 }
