@@ -6,14 +6,9 @@ cd "$root"
 scope="${CI_SCOPE:-full}"
 if [[ "$scope" != api && "$scope" != history && "$scope" != api-tests ]]; then scope=full; fi
 postgres="along-ci-postgres-$$"
-build_pid=''
 cleanup() {
   local result=$?
   trap - EXIT
-  if [[ -n "$build_pid" ]]; then
-    kill -TERM -- "-$build_pid" 2>/dev/null || true
-    wait "$build_pid" 2>/dev/null || true
-  fi
   docker rm -f "$postgres" >/dev/null 2>&1 || true
   exit "$result"
 }
@@ -71,22 +66,11 @@ if [[ "$scope" == api-tests ]]; then
       exit 1
     fi
   done
-  bun run build:api
   bun test --parallel=4 --timeout 30000 "${api_tests[@]}"
   exit
 fi
-# Verify source-first scheduler and workspace MCP integration suites before any dist exists.
-for dir in apps/api/dist packages/contracts/dist packages/stream-protocol/dist packages/time-core/dist packages/office-materials/dist; do
-  test ! -d "$dir"
-done
 bun run test:scheduler
 bun test --timeout 30000 ./apps/api/test/integration/tool-invocations-workspace.test.ts
-for dir in apps/api/dist packages/contracts/dist packages/stream-protocol/dist packages/time-core/dist packages/office-materials/dist; do
-  test ! -d "$dir"
-done
-# Compile while independent history databases are exercised; remaining API tests wait below.
-setsid bun run build:api &
-build_pid=$!
 bun scripts/check-migrations.mjs
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/db/verify-constraints.sql
 if [[ "$scope" == full ]]; then
@@ -98,8 +82,6 @@ for sql in verify-conversation.sql d3-d5.test.sql conversation.test.sql verify-a
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "scripts/db/$sql"
 done
 sh scripts/db/d3-concurrent.test.sh
-wait "$build_pid"
-build_pid=''
 mapfile -t runtime_tests < ci/runtime-tests.txt
 runtime_names=(
   scheduler-fault.test.ts

@@ -23,8 +23,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - name: Build workspace packages for API client probe
-        run: bun run build:packages
       - name: Verify unit HMAC checks and fail-closed startup
         run: |
           docker compose --profile sandbox build code-runner

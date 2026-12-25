@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AvatarDataUrlSchema } from './avatar.js';
+import { AvatarDataUrlSchema } from './avatar';
 
 const loginName = z
   .string()

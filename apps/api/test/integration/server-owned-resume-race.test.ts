@@ -55,13 +55,7 @@ maybe('server-owned approval resume across processes', () => {
   let approvalId: string;
 
   beforeAll(async () => {
-    try {
-      await access(new URL('../../dist/features/workspaces/mcp/mcp-server.js', import.meta.url));
-    } catch {
-      throw new Error(
-        'Build apps/api/dist/features/workspaces/mcp/mcp-server.js before running this native workspace test',
-      );
-    }
+    await access(new URL('../../src/features/workspaces/mcp/mcp-server.ts', import.meta.url));
     database = await createIntegrationDatabase();
     root = await mkdtemp(join(tmpdir(), 'along-resume-race-'));
     await writeFile(join(root, 'brief.txt'), 'Original brief.\n');

@@ -49,27 +49,6 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Check common gates
         run: bun scripts/ci/checks.mjs common
-      - name: Verify source-first unit and gates without dist
-        if: contains(fromJSON(needs.plan.outputs.plan).checks, 'api') || contains(fromJSON(needs.plan.outputs.plan).checks, 'packages') || contains(fromJSON(needs.plan.outputs.plan).checks, 'tooling')
-        run: |
-          for dir in apps/api/dist packages/contracts/dist packages/stream-protocol/dist packages/time-core/dist packages/office-materials/dist; do
-            test ! -d "$dir"
-          done
-          bun run verify -- --skip typecheck
-          for dir in apps/api/dist packages/contracts/dist packages/stream-protocol/dist packages/time-core/dist packages/office-materials/dist; do
-            test ! -d "$dir"
-          done
-          receipt="${{ runner.temp }}/along-source-first-verified.json"
-          printf '{"sha":"%s","job":"%s","runId":"%s","runAttempt":"%s","verified":true}\n' \
-            "${{ github.sha }}" "${{ github.job }}" "${{ github.run_id }}" "${{ github.run_attempt }}" > "$receipt"
-          echo "CI_SOURCE_FIRST_RECEIPT=$receipt" >> "$GITHUB_ENV"
-      - name: Build shared check inputs once
-        if: fromJSON(needs.plan.outputs.plan).checks[0] != null
-        env:
-          BUILD_API: ${{ contains(fromJSON(needs.plan.outputs.plan).checks, 'web') || contains(fromJSON(needs.plan.outputs.plan).checks, 'api') }}
-        run: |
-          if [[ "$BUILD_API" == true ]]; then bun run build:api; else bun run build:packages; fi
-          echo 'CI_CHECK_INPUTS_BUILT=1' >> "$GITHUB_ENV"
       - name: Check Web
         if: contains(fromJSON(needs.plan.outputs.plan).checks, 'web')
         run: bun scripts/ci/checks.mjs web

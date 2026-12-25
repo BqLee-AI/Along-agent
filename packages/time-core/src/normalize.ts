@@ -1,8 +1,8 @@
 // Pure arithmetic normalize per docs/design/05-time-core.md §1/§4.
 // No Date, no Date.now, no process.env, no Intl. Integer epoch math only.
-import { daysSinceEpoch, formatUtc, parseUtcEpoch, parseWall } from './civil.js';
-import type { AmbiguousCandidate, FoldChoice, NormalizeResult, TimeRuleset } from './types.js';
-import { isSupportedRuleset, utcInCoverage } from './profile.js';
+import { daysSinceEpoch, formatUtc, parseUtcEpoch, parseWall } from './civil';
+import type { AmbiguousCandidate, FoldChoice, NormalizeResult, TimeRuleset } from './types';
+import { isSupportedRuleset, utcInCoverage } from './profile';
 
 interface EpochZone {
   base_offset_seconds: number;

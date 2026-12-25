@@ -8,7 +8,7 @@
 
 | 用途               | 从仓库根目录执行                                                               |
 | ------------------ | ------------------------------------------------------------------------------ |
-| 启动与构建         | `bun run dev`、`bun run build:packages`、`bun run build:api`、`bun run build`  |
+| 启动与构建         | `bun run dev`、`bun run build`                                                 |
 | 静态检查           | `bun run lint`、`bun run typecheck`、`bun run depcruise`                       |
 | 格式化与阻塞检查   | `bun run format`、`bun run format:check`                                       |
 | 单元测试与统一验证 | `bun run test:unit`、`bun run verify`                                          |

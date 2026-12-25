@@ -1,8 +1,8 @@
 // Strict elapsed arithmetic and instant-to-wall conversion, independent of clocks and host timezone.
-import { civilFromEpoch, formatUtc, parseUtcEpoch, wallPartsToString } from './civil.js';
-import { normalize } from './normalize.js';
-import { isSupportedRuleset, utcInCoverage } from './profile.js';
-import type { TimeRuleset } from './types.js';
+import { civilFromEpoch, formatUtc, parseUtcEpoch, wallPartsToString } from './civil';
+import { normalize } from './normalize';
+import { isSupportedRuleset, utcInCoverage } from './profile';
+import type { TimeRuleset } from './types';
 
 const MAX_EPOCH = 253402300799; // 9999-12-31T23:59:59Z
 const MIN_EPOCH = -62167219200; // 0000-01-01T00:00:00Z

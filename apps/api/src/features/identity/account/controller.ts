@@ -12,7 +12,7 @@ import type { TimeContext } from '../../time/public.js';
 import { updateAccountProfile } from '../profile/preferences.js';
 import { connectionOf } from '../../../http/transport/metadata.js';
 import { okEnvelope } from '../../../http/errors.js';
-import { envelope, errorResponses, responses } from '../../../http/model.js';
+import { envelope, responses, withErrorResponses } from '../../../http/model.js';
 import {
   ApplicationError,
   isUuid,
@@ -231,7 +231,7 @@ export function createAccountController(
       {
         parse: parse(false, false, false),
         body: model.authInitializeSchema,
-        response: { 201: envelope(model.authAuthenticatedSchema), ...errorResponses },
+        response: withErrorResponses({ 201: envelope(model.authAuthenticatedSchema) }),
       },
     )
     .post(
@@ -277,7 +277,7 @@ export function createAccountController(
       {
         parse: parseSignup,
         body: model.authSignUpSchema,
-        response: { 202: envelope(model.authSignUpRequestedSchema), ...errorResponses },
+        response: withErrorResponses({ 202: envelope(model.authSignUpRequestedSchema) }),
       },
     )
     .post(
@@ -343,7 +343,7 @@ export function createAccountController(
       {
         parse: parse(true, false, false),
         body: model.authContactRequestSchema,
-        response: { 202: envelope(model.authContactRequestedSchema), ...errorResponses },
+        response: withErrorResponses({ 202: envelope(model.authContactRequestedSchema) }),
       },
     )
     .post(
@@ -375,11 +375,10 @@ export function createAccountController(
       {
         parse: parse(true, false, false),
         body: model.authInvitationCreateSchema,
-        response: {
+        response: withErrorResponses({
           200: envelope(model.authInvitationCreatedSchema),
           201: envelope(model.authInvitationCreatedSchema),
-          ...errorResponses,
-        },
+        }),
       },
     )
     .post(
@@ -401,7 +400,7 @@ export function createAccountController(
       {
         parse: parse(false, false, false),
         body: model.InvitationAcceptInputSchema,
-        response: { 201: envelope(model.authInvitationAcceptedSchema), ...errorResponses },
+        response: withErrorResponses({ 201: envelope(model.authInvitationAcceptedSchema) }),
       },
     )
     .post(
@@ -415,7 +414,7 @@ export function createAccountController(
       {
         parse: parse(false, false, false),
         body: model.authPasswordForgotSchema,
-        response: { 202: envelope(model.authPasswordForgottenSchema), ...errorResponses },
+        response: withErrorResponses({ 202: envelope(model.authPasswordForgottenSchema) }),
       },
     )
     .post(

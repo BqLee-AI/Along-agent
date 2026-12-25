@@ -41,7 +41,6 @@ export DATABASE_URL="postgresql://along:along@127.0.0.1:$port/along"
 export BETTER_AUTH_SECRET=ci-only-secret-for-web-e2e-tests
 export TZDB_VERSION=fixture-v1
 
-bun run build:api
 bun run --bun --filter @along/web build
 bun test --timeout 90000 --reporter=junit --reporter-outfile="$report_file" ./apps/web/e2e
 node scripts/ci/verify-web-e2e-report.mjs "$report_file"

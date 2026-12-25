@@ -8,12 +8,9 @@ export const EVENT_TYPES = [
   'cancelled',
   'reconciliation_run',
 ] as const;
-export { THREAD_EVENT_TYPES, ThreadEventSchema } from './thread-events.js';
-export { AmbiguousTimeDetailsSchema } from './thread-events.js';
-export {
-  DELEGATION_THREAD_PROTOCOL_VERSION,
-  DelegationThreadEventSchema,
-} from './thread-events.js';
+export { THREAD_EVENT_TYPES, ThreadEventSchema } from './thread-events';
+export { AmbiguousTimeDetailsSchema } from './thread-events';
+export { DELEGATION_THREAD_PROTOCOL_VERSION, DelegationThreadEventSchema } from './thread-events';
 export type {
   ApprovalRequiredEvent,
   CardProposedEvent,
@@ -24,6 +21,6 @@ export type {
   ThreadEventType,
   ThreadFailedEvent,
   ThreadStartedEvent,
-} from './thread-events.js';
+} from './thread-events';
 
 export type EventType = (typeof EVENT_TYPES)[number];

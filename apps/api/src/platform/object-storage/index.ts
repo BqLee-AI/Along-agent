@@ -183,7 +183,8 @@ class S3Storage implements ObjectStorage {
       return await fetch(url, {
         method,
         headers: { ...headers, authorization },
-        body,
+        // `Buffer<ArrayBufferLike>` satisfies Bun/Node `fetch`, while DOM `BodyInit` narrows to `ArrayBuffer`.
+        body: body as RequestInit['body'],
         redirect: 'error',
         signal: signal
           ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])

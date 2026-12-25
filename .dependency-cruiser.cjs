@@ -155,7 +155,7 @@ module.exports = {
       from: { path: '^apps/web/' },
       to: {
         path: '^apps/api/',
-        pathNot: '^apps/api/dist/client-type\\.d\\.ts$',
+        pathNot: '^apps/api/src/client-type\\.ts$',
         dependencyTypes: ['type-only'],
       },
     },

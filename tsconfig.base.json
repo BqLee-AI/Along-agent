@@ -1,16 +1,21 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
     "strict": true,
     "skipLibCheck": true,
     "esModuleInterop": true,
-    "declaration": true,
-    "declarationMap": true,
-    "sourceMap": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "forceConsistentCasingInFileNames": true
+    "forceConsistentCasingInFileNames": true,
+    "paths": {
+      "@along/contracts": ["./packages/contracts/src/index.ts"],
+      "@along/time-core": ["./packages/time-core/src/index.ts"],
+      "@along/stream-protocol": ["./packages/stream-protocol/src/index.ts"],
+      "@along/office-materials": ["./packages/office-materials/src/index.ts"],
+      "@along/api/client-type": ["./apps/api/src/client-type.ts"]
+    }
   }
 }

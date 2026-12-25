@@ -2,7 +2,7 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["dom", "dom.iterable", "ES2022"],
+    "lib": ["dom", "dom.iterable", "ES2024"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "jsx": "preserve",
@@ -12,7 +12,12 @@
     "incremental": true,
     "plugins": [{ "name": "next" }],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@along/contracts": ["../../packages/contracts/src/index.ts"],
+      "@along/time-core": ["../../packages/time-core/src/index.ts"],
+      "@along/stream-protocol": ["../../packages/stream-protocol/src/index.ts"],
+      "@along/office-materials": ["../../packages/office-materials/src/index.ts"],
+      "@along/api/client-type": ["../../apps/api/src/client-type.ts"]
     }
   },
   "include": [
@@ -22,7 +27,8 @@
     "test/**/*.ts",
     "browser-test/**/*.ts",
     "e2e/**/*.ts",
-    ".next/types/**/*.ts"
+    ".next/types/**/*.ts",
+    "../api/src/types/jpeg-js.d.ts"
   ],
   "exclude": ["node_modules"]
 }

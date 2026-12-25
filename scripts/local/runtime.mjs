@@ -192,7 +192,7 @@ async function runtimeReport(config, directory) {
           'bun',
           '--no-env-file',
           '-e',
-          'import {loadWorkspaceRegistry} from "./apps/api/dist/features/workspaces/public.js"; console.log(JSON.stringify(await loadWorkspaceRegistry()));',
+          'import {loadWorkspaceRegistry} from "./apps/api/src/features/workspaces/public.ts"; console.log(JSON.stringify(await loadWorkspaceRegistry()));',
         ]),
       );
     } catch {
@@ -365,7 +365,7 @@ async function inspectWaitingForUpgrade(
       '--entrypoint',
       'bun',
       'api',
-      'apps/api/dist/bin/release-inspection.js',
+      'apps/api/src/bin/release-inspection.ts',
     ],
     { image: artifact.image, source: artifact.source },
   );
@@ -456,7 +456,7 @@ export async function upgradeInstallation(file, { stopWaiting, preserveLegacyHis
               '--entrypoint',
               'bun',
               'api',
-              'apps/api/dist/bin/release-waiting-detail.js',
+              'apps/api/src/bin/release-waiting-detail.ts',
             ],
             {
               image: artifact.image,
@@ -509,7 +509,7 @@ export async function upgradeInstallation(file, { stopWaiting, preserveLegacyHis
             '--entrypoint',
             'bun',
             'api',
-            'apps/api/dist/bin/release-stop.js',
+            'apps/api/src/bin/release-stop.ts',
           ],
           { image: artifact.image, source: artifact.source, input: JSON.stringify(selection) },
         );

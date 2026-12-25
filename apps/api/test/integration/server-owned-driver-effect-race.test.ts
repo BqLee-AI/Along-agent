@@ -50,7 +50,7 @@ maybe('server-owned driver retains an in-flight workspace write', () => {
   let database: IntegrationDatabase;
   let root: string;
   beforeAll(async () => {
-    await access(new URL('../../dist/features/workspaces/mcp/mcp-server.js', import.meta.url));
+    await access(new URL('../../src/features/workspaces/mcp/mcp-server.ts', import.meta.url));
     database = await createIntegrationDatabase();
     root = await mkdtemp(join(tmpdir(), 'along-driver-write-'));
   });

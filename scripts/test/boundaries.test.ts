@@ -53,9 +53,9 @@ beforeAll(() => {
   target = mkdtempSync(join(tmpdir(), 'along-boundaries-'));
   cpSync(join(root, 'scripts', 'fixtures', 'boundaries'), target, { recursive: true });
   mkdirSync(join(target, 'node_modules'));
-  mkdirSync(join(target, 'apps/api/dist'), { recursive: true });
+  mkdirSync(join(target, 'apps/api/src'), { recursive: true });
   writeFileSync(
-    join(target, 'apps/api/dist/client-type.d.ts'),
+    join(target, 'apps/api/src/client-type.ts'),
     'export type App = { version: string };\n',
   );
   // Resolve installed dependencies, not fake modules: the fixture runs outside the workspace.
@@ -344,7 +344,7 @@ describe.concurrent('D1 dependency boundaries (real depcruise)', () => {
     expect(report.summary.violations).toEqual([]);
     expect(
       report.modules.some(
-        (module: { source: string }) => module.source === 'apps/api/dist/client-type.d.ts',
+        (module: { source: string }) => module.source === 'apps/api/src/client-type.ts',
       ),
     ).toBe(true);
   });
@@ -410,13 +410,13 @@ describe.concurrent('D1 dependency boundaries (real depcruise)', () => {
           JSON.stringify({
             name: `@along/${pkg}`,
             type: 'module',
-            main: './dist/index.js',
-            types: './dist/index.d.ts',
+            main: './src/index.ts',
+            types: './src/index.ts',
             exports: {
               '.': {
-                types: './dist/index.d.ts',
+                types: './src/index.ts',
                 bun: './src/index.ts',
-                default: './dist/index.js',
+                default: './src/index.ts',
               },
             },
           }),

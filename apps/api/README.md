@@ -13,7 +13,6 @@ Along 的业务宿主：Bun/TypeScript、Elysia HTTP/SSE、Better Auth 与 Postg
 ```bash
 bun install --frozen-lockfile
 bash scripts/db/apply.sh
-bun run build:packages
 bun run --filter @along/api dev
 ```
 
@@ -29,6 +28,6 @@ bun run --filter @along/api dev
 
 ## 验证与参考
 
-在仓库根目录执行 `bun run build:api`、`bun run --filter @along/api test:unit`；数据库集成测试使用独立测试库执行 `bun run test:integration`。
+在仓库根目录执行 `bun run --filter @along/api typecheck`、`bun run --filter @along/api test:unit`；数据库集成测试使用独立测试库执行 `bun run test:integration`。
 
 字段协议见 [contracts](../../packages/contracts/)，HTTP/SSE 约定见 [API 文档](../../docs/api/README.md)，表结构见 [数据库迁移](../../infra/migrations/)，工程约束见 [AGENTS.md](../../AGENTS.md)。

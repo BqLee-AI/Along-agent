@@ -16,7 +16,6 @@ Next.js App Router、React 19、LumenUI、Tailwind CSS v4 构成 Along 的 Web �
 
 ```bash
 bun install --frozen-lockfile
-bun run build:api
 bun run --filter @along/api dev
 # 另一个终端
 bun run --filter @along/web dev
@@ -38,4 +37,4 @@ bun run --filter @along/web dev
 
 ## 验证
 
-在仓库根目录执行 `bun run build:api` 后运行 `bun run --filter @along/web typecheck` 和 `bun run --filter @along/web test:unit`。本地预览浏览器回归需 Chrome 与 Node.js，运行 `bun run --filter @along/web test:browser`（预览默认为 `http://127.0.0.1:3100`，可通过 `WEB_PREVIEW_URL` 指定）；完整端到端测试使用独立服务环境，入口为 `bun run test:e2e`。
+在仓库根目录运行 `bun run --filter @along/web typecheck` 和 `bun run --filter @along/web test:unit`。本地预览浏览器回归需 Chrome 与 Node.js，运行 `bun run --filter @along/web test:browser`（预览默认为 `http://127.0.0.1:3100`，可通过 `WEB_PREVIEW_URL` 指定）；完整端到端测试使用独立服务环境，入口为 `bun run test:e2e`。

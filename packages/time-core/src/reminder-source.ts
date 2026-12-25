@@ -1,4 +1,4 @@
-import { ALIAS_TABLE_V1 } from './entry.js';
+import { ALIAS_TABLE_V1 } from './entry';
 
 // Provenance only. Parsing, timezone conversion and date arithmetic stay in
 // classifyEntry/normalize. Multiple date statements require a full restatement.
