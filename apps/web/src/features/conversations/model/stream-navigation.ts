@@ -148,7 +148,7 @@ export function watchHistoryNavigation(
     const key = traversal.destination.key;
     request(() => {
       permitted = true;
-      void navigation.traverseTo(key).finished.catch(() => {
+      void navigation.traverseTo(key).finished?.catch(() => {
         permitted = false;
       });
     });

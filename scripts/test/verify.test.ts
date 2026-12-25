@@ -10,7 +10,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +19,7 @@ const scripts = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scr
   string,
   string
 >;
-const typescript = createRequire(import.meta.url).resolve('typescript/bin/tsc');
+const typescript = join(root, 'node_modules/typescript/bin/tsc');
 const targets: string[] = [];
 const consumers = [
   {

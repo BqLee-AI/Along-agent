@@ -380,8 +380,9 @@ function cruise(
   const result = cruises[slot]!.then(
     () =>
       new Promise<{ code: number; output: string }>((resolve, reject) => {
+        // TypeScript 7.1's typescript/sync reads Node's POSIX pipe handle fds; invoke depcruise via Node.
         execFile(
-          process.execPath,
+          'node',
           args,
           {
             cwd,
@@ -414,7 +415,7 @@ async function expectRed(entry: string, rule: string, cwd = target) {
   // Local fixture imports use .js specifiers: a resolved .ts target proves real resolution.
   // The remaining cases resolve to an installed package or a Node builtin.
   expect(result.output).toMatch(
-    /→ (?:[^\s]+\.ts|fs|[^\s]*node_modules\/(?:typescript|elysia)\/[^\s]+\.m?js)(?:\s|$)/,
+    /→ (?:[^\s]+\.ts|fs|[^\s]*node_modules\/(?:typescript|elysia)\/[^\s]+\.[cm]?js)(?:\s|$)/,
   );
   console.info(`[red] exit=${result.code}${result.output}`);
 }

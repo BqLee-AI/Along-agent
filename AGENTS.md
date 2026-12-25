@@ -1,6 +1,6 @@
 # AGENTS.md
 
-TypeScript + Next.js（App Router）+ PostgreSQL 16 云端个人助理；Bun 1.4.2 workspaces（单一 `bun.lock`，无 Turbo）；zod 校验；SSE 实时对话。
+TypeScript + Next.js（App Router）+ PostgreSQL 16 云端个人助理；Bun 1.5.0 workspaces（单一 `bun.lock`，无 Turbo）；zod 校验；SSE 实时对话。
 
 ## 模块路由
 

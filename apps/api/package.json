@@ -29,10 +29,10 @@
     "@larksuiteoapi/node-sdk": "1.76.0",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
-    "better-auth": "1.7.10",
+    "better-auth": "1.7.32",
     "csv-parse": "7.0.3",
     "drizzle-orm": "catalog:",
-    "elysia": "1.4.32",
+    "elysia": "1.4.34",
     "jpeg-js": "0.4.4",
     "pg": "catalog:",
     "pngjs": "7.0.0",
@@ -43,7 +43,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@types/pg": "8.15.5",
+    "@types/pg": "8.23.1",
     "@types/qrcode": "1.5.6",
     "typescript": "catalog:"
   }

@@ -43,7 +43,7 @@ export interface ViewerTarget {
 }
 
 export interface ListenClient {
-  connect(): Promise<void>;
+  connect(): Promise<unknown>;
   query(sql: string): Promise<unknown>;
   end(): Promise<void>;
   on(event: 'notification', listener: (msg: Notification) => void): unknown;

@@ -6,7 +6,7 @@ Along 的业务宿主：Bun/TypeScript、Elysia HTTP/SSE、Better Auth 与 Postg
 
 正式 Windows 本机安装请使用仓库根目录的 [`local:*` 生命周期入口](../../docs/guides/local-lifecycle.md)，不要用开发进程替代原安装的写者。
 
-分进程开发需要 Bun 1.4.2、独立开发数据库及 `psql`。在受保护的进程环境中设置 `DATABASE_URL`、`TZDB_VERSION=fixture-v1`、`BETTER_AUTH_SECRET`、`APP_ORIGIN`（实际 Web origin，如 `http://127.0.0.1:3100`）。模型配置另需独立的 `MODEL_PROVIDER_ENCRYPTION_KEY`，可选工作区、连接器和浏览器配置见 [环境模板](../../.env.example)。不要将真实密钥写入仓库。
+分进程开发需要 Bun 1.5.0、独立开发数据库及 `psql`。在受保护的进程环境中设置 `DATABASE_URL`、`TZDB_VERSION=fixture-v1`、`BETTER_AUTH_SECRET`、`APP_ORIGIN`（实际 Web origin，如 `http://127.0.0.1:3100`）。模型配置另需独立的 `MODEL_PROVIDER_ENCRYPTION_KEY`，可选工作区、连接器和浏览器配置见 [环境模板](../../.env.example)。不要将真实密钥写入仓库。
 
 仅对新建空开发库，在仓库根目录执行：
 

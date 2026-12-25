@@ -16,7 +16,7 @@ Along-agent 是自托管的个人 AI 助理。你可以在 Web 工作台里发�
 
 ## 快速开始
 
-安装 Git 和 **Bun 1.4.2**，在终端执行：
+安装 Git 和 **Bun 1.5.0**，在终端执行：
 
 ```sh
 git clone https://github.com/BqLee-AI/Along-agent.git

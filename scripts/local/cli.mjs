@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { failure, run } from './commands.mjs';
 
-const usage = `本机生命周期（Bun 1.4.2 / Windows + Docker Linux x64）
+const usage = `本机生命周期（Bun 1.5.0 / Windows + Docker Linux x64）
   bun --no-env-file run local:init --new [--config <私有 JSON>]
   bun --no-env-file run local:init --adopt [--config <私有 JSON>]
   bun --no-env-file run local:start [--config <私有 JSON>]
@@ -210,7 +210,7 @@ const explanations = {
   ORIGINAL_VOLUME_MISSING: '找不到原持久卷；恢复原对象，不创建替代卷。',
   VOLUME_IDENTITY_CHANGED:
     '持久卷身份发生变化；恢复原卷并核对数据和 root 身份，不能以复制新目录修复。',
-  BUN_VERSION: '需要 Bun 1.4.2。',
+  BUN_VERSION: '需要 Bun 1.5.0。',
   DOCKER_UNAVAILABLE: 'Docker 不可用；检查正在使用的 Docker Desktop Linux 引擎。',
   DOCKER_PLATFORM: '需要 Linux x64 Docker 引擎。',
   COMPOSE_VERSION: '需要 Docker Compose 2.24.4 或更高版本。',

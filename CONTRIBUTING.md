@@ -4,7 +4,7 @@
 
 ## 1. 环境与命令
 
-使用 Git、Bun **1.4.2** 和单一 `bun.lock`。根目录执行 `bun install --frozen-lockfile`，不要在 CI 改锁。Node.js 22+ 可调用 `scripts/verify.mjs`，不替代 Bun。格式与静态规则使用仓库锁定的 Oxfmt、Oxlint。
+使用 Git、Bun **1.5.0** 和单一 `bun.lock`。根目录执行 `bun install --frozen-lockfile`，不要在 CI 改锁。Node.js 22+ 可调用 `scripts/verify.mjs`，不替代 Bun。格式与静态规则使用仓库锁定的 Oxfmt、Oxlint。
 
 | 用途               | 从仓库根目录执行                                                               |
 | ------------------ | ------------------------------------------------------------------------------ |
