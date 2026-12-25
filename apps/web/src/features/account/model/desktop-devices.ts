@@ -4,18 +4,26 @@ import {
   DesktopDeviceCreatedSchema,
   DesktopDeviceListSchema,
   DesktopDeviceRevokedSchema,
+  DesktopSessionEndResponseSchema,
   DesktopSessionListSchema,
+  DesktopSkydiveSessionResponseSchema,
+  ProviderListSchema,
   type DesktopActionEventView,
   type DesktopApprovalDecideResponse,
   type DesktopDeviceCreated,
   type DesktopDeviceRevoked,
   type DesktopDeviceView,
+  type DesktopSessionEndResponse,
   type DesktopSessionView,
+  type DesktopSkydiveSessionResponse,
+  type ProviderView,
 } from '@along/contracts';
 import { ApiReadError, postWithCsrf, readEnvelope } from '@/shared/http/client';
 
 const DEVICES_PATH = '/api/v1/desktop/devices';
 const SESSIONS_PATH = '/api/v1/desktop/sessions';
+const SKYDIVE_SESSIONS_PATH = '/api/v1/desktop/skydive/sessions';
+const MODEL_PROVIDERS_PATH = '/api/v1/model-providers';
 
 export async function listDesktopDevices(signal?: AbortSignal): Promise<DesktopDeviceView[]> {
   const response = await fetch(DEVICES_PATH, { cache: 'no-store', signal });
@@ -70,6 +78,45 @@ export async function decideDesktopApproval(
     signal,
   );
   return DesktopApprovalDecideResponseSchema.parse(data);
+}
+
+export function filterRealtimeDesktopProviders(items: readonly ProviderView[]): ProviderView[] {
+  return items.filter(
+    (item) =>
+      item.enabled && item.realtime_protocol !== undefined && item.realtime_protocol !== 'none',
+  );
+}
+
+export async function listRealtimeDesktopProviders(signal?: AbortSignal): Promise<ProviderView[]> {
+  const response = await fetch(MODEL_PROVIDERS_PATH, { cache: 'no-store', signal });
+  return filterRealtimeDesktopProviders(
+    ProviderListSchema.parse(await readEnvelope(response)).items,
+  );
+}
+
+export async function startSkydiveGuideSession(
+  input: { device_id: string; provider_id: string; max_duration_sec?: number },
+  signal?: AbortSignal,
+): Promise<DesktopSkydiveSessionResponse> {
+  const data = await postWithCsrf(
+    SKYDIVE_SESSIONS_PATH,
+    { mode: 'skydive_guide', ...input },
+    signal,
+  );
+  return DesktopSkydiveSessionResponseSchema.parse(data);
+}
+
+export async function endDesktopSession(
+  sessionId: string,
+  reason?: string,
+  signal?: AbortSignal,
+): Promise<DesktopSessionEndResponse> {
+  const data = await postWithCsrf(
+    `${SESSIONS_PATH}/${encodeURIComponent(sessionId)}/actions/end`,
+    reason ? { reason } : {},
+    signal,
+  );
+  return DesktopSessionEndResponseSchema.parse(data);
 }
 
 export interface PendingDesktopApprovalItem {

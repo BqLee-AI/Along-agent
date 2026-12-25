@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import type { DesktopActionEventView } from '@along/contracts';
-import { extractPendingDesktopApprovals } from '../src/features/account/model/desktop-devices.js';
+import type { DesktopActionEventView, ProviderView } from '@along/contracts';
+import {
+  extractPendingDesktopApprovals,
+  filterRealtimeDesktopProviders,
+} from '../src/features/account/model/desktop-devices.js';
 
 const SESS = '11111111-1111-4111-8111-111111111111';
 const APP_A = '22222222-2222-4222-8222-222222222222';
@@ -65,5 +68,29 @@ describe('desktop-devices web model helpers', () => {
       actionSummary: '跨应用操作 explorer.exe',
       createdAt: '2026-12-24T12:01:00.000Z',
     });
+  });
+
+  test('filterRealtimeDesktopProviders keeps only enabled providers with a realtime protocol', () => {
+    const base: ProviderView = {
+      id: APP_A,
+      name: 'OpenAI',
+      enabled: true,
+      base_url: 'https://api.openai.com/v1',
+      has_api_key: true,
+      key_hint: null,
+      default_model_id: 'gpt-4o',
+      models: ['gpt-4o'],
+      model_context_windows: {},
+      realtime_protocol: 'openai_realtime_ws',
+      realtime_ws_url: null,
+      realtime_model: 'gpt-realtime-mini',
+    };
+    const filtered = filterRealtimeDesktopProviders([
+      base,
+      { ...base, id: APP_B, enabled: false },
+      { ...base, id: SESS, realtime_protocol: 'none' },
+      { ...base, id: '44444444-4444-4444-8444-444444444444', realtime_protocol: undefined },
+    ]);
+    expect(filtered.map((item) => item.id)).toEqual([APP_A]);
   });
 });

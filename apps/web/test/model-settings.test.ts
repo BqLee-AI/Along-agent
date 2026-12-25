@@ -9,6 +9,7 @@ import {
   syncModels,
   testConnection,
   testModel,
+  testRealtime,
   updateModelSettings,
   updateProvider,
   type Provider,
@@ -138,6 +139,23 @@ describe('model settings HTTP contract', () => {
     installFetch(null, 409);
     await expect(testConnection(provider.id, draft)).rejects.toThrow('配置已变化');
   });
+  it('probes realtime WS handshake with draft settings and validates the response', async () => {
+    const result = { status: 'passed', protocol: 'openai_realtime_ws', latency_ms: 42 } as const;
+    const calls = installFetch(result);
+    const draft = {
+      base_url: 'https://api.openai.com/v1',
+      realtime_protocol: 'openai_realtime_ws' as const,
+      realtime_ws_url: null,
+      realtime_model: 'gpt-realtime-mini',
+      credential: { action: 'keep' as const },
+    };
+    expect(await testRealtime(provider.id, draft)).toEqual(result);
+    expect(calls[1]?.url).toBe(`/api/v1/model-providers/${provider.id}/actions/test-realtime`);
+    expect(new Headers(calls[1]?.init?.headers).get('x-csrf-token')).toBe('csrf');
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual(draft);
+    installFetch({ status: 'passed', protocol: 'invalid', latency_ms: 1 });
+    await expect(testRealtime(provider.id, draft)).rejects.toThrow();
+  });
   it('uses saved configuration for sync and preserves opaque IDs and model settings in request bodies', async () => {
     const syncCalls = installFetch({ provider, added_model_ids: ['vendor/model'] });
     await syncModels(provider.id);
@@ -211,6 +229,9 @@ describe('model settings form helpers', () => {
     defaultModelId: null,
     modelContextWindows: {},
     modelParameters: {},
+    realtimeProtocol: 'none',
+    realtimeWsUrl: null,
+    realtimeModel: null,
   };
 
   it('finds presets by alias and excludes providers already added', () => {
@@ -237,19 +258,32 @@ describe('model settings form helpers', () => {
     expect(validateDraft(replacement, formProvider).apiKey).toBeDefined();
     expect(validateDraft({ ...replacement, apiKey: 'new' }, formProvider)).toEqual({});
     expect(validateDraft({ ...changed, credentialAction: 'clear' }, formProvider)).toEqual({});
+    const changedRealtime = { ...draft, realtimeWsUrl: 'wss://relay.example.test/ws' };
+    expect(validateDraft(changedRealtime, formProvider).apiKey).toBeDefined();
+    expect(validateDraft({ ...changedRealtime, credentialAction: 'clear' }, formProvider)).toEqual(
+      {},
+    );
+    expect(
+      validateDraft({ ...draft, realtimeWsUrl: 'https://not-ws.test' }, formProvider).realtimeWsUrl,
+    ).toBeDefined();
   });
 
-  it('compares the trimmed host and tracks explicit credential changes', () => {
+  it('compares the trimmed host and tracks explicit credential and realtime changes', () => {
     const draft = {
       apiHost: ` ${formProvider.apiHost} `,
       apiKey: '',
       credentialAction: 'keep' as const,
+      realtimeProtocol: 'none' as const,
+      realtimeWsUrl: '',
+      realtimeModel: '',
     };
     expect(isDirty(draft, formProvider)).toBe(false);
     expect(isDirty({ ...draft, apiKey: 'new', credentialAction: 'replace' }, formProvider)).toBe(
       true,
     );
     expect(isDirty({ ...draft, credentialAction: 'clear' }, formProvider)).toBe(true);
+    expect(isDirty({ ...draft, realtimeProtocol: 'gemini_live_ws' }, formProvider)).toBe(true);
+    expect(isDirty({ ...draft, realtimeModel: 'gpt-realtime-mini' }, formProvider)).toBe(true);
     expect(isConfigured(formProvider)).toBe(true);
     expect(isConfigured({ ...formProvider, apiHost: '' })).toBe(false);
     expect(isConfigured({ ...formProvider, hasApiKey: false })).toBe(true);
