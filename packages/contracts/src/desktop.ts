@@ -173,6 +173,80 @@ export const DesktopActionPayloadSchema = z.discriminatedUnion('kind', [
     .strict(),
 ]);
 
+export const DesktopOverlayColorSchema = z.enum(['accent', 'warning', 'danger', 'success']);
+
+const overlayDisplayId = z.string().trim().min(1).max(64);
+const overlayId = z.string().trim().min(1).max(64).optional();
+const overlayTtlMs = z.number().int().min(200).max(30_000).default(2500);
+const overlayColor = DesktopOverlayColorSchema.default('accent');
+const overlayNorm = z.number().min(0).max(1000);
+
+/**
+ * Five declarative transparent click-through overlay primitives using 0–1000
+ * normalized display coordinates so mixed-DPI monitors stay aligned.
+ */
+export const DesktopOverlayPrimitiveSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('highlight_box'),
+      id: overlayId,
+      display_id: overlayDisplayId,
+      x_norm: overlayNorm,
+      y_norm: overlayNorm,
+      width_norm: z.number().min(1).max(1000),
+      height_norm: z.number().min(1).max(1000),
+      label: z.string().trim().min(1).max(120).optional(),
+      color: overlayColor,
+      ttl_ms: overlayTtlMs,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('pulse_ring'),
+      id: overlayId,
+      display_id: overlayDisplayId,
+      x_norm: overlayNorm,
+      y_norm: overlayNorm,
+      radius_norm: z.number().min(4).max(200).default(24),
+      label: z.string().trim().min(1).max(120).optional(),
+      color: overlayColor,
+      ttl_ms: overlayTtlMs,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('arrow'),
+      id: overlayId,
+      display_id: overlayDisplayId,
+      from_x_norm: overlayNorm,
+      from_y_norm: overlayNorm,
+      to_x_norm: overlayNorm,
+      to_y_norm: overlayNorm,
+      label: z.string().trim().min(1).max(120).optional(),
+      color: overlayColor,
+      ttl_ms: overlayTtlMs,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('callout'),
+      id: overlayId,
+      display_id: overlayDisplayId,
+      x_norm: overlayNorm,
+      y_norm: overlayNorm,
+      text: z.string().trim().min(1).max(240),
+      color: overlayColor,
+      ttl_ms: overlayTtlMs,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('clear'),
+      display_id: overlayDisplayId.optional(),
+    })
+    .strict(),
+]);
+
 export const DesktopServerMessageSchema = z.discriminatedUnion('type', [
   z
     .object({
@@ -202,6 +276,13 @@ export const DesktopServerMessageSchema = z.discriminatedUnion('type', [
       request_id: z.string().min(1).max(128),
       control_generation: z.number().int().min(1),
       action: DesktopActionPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('overlay_command'),
+      request_id: z.string().min(1).max(128),
+      primitives: z.array(DesktopOverlayPrimitiveSchema).min(1).max(16),
     })
     .strict(),
 ]);
@@ -265,6 +346,15 @@ export const DesktopAgentMessageSchema = z.discriminatedUnion('type', [
     .object({
       type: z.literal('hotkey_kill'),
       control_generation: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('overlay_ack'),
+      request_id: z.string().min(1).max(128),
+      ok: z.boolean(),
+      rendered_count: z.number().int().min(0).max(64),
+      cleared: z.boolean().optional(),
     })
     .strict(),
 ]);
@@ -502,6 +592,8 @@ export type DesktopDeviceCreated = z.infer<typeof DesktopDeviceCreatedSchema>;
 export type DesktopDeviceList = z.infer<typeof DesktopDeviceListSchema>;
 export type DesktopDeviceRevoked = z.infer<typeof DesktopDeviceRevokedSchema>;
 export type DesktopActionPayload = z.infer<typeof DesktopActionPayloadSchema>;
+export type DesktopOverlayColor = z.infer<typeof DesktopOverlayColorSchema>;
+export type DesktopOverlayPrimitive = z.infer<typeof DesktopOverlayPrimitiveSchema>;
 export type DesktopServerMessage = z.infer<typeof DesktopServerMessageSchema>;
 export type DesktopAgentMessage = z.infer<typeof DesktopAgentMessageSchema>;
 export type DesktopActionEventKind = z.infer<typeof DesktopActionEventKindSchema>;

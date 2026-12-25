@@ -1,8 +1,8 @@
 ## 1. Phase 2A — 全局透明穿透 Overlay 引擎与回合制预告
 
-- [ ] 1.1 在 `packages/contracts/src/desktop.ts` 扩展 5 种 Overlay 标注原语契约（`highlight_box` / `pulse_ring` / `arrow` / `callout` / `clear`）、`overlay_command` 下行消息与 `overlay_ack` 上行回执。
-- [ ] 1.2 在 `apps/desktop/src/` 实现多屏混合 DPI Overlay 引擎（`overlay.ts`）、透明穿透不可激活 Electron 窗口与渲染器（`electron/overlay-window.ts`、`electron/overlay-renderer.ts`），确保 TTL 自动消退及夺权/急停/切窗/会话结束 100ms 内全清屏，并接入 `agent-client.ts`。
-- [ ] 1.3 在 `apps/api/src/features/desktop/hub.ts` 与 `apps/api/src/agent/tools/desktop-use.ts` 接入定位类动作执行前自动预告高亮及脱敏 `overlay` 审计记录，补齐契约与伴侣端/服务端单测。
+- [x] 1.1 在 `packages/contracts/src/desktop.ts` 扩展 5 种 Overlay 标注原语契约（`highlight_box` / `pulse_ring` / `arrow` / `callout` / `clear`）、`overlay_command` 下行消息与 `overlay_ack` 上行回执。
+- [x] 1.2 在 `apps/desktop/src/` 实现多屏混合 DPI Overlay 引擎（`overlay.ts`）、透明穿透不可激活 Electron 窗口与 SVG 渲染器（`electron/overlay-window.ts`），确保 TTL 自动消退及夺权/急停/切窗/会话结束 100ms 内全清屏，并接入 `agent-client.ts`。
+- [x] 1.3 在 `apps/api/src/features/desktop/hub.ts` 与 `apps/api/src/agent/tools/desktop-use.ts` 接入定位类动作执行前自动预告高亮及脱敏 `overlay` 审计记录，补齐契约与伴侣端/服务端单测。
 
 ## 2. Phase 2B — 账户级实时协议配置、Drizzle 迁移与安全探测
 
