@@ -16,40 +16,43 @@
 | Web 端到端         | `bun run test:e2e`                                                             |
 | OpenSpec           | `bunx --bun --no-install openspec validate <name> --strict`                    |
 
-变量名见[占位示例](.env.example)。只使用开发专用库与凭据。`dev` 不执行迁移；缺少匹配时间资源时 `/readyz` 返回 503。依赖构建由[根 scripts](package.json)编排，不要靠旧 `dist` 或其他 job 的产物让检查通过。
+变量名见[占位示例](.env.example)。只使用开发专用库与凭据。`dev` 不执行迁移；缺少匹配时间资源时 `/readyz` 返回 503。依赖构建由[根 scripts](package.json)编排（共享包与 API 直接从源码运行与类型检查，无 `build:api` / `build:packages`）。
 
-## 2. 从 Issue 开始
+## 2. Issue 与变更分级
 
-在 [Issues](https://github.com/BqLee-AI/Along-agent/issues/new/choose) 选择[缺陷](.github/ISSUE_TEMPLATE/bug_report.yml)、[功能建议](.github/ISSUE_TEMPLATE/feature_request.yml)、[工程任务](.github/ISSUE_TEMPLATE/internal_task.yml)或[决策](.github/ISSUE_TEMPLATE/decision.yml)。中文正文；工程任务和决策写明 Spec 路径及章节。使用 CLI 也须按模板填写并显式传 `--title` 与 `--label`。
+**不再要求“凡改动必先建空壳 Issue”**：
 
-标题用 `type(area): description`，前缀英文小写，描述可用中文。`feat` 对应 `enhancement`，`fix` 用 `bug`，`docs` 用 `documentation`，`refactor`、`decision` 用同名标签。维护与 CI 用 `chore`、`ci`，不要用 `task` 代替缺失的类型标签。按实际范围选择已有 `area:*`，有优先级再加 `priority:*`。
+- **可直接提聚焦 PR**：独立小修、内部重构、测试/工具清理、文档修订等不需要跨 PR 讨论或跟踪的改动，直接基于最新基线开分支提 PR。
+- **先建 Issue**：需要独立设计讨论、跨 PR 协同或问题跟踪时，在 [Issues](https://github.com/BqLee-AI/Along-agent/issues/new/choose) 选择对应模板；标题用 `type(area): description`（前缀英文小写，描述可用中文），中文正文，显式传 `--title` 与 `--label`。
+- **核心变更**：涉及跨边界可观察行为契约时，先提交独立 OpenSpec-only PR，再按任务实现。迁移、授权和门禁改动即使代码很少也要说明兼容性、回滚和真实验收。流程见 [OpenSpec](openspec/README.md)。
 
-- **轻量贡献**：说明文档、既有合同下的局部缺陷或单测，直接围绕可观察结果提交。纯文档、脚手架和 CI 未改变行为契约时不建 change，在 Issue 与 PR 写明原因。
-- **核心变更**：涉及行为契约时先提交独立 OpenSpec-only PR，再按任务实现。迁移、授权和门禁即使代码很少也要说明兼容性、回滚和真实验收。流程见 [OpenSpec](openspec/README.md)。
+Windows / PowerShell 下使用 `gh issue|pr create|edit` 时，**一律使用 UTF-8 无 BOM `--body-file`**，严禁双引号内联 `--body`；发布后必须回读核验正文无乱码或截断。
 
 ## 3. 分支
 
-禁止直推 `main`。从最新基线创建 `<type>/<N>-<slug>`，例如 `fix/7-reminder-cancellation`。仅提规范用 `docs/<N>-spec-<slug>`。叠栈 PR 以直接前序分支为 base，在正文顶部写明合并顺序。
+禁止直推 `main`。从最新基线创建 `<type>/<N>-<slug>`（无关联 Issue 用 `<type>/<slug>`），例如 `fix/7-reminder-cancellation`。仅提规范用 `docs/<N>-spec-<slug>`。叠栈 PR 以直接前序分支为 base，在正文顶部写明合并顺序；涉及迁移或并发合入时先确认远端无竞争迁移，从底到顶逐层确认 CI 绿灯后再推送下一层。
 
 ## 4. 提交与标题
 
-提交信息与 PR 标题统一用英文，格式 `type(area): description (#N)`，如 `docs(governance): add repo AGENTS (#16)`。单行不超过 72 字符，一个 PR 只解决一个问题。合并只用 Squash。提交前检查暂存列表与差异，排除凭据、用户资料、本机配置、日志和构建产物。
+提交信息与 PR 标题统一用英文，格式 `type(area): description (#N)`（无 Issue 时可省略 `(#N)`），如 `docs(governance): add repo AGENTS (#16)`。单行不超过 72 字符，一个 PR 只解决一个问题。合并只用 Squash。提交前检查暂存列表与差异，排除凭据、用户资料、本机配置、日志和构建产物。
 
 ## 5. PR 正文
 
-使用[双轨模板](.github/PULL_REQUEST_TEMPLATE.md)，中文填写。过程 PR 写 `Refs #N`；只有完成该 Issue 的 PR 写 `Closes #N`，有 change 时须在收口时归档。所有 PR 说明前后差异、验证、未跑项、AI 使用情况和评审重点。核心变更补上 Spec 章节、迁移与回滚、OpenSpec 路径、未触碰的待决项和验收证据。
+使用[PR 模板](.github/PULL_REQUEST_TEMPLATE.md)，中文填写。过程 PR 写 `Refs #N`；只有完成该 Issue 的 PR 写 `Closes #N`，有 change 时须在收口时归档。
+
+正文必须写清**可观察的 Before / After 行为**、**Compatibility & Migration**、**实际运行命令与结果 / 未跑项及原因**、**Reviewer focus** 与 **AI 辅助/评审结论**；不要只贴文件清单或空泛写“tests pass”。核心变更补上 Spec 章节、OpenSpec 路径与验收证据。
 
 行为验收查 [specs](openspec/specs/)，架构与接口边界查 [design](docs/design/)、[API](docs/api/README.md) 和 [schema](docs/schema/README.md)，字段和 DDL 查代码及迁移，决策原因查 [ADR](docs/adr/README.md)。新设计按领域用英文 kebab-case 命名，原地修订有关段落并更新[索引](docs/README.md)，不要追加顶部补丁。只在待决事项或重开条件变化时更新[待决清单](docs/prd/04-acceptance-open-questions.md)。外部蓝图只引用 B00–B06 / AF 代号，不复制原文。
 
 ## 6. 验证门槛
 
-提交前通过对应范围的类型检查和测试。轻量文档核对命令、链接、格式及示例，缺陷附回归测试。完整范围须通过 `bun run verify`、`bun run test:contracts` 与相关数据库门。`verify` 失败即停，跳过不算通过。安全内核、S0 冻结和不可修改范围见 [AGENTS.md](AGENTS.md)，D1–D10 与分域规则见 [CI 设计 §3–4](docs/design/13-p0-bootstrap-and-ci-rules.md)。
+提交前通过对应范围的类型检查和测试。轻量文档核对命令、链接、格式及示例，缺陷附回归测试。完整范围须通过 `bun run verify`、`bun run test:contracts` 与相关数据库门。`verify` 失败即停，跳过不算通过。安全内核、S0 冻结和不可修改范围见 [AGENTS.md](AGENTS.md)，模块级规则见各目录 `AGENTS.md`，D1–D10 与分域规则见 [CI 设计 §3–4](docs/design/13-p0-bootstrap-and-ci-rules.md)。
 
 ### 6.1 测试策略与测试先行
 
 - 按行为选择策略。明确的新行为或重要缺陷先写失败用例，确认因目标行为缺失而红，再最小实现转绿并重构。环境或导入错误不算 Red；不得靠删断言、缩小场景或吞错转绿。
 - 保持行为的重构可复用充分覆盖，未知能力先做最小真实实验，纯文档用内容与命令核验。已有测试一开始就通过时先检查覆盖，不制造假红。
-- 在 Verification 记录保护的行为、实际命令、版本、结果、未跑项及原因。先行测试给 Red 原因和 Green 结果；其他策略写依据。区分模拟、真实消费者、部署与用户路径，不以事后补测或变异冒充先行测试。无需单独提交红色 commit。
+- 在 Verification 记录保护的行为、实际命令、结果、未跑项及原因。先行测试给 Red 原因和 Green 结果；其他策略写依据。区分模拟、真实消费者、部署与用户路径，不以事后补测或变异冒充先行测试。无需单独提交红色 commit。
 
 ### 6.2 测试金字塔与评审
 
@@ -58,12 +61,12 @@
 3. 数据库集成用 `createIntegrationDatabase()` 创建独立 schema，应用原迁移，连接与子进程沿用本测试作用域，不回退 public，结束只清理本文件资源。竞争测试在真正拿到写锁后设置屏障，不以调用先后推断提交顺序。
 4. 断言可观察结果、语义角色、载荷与回执，不锁死实现或易变提示。迁移高风险覆盖时列出原行为、新测试位置、保留的真实边界及证据；每条受影响的 D 门附变红测试或变异证明。
 
-## 7. AI 辅助声明
+## 7. AI 辅助与评审声明
 
-在 `AI assistance` 写清工具、参与的代码或文档、人工实际复核范围与尚待检查的内容；未使用写「无」。AI 产出遵守相同的门禁与隐私要求，不推测接口、字段或未验证的服务能力。
+在 `AI assistance` 写清工具、参与的代码或文档、人工/审查复核结论与尚待检查的内容；未使用写「无」。AI 产出遵守相同的门禁与隐私要求，不推测接口、字段或未验证的服务能力。
 
 ## 8. 审阅与合并
 
 合并前提供绿色 CI 链接、关键输出与必要的变红证据。`checks` 与 `integration` 必须成功，后者核对 plan 选中的 database、history、runtime、browser、web-e2e 等结果。复用祖先检查须关联输入未变的原成功运行；Web E2E 不复用。
 
-正式契约在 Linux x64 或 WSL 上用 Docker 构建当前树镜像，使用独立 PG16 与临时身份，覆盖进程内和签名 HTTP 消费者。D8 必需用例必须在本次报告中唯一通过。完整数据库与 Web 旅程分别用 `bash scripts/ci/database.sh` 和 `bash scripts/ci/web-e2e.sh`。验收记录放 PR、CI 或 Release，不向文档目录提交运行日志。
+正式契约在 Linux x64 或 WSL 上用 Docker 构建当前树镜像，使用独立 PG16 与临时身份，覆盖进程内和签名 HTTP 消费者。D8 必需用例由 `bun scripts/d8-contracts.mjs /tmp/d8-contracts/report.xml` 校验在本次报告中唯一通过。完整数据库与 Web 旅程分别用 `bash scripts/ci/database.sh` 和 `bash scripts/ci/web-e2e.sh`。验收记录放 PR、CI 或 Release，不向文档目录提交运行日志。

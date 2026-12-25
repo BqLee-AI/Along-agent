@@ -62,5 +62,5 @@ docker run --pull never --rm --name "$consumer" --network "$network" \
       ./apps/api/test/contracts.test.ts ./apps/api/test/contracts \
       ./apps/api/test/integration/tool-invocations-nontransactional.test.ts \
       ./packages/contracts/test ./packages/stream-protocol/test "${runtime_tests[@]}"
-    bun scripts/check-gates-executable.mjs . /tmp/d8-contracts/report.xml
+    bun scripts/d8-contracts.mjs /tmp/d8-contracts/report.xml
   '

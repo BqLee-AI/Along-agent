@@ -42,8 +42,6 @@ const consumers = [
 const otherSteps = [
   'lint',
   'depcruise',
-  'gate-manifest',
-  'gates-executable',
   'frozen-names',
   'copy-claims',
   'docs-links',
@@ -249,8 +247,6 @@ describe('source-first unit consumers and zero-dist verify gates', () => {
       '--skip',
       'typecheck',
       'depcruise',
-      'gate-manifest',
-      'gates-executable',
       'frozen-names',
       'copy-claims',
       'docs-links',

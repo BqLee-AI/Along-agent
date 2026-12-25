@@ -15,7 +15,9 @@ const sources = [
   'openspec/README.md',
   'openspec/specs/**/*.md',
   'apps/*/README.md',
+  'apps/*/AGENTS.md',
   'packages/*/README.md',
+  'packages/AGENTS.md',
   'infra/migrations/README.md',
 ];
 

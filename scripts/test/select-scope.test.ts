@@ -187,6 +187,11 @@ describe('affected CI selection', () => {
       'NOTICE',
       'THIRD_PARTY_NOTICES.md',
       'AGENTS.md',
+      'apps/api/AGENTS.md',
+      'apps/web/AGENTS.md',
+      'apps/desktop/AGENTS.md',
+      'packages/AGENTS.md',
+      'docs/AGENTS.md',
       'apps/api/README.md',
       'packages/contracts/README.md',
       'infra/migrations/README.md',
@@ -227,11 +232,9 @@ describe('affected CI selection', () => {
       ['scripts/ci/web-e2e.sh', plan(['tooling'], 'none', false, [], true)],
       ['scripts/ci/web-e2e-host.ts', plan(['tooling'], 'none', false, [], true)],
       ['scripts/ci/web-e2e-api.ts', plan(['tooling'], 'none', false, [], true)],
-      ['scripts/check-gates-executable.mjs', plan(['tooling'], 'none', true)],
       ['scripts/d8-contracts.mjs', plan(['tooling'], 'none', true)],
       ['scripts/check.mjs', all],
       ['scripts/check-migrations.mjs', plan(['tooling'], 'full')],
-      ['scripts/check-gate-manifest.mjs', plan(['tooling'])],
       ['scripts/check-frozen-names.mjs', plan(['tooling'])],
       ['scripts/scan-copy-claims.mjs', plan(['tooling'])],
       ['scripts/check-docs-links.mjs', plan(['tooling'])],
@@ -246,7 +249,7 @@ describe('affected CI selection', () => {
       ],
       ['apps/api/src/http/errors.ts', plan(['web', 'api', 'tooling'], 'api', true, [], true)],
       ['ci/runtime-tests.txt', plan(['api', 'tooling'], 'full', true)],
-      ['ci/gates.json', plan(['tooling'], 'none', true)],
+      ['ci/d8-cases.json', plan(['tooling'], 'none', true)],
     ] as const;
     for (const [path, expected] of cases) expect(select([path])).toEqual(expected);
   });

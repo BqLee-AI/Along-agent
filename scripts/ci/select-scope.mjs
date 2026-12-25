@@ -52,8 +52,10 @@ function documentation(path) {
     /^(?:README|CONTRIBUTING|SECURITY|CODE_OF_CONDUCT|AGENTS|THIRD_PARTY_NOTICES)\.md$/.test(
       path,
     ) ||
-    /^(?:LICENSE|NOTICE|apps\/web\/DESIGN\.md|infra\/migrations\/README\.md)$/.test(path) ||
-    /^(?:apps|packages)\/[^/]+\/README\.md$/.test(path) ||
+    /^(?:LICENSE|NOTICE|apps\/web\/DESIGN\.md|infra\/migrations\/README\.md|packages\/AGENTS\.md)$/.test(
+      path,
+    ) ||
+    /^(?:apps|packages)\/[^/]+\/(?:README|AGENTS)\.md$/.test(path) ||
     /^\.github\/(?:PULL_REQUEST_TEMPLATE\.md|CODEOWNERS|release\.yml|ISSUE_TEMPLATE\/[^/]+\.(?:md|ya?ml))$/.test(
       path,
     )
@@ -179,7 +181,7 @@ export function classifyChanges(changes, runtimeTests = []) {
     } else if (path.startsWith('scripts/db/')) database('full');
     else if (path.startsWith('scripts/test/') || path.startsWith('scripts/fixtures/')) {
       checks.add('tooling');
-    } else if (['scripts/check-gates-executable.mjs', 'scripts/d8-contracts.mjs'].includes(path)) {
+    } else if (path === 'scripts/d8-contracts.mjs') {
       checks.add('tooling');
       runtime = true;
     } else if (path === 'scripts/lint-rules.mjs') {
@@ -187,7 +189,6 @@ export function classifyChanges(changes, runtimeTests = []) {
       checks.add('tooling');
     } else if (
       [
-        'scripts/check-gate-manifest.mjs',
         'scripts/check-frozen-names.mjs',
         'scripts/scan-copy-claims.mjs',
         'scripts/check-docs-links.mjs',
@@ -199,7 +200,7 @@ export function classifyChanges(changes, runtimeTests = []) {
     } else if (path === 'ci/runtime-tests.txt') {
       checks.add('tooling');
       backend(true);
-    } else if (path === 'ci/gates.json') {
+    } else if (path === 'ci/d8-cases.json') {
       checks.add('tooling');
       runtime = true;
     } else if (/^\.ox/.test(path)) {

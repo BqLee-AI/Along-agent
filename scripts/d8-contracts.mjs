@@ -1,6 +1,13 @@
+#!/usr/bin/env bun
 // D8 declaration and the fixed Bun JUnit producer's execution evidence share these rules.
-export function d8ConsumerCases(entry) {
-  const cases = entry?.enforced_by?.consumer_cases;
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const defaultCasesPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'ci', 'd8-cases.json');
+
+export function d8ConsumerCases(input) {
+  const cases = Array.isArray(input) ? input : input?.enforced_by?.consumer_cases;
   if (
     !Array.isArray(cases) ||
     cases.length === 0 ||
@@ -14,10 +21,8 @@ export function d8ConsumerCases(entry) {
 
 // This consumes our pinned Bun's report, not arbitrary XML or an external attestation.
 // Track nesting before reading cases: extracting passing substrings would accept a truncated report.
-export function assertD8Report(report, entry) {
-  const required = d8ConsumerCases(entry);
-  if (entry.status !== 'enforced')
-    throw new Error('D8: runtime report requires enforced declaration');
+export function assertD8Report(report, requiredInput) {
+  const required = d8ConsumerCases(requiredInput);
   const stack = [];
   const cases = new Map();
   let current = null;
@@ -79,4 +84,22 @@ export function assertD8Report(report, entry) {
     }
   }
   return required;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [reportPath, casesPath = defaultCasesPath] = process.argv.slice(2);
+  if (!reportPath) {
+    console.error('Usage: bun scripts/d8-contracts.mjs <report.xml> [cases.json]');
+    process.exit(1);
+  }
+  try {
+    const cases = JSON.parse(readFileSync(casesPath, 'utf8'));
+    const report = readFileSync(reportPath, 'utf8');
+    const ids = assertD8Report(report, cases);
+    console.log(`D8 current report verified: ${ids.length} cases`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(message.startsWith('D8:') ? message : `D8: ${message}`);
+    process.exit(1);
+  }
 }
