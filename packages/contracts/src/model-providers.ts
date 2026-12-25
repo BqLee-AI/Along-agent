@@ -10,6 +10,11 @@ export const ProviderCredentialSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('replace'), api_key: z.string().min(1).max(16384) }).strict(),
   z.object({ action: z.literal('clear') }).strict(),
 ]);
+export const ProviderRealtimeProtocolSchema = z.enum([
+  'none',
+  'openai_realtime_ws',
+  'gemini_live_ws',
+]);
 export const ProviderCreateSchema = z.object({ name }).strict();
 export const ProviderUpdateSchema = z
   .object({
@@ -17,12 +22,31 @@ export const ProviderUpdateSchema = z
     enabled: z.boolean().optional(),
     base_url: z.string().max(2048).optional(),
     credential: ProviderCredentialSchema.optional(),
+    realtime_protocol: ProviderRealtimeProtocolSchema.optional(),
+    realtime_ws_url: z.string().max(2048).nullable().optional(),
+    realtime_model: modelId.nullable().optional(),
   })
   .strict();
 export const ProviderConnectionTestSchema = z
   .object({
     base_url: z.string().max(2048).optional(),
     credential: ProviderCredentialSchema.optional(),
+  })
+  .strict();
+export const ProviderRealtimeTestSchema = z
+  .object({
+    base_url: z.string().max(2048).optional(),
+    realtime_protocol: ProviderRealtimeProtocolSchema.optional(),
+    realtime_ws_url: z.string().max(2048).nullable().optional(),
+    realtime_model: modelId.nullable().optional(),
+    credential: ProviderCredentialSchema.optional(),
+  })
+  .strict();
+export const ProviderRealtimeTestResultSchema = z
+  .object({
+    status: z.literal('passed'),
+    protocol: z.enum(['openai_realtime_ws', 'gemini_live_ws']),
+    latency_ms: z.number().nonnegative(),
   })
   .strict();
 export const ProviderTestSchema = ProviderConnectionTestSchema.extend({
@@ -64,6 +88,9 @@ export const ProviderViewSchema = z
     models: z.array(modelId),
     model_context_windows: z.record(z.string(), tokenLimit),
     model_parameters: z.record(z.string(), modelParameters).optional(),
+    realtime_protocol: ProviderRealtimeProtocolSchema.optional(),
+    realtime_ws_url: z.string().nullable().optional(),
+    realtime_model: modelId.nullable().optional(),
   })
   .strict();
 export const ProviderListSchema = z
@@ -95,7 +122,10 @@ export const ProviderTestResultSchema = z
   })
   .strict();
 export type ModelSelection = z.infer<typeof ModelSelectionSchema>;
+export type ProviderRealtimeProtocol = z.infer<typeof ProviderRealtimeProtocolSchema>;
 export type ProviderUpdate = z.infer<typeof ProviderUpdateSchema>;
 export type ProviderConnectionTest = z.infer<typeof ProviderConnectionTestSchema>;
+export type ProviderRealtimeTest = z.infer<typeof ProviderRealtimeTestSchema>;
+export type ProviderRealtimeTestResult = z.infer<typeof ProviderRealtimeTestResultSchema>;
 export type ProviderTest = z.infer<typeof ProviderTestSchema>;
 export type ProviderView = z.infer<typeof ProviderViewSchema>;

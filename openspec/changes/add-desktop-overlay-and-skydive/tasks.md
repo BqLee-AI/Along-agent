@@ -6,9 +6,9 @@
 
 ## 2. Phase 2B — 账户级实时协议配置、Drizzle 迁移与安全探测
 
-- [ ] 2.1 在 `apps/api/src/platform/db/schema/platform.ts` 为 `model_provider_versions` 增加 `realtime_protocol`、`realtime_ws_url`、`realtime_model` 字段并通过 `bun run db:generate` 生成前向迁移与快照校验。
-- [ ] 2.2 在 `apps/api/src/platform/net/outbound-ws.ts` 实现复用 `outbound-fetch` 同级 DNS 固定地址与 SSRF 防护策略的 RFC 6455 出站 WS 建连客户端，并在 `apps/api/src/features/model-providers/` 实现配置读写、`POST /api/v1/model-providers/:id/actions/test-realtime` 探测与 `public.ts` 受控投影。
-- [ ] 2.3 在 `packages/contracts/src/model-providers.ts` 扩展实时配置与探测契约，并补齐单测与 PG16 集成覆盖。
+- [x] 2.1 在 `apps/api/src/platform/db/schema/platform.ts` 为 `model_provider_versions` 增加 `realtime_protocol`、`realtime_ws_url`、`realtime_model` 字段并生成前向迁移 `0002_model_provider_realtime_protocol.sql` 与 `_journal.json` 校验。
+- [x] 2.2 在 `apps/api/src/platform/net/outbound-ws.ts` 实现复用 `outbound-fetch` 同级 DNS 固定地址与 SSRF 防护策略的 RFC 6455 出站 WS 建连客户端，并在 `apps/api/src/features/model-providers/` 实现配置读写、`POST /api/v1/model-providers/:id/actions/test-realtime` 探测与 `public.ts` 受控投影。
+- [x] 2.3 在 `packages/contracts/src/model-providers.ts` 扩展实时配置与探测契约，并补齐单测与 PG16 集成覆盖。
 
 ## 3. Phase 2B — Skydive 指导模式（skydive_guide）服务端中继与伴侣端采集控制
 

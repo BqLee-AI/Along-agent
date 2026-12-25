@@ -431,6 +431,9 @@ export const modelProviderVersions = pgTable(
     providerId: uuid('provider_id').notNull(),
     baseUrl: text('base_url').default('').notNull(),
     credentialCiphertext: text('credential_ciphertext'),
+    realtimeProtocol: text('realtime_protocol').default('none').notNull(),
+    realtimeWsUrl: text('realtime_ws_url'),
+    realtimeModel: text('realtime_model'),
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -447,6 +450,10 @@ export const modelProviderVersions = pgTable(
       foreignColumns: [modelProviders.id, modelProviders.ownerId],
       name: 'model_provider_versions_provider_id_owner_id_fkey',
     }),
+    check(
+      'model_provider_versions_realtime_protocol_check',
+      sql`(realtime_protocol = ANY (ARRAY['none'::text, 'openai_realtime_ws'::text, 'gemini_live_ws'::text]))`,
+    ),
   ],
 );
 

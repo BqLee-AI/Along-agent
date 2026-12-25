@@ -10,6 +10,8 @@ export {
   setProviderDefault,
   syncModels,
   importLegacyProvider,
+  resolveRealtimeProviderConfig,
+  type ResolvedRealtimeProviderConfig,
 } from './configuration/service.js';
 export {
   resolveRunSelection,
@@ -33,7 +35,12 @@ export { createConfiguredSdkStep } from './inference/sdk-step.js';
 export type { SdkStepConfig, SdkStepNetwork } from './inference/sdk-step.js';
 export { measureSdkContext, serializeSdkRequest } from './inference/sdk-context.js';
 export { testProviderConnection, testProvider } from './outbound/probe.js';
-export { OutboundError } from './outbound/outbound.js';
+export {
+  testProviderRealtime,
+  buildRealtimeUpstreamTarget,
+  type RealtimeUpstreamTarget,
+} from './outbound/realtime-probe.js';
+export { OutboundError, outboundWsConnect, type OutboundWsClient } from './outbound/outbound.js';
 export { credentialKey, decryptCredential, encryptCredential } from './configuration/crypto.js';
 export {
   credentialRotationCodec,

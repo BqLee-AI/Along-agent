@@ -20,6 +20,7 @@ import {
   updateProvider,
   testProvider,
   testProviderConnection,
+  testProviderRealtime,
 } from '../public.js';
 import { MAX_OFFICE_NOTES_BYTES, summarizeOfficeNotes } from '../summarize-office-notes.js';
 
@@ -151,6 +152,26 @@ export function createModelProviderController(
         parse,
         body: model.ProviderConnectionTestSchema,
         response: responses(model.ProviderConnectionTestResultSchema),
+      },
+    )
+    .post(
+      '/api/v1/model-providers/:id/actions/test-realtime',
+      async ({ pool, owner, params, body, requestId, request }) =>
+        okEnvelope(
+          await testProviderRealtime(
+            pool,
+            owner,
+            providerId(params.id),
+            body,
+            undefined,
+            request.signal,
+          ),
+          requestId,
+        ),
+      {
+        parse,
+        body: model.ProviderRealtimeTestSchema,
+        response: responses(model.ProviderRealtimeTestResultSchema),
       },
     )
     .post(
