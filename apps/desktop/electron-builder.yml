@@ -1,0 +1,35 @@
+appId: ai.along.desktop.companion
+productName: Along Desktop Companion
+copyright: Copyright © Along
+npmRebuild: false
+asar: true
+directories:
+  output: release
+files:
+  - dist/electron/main.js
+  - dist/agent-client.js
+  - package.json
+extraResources:
+  - from: dist/win32-helper.exe
+    to: win32-helper.exe
+  - from: assets/tray-icon.png
+    to: tray-icon.png
+win:
+  requestedExecutionLevel: asInvoker
+  icon: assets/tray-icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Along Desktop Companion
+portable:
+  artifactName: Along-Desktop-Companion-${version}-portable.exe

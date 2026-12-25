@@ -559,6 +559,7 @@ export interface DesktopWsClientOptions {
   appVersion: string;
   driver: DesktopDriver;
   overlay?: DesktopOverlayController;
+  skydiveHooks?: CompanionSkydiveHooks;
   onStatusChange?: (
     status: 'disconnected' | 'dormant' | 'active' | 'paused_by_human' | 'revoked',
   ) => void;
@@ -623,6 +624,7 @@ export class DesktopWsClient {
         appVersion: this.options.appVersion,
         driver: this.options.driver,
         overlay: this.options.overlay,
+        ...(this.options.skydiveHooks ? { skydiveHooks: this.options.skydiveHooks } : {}),
         send: (msg) => {
           if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
         },

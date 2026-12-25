@@ -717,6 +717,96 @@ const APP_ORIGIN = process.env.APP_ORIGIN ?? 'http://localhost:3000';
         }),
       ).rejects.toMatchObject({ code: 429, errorCode: 'DESKTOP_BUDGET_EXCEEDED' });
 
+      // 5. Phase 3 skydive_act session: high-risk click creates pending approval_wait, Web approve executes once & duplicate fails STATE_CONFLICT.
+      process.env.DESKTOP_SKYDIVE_DAILY_LIMIT_SEC = '3600';
+      const upstreamListeners = new Set<(raw: string) => void>();
+      const actConnectWs = async (): Promise<OutboundWsClient> => ({
+        sendText: () => undefined,
+        onMessage: (listener) => {
+          upstreamListeners.add(listener);
+          return () => {
+            upstreamListeners.delete(listener);
+          };
+        },
+        onClose: () => () => undefined,
+        close: () => undefined,
+        isOpen: () => true,
+      });
+
+      const actStarted = await relay.startGuideSession({
+        pool: db.pool,
+        actor: actorS,
+        body: {
+          device_id: deviceId,
+          provider_id: providerId,
+          mode: 'skydive_act',
+          app_scope: ['notepad.exe'],
+          max_duration_sec: 120,
+        },
+        connectWs: actConnectWs,
+      });
+      expect(actStarted.session.mode).toBe('skydive_act');
+
+      hub.handleIncomingMessage(
+        deviceId,
+        JSON.stringify({
+          type: 'skydive_video_frame',
+          session_id: actStarted.session.id,
+          display_id: 'DISPLAY1',
+          width: 1280,
+          height: 720,
+          foreground_app: 'notepad.exe',
+          jpeg_base64: '/9j/AAAA',
+        }),
+      );
+      const highRiskFrame = JSON.stringify({
+        type: 'response.function_call_arguments.done',
+        call_id: 'pg-high-1',
+        name: 'desktop_action',
+        arguments: JSON.stringify({
+          type: 'click',
+          display_id: 'DISPLAY1',
+          x_norm: 600,
+          y_norm: 700,
+          target_label: '确认发送',
+        }),
+      });
+      for (const listener of upstreamListeners) listener(highRiskFrame);
+
+      let confirmMsg: { approval_id: string; presentation_hash: string } | undefined;
+      for (let i = 0; i < 20 && !confirmMsg; i++) {
+        confirmMsg = sentToDevice.find(
+          (m): m is { type: string; approval_id: string; presentation_hash: string } =>
+            typeof m === 'object' &&
+            m !== null &&
+            (m as { type?: unknown }).type === 'skydive_confirm_request',
+        );
+        if (!confirmMsg) await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(confirmMsg).toBeDefined();
+
+      const decided = await decideDesktopApproval(
+        db.pool,
+        actorS,
+        actStarted.session.id,
+        confirmMsg!.approval_id,
+        { presentation_hash: confirmMsg!.presentation_hash, decision: 'approve' },
+      );
+      expect(decided.status).toBe('approved');
+      await expect(
+        decideDesktopApproval(db.pool, actorS, actStarted.session.id, confirmMsg!.approval_id, {
+          presentation_hash: confirmMsg!.presentation_hash,
+          decision: 'approve',
+        }),
+      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+
+      await relay.endSession({
+        pool: db.pool,
+        actor: actorS,
+        sessionId: actStarted.session.id,
+        body: { reason: 'test_complete' },
+      });
+
       hub.unregisterConnection(deviceId, transport);
     } finally {
       relay.disposeAll();
