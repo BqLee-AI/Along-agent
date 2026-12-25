@@ -6,9 +6,9 @@
 
 ## 2. Windows Electron 伴侣端与 Win32 薄执行层（`apps/desktop`）
 
-- [ ] 2.1 初始化 `apps/desktop` Electron 托盘伴侣端（配对配置、托盘状态、按需唤醒采集、开发期 `ELECTRON_MIRROR` 说明）。
-- [ ] 2.2 落地系统 `.NET` 编译的极薄 C# Win32 原生助手（`PerMonitorAwareV2`、`SendInput` 虚拟桌面归一化坐标、`WH_MOUSE_LL` + `LLMHF_INJECTED` 物理夺权、全局急停热键、UIPI 提权探测与敏感进程硬黑名单）。
-- [ ] 2.3 实现本机屏幕抓取（绑定 `capture_id` 与几何参数、最长边 ≤ 1280px）及黑名单窗口拒传保护。
+- [x] 2.1 初始化 `apps/desktop` Electron 托盘伴侣端（配对配置、托盘状态、按需唤醒采集、开发期 `ELECTRON_MIRROR` 说明）。
+- [x] 2.2 落地系统 `.NET` 编译的极薄 C# Win32 原生助手（`PerMonitorAwareV2`、`SendInput` 虚拟桌面归一化坐标、`WH_MOUSE_LL` + `LLMHF_INJECTED` 物理夺权、全局急停热键、UIPI 提权探测与敏感进程硬黑名单）。
+- [x] 2.3 实现本机屏幕抓取（绑定 `capture_id` 与几何参数、最长边 ≤ 1280px）及黑名单窗口拒传保护。
 
 ## 3. 回合制 `desktop_use` 工具、视觉滑窗与冻结审批
 
