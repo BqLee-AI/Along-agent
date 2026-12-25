@@ -3,7 +3,7 @@
 import { useRef } from 'react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { ImagePlus } from 'lucide-react';
-import { avatarImageTypes } from './avatar-image';
+import { avatarImageTypes } from '../media/avatar-image';
 
 export function AvatarPicker({
   hasAvatar,

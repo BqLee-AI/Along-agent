@@ -82,9 +82,13 @@ function main() {
     console.error(`[checks:${lane}] Refusing empty lane execution.`);
     process.exit(1);
   }
-  for (const { args } of planned) {
-    console.log(`\n[checks:${lane}] bun ${args.join(' ')}`);
-    const result = spawnSync(process.execPath, ['--no-env-file', ...args], {
+  for (const { kind, args } of planned) {
+    // TypeScript 7.1's typescript/sync IPC reads Node's POSIX stdout._handle.fd; running
+    // dependency-cruiser under Bun on Linux fails transpiler init and orphans the child tsc process.
+    const runner = kind === 'boundaries' ? 'node' : process.execPath;
+    const runnerArgs = kind === 'boundaries' ? args : ['--no-env-file', ...args];
+    console.log(`\n[checks:${lane}] ${kind === 'boundaries' ? 'node' : 'bun'} ${args.join(' ')}`);
+    const result = spawnSync(runner, runnerArgs, {
       cwd: root,
       env,
       stdio: 'inherit',

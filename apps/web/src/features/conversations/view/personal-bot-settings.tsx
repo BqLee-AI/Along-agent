@@ -34,7 +34,7 @@ import { useModelCatalog } from '@/features/model-settings/viewmodel/model-catal
 import { readSkills } from '@/features/skills/model/skill';
 import { McpBindingChoices } from './mcp-binding-choices';
 import { useHistoryPage } from '@/shared/http/use-page';
-import { prepareAvatar } from '@/shared/ui/avatar-image';
+import { prepareAvatar } from '@/shared/media/avatar-image';
 import { AvatarPicker } from '@/shared/ui/avatar-picker';
 import { ErrorNotice } from '@/shared/ui/page';
 import { ReadControls } from '@/shared/ui/read-controls';

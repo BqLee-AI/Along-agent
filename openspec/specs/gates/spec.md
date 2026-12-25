@@ -209,11 +209,11 @@
 
 ### Requirement: Bun 单一工具链入口
 
-仓库 SHALL 固定 Bun 1.4.2、workspaces 与单一 bun.lock；本地、CI、Docker 的有效安装、构建和测试命令 SHALL 完成干净切换，不保留 pnpm/Turbo/ESLint/Vitest 活动调用或直接依赖。
+仓库 SHALL 固定 Bun 1.5.0、workspaces 与单一 bun.lock；本地、CI、Docker 的有效安装、构建和测试命令 SHALL 完成干净切换，不保留 pnpm/Turbo/ESLint/Vitest 活动调用或直接依赖。
 
 #### Scenario: 冻结安装可复现
 
-- WHEN 新环境按声明的 Bun 1.4.2 执行 `bun install --frozen-lockfile`
+- WHEN 新环境按声明的 Bun 1.5.0 执行 `bun install --frozen-lockfile`
 - THEN 使用已提交 bun.lock 安装全部工作区依赖；manifest 与锁文件不一致时失败，而非改写锁文件继续（映射 D1/D2/D8 的可复现门执行）
 
 #### Scenario: 任一活动入口均走新工具链
@@ -223,7 +223,7 @@
 
 ### Requirement: D2 Oxlint 语法边界等价
 
-D2 SHALL 在 Oxlint 1.89.0 的 JS 插件内直接使用原 selector `NewExpression[callee.name='Date']` 与 `CallExpression[callee.object.name='Date'][callee.property.name='now']`，限定 `apps/web/**/*.{ts,tsx,js,jsx}` 并保持原全局忽略路径；不得回退 ESLint 或用独立扫描脚本替代。
+D2 SHALL 在 Oxlint 1.99.0 的 JS 插件内直接使用原 selector `NewExpression[callee.name='Date']` 与 `CallExpression[callee.object.name='Date'][callee.property.name='now']`，限定 `apps/web/**/*.{ts,tsx,js,jsx}` 并保持原全局忽略路径；不得回退 ESLint 或用独立扫描脚本替代。
 
 #### Scenario: 四种源扩展名中的直接取时必红
 

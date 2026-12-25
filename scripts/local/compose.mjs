@@ -344,7 +344,7 @@ export async function assertPortFree(port, { replacingOwned = false } = {}) {
 }
 
 export async function checkDependencies() {
-  if (process.versions.bun !== '1.4.2') throw failure('BUN_VERSION');
+  if (process.versions.bun !== '1.5.0') throw failure('BUN_VERSION');
   const platform = (
     await run('docker', ['info', '--format', '{{.OSType}}/{{.Architecture}}'], {
       code: 'DOCKER_UNAVAILABLE',

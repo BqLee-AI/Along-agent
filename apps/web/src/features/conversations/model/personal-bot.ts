@@ -10,7 +10,7 @@ import { ApiReadError, readEnvelope } from '@/shared/http/client';
 import { api, writeOptions, type ApiClient } from '@/shared/http/eden';
 import { readHistoryCollectionPage } from '@/shared/http/page';
 import { MeSchema } from '@/shared/session/identity';
-import { prepareAvatar } from '@/shared/ui/avatar-image';
+import { prepareAvatar } from '@/shared/media/avatar-image';
 import type { TaskIntent } from './task';
 
 const id = z.string().uuid();

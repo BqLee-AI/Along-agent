@@ -7,7 +7,7 @@ import { authAccountProfileSchema, authAccountProfileUpdateSchema } from '@along
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
-import { prepareAvatar } from '@/shared/ui/avatar-image';
+import { prepareAvatar } from '@/shared/media/avatar-image';
 import { AvatarPicker } from '@/shared/ui/avatar-picker';
 import { UserAvatar } from '@/shared/ui/workspace-icons';
 import { submitAccountAction } from '../model/account-actions';

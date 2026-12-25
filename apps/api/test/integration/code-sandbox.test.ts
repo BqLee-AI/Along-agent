@@ -186,6 +186,12 @@ dbTests(
       pool = new pg.Pool({ connectionString: testUrl, max: 8 });
       appPool = new pg.Pool({ connectionString: app.toString(), max: 8 });
       workerPool = new pg.Pool({ connectionString: worker.toString(), max: 4 });
+      // Suppress expected FATAL termination errors when teardown runs DROP DATABASE WITH (FORCE)
+      // while a half-closed socket from pool.end() is still draining in PostgreSQL.
+      for (const p of [pool, appPool, workerPool]) {
+        p.on('error', () => {});
+        p.on('connect', (c) => c.on('error', () => {}));
+      }
 
       for (const key of [
         'OBJECT_STORAGE_ENDPOINT',
@@ -205,6 +211,7 @@ dbTests(
         if (val === undefined) delete process.env[key];
         else process.env[key] = val;
       }
+      await closeSignalHub(pool);
       await closeSignalHub(appPool);
       await pool?.end();
       await appPool?.end();
@@ -1128,6 +1135,7 @@ dbTests(
           [sessionId, s.ownerId, sha256(Buffer.from(sessionId))],
         ),
       );
+      await closeSignalHub(pool);
       await closeSignalHub(appPool);
 
       // P1-3: liveBotAllows checks EVERY workspace mount in frozen sandboxMounts.
