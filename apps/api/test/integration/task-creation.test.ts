@@ -1,7 +1,6 @@
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
 import type { Pool } from 'pg';
 import { withClient, withTransaction } from '../../src/db/transaction.js';
 import { confirmApproval } from '../../src/features/approvals/reminder/confirm.js';
@@ -17,39 +16,6 @@ import { createIntegrationDatabase, databaseUrl, seedApproval } from './setup.js
 import type { IntegrationDatabase } from './setup.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
-const migrationUrl = new URL(
-  '../../../../infra/migrations/0023_tasks_direct_creation.sql',
-  import.meta.url,
-);
-const elapsedMigrationUrl = new URL(
-  '../../../../scripts/test/fixtures/0024_tasks_elapsed_basis.sql',
-  import.meta.url,
-);
-const approvalMigrationUrl = new URL(
-  '../../../../infra/migrations/0025_approval_utc_cancellation.sql',
-  import.meta.url,
-);
-const convergenceMigrationUrl = new URL(
-  '../../../../infra/migrations/0026_reconcile_0024.sql',
-  import.meta.url,
-);
-
-async function restoreHistoricalSchema(pool: Pool, version: string): Promise<void> {
-  const client = await pool.connect();
-  try {
-    const schema = (await client.query<{ name: string }>('SELECT current_schema() AS name'))
-      .rows[0]!.name;
-    await client.query(`DROP SCHEMA "${schema}" CASCADE; CREATE SCHEMA "${schema}"`);
-    const directory = new URL('../../../../infra/migrations/', import.meta.url);
-    for (const name of (await readdir(directory))
-      .filter((name) => name.endsWith('.sql') && name.slice(0, 4) <= version)
-      .sort()) {
-      await client.query(await readFile(new URL(name, directory), 'utf8'));
-    }
-  } finally {
-    client.release();
-  }
-}
 
 async function seedInvocation(pool: Pool, ownerId: string): Promise<string> {
   const invocationId = randomUUID();
@@ -304,50 +270,6 @@ maybe('task creation provenance', () => {
     });
   });
 
-  it('preserves pre-elapsed tasks during an idempotent 0024 upgrade', async () => {
-    const upgrade = await createIntegrationDatabase();
-    const db = upgrade.pool;
-    try {
-      await restoreHistoricalSchema(db, '0023');
-      const input = await frozenInput(db);
-      await db.query(
-        `INSERT INTO tasks(id,owner_id,source_invocation_id,fire_at_utc,wall_time,
-        timezone_id,fold,resolved_utc_offset_seconds,tzdb_version)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [
-          randomUUID(),
-          input.ownerId,
-          input.source.invocationId,
-          input.fireAtUtc,
-          input.wallTime,
-          input.timezoneId,
-          input.fold,
-          input.resolvedUtcOffsetSeconds,
-          input.tzdbVersion,
-        ],
-      );
-      const before = (await db.query('SELECT to_jsonb(t) facts FROM tasks t')).rows;
-      const migration = await readFile(elapsedMigrationUrl, 'utf8');
-      await db.query(migration);
-      await db.query(migration);
-      expect(
-        (
-          await db.query(
-            "SELECT to_jsonb(t)-ARRAY['time_basis','display_version'] facts FROM tasks t",
-          )
-        ).rows,
-      ).toEqual(before);
-      expect((await db.query('SELECT time_basis,display_version FROM tasks')).rows).toEqual([
-        { time_basis: null, display_version: null },
-      ]);
-      await db.query("UPDATE tasks SET state='pending_schedule' WHERE owner_id=$1", [
-        input.ownerId,
-      ]);
-    } finally {
-      await upgrade.close();
-    }
-  });
-
   it('rejects both sources, missing invocation, duplicate invocation and clearing a source', async () => {
     const input = await frozenInput(pool);
     const approval = await seedApproval(pool, { ownerId: input.ownerId });
@@ -553,81 +475,6 @@ maybe('task creation provenance', () => {
         `DROP TRIGGER cross_creation_fire_time ON outbox;
          DROP FUNCTION cross_creation_fire_time(); DROP SEQUENCE creation_clock_crossing`,
       );
-    }
-  });
-
-  it('upgrades frozen legacy and unknown-source history without rewriting or disabling state updates', async () => {
-    const upgrade = await createIntegrationDatabase();
-    const db = upgrade.pool;
-    try {
-      await restoreHistoricalSchema(db, '0022');
-      const ownerId = randomUUID();
-      await db.query('INSERT INTO users(id,auth_email) VALUES($1,$2)', [
-        ownerId,
-        `${ownerId}@local.invalid`,
-      ]);
-      const legacy = await seedApproval(db, { ownerId });
-      const pending = await seedApproval(db, { ownerId: legacy.ownerId });
-      const { detail } = await getApprovalDetail({ pool: db }, legacy.ownerId, legacy.id);
-      // The shared implementation requires 0023, so seed the real pre-0023
-      // legacy shape directly instead of exercising new code on an old schema.
-      const legacyTaskId = randomUUID();
-      await db.query(
-        `INSERT INTO tasks(id,owner_id,source_approval_id,fire_at_utc,wall_time,timezone_id,
-          fold,resolved_utc_offset_seconds,tzdb_version,original_note)
-         SELECT $1,owner_id,id,fire_at_utc,wall_time,timezone_id,fold,
-          resolved_utc_offset_seconds,tzdb_version,original_text FROM approvals WHERE id=$2`,
-        [legacyTaskId, legacy.id],
-      );
-      await db.query("UPDATE approvals SET state='consumed',consumed_task_id=$1 WHERE id=$2", [
-        legacyTaskId,
-        legacy.id,
-      ]);
-      const unknownId = randomUUID();
-      await db.query(
-        `INSERT INTO tasks(id,owner_id,fire_at_utc,wall_time,timezone_id,
-          resolved_utc_offset_seconds,tzdb_version)
-         VALUES($1,$2,clock_timestamp()+interval '1 day','2030-11-03 09:20:00',
-          'Asia/Shanghai',28800,'frozen-old')`,
-        [unknownId, legacy.ownerId],
-      );
-      const tasksBefore = (await db.query('SELECT to_jsonb(t) AS facts FROM tasks t ORDER BY id'))
-        .rows;
-      const approvalsBefore = (await db.query('SELECT * FROM approvals ORDER BY id')).rows;
-      const migration = await readFile(migrationUrl, 'utf8');
-      await db.query(migration);
-      await db.query(migration);
-      expect(
-        (
-          await db.query(
-            "SELECT to_jsonb(t)-'source_invocation_id' AS facts FROM tasks t ORDER BY id",
-          )
-        ).rows,
-      ).toEqual(tasksBefore);
-      await db.query(await readFile(elapsedMigrationUrl, 'utf8'));
-      await db.query(await readFile(approvalMigrationUrl, 'utf8'));
-      await db.query(await readFile(convergenceMigrationUrl, 'utf8'));
-      expect((await db.query('SELECT * FROM approvals ORDER BY id')).rows).toEqual(approvalsBefore);
-      await db.query("UPDATE tasks SET state='pending_schedule',state_version=2 WHERE id=$1", [
-        unknownId,
-      ]);
-      expect((await db.query('SELECT state FROM tasks WHERE id=$1', [unknownId])).rows[0]).toEqual({
-        state: 'pending_schedule',
-      });
-      expect(
-        await confirmApproval({ pool: db }, legacy.ownerId, legacy.id, {
-          presentation_hash: legacy.presentationHash,
-          seen_content: detail.echo_text,
-          idempotency_key: randomUUID(),
-        }),
-      ).toMatchObject({ task_id: legacyTaskId, duplicate: true });
-      expect(
-        (await db.query('SELECT state FROM approvals WHERE id=$1', [pending.id])).rows[0],
-      ).toEqual({
-        state: 'pending',
-      });
-    } finally {
-      await upgrade.close();
     }
   });
 });

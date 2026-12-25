@@ -331,20 +331,8 @@ test('every migrated table is either explicitly global or forced behind an owner
   );
   const names = (text: string, pattern: RegExp) =>
     new Set([...text.matchAll(pattern)].map((match) => match[1]!));
-  // Expand the single owner_id template for the same coverage checks as literal DDL.
-  // The child policies must stay explicit: their ownership paths differ by FK.
-  const cutover = sql[files.findIndex((file) => file.startsWith('0074_'))]!;
-  const loop = /foreach\s+tbl\s+in\s+array\s+array\[([^\]]+)\]\s+loop([\s\S]*?)end loop/.exec(
-    cutover,
-  )!;
-  const direct = [...loop[1]!.matchAll(/'(\w+)'/g)].map((match) => match[1]!);
-  expect(direct).toHaveLength(88);
-  expect(new Set(direct).size).toBe(88);
-  expect(names(cutover, /create\s+policy\s+owner_isolation\s+on\s+(\w+)/g).size).toBe(15);
-  const migration = sql
-    .join('\n')
-    .replace(loop[0], direct.map((table) => loop[2]!.replaceAll('%i', table)).join('\n'));
-  const tables = names(migration, /\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?"?(\w+)"?\s*\(/g);
+  const migration = sql.join('\n').replaceAll('"', '');
+  const tables = names(migration, /\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(\w+)\s*\(/g);
   for (const name of globalTables) expect(tables.delete(name)).toBe(true);
   expect(names(migration, /alter\s+table\s+(\w+)\s+enable\s+row\s+level\s+security/g)).toEqual(
     tables,
@@ -353,14 +341,24 @@ test('every migrated table is either explicitly global or forced behind an owner
     tables,
   );
   expect(names(migration, /create\s+policy\s+\w+\s+on\s+(\w+)/g)).toEqual(tables);
+  const norm = (s: string) =>
+    s
+      .replace(/\s+/g, ' ')
+      .replaceAll('::text', '')
+      .replace(/\s+as permissive\b/g, '')
+      .replace(/\s+for all\b/g, '')
+      .replace(/\s+to public\b/g, '')
+      .replaceAll(
+        "(owner_id = (nullif(current_setting('app.current_owner_id', true), ''))::uuid)",
+        "owner_id = nullif(current_setting('app.current_owner_id', true), '')::uuid",
+      )
+      .trim();
+  const owner = "owner_id = nullif(current_setting('app.current_owner_id', true), '')::uuid";
   const backoffPolicies = migration.match(
     /create\s+policy\s+\w+\s+on\s+worker_owner_backoffs\b[^;]+/g,
   );
   expect(backoffPolicies).toHaveLength(1);
-  const owner = "owner_id = nullif(current_setting('app.current_owner_id', true), '')::uuid";
-  expect(backoffPolicies![0]!.replace(/\s+/g, ' ')).toEndWith(
-    `using (${owner}) with check (${owner})`,
-  );
+  expect(norm(backoffPolicies![0]!)).toEndWith(`using (${owner}) with check (${owner})`);
   for (const table of [
     'stored_objects',
     'owner_storage_usage',
@@ -372,15 +370,15 @@ test('every migrated table is either explicitly global or forced behind an owner
       new RegExp(`create\\s+policy\\s+\\w+\\s+on\\s+${table}\\b[^;]+`, 'g'),
     );
     expect(policies).toHaveLength(1);
-    expect(policies![0]!.replace(/\s+/g, ' ')).toEndWith(`using (${owner}) with check (${owner})`);
+    expect(norm(policies![0]!)).toEndWith(`using (${owner}) with check (${owner})`);
   }
-  const overrideWriter = `${owner} and current_setting('app.override_write', true) = 'on'`;
+  const overrideWriter = `(${owner} and (current_setting('app.override_write', true) = 'on'))`;
   const overridePolicies = migration.match(
     /create\s+policy\s+\w+\s+on\s+account_entitlement_overrides\b[^;]+/g,
   );
   expect(
     overridePolicies
-      ?.map((policy) => policy.replace(/\s+/g, ' ').split('account_entitlement_overrides ')[1])
+      ?.map((policy) => norm(policy).split('account_entitlement_overrides ')[1])
       .sort(),
   ).toEqual([
     `for select using (${owner})`,
@@ -389,11 +387,9 @@ test('every migrated table is either explicitly global or forced behind an owner
   const checkoutPolicies = migration.match(
     /create\s+policy\s+\w+\s+on\s+billing_checkout_sessions\b[^;]+/g,
   );
-  const billingWriter = `${owner} and current_setting('app.billing_write', true) = 'on'`;
+  const billingWriter = `(${owner} and (current_setting('app.billing_write', true) = 'on'))`;
   expect(
-    checkoutPolicies
-      ?.map((policy) => policy.replace(/\s+/g, ' ').split('billing_checkout_sessions ')[1])
-      .sort(),
+    checkoutPolicies?.map((policy) => norm(policy).split('billing_checkout_sessions ')[1]).sort(),
   ).toEqual([
     `for select using (${owner})`,
     `using (${billingWriter}) with check (${billingWriter})`,
@@ -403,11 +399,9 @@ test('every migrated table is either explicitly global or forced behind an owner
   );
   // Pre-auth failures may be appended without an owner but must never be tenant-readable.
   expect(
-    auditPolicies
-      ?.map((policy) => policy.replace(/\s+/g, ' ').split('security_audit_events ')[1])
-      .sort(),
+    auditPolicies?.map((policy) => norm(policy).split('security_audit_events ')[1]).sort(),
   ).toEqual([
-    `for insert with check (owner_id is null or ${owner})`,
+    `for insert with check (((owner_id is null) or ${owner}))`,
     `for select using (${owner})`,
   ]);
 });

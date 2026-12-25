@@ -19,7 +19,8 @@ TS 模块化单体，同一源码支持三种角色 `api | worker | all`；Postg
 
 ## PostgreSQL、迁移与测试夹具
 
-- 新建迁移前先 `git fetch origin main` 核对远端最新迁移号，严禁基于陈旧本地 `main` 编号；文件名须按 `0001_name.sql` 顺序连续且无重复（由 `scripts/check-migrations.mjs` 扫描）。
+- 表结构真源位于 `src/platform/db/schema/`（Drizzle PG Schema-as-Code），通过根 `bun run db:generate` 生成前向 SQL 到 `infra/migrations/`；RLS、触发器、函数与 `along_app` / `along_worker` 最小权限等受控自定义 PG SQL 独立承载在自定义迁移中，不得硬编码 `public.` 前缀。
+- 新建迁移前先 `git fetch origin main` 核对远端最新迁移号，严禁基于陈旧本地 `main` 编号；文件名须从 `0000_name.sql` 起顺序连续无重复并与 `infra/migrations/meta/_journal.json` 一致（由 `scripts/check-migrations.mjs` 扫描）。
 - 禁止修改 `infra/migrations/` 下已合并的迁移文件；修复或演进一律新增迁移。
 - 同事务内捕获 `23505` 等约束冲突后仍需继续提交时，必须使用 `SAVEPOINT` 或 `ON CONFLICT`，禁止裸 `try/catch` 导致外层事务中止。
 - 涉及 RLS 的表必须遵守现役角色与会话变量契约；跨行更新遵循一致锁序避免死锁。

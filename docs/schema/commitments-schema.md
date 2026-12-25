@@ -86,7 +86,7 @@
 - 后继还须经公共用例核验真实 accepted conflict、`zero_write=true` 及之后新建并接受的全文读；unknown 不允许靠新批准绕过。
 - 决议 `(owner_id,idempotency_key)` 主键，固定 `target_approval_id` FK、`action=confirm|reject`、规范请求 SHA-256、`decision=approved|rejected` 与创建时间；只追加。摘要按固定字段的 UTF-8 JSON，不 trim 或 Unicode 归一，同键不同目标/动作/body 冲突；同请求可重放已完成决定但不能授予新执行资格。
 - 绑定在调用预约事务建立，非事务文件写入前再次核验授权、持久化未知许可。`effect` 是 `not_started/reserved/unknown/failed/conflict/applied/verified` 公共证据投影，不另建效果账；verified 需要真实 accepted apply 和之后独立全文 read 的精确目标、版本、内容及字节数一致。409/unknown 或缺回执不能冒充实际效果。
-- 完整普通工具结果应用上限 240000 UTF-8 字节；确认 JSON 须满足 HTTP 131072 原始字节上限，不能截断预览生成无法确认的批准。相关字段见 [0016](../../infra/migrations/0016_document_approvals.sql)、[工具结果账](conversation-and-runs-schema.md#tool_invocations)。
+- 完整普通工具结果应用上限 240000 UTF-8 字节；确认 JSON 须满足 HTTP 131072 原始字节上限，不能截断预览生成无法确认的批准。相关字段见 [基线迁移](../../infra/migrations/0000_baseline.sql)、[工具结果账](conversation-and-runs-schema.md#tool_invocations)。
 
 ## 到期跟进
 

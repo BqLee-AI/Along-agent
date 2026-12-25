@@ -194,19 +194,6 @@ maybe('document approval PostgreSQL authority and frozen content', () => {
       idempotency_key,
     };
   }
-  it('reapplies migration 0016 without rebuilding authority or altering previous ledgers', async () => {
-    const before = (await pool.query('SELECT version FROM schema_migrations ORDER BY version'))
-      .rows;
-    const migration = await readFile(
-      new URL('../../../../infra/migrations/0016_document_approvals.sql', import.meta.url),
-      'utf8',
-    );
-    await pool.query(migration);
-    expect(
-      (await pool.query('SELECT version FROM schema_migrations ORDER BY version')).rows,
-    ).toEqual(before);
-    expect(before.filter((row: { version: string }) => row.version === '0016')).toHaveLength(1);
-  });
   it('freezes a real accepted read and exact preview; confirm authorizes only and persistent replay retains original decision', async () => {
     const f = await fresh();
     const receipt = await f.propose();

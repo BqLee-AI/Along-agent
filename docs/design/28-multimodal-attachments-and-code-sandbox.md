@@ -296,7 +296,7 @@ interface SandboxRunInput {
 ### 5.1 Phase 1：`message_attachments`
 
 - **数据所有者**：`conversations`（引用 `features/storage` 的 `stored_objects`）。
-- **基线迁移前置约束（核对 [0002_conversation_runs.sql](../../infra/migrations/0002_conversation_runs.sql)）**：现役 `messages` 仅有单列主键 `id uuid PRIMARY KEY`，尚无 `(owner_id, conversation_id, id)` 唯一约束；因此 Phase 1 新前向迁移须先执行：
+- **基线迁移前置约束（见 [conversations schema](../../apps/api/src/platform/db/schema/conversations.ts)）**：现役 `messages` 仅有单列主键 `id uuid PRIMARY KEY`，尚无 `(owner_id, conversation_id, id)` 唯一约束；因此 Phase 1 新前向迁移须先执行：
   - `ALTER TABLE messages ADD CONSTRAINT messages_owner_conversation_id_uniq UNIQUE (owner_id, conversation_id, id);`
 - **核心列**：
   - `id uuid PRIMARY KEY`
@@ -316,7 +316,7 @@ interface SandboxRunInput {
   - 约束与复合外键：
     - `UNIQUE (owner_id, object_id)`（防止同一对象重复绑定）
     - `FOREIGN KEY (owner_id, conversation_id, message_id) REFERENCES messages (owner_id, conversation_id, id) ON DELETE RESTRICT`
-    - `FOREIGN KEY (owner_id, object_id) REFERENCES stored_objects (owner_id, id) ON DELETE RESTRICT`（复用 [0078_storage_objects.sql](../../infra/migrations/0078_storage_objects.sql) 既有 `UNIQUE (owner_id, id)`）
+    - `FOREIGN KEY (owner_id, object_id) REFERENCES stored_objects (owner_id, id) ON DELETE RESTRICT`（复用 [platform schema](../../apps/api/src/platform/db/schema/platform.ts) 既有 `UNIQUE (owner_id, id)`）
 - **事务一致性**：与 `messages` 插入、`stored_objects.bound = true` 认领、`agent_runs` 创建及 `conversation_idempotency` 写入位于**同一个** `admit-message` 事务；任一失败整体回滚。
 
 ### 5.2 Phase 1：模型能力冻结与只读上下文投影
@@ -326,7 +326,7 @@ interface SandboxRunInput {
 
 ### 5.3 Phase 2：`stored_objects` 分类扩展与 `run_artifacts`
 
-- **基线迁移前置约束（核对 [0014_conversation_tool_invocations.sql](../../infra/migrations/0014_conversation_tool_invocations.sql) 与 [0053_agent_event_inbox.sql](../../infra/migrations/0053_agent_event_inbox.sql)）**：
+- **基线迁移前置约束（见 [conversations schema](../../apps/api/src/platform/db/schema/conversations.ts)）**：
   - `agent_runs` 已在迁移 `0053` 建立 `agent_runs_inbox_scope_key UNIQUE (id, owner_id, conversation_id)`，**直接复用该既有约束并对齐外键列序，不创建重复唯一索引**；
   - `tool_invocations` 主键列名为 **`invocation_id`**（并非 `id`），尚无多列 owner/conversation/run 复合唯一键；
   - 因此 Phase 2 新前向迁移在建表前须先执行：

@@ -36,7 +36,7 @@ D1 使用 [dependency-cruiser 配置](../../.dependency-cruiser.cjs)动态识别
 [范围选择](../../scripts/ci/select-scope.mjs)计算 PR 累计差异或 push 前后差异。新增、删除和重命名涉及的路径取并集。输入未知、基线无效或空差异时完整验证。文档白名单仅豁免 Markdown 文档，目录内的非 Markdown 脚本或 SQL 不享受文档豁免。
 
 - `checks` 先运行[公共门禁](../../scripts/ci/checks.mjs)，再按 Web、API、packages、tooling 分域。选择后三者之一时，先在无 `dist` 条件下运行 `verify -- --skip typecheck`，前后都检查产物不存在。同 job、run 和 attempt 的有效凭据只能抵扣等价检查，不能抵扣类型检查和应用构建。
-- `database` 用隔离 PG16 运行选定集，完整范围包含源码态调度与 MCP。`history` 从真实迁移前缀建立封存模板，按 SQL 内容与历史变体隔离，每个用例克隆独立可写库。
+- `database` 用隔离 PG16 运行选定集；完整范围应用 Drizzle 基线与受控自定义 SQL 迁移，并覆盖源码态调度、MCP 与 [迁移生命周期测试](../../scripts/test/local-database.test.ts)。
 - `runtime` 构建正式镜像，执行消费者合同；完整模式另跑宿主与 Compose 新卷冒烟。`browser` 验证独立沙箱，`web-e2e` 使用 Chromium、Web、API、隔离 PG 和受控模型跑用户旅程，报告缺失、跳过、重复或失败都不能放行。
 - `integration` 核对计划与实际结果：选中须成功，未选中须符合预期跳过。无计划、意外跳过、取消或失败均阻塞。祖先复用须匹配目标 SHA、合并树相关输入、CI 定义和成功作业；数据库还要覆盖本次用例。无法取证时重新执行，Web E2E 不复用。
 

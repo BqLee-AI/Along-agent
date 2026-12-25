@@ -86,7 +86,6 @@ async function openDatabase(config, source) {
   const database = new DeploymentDatabase({
     connectionString: hostDatabaseUrl(config),
     migrationsDirectory: path.join(source, 'infra/migrations'),
-    verificationDirectory: path.join(source, 'scripts/local/baselines'),
   });
   try {
     await database.connect();
@@ -211,13 +210,12 @@ async function runtimeReport(config, directory) {
 export function assertInstallationSchema(
   state,
   targetVersion,
-  { adopting = false, minimumVersion, unsupportedCode } = {},
+  { adopting = false, unsupportedCode } = {},
 ) {
   // Only first-time adoption may prepare a verified older baseline. Every
   // writer-starting path uses the strict default and requires the target.
   if (
     state.kind === 'supported' &&
-    (minimumVersion === undefined || state.version >= minimumVersion) &&
     (state.version === targetVersion || (adopting === true && state.version < targetVersion))
   ) {
     return {
@@ -350,7 +348,7 @@ async function inspectWaitingForUpgrade(
   artifact,
   database,
   phase,
-  { allowBlocked = false, beforeLegacyCutover = false } = {},
+  { allowBlocked = false } = {},
 ) {
   await database.assertLease();
   await database.assertNoOtherClients();
@@ -384,15 +382,13 @@ async function inspectWaitingForUpgrade(
   const blockedIds = new Set(
     await database.blockingWaitingRuns(
       waiting.filter((item) => item.status === 'blocked').map((item) => item.runId),
-      { beforeLegacyCutover },
     ),
   );
   if (!allowBlocked && blockedIds.size) throw failure('WAITING_INSPECTION_BLOCKED');
   return waiting.filter((item) => blockedIds.has(item.runId));
 }
 
-export async function upgradeInstallation(file, { stopWaiting, preserveLegacyHistory } = {}) {
-  if (stopWaiting && preserveLegacyHistory) throw failure('ARGUMENT_INVALID');
+export async function upgradeInstallation(file, { stopWaiting } = {}) {
   return withInstallation(file, async (config, directory) => {
     await verifyVolumes(config, directory);
     assertOwned(await projectContainers(config), config);
@@ -416,11 +412,6 @@ export async function upgradeInstallation(file, { stopWaiting, preserveLegacyHis
       });
       await stopWriters(config, directory);
       await database.assertNoOtherClients();
-      // Keep the source backup even if a legacy ownership or waiting check
-      // blocks the migration before the ordinary backup point.
-      const legacyBackup = preserveLegacyHistory
-        ? await backupInstallation(config, directory, postgres)
-        : undefined;
       const originalSchema = await database.classify();
       if (originalSchema.kind !== 'supported') throw failure('DATABASE_UNSUPPORTED');
       const blocked = await inspectWaitingForUpgrade(
@@ -429,10 +420,7 @@ export async function upgradeInstallation(file, { stopWaiting, preserveLegacyHis
         artifact,
         database,
         'before-migration',
-        {
-          allowBlocked: Boolean(stopWaiting),
-          beforeLegacyCutover: preserveLegacyHistory && originalSchema.version < '0042',
-        },
+        { allowBlocked: Boolean(stopWaiting) },
       );
       let selection;
       if (stopWaiting) {
@@ -483,17 +471,13 @@ export async function upgradeInstallation(file, { stopWaiting, preserveLegacyHis
         await database.assertLease();
         await database.assertNoOtherClients();
       }
-      const backup = legacyBackup ?? (await backupInstallation(config, directory, postgres));
-      await writeJson(
-        path.join(backup, 'event-cutover-before.json'),
-        await database.inspectEventCutover(originalSchema.version),
-      );
+      await backupInstallation(config, directory, postgres);
       await database.assertLease();
       await writeJson(path.join(directory, 'upgrade.json'), {
         phase: 'migrating',
         target: artifact.digest,
       });
-      const state = await database.upgrade({ preserveLegacyHistory });
+      const state = await database.upgrade();
       assertInstallationSchema(state, database.targetVersion);
       if (selection) {
         await database.assertLease();
@@ -526,10 +510,6 @@ export async function upgradeInstallation(file, { stopWaiting, preserveLegacyHis
         await database.assertLease();
       }
       await inspectWaitingForUpgrade(config, directory, artifact, database, 'after-migration');
-      await writeJson(
-        path.join(backup, 'event-cutover-after.json'),
-        await database.inspectEventCutover(state.version),
-      );
       await writeJson(path.join(directory, 'upgrade.json'), {
         phase: 'starting',
         target: artifact.digest,

@@ -1,6 +1,6 @@
 # Identity Schema
 
-`identity` 拥有账户、准入、credential、会话与联系方式。行为见 [管理员开户](../design/16-r1-account-access.md)、[受邀账户](../design/21-invited-account-access.md) 和 [认证 API](../api/auth/auth_routes.md)。DDL 见 [0001](../../infra/migrations/0001_identity_core.sql)、[0017](../../infra/migrations/0017_identity_account_access.sql)、[0024](../../infra/migrations/0024_invited_accounts.sql)、[0026](../../infra/migrations/0026_reconcile_0024.sql)、[0048](../../infra/migrations/0048_account_avatars.sql)。
+`identity` 拥有账户、准入、credential、会话与联系方式。行为见 [管理员开户](../design/16-r1-account-access.md)、[受邀账户](../design/21-invited-account-access.md) 和 [认证 API](../api/auth/auth_routes.md)。DDL 真源见 [identity schema](../../apps/api/src/platform/db/schema/identity.ts) 与 [基线迁移](../../infra/migrations/0000_baseline.sql)。
 
 ## `users`
 

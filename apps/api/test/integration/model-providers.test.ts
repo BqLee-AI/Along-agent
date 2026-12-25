@@ -3,9 +3,9 @@ import { ApplicationError } from '../../src/platform/errors.js';
 import { listOwnerSecurityAuditEvents } from '../../src/platform/audit/security-audit.js';
 import { beforeAll, afterAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Pool } from 'pg';
+import { seedPersonalBot } from '../helpers/bot-conversation.js';
 import {
   createIsolatedSchemaDatabase,
   setupProviderSchema,
@@ -66,11 +66,29 @@ suite('provider settings', () => {
         legacyProvider,
         'old',
       ]);
+      await client.query('UPDATE model_providers SET default_model_id=$2 WHERE id=$1', [
+        legacyProvider,
+        'old',
+      ]);
       await client.query(
         'INSERT INTO model_provider_defaults(owner_id,provider_id,model_id) VALUES ($1,$2,$3)',
         [other, legacyProvider, 'old'],
       );
-      await client.query('INSERT INTO agent_runs(id,owner_id) VALUES ($1,$2)', [legacyRun, other]);
+      await client.query('INSERT INTO users(id,auth_email) VALUES ($1,$2)', [
+        other,
+        `${other}@provider.test`,
+      ]);
+      const legacyBot = await seedPersonalBot(client, other);
+      const legacyConv = randomUUID();
+      await client.query('INSERT INTO conversations(id,owner_id,bot_id) VALUES ($1,$2,$3)', [
+        legacyConv,
+        other,
+        legacyBot,
+      ]);
+      await client.query(
+        "INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,budget_max_iterations,budget_max_tokens) VALUES ($1,$2,$3,'legacy','chat',1,100)",
+        [legacyRun, other, legacyConv],
+      );
       await client.query(
         'INSERT INTO model_provider_run_bindings(run_id,owner_id,version_id,provider_id,provider_name,model_id) VALUES ($1,$2,$3,$4,$5,$6)',
         [legacyRun, other, legacyVersion, legacyProvider, 'legacy', 'old'],
@@ -79,14 +97,6 @@ suite('provider settings', () => {
     } finally {
       client.release();
     }
-    // This isolated provider-only fixture omits unrelated 0029–0036 tables.
-    await pool.query("INSERT INTO schema_migrations(version) VALUES ('0036')");
-    await pool.query(
-      await readFile(
-        new URL('../../../../infra/migrations/0037_model_context_windows.sql', import.meta.url),
-        'utf8',
-      ),
-    );
     expect(
       (
         await pool.query(
@@ -103,20 +113,6 @@ suite('provider settings', () => {
         )
       ).rows[0].context_window_tokens,
     ).toBeNull();
-    await pool.query(
-      await readFile(
-        new URL('../../../../infra/migrations/0038_model_provider_defaults.sql', import.meta.url),
-        'utf8',
-      ),
-    );
-    // This isolated provider-only fixture also omits unrelated 0039–0045 tables.
-    await pool.query("INSERT INTO schema_migrations(version) VALUES ('0045')");
-    await pool.query(
-      await readFile(
-        new URL('../../../../infra/migrations/0046_model_parameters.sql', import.meta.url),
-        'utf8',
-      ),
-    );
     const legacy = (await listProviders(pool, other)).items.find(
       (item) => item.id === legacyProvider,
     );
@@ -565,7 +561,21 @@ suite('provider settings', () => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('INSERT INTO agent_runs(id, owner_id) VALUES ($1, $2)', [runId, owner]);
+      await client.query(
+        'INSERT INTO users(id, auth_email) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING',
+        [owner, `${owner}@provider.test`],
+      );
+      const runBot = await seedPersonalBot(client, owner);
+      const runConv = randomUUID();
+      await client.query('INSERT INTO conversations(id, owner_id, bot_id) VALUES ($1, $2, $3)', [
+        runConv,
+        owner,
+        runBot,
+      ]);
+      await client.query(
+        "INSERT INTO agent_runs(id, owner_id, conversation_id, agent_revision, mode, budget_max_iterations, budget_max_tokens) VALUES ($1, $2, $3, 'binding', 'chat', 1, 100)",
+        [runId, owner, runConv],
+      );
       const selected = await resolveSelection(client, owner, {
         provider_id: provider.id,
         model_id: 'vendor/model',

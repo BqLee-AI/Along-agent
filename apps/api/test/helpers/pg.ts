@@ -4,10 +4,8 @@ import { Pool } from 'pg';
 
 const MIGRATIONS_DIR = new URL('../../../../infra/migrations/', import.meta.url);
 
-async function applyMigrations(pool: Pool, before?: string): Promise<void> {
-  const files = (await readdir(MIGRATIONS_DIR))
-    .filter((name) => name.endsWith('.sql') && (before === undefined || name < before))
-    .sort();
+async function applyMigrations(pool: Pool): Promise<void> {
+  const files = (await readdir(MIGRATIONS_DIR)).filter((name) => name.endsWith('.sql')).sort();
   const client = await pool.connect();
   try {
     for (const filename of files) {
@@ -18,22 +16,9 @@ async function applyMigrations(pool: Pool, before?: string): Promise<void> {
   }
 }
 
-/** Provider tests migrate legacy rows against a minimal agent_runs table.
- * Include the HTTP quota ledger without pulling in 0075's entire identity schema. */
+/** Apply the full Drizzle baseline schema for isolated provider tests. */
 export async function setupProviderSchema(pool: Pool) {
-  await pool.query(`
-    CREATE TABLE schema_migrations(version text PRIMARY KEY);
-    INSERT INTO schema_migrations(version) VALUES ('0027'), ('0076');
-    CREATE TABLE agent_runs(id uuid PRIMARY KEY, owner_id uuid NOT NULL);
-    CREATE TABLE identity_rate_limits (
-      action text NOT NULL, dimension text NOT NULL, subject_digest bytea NOT NULL,
-      subject_key_id text NOT NULL, window_started_at timestamptz NOT NULL,
-      window_seconds integer NOT NULL, count integer NOT NULL, expires_at timestamptz NOT NULL,
-      PRIMARY KEY (action, dimension, subject_digest, window_started_at, window_seconds)
-    )`);
-  for (const file of ['0028_model_providers.sql', '0077_audit_security_events.sql']) {
-    await pool.query(await readFile(new URL(file, MIGRATIONS_DIR), 'utf8'));
-  }
+  await applyMigrations(pool);
 }
 
 export interface IsolatedSchemaDatabase {
@@ -50,8 +35,8 @@ export interface IsolatedSchemaOptions {
   max?: number;
   /** Additional PostgreSQL `options` flags (e.g. `-c timezone=Pacific/Honolulu`). */
   extraOptions?: string;
-  /** When set, applies all migrations strictly before this prefix (e.g. `'0015'`). */
-  beforeMigration?: string;
+  /** When true, applies the baseline migrations into the isolated schema. */
+  applyMigrations?: boolean;
   /** Append `,pg_catalog` to `search_path` so public business tables are unreachable (default `true`). */
   includePgCatalog?: boolean;
 }
@@ -100,7 +85,7 @@ export async function createIsolatedSchemaDatabase(
 
   try {
     await management.query(`CREATE SCHEMA "${schema}"`);
-    if (options.beforeMigration) await applyMigrations(pool, options.beforeMigration);
+    if (options.applyMigrations) await applyMigrations(pool);
     return { schema, connectionString, pool, close };
   } catch (error) {
     await close();

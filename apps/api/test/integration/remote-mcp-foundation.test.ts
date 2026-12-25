@@ -22,14 +22,6 @@ import {
 
 const suite = databaseUrl ? describe : describe.skip;
 const INIT_ROLES_SQL = new URL('../../../../infra/db/init-roles.sql', import.meta.url);
-const MIGRATION_0084_SQL = new URL(
-  '../../../../infra/migrations/0084_managed_mcp_servers.sql',
-  import.meta.url,
-);
-
-function stripOuterTransaction(sql: string): string {
-  return sql.replace(/^\s*(?:--[^\n]*\n|\s)*BEGIN\s*;/i, '').replace(/COMMIT\s*;\s*$/i, '');
-}
 
 suite(
   'managed MCP server foundation on PG16 (RLS, privileges, append-only, audit, rotation, quota)',
@@ -164,11 +156,10 @@ suite(
     test('revokes broad defaults and preserves narrow along_app/along_worker privileges before, after, and across repeated init-roles.sql without polluting cluster roles', async () => {
       const isolated = await createIsolatedSchemaDatabase(databaseUrl!, {
         prefix: 'mcp_privs',
-        beforeMigration: '0084',
+        applyMigrations: true,
       });
       try {
         const initSql = await readFile(INIT_ROLES_SQL, 'utf8');
-        const m0084Body = stripOuterTransaction(await readFile(MIGRATION_0084_SQL, 'utf8'));
         const hadAppBefore =
           (await isolated.pool.query("SELECT 1 FROM pg_roles WHERE rolname = 'along_app'"))
             .rowCount === 1;
@@ -247,16 +238,11 @@ suite(
               });
             };
 
-            // Case 1: init-roles BEFORE 0084 -> 0084 revokes defaults and grants narrow privileges.
-            await client.query(initSql);
-            await client.query(m0084Body);
-            await assertPrivileges();
-
-            // Case 2: init-roles AFTER 0084 -> preserves narrow exceptions.
+            // Case 1: init-roles preserves narrow exceptions on baseline schema.
             await client.query(initSql);
             await assertPrivileges();
 
-            // Case 3: repeated init-roles -> stays idempotent.
+            // Case 2: repeated init-roles stays idempotent.
             await client.query(initSql);
             await assertPrivileges();
 

@@ -164,7 +164,10 @@ export function classifyChanges(changes, runtimeTests = []) {
       path.startsWith('scripts/ci/host-smoke.')
     ) {
       runtime = true;
-    } else if (path.startsWith('infra/migrations/')) {
+    } else if (
+      path.startsWith('infra/migrations/') ||
+      path.startsWith('apps/api/src/platform/db/')
+    ) {
       database('full');
       runtime = true;
       webE2e = true;
@@ -176,6 +179,9 @@ export function classifyChanges(changes, runtimeTests = []) {
       path.startsWith('scripts/test/fixtures/') ||
       path === 'scripts/check-migrations.mjs'
     ) {
+      checks.add('tooling');
+      database('full');
+    } else if (path === 'scripts/db/generate.ts' || path === 'drizzle.config.ts') {
       checks.add('tooling');
       database('full');
     } else if (path.startsWith('scripts/db/')) database('full');
@@ -345,20 +351,6 @@ export async function applyReuse(plan, candidates, context) {
             ),
         );
         if (gate === 'runtime' && plan.runtime === true && oldPlan.runtime !== true) continue;
-        if (
-          gate === 'database' &&
-          plan.database.mode === 'full' &&
-          !jobs.jobs?.some(
-            (job) =>
-              job.name === 'history' &&
-              job.conclusion === 'success' &&
-              job.steps?.some(
-                (step) =>
-                  step.name === 'Verify historical upgrades' && step.conclusion === 'success',
-              ),
-          )
-        )
-          continue;
         if (!executed || (gate === 'database' && !covers(oldPlan.database, plan.database)))
           continue;
         if (!currentHashes.has(gate))

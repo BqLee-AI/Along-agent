@@ -11,12 +11,6 @@ import {
   createLifecycleCoordinator,
   StartupAbortedError,
 } from '../ci/web-e2e-host.js';
-import {
-  computeMigrationPrefixKey,
-  ensureAndCloneFromPrefix,
-  type AdminSqlClient,
-  type HistoryTemplateDriver,
-} from './fixtures/history-template.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const node = process.execPath;
@@ -166,21 +160,37 @@ describe('governance scripts', () => {
     expect(run('scan-copy-claims.mjs', target).code).toBe(0);
   });
 
-  it('accepts sequential migrations starting at 0001 and rejects gaps, duplicates, and bad names', () => {
-    for (const [files, accepted] of [
-      [['0001_init.sql', '0002_tasks.sql', '0003_events.sql'], true],
-      [['0001_init.sql', '0003_gap.sql'], false],
-      [['0002_missing_first.sql'], false],
-      [['0001_init.sql', '0001_duplicate.sql'], false],
-      [['0001_Bad-Name.sql'], false],
-      [[], false],
+  it('accepts sequential migrations starting at 0000 aligned with meta/_journal.json and rejects gaps, duplicates, drift, and bad names', () => {
+    for (const [files, tags, accepted] of [
+      [['0000_baseline.sql', '0001_policies.sql'], ['0000_baseline', '0001_policies'], true],
+      [['0000_baseline.sql', '0002_gap.sql'], ['0000_baseline', '0002_gap'], false],
+      [['0001_missing_first.sql'], ['0001_missing_first'], false],
+      [['0000_init.sql', '0000_duplicate.sql'], ['0000_init', '0000_duplicate'], false],
+      [['0000_Bad-Name.sql'], ['0000_Bad-Name'], false],
+      [['0000_baseline.sql'], [], false],
+      [['0000_baseline.sql'], ['0000_baseline', '0001_missing_file'], false],
+      [[], [], false],
     ] as const) {
       const target = mkdtempSync(join(tmpdir(), 'migration-seq-'));
       try {
-        mkdirSync(join(target, 'infra', 'migrations'), { recursive: true });
+        mkdirSync(join(target, 'infra', 'migrations', 'meta'), { recursive: true });
         for (const name of files) {
-          writeFileSync(join(target, 'infra', 'migrations', name), 'BEGIN; COMMIT;\n');
+          writeFileSync(join(target, 'infra', 'migrations', name), 'SELECT 1;\n');
         }
+        writeFileSync(
+          join(target, 'infra', 'migrations', 'meta', '_journal.json'),
+          JSON.stringify({
+            version: '7',
+            dialect: 'postgresql',
+            entries: tags.map((tag, idx) => ({
+              idx,
+              version: '7',
+              when: idx,
+              tag,
+              breakpoints: true,
+            })),
+          }),
+        );
         expect(run('check-migrations.mjs', target).code === 0).toBe(accepted);
       } finally {
         rmSync(target, { recursive: true, force: true });
@@ -204,8 +214,16 @@ describe('governance scripts', () => {
     ] as const) {
       const target = mkdtempSync(join(tmpdir(), 'migration-safety-'));
       try {
-        mkdirSync(join(target, 'infra', 'migrations'), { recursive: true });
-        writeFileSync(join(target, 'infra', 'migrations', '0001_check.sql'), sql);
+        mkdirSync(join(target, 'infra', 'migrations', 'meta'), { recursive: true });
+        writeFileSync(join(target, 'infra', 'migrations', '0000_check.sql'), sql);
+        writeFileSync(
+          join(target, 'infra', 'migrations', 'meta', '_journal.json'),
+          JSON.stringify({
+            version: '7',
+            dialect: 'postgresql',
+            entries: [{ idx: 0, version: '7', when: 0, tag: '0000_check', breakpoints: true }],
+          }),
+        );
         expect(run('check-migrations.mjs', target).code === 0).toBe(accepted);
       } finally {
         rmSync(target, { recursive: true, force: true });
@@ -268,215 +286,6 @@ describe('CI checks lanes run directly from source without dist builds or receip
     // Common gates must stay unconditional even when all lanes are reused (`checks: []`).
     expect(commonBlock).not.toMatch(/^\s*if:/m);
     expect(commonBlock).toContain('bun scripts/ci/checks.mjs common');
-  });
-});
-
-describe('history migration prefix template content-hash key and lifecycle safety', () => {
-  it('distinguishes SQL byte changes, line endings, file additions, and historical variants', async () => {
-    const baseDir = mkdtempSync(join(tmpdir(), 'along-hist-key-base-'));
-    const sameDir = mkdtempSync(join(tmpdir(), 'along-hist-key-same-'));
-    const crlfDir = mkdtempSync(join(tmpdir(), 'along-hist-key-crlf-'));
-    const editedDir = mkdtempSync(join(tmpdir(), 'along-hist-key-edit-'));
-    const extraDir = mkdtempSync(join(tmpdir(), 'along-hist-key-extra-'));
-    const emptyDir = mkdtempSync(join(tmpdir(), 'along-hist-key-empty-'));
-    try {
-      const sql0001 = 'CREATE TABLE demo (id int);\n';
-      const sql0002 = 'ALTER TABLE demo ADD COLUMN note text;\n';
-      for (const dir of [baseDir, sameDir, extraDir]) {
-        writeFileSync(join(dir, '0001_init.sql'), sql0001);
-        writeFileSync(join(dir, '0002_note.sql'), sql0002);
-      }
-      writeFileSync(join(crlfDir, '0001_init.sql'), sql0001.replaceAll('\n', '\r\n'));
-      writeFileSync(join(crlfDir, '0002_note.sql'), sql0002.replaceAll('\n', '\r\n'));
-      writeFileSync(join(editedDir, '0001_init.sql'), sql0001);
-      writeFileSync(join(editedDir, '0002_note.sql'), `${sql0002} `);
-      writeFileSync(join(extraDir, '0003_extra.sql'), 'CREATE INDEX demo_id_idx ON demo(id);\n');
-
-      const kBase = await computeMigrationPrefixKey(baseDir);
-      const kSame = await computeMigrationPrefixKey(sameDir);
-      const kCrlf = await computeMigrationPrefixKey(crlfDir);
-      const kEdit = await computeMigrationPrefixKey(editedDir);
-      const kExtra = await computeMigrationPrefixKey(extraDir);
-      const kVariant = await computeMigrationPrefixKey(baseDir, 'legacy-0024');
-
-      expect(kSame.templateName).toBe(kBase.templateName);
-      expect(kCrlf.templateName).not.toBe(kBase.templateName);
-      expect(kEdit.templateName).not.toBe(kBase.templateName);
-      expect(kExtra.templateName).not.toBe(kBase.templateName);
-      expect(kVariant.templateName).not.toBe(kBase.templateName);
-      await expect(computeMigrationPrefixKey(emptyDir)).rejects.toThrow('No .sql migration files');
-    } finally {
-      for (const dir of [baseDir, sameDir, crlfDir, editedDir, extraDir, emptyDir]) {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    }
-  });
-
-  function makeMigrationDir() {
-    const dir = mkdtempSync(join(tmpdir(), 'along-hist-lifecycle-'));
-    writeFileSync(join(dir, '0001_init.sql'), 'CREATE TABLE demo (id int);\n');
-    return dir;
-  }
-
-  it('seals staging with ALLOW_CONNECTIONS false strictly before atomic rename to templateName', async () => {
-    const dir = makeMigrationDir();
-    try {
-      const statements: string[] = [];
-      const driver: HistoryTemplateDriver = {
-        createAdminClient: () =>
-          ({
-            connect: async () => {},
-            query: async (sql: string) => {
-              statements.push(sql);
-              if (sql.includes('FROM pg_database')) return { rowCount: 0, rows: [] };
-              if (sql.includes('FROM pg_stat_activity'))
-                return { rowCount: 1, rows: [{ active: '0' }] };
-              return { rowCount: 0, rows: [] };
-            },
-            end: async () => {},
-          }) as AdminSqlClient,
-        initializeStaging: async () => {},
-        dropDatabase: async () => {},
-      };
-      const result = await ensureAndCloneFromPrefix(
-        'postgresql://along:along@127.0.0.1:5432/along',
-        { migrationsDirectory: dir, expectedVersion: '0001' },
-        driver,
-      );
-      const sealIndex = statements.findIndex((s) => s.includes('WITH ALLOW_CONNECTIONS false'));
-      const renameIndex = statements.findIndex((s) =>
-        s.includes(`RENAME TO "${result.templateName}"`),
-      );
-      const cloneIndex = statements.findIndex((s) =>
-        s.includes(`TEMPLATE "${result.templateName}"`),
-      );
-      expect(sealIndex).toBeGreaterThan(-1);
-      expect(renameIndex).toBeGreaterThan(sealIndex);
-      expect(cloneIndex).toBeGreaterThan(renameIndex);
-      expect(statements[sealIndex]).toContain('along_hist_stg_');
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('drops staging and never publishes templateName when sealing fails', async () => {
-    const dir = makeMigrationDir();
-    try {
-      const statements: string[] = [];
-      const driver: HistoryTemplateDriver = {
-        createAdminClient: () =>
-          ({
-            connect: async () => {},
-            query: async (sql: string) => {
-              statements.push(sql);
-              if (sql.includes('FROM pg_database')) return { rowCount: 0, rows: [] };
-              if (sql.includes('FROM pg_stat_activity'))
-                return { rowCount: 1, rows: [{ active: '0' }] };
-              if (sql.includes('WITH ALLOW_CONNECTIONS false')) {
-                throw new Error('simulated seal failure');
-              }
-              return { rowCount: 0, rows: [] };
-            },
-            end: async () => {},
-          }) as AdminSqlClient,
-        initializeStaging: async () => {},
-        dropDatabase: async () => {},
-      };
-      await expect(
-        ensureAndCloneFromPrefix(
-          'postgresql://along:along@127.0.0.1:5432/along',
-          { migrationsDirectory: dir, expectedVersion: '0001' },
-          driver,
-        ),
-      ).rejects.toThrow('simulated seal failure');
-      expect(statements.some((s) => s.includes('RENAME TO'))).toBe(false);
-      expect(statements.some((s) => s.startsWith('DROP DATABASE IF EXISTS "along_hist_stg_'))).toBe(
-        true,
-      );
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('refuses to reuse a residual unsealed template database (datallowconn !== false)', async () => {
-    const dir = makeMigrationDir();
-    try {
-      const statements: string[] = [];
-      const driver: HistoryTemplateDriver = {
-        createAdminClient: () =>
-          ({
-            connect: async () => {},
-            query: async (sql: string) => {
-              statements.push(sql);
-              if (sql.includes('FROM pg_database')) {
-                return { rowCount: 1, rows: [{ datallowconn: true }] };
-              }
-              return { rowCount: 0, rows: [] };
-            },
-            end: async () => {},
-          }) as AdminSqlClient,
-        initializeStaging: async () => {},
-        dropDatabase: async () => {},
-      };
-      await expect(
-        ensureAndCloneFromPrefix(
-          'postgresql://along:along@127.0.0.1:5432/along',
-          { migrationsDirectory: dir, expectedVersion: '0001' },
-          driver,
-        ),
-      ).rejects.toThrow('Refusing to reuse unsealed history template database');
-      expect(statements.some((s) => s.includes('TEMPLATE'))).toBe(false);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('drops the cloned database and preserves errors when unlock or admin.end fails after cloning', async () => {
-    const dir = makeMigrationDir();
-    try {
-      const dropped: string[] = [];
-      const driver: HistoryTemplateDriver = {
-        createAdminClient: () =>
-          ({
-            connect: async () => {},
-            query: async (sql: string) => {
-              if (sql.includes('FROM pg_database')) {
-                return { rowCount: 1, rows: [{ datallowconn: false }] };
-              }
-              if (sql.includes('pg_advisory_unlock')) {
-                throw new Error('simulated unlock failure');
-              }
-              return { rowCount: 0, rows: [] };
-            },
-            end: async () => {
-              throw new Error('simulated admin end failure');
-            },
-          }) as AdminSqlClient,
-        initializeStaging: async () => {},
-        dropDatabase: async (_url, name) => {
-          dropped.push(name);
-        },
-      };
-      let caught: unknown;
-      try {
-        await ensureAndCloneFromPrefix(
-          'postgresql://along:along@127.0.0.1:5432/along',
-          { migrationsDirectory: dir, expectedVersion: '0001', databasePrefix: 'leak_guard' },
-          driver,
-        );
-      } catch (error) {
-        caught = error;
-      }
-      expect(caught).toBeInstanceOf(AggregateError);
-      expect((caught as AggregateError).errors.map((e) => (e as Error).message)).toEqual([
-        'simulated unlock failure',
-        'simulated admin end failure',
-      ]);
-      expect(dropped).toHaveLength(1);
-      expect(dropped[0]).toMatch(/^leak_guard_/);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 });
 

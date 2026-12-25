@@ -20,7 +20,7 @@ suite('Baidu search budget in PostgreSQL', () => {
   beforeAll(async () => {
     db = await createIsolatedSchemaDatabase(url!, {
       prefix: 'search_budget_test',
-      beforeMigration: '0075',
+      applyMigrations: true,
       extraOptions: '-c timezone=Pacific/Honolulu',
       includePgCatalog: false,
     });
