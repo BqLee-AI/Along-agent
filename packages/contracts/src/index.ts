@@ -171,6 +171,7 @@ export * from './model-providers.js';
 export * from './remote-mcp.js';
 export * from './skills.js';
 export * from './oversight.js';
+export * from './desktop.js';
 export * from './attachments.js';
 export * from './sandbox.js';
 export {

@@ -141,4 +141,9 @@ BEGIN
     EXECUTE format('GRANT SELECT ON TABLE %I.standing_task_action_blocks TO along_app', target_schema);
     EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.standing_task_action_blocks TO along_worker', target_schema);
   END IF;
+  -- 0098: desktop_action_events is append-only (no UPDATE/DELETE grants).
+  IF to_regclass(format('%I.desktop_action_events', target_schema)) IS NOT NULL THEN
+    EXECUTE format('REVOKE ALL ON TABLE %I.desktop_action_events FROM along_app, along_worker', target_schema);
+    EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.desktop_action_events TO along_app, along_worker', target_schema);
+  END IF;
 END $$;

@@ -129,5 +129,7 @@ export function resolveApiRateLimitPolicy(
     return { scope: 'connectors', dimension: 'owner', limit: 30, windowSeconds: 60 };
   if (within(pathname, '/api/v1/mcp-servers'))
     return { scope: 'mcp-servers', dimension: 'owner', limit: 30, windowSeconds: 60 };
+  if (within(pathname, '/api/v1/desktop/devices'))
+    return { scope: 'desktop:devices', dimension: 'owner', limit: 10, windowSeconds: 900 };
   return { scope: 'owner:write', dimension: 'owner', limit: 120, windowSeconds: 60 };
 }

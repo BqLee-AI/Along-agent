@@ -1,0 +1,314 @@
+import { z } from 'zod';
+
+const uuid = z.string().uuid();
+const timestamp = z.string().datetime();
+
+/**
+ * Distinct token prefix for Windows/desktop companion agents so desktop
+ * credentials are physically separated from browser extension tokens (`along_ext_`).
+ */
+export const DESKTOP_TOKEN_PREFIX = 'along_dsk_';
+export const DESKTOP_TOKEN_PATTERN = /^along_dsk_[A-Za-z0-9_-]{43}$/;
+
+export const DesktopPlatformSchema = z.enum(['windows']);
+export const DesktopDeviceStatusSchema = z.enum(['active', 'revoked']);
+export const DesktopSessionModeSchema = z.enum(['turn_based', 'skydive_guide', 'skydive_act']);
+export const DesktopSessionStatusSchema = z.enum(['active', 'paused_by_human', 'ended', 'revoked']);
+
+export const DesktopDeviceNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(80)
+  .regex(/^[^\p{Cc}]+$/u, 'desktop device name cannot contain control characters');
+
+export const DesktopDeviceCreateSchema = z
+  .object({
+    name: DesktopDeviceNameSchema,
+    platform: DesktopPlatformSchema.default('windows'),
+  })
+  .strict();
+
+export const DesktopDeviceRevokeBodySchema = z.object({}).strict();
+
+/**
+ * Normalized 0–1000 display coordinate bound to an explicit display_id.
+ * Avoids physical-pixel drift across multi-monitor mixed-DPI setups.
+ */
+export const DesktopNormalizedCoordSchema = z
+  .object({
+    display_id: z.string().trim().min(1).max(64),
+    x_norm: z.number().min(0).max(1000),
+    y_norm: z.number().min(0).max(1000),
+  })
+  .strict();
+
+export const DesktopDeviceViewSchema = z
+  .object({
+    id: uuid,
+    name: z.string(),
+    platform: DesktopPlatformSchema,
+    app_version: z.string().nullable(),
+    status: DesktopDeviceStatusSchema,
+    online: z.boolean(),
+    created_at: timestamp,
+    last_seen_at: timestamp.nullable(),
+    revoked_at: timestamp.nullable(),
+  })
+  .strict();
+
+/** Plaintext token is returned exactly once on issuance with Cache-Control: no-store. */
+export const DesktopDeviceCreatedSchema = z
+  .object({
+    token: z.string().regex(DESKTOP_TOKEN_PATTERN),
+    item: DesktopDeviceViewSchema,
+  })
+  .strict();
+
+export const DesktopDeviceListSchema = z
+  .object({
+    items: z.array(DesktopDeviceViewSchema),
+  })
+  .strict();
+
+export const DesktopDeviceRevokedSchema = z
+  .object({
+    revoked: z.literal(true),
+    item: DesktopDeviceViewSchema,
+  })
+  .strict();
+
+export const DesktopActionKindSchema = z.enum([
+  'click',
+  'double_click',
+  'right_click',
+  'move',
+  'drag',
+  'scroll',
+  'type_text',
+  'press_key',
+  'wait',
+]);
+
+/**
+ * Shared field shapes for desktop pointer/keyboard/wait actions so both the
+ * agent WS wire schema (`kind`) and tool invocation schema (`type`) stay in sync.
+ */
+export const DesktopPointerActionFields = {
+  display_id: z.string().trim().min(1).max(64),
+  x_norm: z.number().min(0).max(1000),
+  y_norm: z.number().min(0).max(1000),
+  capture_id: z.string().trim().min(1).max(128).optional(),
+} as const;
+
+export const DesktopDragActionFields = {
+  display_id: z.string().trim().min(1).max(64),
+  from_x_norm: z.number().min(0).max(1000),
+  from_y_norm: z.number().min(0).max(1000),
+  to_x_norm: z.number().min(0).max(1000),
+  to_y_norm: z.number().min(0).max(1000),
+  capture_id: z.string().trim().min(1).max(128).optional(),
+} as const;
+
+export const DesktopScrollActionFields = {
+  display_id: z.string().trim().min(1).max(64),
+  x_norm: z.number().min(0).max(1000),
+  y_norm: z.number().min(0).max(1000),
+  delta_x: z.number().int().min(-5000).max(5000).default(0),
+  delta_y: z.number().int().min(-5000).max(5000),
+} as const;
+
+export const DesktopTypeTextActionFields = {
+  text: z.string().min(1).max(2000),
+} as const;
+
+export const DesktopPressKeyActionFields = {
+  key: z.string().trim().min(1).max(64),
+  modifiers: z
+    .array(z.enum(['ctrl', 'alt', 'shift', 'win']))
+    .max(4)
+    .default([]),
+} as const;
+
+export const DesktopWaitActionFields = {
+  ms: z.number().int().min(50).max(10_000),
+} as const;
+
+export const DesktopActionPayloadSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.enum(['click', 'double_click', 'right_click', 'move']),
+      ...DesktopPointerActionFields,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('drag'),
+      ...DesktopDragActionFields,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('scroll'),
+      ...DesktopScrollActionFields,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('type_text'),
+      ...DesktopTypeTextActionFields,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('press_key'),
+      ...DesktopPressKeyActionFields,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('wait'),
+      ...DesktopWaitActionFields,
+    })
+    .strict(),
+]);
+
+export const DesktopServerMessageSchema = z.discriminatedUnion('type', [
+  z
+    .object({
+      type: z.literal('session_lease'),
+      session_id: z.string().min(1).max(128),
+      mode: DesktopSessionModeSchema,
+      control_generation: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('session_end'),
+      session_id: z.string().min(1).max(128),
+      reason: z.string().min(1).max(128),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('observe_request'),
+      request_id: z.string().min(1).max(128),
+      display_id: z.string().trim().min(1).max(64).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('action_request'),
+      request_id: z.string().min(1).max(128),
+      control_generation: z.number().int().min(1),
+      action: DesktopActionPayloadSchema,
+    })
+    .strict(),
+]);
+
+export const DesktopAgentErrorCodeSchema = z.enum([
+  'DESKTOP_CONTROL_TAKEN_OVER',
+  'DESKTOP_ELEVATED_WINDOW_BLOCKED',
+  'DESKTOP_APP_BLOCKED',
+  'DESKTOP_STALE_CAPTURE',
+  'DESKTOP_ACTION_FAILED',
+]);
+
+export const DesktopAgentMessageSchema = z.discriminatedUnion('type', [
+  z
+    .object({
+      type: z.literal('hello'),
+      platform: DesktopPlatformSchema,
+      app_version: z.string().trim().min(1).max(64),
+      capabilities: z.array(z.string().trim().min(1).max(64)).max(32).default([]),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('heartbeat'),
+      control_generation: z.number().int().min(1).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('observe_result'),
+      request_id: z.string().min(1).max(128),
+      capture_id: z.string().min(1).max(128),
+      display_id: z.string().min(1).max(64),
+      width: z.number().int().min(1).max(8192),
+      height: z.number().int().min(1).max(8192),
+      scale_factor: z.number().positive().max(8),
+      foreground_app: z.string().max(256),
+      foreground_title: z.string().max(512),
+      screenshot_base64: z.string().max(5_500_000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('action_result'),
+      request_id: z.string().min(1).max(128),
+      ok: z.boolean(),
+      error_code: DesktopAgentErrorCodeSchema.optional(),
+      message: z.string().max(512).optional(),
+      control_generation: z.number().int().min(1).optional(),
+      foreground_app: z.string().max(256).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('human_takeover'),
+      reason: z.string().trim().min(1).max(128),
+      control_generation: z.number().int().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('hotkey_kill'),
+      control_generation: z.number().int().min(1),
+    })
+    .strict(),
+]);
+
+export const DesktopActionEventKindSchema = z.enum([
+  'action',
+  'overlay',
+  'approval_wait',
+  'human_takeover',
+  'blocked',
+  'session_end',
+]);
+
+export const DesktopActionEventViewSchema = z
+  .object({
+    id: uuid,
+    session_id: uuid,
+    seq: z.number().int().min(1),
+    kind: DesktopActionEventKindSchema,
+    foreground_app: z.string().nullable(),
+    summary: z.record(z.string(), z.unknown()),
+    outcome: z.string(),
+    created_at: timestamp,
+  })
+  .strict();
+
+export const DesktopAuditListSchema = z
+  .object({
+    items: z.array(DesktopActionEventViewSchema),
+  })
+  .strict();
+
+export type DesktopPlatform = z.infer<typeof DesktopPlatformSchema>;
+export type DesktopDeviceStatus = z.infer<typeof DesktopDeviceStatusSchema>;
+export type DesktopSessionMode = z.infer<typeof DesktopSessionModeSchema>;
+export type DesktopSessionStatus = z.infer<typeof DesktopSessionStatusSchema>;
+export type DesktopDeviceCreateInput = z.infer<typeof DesktopDeviceCreateSchema>;
+export type DesktopDeviceView = z.infer<typeof DesktopDeviceViewSchema>;
+export type DesktopDeviceCreated = z.infer<typeof DesktopDeviceCreatedSchema>;
+export type DesktopDeviceList = z.infer<typeof DesktopDeviceListSchema>;
+export type DesktopDeviceRevoked = z.infer<typeof DesktopDeviceRevokedSchema>;
+export type DesktopActionPayload = z.infer<typeof DesktopActionPayloadSchema>;
+export type DesktopServerMessage = z.infer<typeof DesktopServerMessageSchema>;
+export type DesktopAgentMessage = z.infer<typeof DesktopAgentMessageSchema>;
+export type DesktopActionEventKind = z.infer<typeof DesktopActionEventKindSchema>;
+export type DesktopActionEventView = z.infer<typeof DesktopActionEventViewSchema>;
+export type DesktopAuditList = z.infer<typeof DesktopAuditListSchema>;

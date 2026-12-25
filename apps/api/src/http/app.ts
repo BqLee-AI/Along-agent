@@ -12,6 +12,7 @@ import {
 import { createBillingController } from '../features/billing/controller.js';
 import { createEntitlementsController } from '../features/entitlements/controller.js';
 import { createBriefController } from '../features/brief/controller.js';
+import { createDesktopController, desktopWriteScopes } from '../features/desktop/controller.js';
 import {
   createWorkspaceController,
   workspaceWriteScope,
@@ -131,6 +132,7 @@ export function createApp(deps: AppDeps) {
     ...conversationWriteScopes,
     ...botWriteScopes,
     ...skillWriteScopes,
+    ...desktopWriteScopes,
   ];
   return (
     new Elysia({ name: 'along-api', strictPath: true, normalize: false })
@@ -251,6 +253,7 @@ export function createApp(deps: AppDeps) {
         }),
       )
       .use(createSkillController(deps.pool, access))
+      .use(createDesktopController({ pool: deps.pool, desktopHub: deps.desktopHub }, access))
       .use(createTaskController({ pool: deps.pool, timeContext }, access))
       .use(createMemoryController(deps.memoryService, access))
       .use(createFeishuController(deps.pool, access))
