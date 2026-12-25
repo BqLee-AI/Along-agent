@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DesktopWsClient } from '../agent-client.js';
 import { Win32HelperDriver, type DesktopDriver } from '../driver.js';
@@ -23,6 +24,7 @@ export interface ElectronApp {
   getPath(name: string): string;
   whenReady(): Promise<void>;
   quit(): void;
+  on?(event: string, listener: (...args: unknown[]) => void): void;
   getLoginItemSettings?(): { openAtLogin: boolean };
   setLoginItemSettings?(settings: { openAtLogin: boolean }): void;
 }
@@ -30,11 +32,21 @@ export interface ElectronTray {
   setToolTip(tip: string): void;
   setContextMenu(menu: unknown): void;
 }
+export interface ElectronIpcMain {
+  handle(
+    channel: string,
+    listener: (event: unknown, ...args: unknown[]) => Promise<unknown> | unknown,
+  ): void;
+  on(channel: string, listener: (event: unknown, ...args: unknown[]) => void): void;
+  removeHandler?(channel: string): void;
+  removeAllListeners?(channel: string): void;
+}
 export interface ElectronModule {
   app: ElectronApp;
   Menu: { buildFromTemplate(items: unknown[]): unknown };
   Tray: new (iconPath: string) => ElectronTray;
   BrowserWindow?: ElectronOverlayWindowCtor & SkydiveBarWindowCtor & PairingWindowCtor;
+  ipcMain?: ElectronIpcMain;
 }
 
 export type CompanionTrayStatus =
@@ -44,6 +56,21 @@ export type CompanionTrayStatus =
   | 'active'
   | 'paused_by_human'
   | 'revoked';
+
+export interface CompanionClientHandle {
+  start(): void;
+  stop(): Promise<void>;
+  pushMicrophonePcm16?(pcm16Bytes: Uint8Array, sampleRate: 16000 | 24000): boolean;
+  setMicEnabled?(enabled: boolean): void;
+  setScreenShareEnabled?(enabled: boolean): void;
+  submitSkydiveConfirmDecision?(
+    approvalId: string,
+    presentationHash: string,
+    decision: 'approve' | 'deny',
+  ): boolean;
+  resumeControlAfterTakeover?(): Promise<boolean>;
+  requestEmergencyStop?(): Promise<void>;
+}
 
 export interface CompanionRuntimeController {
   getStatus(): CompanionTrayStatus;
@@ -61,6 +88,7 @@ export type { DesktopPairingConfig };
 
 export interface StartCompanionOptions {
   appVersion?: string;
+  openPairingOnUnpaired?: boolean;
   createDriver?: (helperPath: string) => DesktopDriver;
   createClient?: (opts: {
     apiBaseUrl: string;
@@ -70,7 +98,16 @@ export interface StartCompanionOptions {
     overlay: DesktopOverlayController;
     onStatusChange: (status: Exclude<CompanionTrayStatus, 'unpaired'>) => void;
     onSkydiveStatus: (snapshot: SkydiveBarStatusSnapshot) => void;
-  }) => { start(): void; stop(): Promise<void> };
+    onAudioOut: (pcm16Base64: string, sampleRate: 16000 | 24000) => void;
+    onClearPlayback: () => void;
+  }) => CompanionClientHandle;
+}
+
+function resolveResourceFile(candidates: readonly string[]): string {
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return candidates[0]!;
 }
 
 export async function startElectronCompanion(
@@ -78,15 +115,32 @@ export async function startElectronCompanion(
   options: StartCompanionOptions = {},
 ): Promise<CompanionRuntimeController> {
   await electron.app.whenReady();
+  // Keep tray companion alive when the pairing window is closed.
+  electron.app.on?.('window-all-closed', (ev: unknown) => {
+    if (ev && typeof ev === 'object' && 'preventDefault' in ev) {
+      (ev as { preventDefault: () => void }).preventDefault();
+    }
+  });
+
   const userDataDir = electron.app.getPath('userData');
   const configPath = join(userDataDir, 'pairing.json');
   const electronProc = process as unknown as { resourcesPath?: unknown; defaultApp?: unknown };
-  const resourcesBase =
+  const packagedResources =
     typeof electronProc.resourcesPath === 'string' && !electronProc.defaultApp
       ? electronProc.resourcesPath
-      : join(import.meta.dirname, '..');
-  const helperPath = join(resourcesBase, 'win32-helper.exe');
-  const iconPath = join(resourcesBase, 'tray-icon.png');
+      : null;
+
+  const helperPath = resolveResourceFile([
+    ...(packagedResources ? [join(packagedResources, 'win32-helper.exe')] : []),
+    join(import.meta.dirname, '..', 'win32-helper.exe'),
+  ]);
+  const iconPath = resolveResourceFile([
+    ...(packagedResources ? [join(packagedResources, 'tray-icon.png')] : []),
+    join(import.meta.dirname, '..', '..', 'assets', 'tray-icon.png'),
+    join(import.meta.dirname, '..', 'tray-icon.png'),
+  ]);
+  const pairingPreloadPath = join(import.meta.dirname, 'preload-pairing.cjs');
+  const skydivePreloadPath = join(import.meta.dirname, 'preload-skydive.cjs');
   const appVersion = options.appVersion ?? '0.3.0';
 
   const overlaySurface = electron.BrowserWindow
@@ -94,17 +148,26 @@ export async function startElectronCompanion(
     : undefined;
   const overlay = new DesktopOverlayController(overlaySurface);
   const skydiveBar = electron.BrowserWindow
-    ? new ElectronSkydiveBar(electron.BrowserWindow)
+    ? new ElectronSkydiveBar(
+        electron.BrowserWindow,
+        existsSync(skydivePreloadPath) ? skydivePreloadPath : undefined,
+      )
     : undefined;
   const pairingWindow = electron.BrowserWindow
-    ? new ElectronPairingWindow(electron.BrowserWindow)
+    ? new ElectronPairingWindow(
+        electron.BrowserWindow,
+        existsSync(pairingPreloadPath) ? pairingPreloadPath : undefined,
+      )
     : undefined;
 
   const tray = new electron.Tray(iconPath);
-  let client: { start(): void; stop(): Promise<void> } | null = null;
+  let client: CompanionClientHandle | null = null;
   let activeConfig: DesktopPairingConfig | null = loadPairingConfig(configPath);
   let status: CompanionTrayStatus = activeConfig ? 'disconnected' : 'unpaired';
   let autoStartEnabled = Boolean(electron.app.getLoginItemSettings?.().openAtLogin);
+  let micEnabled = true;
+  let screenEnabled = true;
+  let lastBarSnapshot: SkydiveBarStatusSnapshot | null = null;
 
   const openPairingDialog = () => {
     pairingWindow?.open({
@@ -124,7 +187,9 @@ export async function startElectronCompanion(
 
   const stopClientAndUi = async () => {
     overlay.clearAll();
+    skydiveBar?.clearPlayback();
     skydiveBar?.hide();
+    lastBarSnapshot = null;
     const current = client;
     client = null;
     if (current) {
@@ -140,25 +205,32 @@ export async function startElectronCompanion(
     refreshMenu();
   };
 
+  const syncBar = (snapshot: SkydiveBarStatusSnapshot) => {
+    lastBarSnapshot = snapshot;
+    skydiveBar?.update(snapshot);
+  };
+
   const connectWithConfig = (cfg: DesktopPairingConfig) => {
     const driver = options.createDriver
       ? options.createDriver(helperPath)
       : new Win32HelperDriver(helperPath);
-    let lastBarSnapshot: SkydiveBarStatusSnapshot | null = null;
 
     const handleStatus = (next: Exclude<CompanionTrayStatus, 'unpaired'>) => {
       status = next;
       if (next === 'revoked') {
         overlay.clearAll();
+        skydiveBar?.clearPlayback();
         skydiveBar?.hide();
+        lastBarSnapshot = null;
         clearPairingConfig(configPath);
         activeConfig = null;
       } else if (next === 'dormant' || next === 'disconnected') {
         overlay.clearAll();
+        skydiveBar?.clearPlayback();
         skydiveBar?.hide();
+        lastBarSnapshot = null;
       } else if (next === 'paused_by_human' && lastBarSnapshot) {
-        lastBarSnapshot = { ...lastBarSnapshot, pausedByHuman: true, pendingConfirmation: null };
-        skydiveBar?.update(lastBarSnapshot);
+        syncBar({ ...lastBarSnapshot, pausedByHuman: true, pendingConfirmation: null });
       }
       refreshMenu();
     };
@@ -171,10 +243,9 @@ export async function startElectronCompanion(
         driver,
         overlay,
         onStatusChange: handleStatus,
-        onSkydiveStatus: (snap) => {
-          lastBarSnapshot = snap;
-          skydiveBar?.update(snap);
-        },
+        onSkydiveStatus: syncBar,
+        onAudioOut: (b64, rate) => skydiveBar?.playAudioOut(b64, rate),
+        onClearPlayback: () => skydiveBar?.clearPlayback(),
       });
     } else {
       client = new DesktopWsClient({
@@ -184,49 +255,51 @@ export async function startElectronCompanion(
         driver,
         overlay,
         skydiveHooks: {
+          onAudioOut: (pcm16Base64, sampleRate) => {
+            skydiveBar?.playAudioOut(pcm16Base64, sampleRate);
+          },
+          onBargeInClearPlayback: () => {
+            skydiveBar?.clearPlayback();
+          },
           onStatus: (msg) => {
-            lastBarSnapshot = {
+            syncBar({
               sessionId: msg.session_id,
               mode: lastBarSnapshot?.mode ?? 'skydive_guide',
               state: msg.state,
               activeSec: msg.active_sec,
               maxDurationSec: msg.max_duration_sec,
               remainingDailySec: msg.remaining_daily_sec,
-              micEnabled: true,
-              screenEnabled: true,
+              micEnabled,
+              screenEnabled,
               pausedByHuman: status === 'paused_by_human',
               pendingConfirmation: lastBarSnapshot?.pendingConfirmation ?? null,
               ...(msg.message ? { lastTranscript: msg.message } : {}),
-            };
-            skydiveBar?.update(lastBarSnapshot);
+            });
           },
           onTranscript: (_role, text) => {
             if (!lastBarSnapshot) return;
-            lastBarSnapshot = { ...lastBarSnapshot, lastTranscript: text };
-            skydiveBar?.update(lastBarSnapshot);
+            syncBar({ ...lastBarSnapshot, lastTranscript: text });
           },
           onConfirmRequest: (req) => {
             if (!lastBarSnapshot) return;
-            lastBarSnapshot = {
+            syncBar({
               ...lastBarSnapshot,
               mode: 'skydive_act',
               pendingConfirmation: {
                 approvalId: req.approval_id,
+                presentationHash: req.presentation_hash,
                 actionSummary: req.action_summary,
                 reason: req.reason,
               },
-            };
-            skydiveBar?.update(lastBarSnapshot);
+            });
           },
           onConfirmCleared: () => {
             if (!lastBarSnapshot) return;
-            lastBarSnapshot = { ...lastBarSnapshot, pendingConfirmation: null };
-            skydiveBar?.update(lastBarSnapshot);
+            syncBar({ ...lastBarSnapshot, pendingConfirmation: null });
           },
           onControlResumed: () => {
             if (!lastBarSnapshot) return;
-            lastBarSnapshot = { ...lastBarSnapshot, pausedByHuman: false };
-            skydiveBar?.update(lastBarSnapshot);
+            syncBar({ ...lastBarSnapshot, pausedByHuman: false });
           },
         },
         onStatusChange: handleStatus,
@@ -249,7 +322,74 @@ export async function startElectronCompanion(
     return { ok: true };
   };
 
+  // Register sandboxed preload IPC handlers when running inside Electron.
+  const ipc = electron.ipcMain;
+  if (ipc) {
+    ipc.removeHandler?.('along:pairing:save');
+    ipc.removeHandler?.('along:pairing:unpair');
+    ipc.handle('along:pairing:save', async (_ev, payload) => {
+      const data = (payload ?? {}) as { apiBaseUrl?: string; token?: string };
+      return applyPairing({
+        apiBaseUrl: String(data.apiBaseUrl ?? ''),
+        token: String(data.token ?? ''),
+      });
+    });
+    ipc.handle('along:pairing:unpair', async () => {
+      await unpair();
+      return { ok: true };
+    });
+    ipc.on('along:skydive:audio-in', (_ev, pcm16Raw, sampleRate) => {
+      const rate = sampleRate === 24000 ? 24000 : 16000;
+      const bytes =
+        pcm16Raw instanceof Uint8Array
+          ? pcm16Raw
+          : ArrayBuffer.isView(pcm16Raw)
+            ? new Uint8Array(pcm16Raw.buffer, pcm16Raw.byteOffset, pcm16Raw.byteLength)
+            : null;
+      if (bytes && bytes.length > 0) {
+        client?.pushMicrophonePcm16?.(bytes, rate);
+      }
+    });
+    ipc.on('along:skydive:set-mic', (_ev, enabled) => {
+      micEnabled = Boolean(enabled);
+      client?.setMicEnabled?.(micEnabled);
+      if (lastBarSnapshot) syncBar({ ...lastBarSnapshot, micEnabled });
+    });
+    ipc.on('along:skydive:set-screen', (_ev, enabled) => {
+      screenEnabled = Boolean(enabled);
+      client?.setScreenShareEnabled?.(screenEnabled);
+      if (lastBarSnapshot) syncBar({ ...lastBarSnapshot, screenEnabled });
+    });
+    ipc.on('along:skydive:confirm', (_ev, payload) => {
+      const data = (payload ?? {}) as {
+        approvalId?: string;
+        presentationHash?: string;
+        decision?: 'approve' | 'deny';
+      };
+      if (
+        data.approvalId &&
+        data.presentationHash &&
+        (data.decision === 'approve' || data.decision === 'deny')
+      ) {
+        client?.submitSkydiveConfirmDecision?.(
+          data.approvalId,
+          data.presentationHash,
+          data.decision,
+        );
+      }
+    });
+    ipc.on('along:skydive:resume-control', () => {
+      void client?.resumeControlAfterTakeover?.();
+    });
+    ipc.on('along:skydive:stop', () => {
+      skydiveBar?.clearPlayback();
+      void client?.requestEmergencyStop?.();
+    });
+  }
+
   const dispose = async () => {
+    ipc?.removeHandler?.('along:pairing:save');
+    ipc?.removeHandler?.('along:pairing:unpair');
     await stopClientAndUi();
     overlaySurface?.dispose();
     skydiveBar?.dispose();
@@ -295,6 +435,8 @@ export async function startElectronCompanion(
   refreshMenu();
   if (activeConfig) {
     connectWithConfig(activeConfig);
+  } else if (options.openPairingOnUnpaired !== false) {
+    openPairingDialog();
   }
 
   return {
@@ -307,4 +449,19 @@ export async function startElectronCompanion(
     unpair,
     dispose,
   };
+}
+
+// Auto-bootstrap when launched directly by the Electron runtime or packaged Windows .exe.
+if (
+  typeof process !== 'undefined' &&
+  typeof (process.versions as Record<string, unknown> | undefined)?.electron === 'string'
+) {
+  void import('electron')
+    .then((mod) => {
+      const electron = ('default' in mod ? mod.default : mod) as unknown as ElectronModule;
+      return startElectronCompanion(electron);
+    })
+    .catch((err) => {
+      console.error('[along-desktop] failed to bootstrap Electron companion:', err);
+    });
 }

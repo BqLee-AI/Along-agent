@@ -95,6 +95,23 @@ export class DesktopCompanionAgent {
     return this.activeMode === 'skydive_guide' || this.activeMode === 'skydive_act';
   }
 
+  /** Locally triggers the same immediate stop & generation bump as the global emergency hotkey. */
+  async requestEmergencyStop(): Promise<void> {
+    this.pausedByHuman = true;
+    this.controlGeneration += 1;
+    this.captures.clear();
+    this.overlay.clearAll();
+    this.frameDiff.reset();
+    this.vad.reset();
+    this.options.skydiveHooks?.onBargeInClearPlayback?.();
+    await this.options.driver.disarm().catch(() => undefined);
+    this.options.onStatusChange?.('paused_by_human');
+    this.options.send({
+      type: 'hotkey_kill',
+      control_generation: this.controlGeneration,
+    });
+  }
+
   /** Submits the local user's confirmation decision for a pending `skydive_act` high-risk action. */
   submitSkydiveConfirmDecision(
     approvalId: string,
@@ -575,6 +592,7 @@ export class DesktopWsClient {
   private agent: DesktopCompanionAgent | null = null;
   private stopped = false;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private framePumpTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private attempt = 0;
 
@@ -585,11 +603,43 @@ export class DesktopWsClient {
     this.connect();
   }
 
+  pushMicrophonePcm16(pcm16Bytes: Uint8Array, sampleRate: 16000 | 24000): boolean {
+    return this.agent?.pushMicrophonePcm16(pcm16Bytes, sampleRate) ?? false;
+  }
+
+  setMicEnabled(enabled: boolean): void {
+    this.agent?.setMicEnabled(enabled);
+  }
+
+  setScreenShareEnabled(enabled: boolean): void {
+    this.agent?.setScreenShareEnabled(enabled);
+  }
+
+  submitSkydiveConfirmDecision(
+    approvalId: string,
+    presentationHash: string,
+    decision: 'approve' | 'deny',
+  ): boolean {
+    return (
+      this.agent?.submitSkydiveConfirmDecision(approvalId, presentationHash, decision) ?? false
+    );
+  }
+
+  async resumeControlAfterTakeover(): Promise<boolean> {
+    return (await this.agent?.resumeControlAfterTakeover()) ?? false;
+  }
+
+  async requestEmergencyStop(): Promise<void> {
+    await this.agent?.requestEmergencyStop();
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.framePumpTimer) clearInterval(this.framePumpTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.heartbeatTimer = null;
+    this.framePumpTimer = null;
     this.reconnectTimer = null;
     if (this.ws) {
       try {
@@ -637,6 +687,12 @@ export class DesktopWsClient {
           ws.send(JSON.stringify({ type: 'heartbeat' }));
         }
       }, 25_000);
+      // 1s Skydive vision frame pump (no-op unless a skydive_guide/skydive_act lease is active).
+      this.framePumpTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          void this.agent?.captureAndPushSkydiveFrame().catch(() => undefined);
+        }
+      }, 1000);
     });
 
     ws.addEventListener('message', (ev) => {
@@ -648,6 +704,10 @@ export class DesktopWsClient {
       if (this.heartbeatTimer) {
         clearInterval(this.heartbeatTimer);
         this.heartbeatTimer = null;
+      }
+      if (this.framePumpTimer) {
+        clearInterval(this.framePumpTimer);
+        this.framePumpTimer = null;
       }
       if (this.agent) {
         void this.agent.stop();

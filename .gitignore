@@ -23,3 +23,7 @@ data/
 
 # TypeScript incremental build
 *.tsbuildinfo
+
+# Desktop companion local Electron runtime & Windows .exe release artifacts
+apps/desktop/.electron-runtime/
+apps/desktop/release/

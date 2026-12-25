@@ -7,6 +7,8 @@ directories:
   output: release
 files:
   - dist/electron/main.js
+  - dist/electron/preload-pairing.cjs
+  - dist/electron/preload-skydive.cjs
   - dist/agent-client.js
   - package.json
 extraResources:
