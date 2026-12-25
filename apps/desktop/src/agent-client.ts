@@ -16,6 +16,15 @@ export interface CompanionSkydiveHooks {
   onTranscript?: (role: 'user' | 'assistant', text: string, final: boolean) => void;
   onStatus?: (msg: Extract<DesktopServerMessage, { type: 'skydive_status' }>) => void;
   onBargeInClearPlayback?: () => void;
+  onConfirmRequest?: (
+    msg: Extract<DesktopServerMessage, { type: 'skydive_confirm_request' }>,
+  ) => void;
+  onConfirmCleared?: (
+    msg: Extract<DesktopServerMessage, { type: 'skydive_confirm_cleared' }>,
+  ) => void;
+  onControlResumed?: (
+    msg: Extract<DesktopServerMessage, { type: 'skydive_control_resumed' }>,
+  ) => void;
 }
 
 export interface CompanionAgentOptions {
@@ -82,6 +91,43 @@ export class DesktopCompanionAgent {
     if (!enabled) this.frameDiff.reset();
   }
 
+  private isSkydiveSession(): boolean {
+    return this.activeMode === 'skydive_guide' || this.activeMode === 'skydive_act';
+  }
+
+  /** Submits the local user's confirmation decision for a pending `skydive_act` high-risk action. */
+  submitSkydiveConfirmDecision(
+    approvalId: string,
+    presentationHash: string,
+    decision: 'approve' | 'deny',
+  ): boolean {
+    if (!this.activeSessionId || this.activeMode !== 'skydive_act') return false;
+    this.options.send({
+      type: 'skydive_confirm_decision',
+      session_id: this.activeSessionId,
+      approval_id: approvalId,
+      presentation_hash: presentationHash,
+      decision,
+    });
+    return true;
+  }
+
+  /** Explicitly hands control back to the active `skydive_act` session after a physical takeover. */
+  async resumeControlAfterTakeover(): Promise<boolean> {
+    if (!this.activeSessionId || this.activeMode !== 'skydive_act' || !this.pausedByHuman) {
+      return false;
+    }
+    this.pausedByHuman = false;
+    await this.options.driver.arm(this.controlGeneration);
+    this.options.onStatusChange?.('active');
+    this.options.send({
+      type: 'skydive_resume_control',
+      session_id: this.activeSessionId,
+      control_generation: this.controlGeneration,
+    });
+    return true;
+  }
+
   /**
    * Feeds a captured local microphone PCM16 frame through the VAD gate.
    * Suppresses silent frames and immediately emits `skydive_barge_in` on interruption.
@@ -91,7 +137,7 @@ export class DesktopCompanionAgent {
     sampleRate: 16000 | 24000,
     nowMs = Date.now(),
   ): boolean {
-    if (!this.activeSessionId || this.activeMode !== 'skydive_guide' || !this.micEnabled) {
+    if (!this.activeSessionId || !this.isSkydiveSession() || !this.micEnabled) {
       return false;
     }
     const verdict = this.vad.processPcm16(pcm16Bytes, nowMs);
@@ -114,7 +160,7 @@ export class DesktopCompanionAgent {
    * safety blacklist/UIPI guards BEFORE frame-diff throttling.
    */
   async captureAndPushSkydiveFrame(nowMs = Date.now(), displayId?: string): Promise<boolean> {
-    if (!this.activeSessionId || this.activeMode !== 'skydive_guide' || !this.screenShareEnabled) {
+    if (!this.activeSessionId || !this.isSkydiveSession() || !this.screenShareEnabled) {
       return false;
     }
     const fg = await this.options.driver.getForegroundWindow();
@@ -162,6 +208,7 @@ export class DesktopCompanionAgent {
         'input',
         'overlay',
         'skydive_guide',
+        'skydive_act',
         'physical_takeover',
         'hotkey_kill',
       ],
@@ -248,6 +295,31 @@ export class DesktopCompanionAgent {
       if (this.activeSessionId === msg.session_id) {
         this.vad.setAssistantSpeaking(false);
         this.options.skydiveHooks?.onBargeInClearPlayback?.();
+      }
+      return;
+    }
+
+    if (msg.type === 'skydive_confirm_request') {
+      if (this.activeSessionId === msg.session_id) {
+        this.options.skydiveHooks?.onConfirmRequest?.(msg);
+      }
+      return;
+    }
+
+    if (msg.type === 'skydive_confirm_cleared') {
+      if (this.activeSessionId === msg.session_id) {
+        this.options.skydiveHooks?.onConfirmCleared?.(msg);
+      }
+      return;
+    }
+
+    if (msg.type === 'skydive_control_resumed') {
+      if (this.activeSessionId === msg.session_id) {
+        this.controlGeneration = Math.max(this.controlGeneration, msg.control_generation);
+        this.pausedByHuman = false;
+        await this.options.driver.arm(this.controlGeneration);
+        this.options.onStatusChange?.('active');
+        this.options.skydiveHooks?.onControlResumed?.(msg);
       }
       return;
     }

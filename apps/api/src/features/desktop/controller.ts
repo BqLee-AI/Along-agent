@@ -118,10 +118,27 @@ export function createDesktopController(
       '/api/v1/desktop/sessions/:sessionId/approvals/:approvalId/actions/decide',
       async ({ request, params, body }) => {
         const actor = await requireSigned(request);
-        return okEnvelope(
-          await decideDesktopApproval(deps.pool, actor, params.sessionId, params.approvalId, body),
-          access.requestId(request),
+        const decided = await decideDesktopApproval(
+          deps.pool,
+          actor,
+          params.sessionId,
+          params.approvalId,
+          body,
         );
+        const presentationHash =
+          body && typeof body === 'object' && 'presentation_hash' in body
+            ? String((body as { presentation_hash: unknown }).presentation_hash)
+            : '';
+        if (presentationHash) {
+          void skydiveRelay.notifyWebApprovalDecision({
+            ownerId: actor.ownerId,
+            sessionId: params.sessionId,
+            approvalId: params.approvalId,
+            presentationHash,
+            decision: decided.status === 'approved' ? 'approve' : 'deny',
+          });
+        }
+        return okEnvelope(decided, access.requestId(request));
       },
       {
         parse: access.parser(),

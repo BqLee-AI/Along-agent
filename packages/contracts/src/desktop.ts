@@ -319,6 +319,33 @@ export const DesktopServerMessageSchema = z.discriminatedUnion('type', [
       session_id: z.string().min(1).max(128),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal('skydive_confirm_request'),
+      session_id: z.string().min(1).max(128),
+      approval_id: uuid,
+      presentation_hash: z.string().regex(/^[a-f0-9]{64}$/u),
+      control_generation: z.number().int().min(1),
+      reason: z.enum(['high_risk_action', 'out_of_scope_app']),
+      foreground_app: z.string().max(256).nullable(),
+      action_summary: z.string().min(1).max(256),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('skydive_confirm_cleared'),
+      session_id: z.string().min(1).max(128),
+      approval_id: uuid,
+      status: z.enum(['approved', 'rejected', 'cancelled']),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('skydive_control_resumed'),
+      session_id: z.string().min(1).max(128),
+      control_generation: z.number().int().min(1),
+    })
+    .strict(),
 ]);
 
 export const DesktopAgentErrorCodeSchema = z.enum([
@@ -425,6 +452,22 @@ export const DesktopAgentMessageSchema = z.discriminatedUnion('type', [
       foreground_app: z.string().max(256),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal('skydive_confirm_decision'),
+      session_id: z.string().min(1).max(128),
+      approval_id: uuid,
+      presentation_hash: z.string().regex(/^[a-f0-9]{64}$/u),
+      decision: z.enum(['approve', 'deny']),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('skydive_resume_control'),
+      session_id: z.string().min(1).max(128),
+      control_generation: z.number().int().min(1),
+    })
+    .strict(),
 ]);
 
 export const DesktopActionEventKindSchema = z.enum([
@@ -478,6 +521,8 @@ export const DesktopSkydiveStartSchema = z
   .object({
     device_id: uuid,
     provider_id: uuid,
+    mode: z.enum(['skydive_guide', 'skydive_act']).default('skydive_guide'),
+    app_scope: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
     max_duration_sec: z.number().int().min(30).max(7200).default(600),
   })
   .strict();

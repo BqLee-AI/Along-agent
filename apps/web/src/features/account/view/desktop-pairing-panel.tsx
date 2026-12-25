@@ -28,8 +28,9 @@ import {
   listDesktopSessionEvents,
   listDesktopSessions,
   listRealtimeDesktopProviders,
+  parseAppScopeInput,
   revokeDesktopDevice,
-  startSkydiveGuideSession,
+  startSkydiveSession,
 } from '../model/desktop-devices';
 
 const EVENT_KIND_LABEL: Record<DesktopActionEventView['kind'], string> = {
@@ -54,6 +55,11 @@ const SESSION_MODE_LABEL: Record<DesktopSessionView['mode'], string> = {
   skydive_act: '实时直控',
 };
 
+const SKYDIVE_MODE_OPTIONS = [
+  { value: 'skydive_guide', label: '实时指导（只看不控 · 画圈指引）' },
+  { value: 'skydive_act', label: '实时直控（语音操控 · 高危需确认）' },
+];
+
 const SKYDIVE_DURATION_OPTIONS = [
   { value: '300', label: '5 分钟（300 秒）' },
   { value: '600', label: '10 分钟（600 秒 · 默认）' },
@@ -74,6 +80,8 @@ export function DesktopPairingPanel({
 
   const [skydiveDeviceId, setSkydiveDeviceId] = useState('');
   const [skydiveProviderId, setSkydiveProviderId] = useState('');
+  const [skydiveMode, setSkydiveMode] = useState<'skydive_guide' | 'skydive_act'>('skydive_guide');
+  const [skydiveAppScope, setSkydiveAppScope] = useState('');
   const [skydiveDurationSec, setSkydiveDurationSec] = useState('600');
   const [startingSkydive, setStartingSkydive] = useState(false);
   const [skydiveError, setSkydiveError] = useState<string | null>(null);
@@ -233,9 +241,12 @@ export function DesktopPairingPanel({
     setSkydiveError(null);
     setStartedSkydive(null);
     try {
-      const started = await startSkydiveGuideSession({
+      const scope = skydiveMode === 'skydive_act' ? parseAppScopeInput(skydiveAppScope) : [];
+      const started = await startSkydiveSession({
         device_id: skydiveDeviceId,
         provider_id: skydiveProviderId,
+        mode: skydiveMode,
+        ...(scope.length > 0 ? { app_scope: scope } : {}),
         max_duration_sec: Number(skydiveDurationSec) || 600,
       });
       setStartedSkydive(started);
@@ -510,7 +521,7 @@ export function DesktopPairingPanel({
         ) : null}
       </div>
 
-      {/* Skydive Guide realtime voice + overlay coaching console */}
+      {/* Skydive realtime voice + overlay coaching / direct-act console */}
       <form
         onSubmit={(e) => void handleStartSkydive(e)}
         className="space-y-3 rounded-2xl border border-separator bg-surface p-4"
@@ -520,10 +531,12 @@ export function DesktopPairingPanel({
           <div className="space-y-1">
             <h2 className="type-title-sm flex items-center gap-1.5 text-foreground">
               <Radio className="size-4 text-brand-ink" aria-hidden="true" />
-              实时指导（Skydive Guide · 只看不控）
+              实时语音协同（Skydive）
             </h2>
             <p className="type-body-sm text-muted-foreground">
-              语音对话结合屏幕透明高亮标注；此模式硬禁一切键鼠注入，且受单次与每日累计时长上限保护。
+              {skydiveMode === 'skydive_guide'
+                ? '实时指导模式：语音对话结合屏幕透明高亮标注，双端硬禁一切键鼠注入，受单次与每日累计时长上限保护。'
+                : '实时直控模式：允许语音驱动归一化桌面操作；高危动作与跨应用自动暂停等待确认，物理动鼠标 0ms 立即夺权。'}
             </p>
           </div>
           {realtimeProviders.length === 0 ? (
@@ -540,7 +553,49 @@ export function DesktopPairingPanel({
           ) : null}
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Select
+            items={SKYDIVE_MODE_OPTIONS}
+            value={skydiveMode}
+            disabled={startingSkydive}
+            onValueChange={(value) => {
+              if (value === 'skydive_guide' || value === 'skydive_act') setSkydiveMode(value);
+            }}
+          >
+            <Select.Trigger aria-label="选择 Skydive 模式" className="w-full" variant="flat">
+              <Select.Value />
+            </Select.Trigger>
+            <Select.Content className="!bg-popover">
+              {SKYDIVE_MODE_OPTIONS.map((opt) => (
+                <Select.Item key={opt.value} value={opt.value}>
+                  {opt.label}
+                </Select.Item>
+              ))}
+            </Select.Content>
+          </Select>
+
+          <Select
+            items={SKYDIVE_DURATION_OPTIONS}
+            value={skydiveDurationSec}
+            disabled={startingSkydive}
+            onValueChange={(value) => {
+              if (value) setSkydiveDurationSec(value);
+            }}
+          >
+            <Select.Trigger aria-label="选择单次最长时长" className="w-full" variant="flat">
+              <Select.Value />
+            </Select.Trigger>
+            <Select.Content className="!bg-popover">
+              {SKYDIVE_DURATION_OPTIONS.map((opt) => (
+                <Select.Item key={opt.value} value={opt.value}>
+                  {opt.label}
+                </Select.Item>
+              ))}
+            </Select.Content>
+          </Select>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
           <Select
             items={onlineDevices.map((d) => ({ value: d.id, label: d.name }))}
             value={skydiveDeviceId}
@@ -580,27 +635,19 @@ export function DesktopPairingPanel({
               ))}
             </Select.Content>
           </Select>
-
-          <Select
-            items={SKYDIVE_DURATION_OPTIONS}
-            value={skydiveDurationSec}
-            disabled={startingSkydive}
-            onValueChange={(value) => {
-              if (value) setSkydiveDurationSec(value);
-            }}
-          >
-            <Select.Trigger aria-label="选择单次最长时长" className="w-full" variant="flat">
-              <Select.Value />
-            </Select.Trigger>
-            <Select.Content className="!bg-popover">
-              {SKYDIVE_DURATION_OPTIONS.map((opt) => (
-                <Select.Item key={opt.value} value={opt.value}>
-                  {opt.label}
-                </Select.Item>
-              ))}
-            </Select.Content>
-          </Select>
         </div>
+
+        {skydiveMode === 'skydive_act' ? (
+          <Input
+            type="text"
+            value={skydiveAppScope}
+            maxLength={256}
+            placeholder="可选允许应用白名单（逗号分隔，如 notepad.exe, excel.exe；留空则按风险规则拦截）"
+            aria-label="允许直接操控的应用范围"
+            disabled={startingSkydive}
+            onChange={(e) => setSkydiveAppScope(e.target.value)}
+          />
+        ) : null}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="type-label-sm text-muted-foreground">
@@ -608,7 +655,7 @@ export function DesktopPairingPanel({
               ? '请先在本机启动已配对的桌面伴侣端。'
               : realtimeProviders.length === 0
                 ? '请先在模型设置中启用 OpenAI Realtime WS 或 Gemini Live WS。'
-                : '启动后将独占所选设备租约，随时可在本页或伴侣端一键停止。'}
+                : '启动后将独占所选设备租约，随时可在本页、悬浮条或热键一键停止。'}
           </span>
           <Button
             type="submit"
@@ -617,14 +664,18 @@ export function DesktopPairingPanel({
             className="along-brand-action min-h-9 rounded-control! px-4!"
           >
             <Radio className="size-4" aria-hidden="true" />
-            {startingSkydive ? '启动中…' : '启动实时指导'}
+            {startingSkydive
+              ? '启动中…'
+              : skydiveMode === 'skydive_act'
+                ? '启动实时直控'
+                : '启动实时指导'}
           </Button>
         </div>
 
         {skydiveError ? <ErrorNotice message={skydiveError} /> : null}
         {startedSkydive ? (
           <p role="status" className="type-body-sm text-brand-ink">
-            已启动实时指导（
+            已启动{SESSION_MODE_LABEL[startedSkydive.session.mode]}（
             {startedSkydive.protocol === 'gemini_live_ws' ? 'Gemini Live WS' : 'OpenAI Realtime WS'}
             ），单次上限 {startedSkydive.budget.max_duration_sec} 秒，今日剩余配额{' '}
             {startedSkydive.budget.remaining_daily_sec} 秒。

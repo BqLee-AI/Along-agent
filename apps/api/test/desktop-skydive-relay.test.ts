@@ -218,4 +218,215 @@ describe('Phase 2B Skydive guide relay, dual protocol adapters, reconnect & budg
     expect(relay.getActiveSessionIds()).toEqual([]);
     expect(desktopInbox.some((m) => m.includes('"reason":"budget_exceeded"'))).toBe(true);
   });
+
+  test('skydive_act exposes desktop_action, intercepts high-risk at-most-once, supports barge-in/takeover and zero-retry TOOL_EFFECT_UNKNOWN', async () => {
+    const openai = createRealtimeUpstreamAdapter('openai_realtime_ws');
+    const gemini = createRealtimeUpstreamAdapter('gemini_live_ws');
+    expect(
+      openai.buildInitialFrames({
+        model: 'gpt-realtime-mini',
+        mode: 'skydive_act',
+        systemInstruction: 'act',
+      })[0],
+    ).toContain('"name":"desktop_action"');
+    expect(
+      gemini.buildInitialFrames({
+        model: 'gemini-2.5-flash-native-audio-preview',
+        mode: 'skydive_act',
+        systemInstruction: 'act',
+      })[0],
+    ).toContain('"name":"desktop_action"');
+
+    const hub = createDesktopAgentHub();
+    const relay = createDesktopSkydiveRelayManager(hub, { tickIntervalMs: 60_000 });
+    const desktopInbox: Array<Record<string, unknown>> = [];
+    let autoAckActions = true;
+    const transport = {
+      deviceId: 'dev-act',
+      ownerId: 'owner-act',
+      send(payload: string) {
+        const parsed = JSON.parse(payload) as Record<string, unknown>;
+        desktopInbox.push(parsed);
+        if (parsed.type === 'action_request' && autoAckActions) {
+          queueMicrotask(() => {
+            hub.handleIncomingMessage(
+              'dev-act',
+              JSON.stringify({
+                type: 'action_result',
+                request_id: parsed.request_id,
+                ok: true,
+                control_generation: parsed.control_generation,
+                foreground_app: 'notepad.exe',
+              }),
+            );
+          });
+        }
+      },
+      close() {},
+    };
+    hub.registerConnection(transport);
+    const lease = hub.acquireLease({
+      deviceId: 'dev-act',
+      ownerId: 'owner-act',
+      sessionId: 'sess-act',
+      mode: 'skydive_act',
+    });
+    expect(lease).toEqual({ ok: true, controlGeneration: 1 });
+
+    const upstream = createFakeUpstreamWs();
+    await relay.attachRelayForTest({
+      sessionId: 'sess-act',
+      ownerId: 'owner-act',
+      deviceId: 'dev-act',
+      mode: 'skydive_act',
+      appScope: ['notepad.exe'],
+      controlGeneration: 1,
+      target: {
+        protocol: 'openai_realtime_ws',
+        wsUrl: 'wss://api.openai.com/v1/realtime?model=gpt-realtime-mini',
+        model: 'gpt-realtime-mini',
+        headers: {},
+      },
+      maxDurationSec: 300,
+      remainingDailySec: 300,
+      connectWs: async () => upstream.ws,
+    });
+
+    // Seed current foreground app from video frame.
+    hub.handleIncomingMessage(
+      'dev-act',
+      JSON.stringify({
+        type: 'skydive_video_frame',
+        session_id: 'sess-act',
+        display_id: 'DISPLAY1',
+        width: 1280,
+        height: 720,
+        foreground_app: 'notepad.exe',
+        jpeg_base64: '/9j/AAAA',
+      }),
+    );
+
+    // 1. Low-risk in-scope click emits preview overlay + executes directly.
+    upstream.emitServer({
+      type: 'response.function_call_arguments.done',
+      call_id: 'call-low-1',
+      name: 'desktop_action',
+      arguments: JSON.stringify({
+        type: 'click',
+        display_id: 'DISPLAY1',
+        x_norm: 300,
+        y_norm: 400,
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(desktopInbox.some((m) => m.type === 'overlay_command')).toBe(true);
+    expect(desktopInbox.filter((m) => m.type === 'action_request')).toHaveLength(1);
+    expect(
+      upstream.sent.some(
+        (m) => m.includes('"call_id":"call-low-1"') && m.includes('\\"ok\\":true'),
+      ),
+    ).toBe(true);
+
+    // 2. High-risk click pauses before dispatch; single approval executes once, duplicate is ignored.
+    upstream.emitServer({
+      type: 'response.function_call_arguments.done',
+      call_id: 'call-high-1',
+      name: 'desktop_action',
+      arguments: JSON.stringify({
+        type: 'click',
+        display_id: 'DISPLAY1',
+        x_norm: 700,
+        y_norm: 800,
+        target_label: '确认发送',
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(desktopInbox.filter((m) => m.type === 'action_request')).toHaveLength(1);
+    const confirmReq = desktopInbox.find((m) => m.type === 'skydive_confirm_request') as {
+      approval_id: string;
+      presentation_hash: string;
+    };
+    expect(confirmReq).toBeDefined();
+    expect(upstream.sent.some((m) => m.includes('awaiting_user_confirmation'))).toBe(true);
+
+    const approveMsg = JSON.stringify({
+      type: 'skydive_confirm_decision',
+      session_id: 'sess-act',
+      approval_id: confirmReq.approval_id,
+      presentation_hash: confirmReq.presentation_hash,
+      decision: 'approve',
+    });
+    hub.handleIncomingMessage('dev-act', approveMsg);
+    hub.handleIncomingMessage('dev-act', approveMsg); // duplicate must be ignored
+    await new Promise((r) => setTimeout(r, 30));
+    expect(desktopInbox.filter((m) => m.type === 'action_request')).toHaveLength(2);
+
+    // 3. Spoken barge-in cancels a pending unconfirmed action for mid-utterance redirection.
+    upstream.emitServer({
+      type: 'response.function_call_arguments.done',
+      call_id: 'call-high-2',
+      name: 'desktop_action',
+      arguments: JSON.stringify({
+        type: 'press_key',
+        key: 'delete',
+        modifiers: [],
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    hub.handleIncomingMessage(
+      'dev-act',
+      JSON.stringify({ type: 'skydive_barge_in', session_id: 'sess-act' }),
+    );
+    expect(
+      desktopInbox.some((m) => m.type === 'skydive_confirm_cleared' && m.status === 'cancelled'),
+    ).toBe(true);
+
+    // 4. Physical takeover rejects desktop_action until explicit resume_control.
+    hub.handleIncomingMessage(
+      'dev-act',
+      JSON.stringify({ type: 'human_takeover', reason: 'human_mouse_move', control_generation: 2 }),
+    );
+    upstream.emitServer({
+      type: 'response.function_call_arguments.done',
+      call_id: 'call-after-takeover',
+      name: 'desktop_action',
+      arguments: JSON.stringify({ type: 'wait', ms: 100 }),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(
+      upstream.sent.some(
+        (m) => m.includes('call-after-takeover') && m.includes('DESKTOP_CONTROL_TAKEN_OVER'),
+      ),
+    ).toBe(true);
+
+    hub.handleIncomingMessage(
+      'dev-act',
+      JSON.stringify({
+        type: 'skydive_resume_control',
+        session_id: 'sess-act',
+        control_generation: 2,
+      }),
+    );
+    expect(desktopInbox.some((m) => m.type === 'skydive_control_resumed')).toBe(true);
+
+    // 5. Device disconnect mid-dispatch resolves TOOL_EFFECT_UNKNOWN with zero retry.
+    autoAckActions = false;
+    upstream.emitServer({
+      type: 'response.function_call_arguments.done',
+      call_id: 'call-drop-1',
+      name: 'desktop_action',
+      arguments: JSON.stringify({
+        type: 'click',
+        display_id: 'DISPLAY1',
+        x_norm: 100,
+        y_norm: 100,
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const countBeforeDrop = desktopInbox.filter((m) => m.type === 'action_request').length;
+    hub.unregisterConnection('dev-act', transport);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(desktopInbox.filter((m) => m.type === 'action_request')).toHaveLength(countBeforeDrop);
+    expect(relay.getActiveSessionIds()).toEqual([]);
+  });
 });

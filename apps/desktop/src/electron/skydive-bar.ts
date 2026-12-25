@@ -1,5 +1,11 @@
 import type { DesktopServerMessage } from '@along/contracts';
 
+export interface SkydiveBarPendingConfirmation {
+  approvalId: string;
+  actionSummary: string;
+  reason: 'high_risk_action' | 'out_of_scope_app';
+}
+
 export interface SkydiveBarStatusSnapshot {
   sessionId: string;
   mode: 'skydive_guide' | 'skydive_act';
@@ -9,6 +15,8 @@ export interface SkydiveBarStatusSnapshot {
   remainingDailySec: number;
   micEnabled: boolean;
   screenEnabled: boolean;
+  pausedByHuman?: boolean;
+  pendingConfirmation?: SkydiveBarPendingConfirmation | null;
   lastTranscript?: string;
 }
 
@@ -100,9 +108,18 @@ window.__alongUpdateSkydiveBar = function(st) {
   const timer = document.getElementById('timer');
   const tr = document.getElementById('transcript');
   if (dot) dot.className = 'dot' + (st.state === 'reconnecting' ? ' reconnecting' : '');
-  if (mode) mode.textContent = st.mode === 'skydive_guide' ? 'Skydive 指导 (只看不控)' : 'Skydive 直控';
+  if (mode) {
+    mode.textContent = st.pausedByHuman
+      ? '人工已接管'
+      : st.mode === 'skydive_guide'
+        ? 'Skydive 指导 (只看不控)'
+        : 'Skydive 语音直控';
+  }
   if (timer) timer.textContent = fmt(st.activeSec) + ' / ' + fmt(st.maxDurationSec);
-  if (tr && st.lastTranscript) tr.textContent = st.lastTranscript;
+  if (tr) {
+    if (st.pendingConfirmation) tr.textContent = '待确认: ' + st.pendingConfirmation.actionSummary;
+    else if (st.lastTranscript) tr.textContent = st.lastTranscript;
+  }
 };
 </script>
 </body>
