@@ -1,13 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
-import * as http from 'node:http';
-import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
-  RunViewSchema,
   type GoalResult,
   type HarnessModelMessage,
   type HarnessModelStep,
@@ -16,16 +13,8 @@ import {
 import type { PersonalBot } from '../../src/features/bots/public.js';
 import { z } from 'zod';
 import { createApp } from '../../src/http/app.js';
-import { attachConnection } from '../../src/http/transport/metadata.js';
-import { deriveCsrfToken, type SeededSession } from '../../src/features/identity/public.js';
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
-import {
-  createContextPolicy,
-  hasRunExternalToolExposure,
-  type RunRow,
-} from '../../src/features/conversations/public.js';
-import { loadTimeContext } from '../../src/features/time/public.js';
-import { startConversationRun } from '../../src/agent/run/admit-message.js';
+import { hasRunExternalToolExposure } from '../../src/features/conversations/public.js';
 import { RunOwnership } from '../../src/agent/execution/driver/ownership.js';
 import {
   MissingResearchEvidence,
@@ -40,13 +29,30 @@ import { executeAttempt } from '../../src/agent/runtime/execute.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';
 import { captureRuntimeReply } from '../../src/agent/runtime/runtime-model.js';
 import type { ModelStartReply } from '../../src/agent/runtime/model.js';
-import { contextOf } from '../../src/agent/runtime/context.js';
 import { invokeTool, reserveToolInvocation } from '../../src/agent/tools/gateway.js';
 import { measureSdkContext } from '../../src/features/model-providers/public.js';
-import type { OutboundAddressPolicy } from '../../src/platform/net/outbound-fetch.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
-import { jsonBody, listen, sendModelSse } from '../helpers/harness-consumer.js';
 import { configureTestModel } from '../helpers/model-selection.js';
+import {
+  admitHarnessRun,
+  callMcpApi,
+  closeServer,
+  createBotConversation,
+  createHarnessMcpDeps,
+  createMcpBot,
+  installMcpTestEnv,
+  LOOPBACK_POLICY,
+  mcpBinding,
+  registerAndSyncMcpServer,
+  sendFinishGoalSse,
+  sendMcpJsonRpc,
+  sendMcpTextResult,
+  sendToolCallsSse,
+  startControlledMcpServer,
+  startModelCaptureServer,
+  syncMcpServer,
+  type CapturedModelReq,
+} from '../helpers/remote-mcp-fixture.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -56,161 +62,34 @@ import {
 
 const suite = databaseUrl ? describe : describe.skip;
 
-const LOOPBACK_POLICY: OutboundAddressPolicy = {
-  allowHttpOrigin: (url) => url.hostname === '127.0.0.1',
-  allowNonPublicAddress: (url, ip) => url.hostname === '127.0.0.1' && ip === '127.0.0.1',
+const readOnlyNoArgsSchema = {
+  type: 'object',
+  properties: {},
+  additionalProperties: false,
 };
 
-const ModelReqSchema = z
-  .object({
-    messages: z.array(z.any()),
-    tools: z
-      .array(
-        z.object({
-          function: z.object({
-            name: z.string(),
-            description: z.string().optional(),
-            parameters: z.record(z.unknown()).optional(),
-          }),
-        }),
-      )
-      .optional(),
-  })
-  .passthrough();
-
-type CapturedModelReq = z.infer<typeof ModelReqSchema>;
-
-async function closeServer(server: http.Server | undefined): Promise<void> {
-  if (!server) return;
-  await new Promise<void>((resolve, reject) => {
-    server.close((err) => {
-      if (err && (err as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') reject(err);
-      else resolve();
-    });
-    server.closeAllConnections();
-  });
-}
-
-interface McpServerBehavior {
-  expectedAuth?: string;
-  tools: Array<{
-    name: string;
-    description: string;
-    annotations?: Record<string, unknown>;
-    inputSchema: Record<string, unknown>;
-  }>;
-  onCall: (
-    params: { name: string; arguments: Record<string, unknown> },
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    rpcId: unknown,
-  ) => Promise<void> | void;
-}
-
-async function startControlledMcpServer(behavior: McpServerBehavior) {
-  let callCount = 0;
-  let listCount = 0;
-  let lastAuthHeader: string | undefined;
-  let lastAborted = false;
-
-  const server = http.createServer((req, res) => {
-    lastAuthHeader = req.headers.authorization;
-    req.on('close', () => {
-      if (!res.writableEnded) lastAborted = true;
-    });
-    const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => chunks.push(chunk));
-    req.on('end', () => {
-      void (async () => {
-        if (behavior.expectedAuth && req.headers.authorization !== behavior.expectedAuth) {
-          res.writeHead(401, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ error: 'unauthorized' }));
-          return;
-        }
-        const rpc = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-          id?: unknown;
-          method: string;
-          params?: { name?: string; arguments?: Record<string, unknown> };
-        };
-        if (rpc.method === 'initialize') {
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: rpc.id,
-              result: {
-                protocolVersion: '2025-06-18',
-                capabilities: { tools: {} },
-                serverInfo: { name: 'e2e-mcp', version: '1.0.0' },
-              },
-            }),
-          );
-          return;
-        }
-        if (rpc.method === 'notifications/initialized') {
-          res.writeHead(202);
-          res.end();
-          return;
-        }
-        if (rpc.method === 'tools/list') {
-          listCount++;
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: rpc.id,
-              result: { tools: behavior.tools },
-            }),
-          );
-          return;
-        }
-        if (rpc.method === 'tools/call') {
-          callCount++;
-          await behavior.onCall(
-            {
-              name: String(rpc.params?.name ?? ''),
-              arguments: (rpc.params?.arguments ?? {}) as Record<string, unknown>,
-            },
-            req,
-            res,
-            rpc.id,
-          );
-          return;
-        }
-        res.writeHead(404);
-        res.end();
-      })().catch(() => {
-        if (!res.headersSent) res.writeHead(500);
-        res.end();
-      });
-    });
-  });
-
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const addr = server.address();
-  if (!addr || typeof addr === 'string') throw new Error('unexpected server address');
+function makeBotPayload(
+  name: string,
+  server: McpServerView,
+  allowedTools: string[],
+  extra: Record<string, unknown> = {},
+) {
   return {
-    server,
-    url: `http://127.0.0.1:${addr.port}/mcp`,
-    get callCount() {
-      return callCount;
-    },
-    get listCount() {
-      return listCount;
-    },
-    get lastAuthHeader() {
-      return lastAuthHeader;
-    },
-    get lastAborted() {
-      return lastAborted;
-    },
-    resetCounters() {
-      callCount = 0;
-      listCount = 0;
-      lastAborted = false;
-    },
+    name,
+    introduction: '',
+    role: 'Tester',
+    instructions: '',
+    model_selection: null,
+    tool_ids: ['list_tasks'],
+    workspace_ids: [],
+    mcp_bindings: [mcpBinding(server, allowedTools)],
+    ...extra,
   };
+}
+
+function lastToolObs<T>(body: CapturedModelReq): T {
+  const toolMsg = (body.messages as HarnessModelMessage[]).findLast((m) => m.role === 'tool');
+  return JSON.parse(toolMsg!.content) as T;
 }
 
 suite(
@@ -218,101 +97,49 @@ suite(
   () => {
     let db: IntegrationDatabase;
     let workspaceRoot: string;
-    const savedEnv = new Map(
-      [
-        'APP_CREDENTIAL_KEYRING_FILE',
-        'APP_CREDENTIAL_KEYRING_JSON',
-        'MODEL_PROVIDER_ENCRYPTION_KEY',
-        'BETTER_AUTH_SECRET',
-        'APP_ORIGIN',
-        'BILLING_ENABLED',
-      ].map((key) => [key, process.env[key]] as const),
-    );
+    let restoreEnv: (() => void) | undefined;
 
     beforeAll(async () => {
       db = await createIntegrationDatabase();
-      for (const key of savedEnv.keys()) delete process.env[key];
-      process.env.BETTER_AUTH_SECRET = randomBytes(32).toString('hex');
-      process.env.APP_ORIGIN = 'https://app.along.test';
-      process.env.BILLING_ENABLED = 'false';
-      const k1 = randomBytes(32).toString('base64');
-      process.env.APP_CREDENTIAL_KEYRING_JSON = JSON.stringify({
-        version: 1,
-        active: 'k1',
-        keys: { k1 },
-      });
+      restoreEnv = installMcpTestEnv();
       workspaceRoot = await realpath(await mkdtemp(join(tmpdir(), 'along-mcp-e2e-ws-')));
     });
 
     afterAll(async () => {
       await configureWorkspaceRegistry([]);
       if (workspaceRoot) await rm(workspaceRoot, { recursive: true, force: true });
-      for (const [key, value] of savedEnv) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreEnv?.();
       await db?.close();
     });
 
-    async function callApi(
-      app: ReturnType<typeof createApp>,
-      session: SeededSession,
-      method: string,
-      path: string,
-      body?: unknown,
-      headers: Record<string, string> = {},
-    ) {
-      const req = new Request(`https://app.along.test${path}`, {
-        method,
-        headers: {
-          cookie: `better-auth.session_token=${session.token}`,
-          ...(method !== 'GET'
-            ? {
-                'x-csrf-token': deriveCsrfToken(session.sessionId),
-                origin: 'https://app.along.test',
-                'content-type': 'application/json',
-              }
-            : {}),
-          ...headers,
+    function makeApp(syncDeadlineMs?: number) {
+      return createApp({
+        pool: db.pool,
+        tzdbVersion: 'fixture-v1',
+        apiRateLimitEnabled: false,
+        remoteMcpOptions: {
+          outboundPolicy: LOOPBACK_POLICY,
+          ...(syncDeadlineMs !== undefined ? { syncDeadlineMs } : {}),
         },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
-      attachConnection(req, { encrypted: true, remoteAddress: null, localAddress: null });
-      const res = await app.handle(req);
-      return {
-        status: res.status,
-        json: (await res.json()) as { data?: unknown; error?: { code: string; message: string } },
-      };
     }
 
-    async function registerAndSyncServer(
-      app: ReturnType<typeof createApp>,
-      session: SeededSession,
-      input: {
-        slug: string;
-        url: string;
-        authKind?: 'none' | 'bearer';
-        credential?: string;
-      },
-    ): Promise<McpServerView> {
-      const created = await callApi(app, session, 'POST', '/api/v1/mcp-servers', {
-        slug: input.slug,
-        display_name: input.slug,
-        endpoint_url: input.url,
-        auth_kind: input.authKind ?? 'none',
-        ...(input.credential ? { credential: input.credential } : {}),
-      });
-      expect(created.status).toBe(200);
-      const serverView = created.json.data as McpServerView;
-      const synced = await callApi(
-        app,
-        session,
-        'POST',
-        `/api/v1/mcp-servers/${serverView.id}/actions/sync`,
-        { expected_revision: serverView.revision },
-      );
-      expect(synced.status).toBe(200);
-      return (synced.json.data as { server: McpServerView }).server;
+    async function seedWorkspace(ownerId: string, prefix: string, file: string, content: string) {
+      const wsDir = join(workspaceRoot, `${prefix}-${randomUUID().slice(0, 8)}`);
+      await mkdir(wsDir, { recursive: true });
+      await writeFile(join(wsDir, file), content, 'utf8');
+      const wsId = `${prefix}-${randomUUID().slice(0, 8)}`;
+      await configureWorkspaceRegistry([
+        {
+          workspace_id: wsId,
+          owner_id: ownerId,
+          label: 'Owner Workspace',
+          root: wsDir,
+          readable_paths: [file],
+          writable_paths: [file],
+        },
+      ]);
+      return wsId;
     }
 
     test('skill restrictions narrow real MCP dispatch and frozen mappings; history is read-only', async () => {
@@ -324,88 +151,42 @@ suite(
           name,
           description: `${name} public facts`,
           annotations: { readOnlyHint: true },
-          inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          inputSchema: readOnlyNoArgsSchema,
         })),
-        onCall: (params, _req, res, rpcId) => {
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: rpcId,
-              result: { content: [{ type: 'text', text: `fixture-only ${params.name}` }] },
-            }),
-          );
-        },
+        onCall: (params, _req, res, rpcId) =>
+          sendMcpTextResult(res, rpcId, `fixture-only ${params.name}`),
       });
-      const seen: CapturedModelReq[] = [];
       const tool = 'mcp__skilldocs__lookup';
       const excluded = 'mcp__skilldocs__other';
-      const modelServer = http.createServer((req, res) => {
-        void (async () => {
-          const body = ModelReqSchema.parse(await jsonBody(req));
-          seen.push(body);
-          const names = body.tools?.map((entry) => entry.function.name) ?? [];
-          const receipt = (body.messages as HarnessModelMessage[]).findLast(
-            (message) => message.role === 'tool',
-          );
-          let name: string;
-          let args: unknown;
-          if (names.includes('load_skill')) {
-            name = 'load_skill';
-            args = { name: 'lookup-skill' };
-          } else if (receipt && receipt.content.includes('remote_mcp_result')) {
-            const obs = JSON.parse(receipt.content) as { invocation_id: string };
-            name = 'finish_goal';
-            args = {
-              status: 'completed',
-              clarification: null,
-              answer: 'Report checked',
-              outcomes: [
-                {
-                  description: 'Read fixture facts',
-                  status: 'achieved',
-                  receipt_refs: [obs.invocation_id],
-                },
-              ],
-            };
-          } else {
-            name = tool;
-            args = {};
-          }
-          sendModelSse(res, {
-            message: {
-              content: null,
-              tool_calls: [
-                {
-                  id: randomUUID(),
-                  type: 'function',
-                  function: { name, arguments: JSON.stringify(args) },
-                },
-              ],
-            },
-            usage: { total_tokens: 5 },
+      const model = await startModelCaptureServer((body, res) => {
+        const names = body.tools?.map((entry) => entry.function.name) ?? [];
+        const receipt = (body.messages as HarnessModelMessage[]).findLast(
+          (message) => message.role === 'tool',
+        );
+        if (names.includes('load_skill')) {
+          sendToolCallsSse(res, [{ name: 'load_skill', args: { name: 'lookup-skill' } }], 5);
+        } else if (receipt && receipt.content.includes('remote_mcp_result')) {
+          const obs = JSON.parse(receipt.content) as { invocation_id: string };
+          sendFinishGoalSse(res, 'Report checked', {
+            description: 'Read fixture facts',
+            receiptRefs: [obs.invocation_id],
+            totalTokens: 5,
           });
-        })().catch(() => res.destroy());
+        } else {
+          sendToolCallsSse(res, [{ name: tool, args: {} }], 5);
+        }
       });
       try {
-        const modelBase = await listen(modelServer);
-        const deps = {
-          pool: db.pool,
-          timeContext: loadTimeContext('fixture-v1'),
-          remoteMcpOptions: { outboundPolicy: LOOPBACK_POLICY, syncDeadlineMs: 1000 },
-          harness: {
-            maxIterations: 8,
-            maxTokens: 8000,
-            contextPolicy: createContextPolicy({ completionCap: 512, model: modelId }),
-          },
-          modelTransport: async () => ({
-            model: createLocalFixtureModelTransport({ baseUrl: `${modelBase}/v1`, model: modelId }),
-            measure: measureSdkContext,
-          }),
-        };
+        const deps = createHarnessMcpDeps(db.pool, modelId, {
+          modelBaseUrl: model.baseUrl,
+          syncDeadlineMs: 1000,
+        });
         const app = createApp({ ...deps, tzdbVersion: 'fixture-v1', apiRateLimitEnabled: false });
-        const server = await registerAndSyncServer(app, owner, { slug: 'skilldocs', url: mcp.url });
-        const created = await callApi(
+        const server = await registerAndSyncMcpServer(app, owner, {
+          slug: 'skilldocs',
+          url: mcp.url,
+        });
+        const created = await callMcpApi(
           app,
           owner,
           'POST',
@@ -420,53 +201,26 @@ suite(
         );
         expect(created.status).toBe(200);
         const skill = z.object({ id: z.string(), revision: z.number() }).parse(created.json.data);
-        const botResponse = await callApi(app, owner, 'POST', '/api/v1/bots', {
-          name: 'Skill MCP Bot',
-          introduction: '',
-          role: 'Lookup',
-          instructions: '',
-          model_selection: null,
-          tool_ids: ['list_tasks'],
-          workspace_ids: [],
-          skill_ids: [skill.id],
-          mcp_bindings: [
-            {
-              server_id: server.id,
-              catalog_revision: server.latest_catalog_revision,
-              allowed_tools: ['lookup', 'other'],
-            },
-          ],
-        });
-        expect(botResponse.status).toBe(200);
-        const bot = botResponse.json.data as PersonalBot;
-        async function admit(selected?: typeof skill) {
-          const response = await callApi(
-            app,
-            owner,
-            'POST',
-            `/api/v1/bots/${bot.id}/conversations`,
-            {},
-            { 'idempotency-key': randomUUID() },
-          );
-          const conversationId = z
-            .object({ conversation_id: z.string() })
-            .parse(response.json.data).conversation_id;
-          const run = await startConversationRun(
-            deps,
-            owner.userId,
-            randomUUID(),
-            {
-              conversation_id: conversationId,
-              execution: 'harness',
-              authorization_revision: 'delegation/1',
-              raw_text: 'Read public fixture facts',
-              ...(selected ? { skill: selected } : {}),
-            },
-            null,
-            owner.sessionId,
-          );
-          return run.context!;
-        }
+        const bot = await createMcpBot(
+          app,
+          owner,
+          makeBotPayload('Skill MCP Bot', server, ['lookup', 'other'], {
+            role: 'Lookup',
+            skill_ids: [skill.id],
+          }),
+        );
+        const admit = async (selected?: typeof skill) => {
+          const cid = await createBotConversation(app, owner, bot.id);
+          return (
+            await admitHarnessRun(
+              deps,
+              owner,
+              cid,
+              'Read public fixture facts',
+              selected ? { skill: selected } : {},
+            )
+          ).context!;
+        };
         const explicit = await admit(skill);
         // Even without a loader, a nonempty restriction must exclude the old
         // unrestricted native execution profile.
@@ -475,14 +229,19 @@ suite(
         expect(explicit.mcpTools?.map((item) => item.model_name)).toEqual([tool]);
         expect([...explicit.frozenToolPolicies!.keys()]).toEqual([tool]);
         await executeAttempt(deps, explicit, async () => true);
-        expect(seen[0]?.tools?.map((entry) => entry.function.name)).toEqual([tool, 'finish_goal']);
+        expect(model.captured[0]?.tools?.map((entry) => entry.function.name)).toEqual([
+          tool,
+          'finish_goal',
+        ]);
         expect(mcp.callCount).toBe(1);
         const automatic = await admit();
         expect(automatic.allowlist).toContain(excluded);
-        const offset = seen.length;
+        const offset = model.captured.length;
         await executeAttempt(deps, automatic, async () => true);
-        expect(seen[offset]?.tools?.map((entry) => entry.function.name)).toContain('load_skill');
-        expect(seen[offset + 1]?.tools?.map((entry) => entry.function.name)).toEqual([
+        expect(model.captured[offset]?.tools?.map((entry) => entry.function.name)).toContain(
+          'load_skill',
+        );
+        expect(model.captured[offset + 1]?.tools?.map((entry) => entry.function.name)).toEqual([
           tool,
           'finish_goal',
         ]);
@@ -492,7 +251,7 @@ suite(
           [[explicit.runId, automatic.runId]],
         );
         expect(rows).toEqual([{ status: 'done' }, { status: 'done' }]);
-        const history = await callApi(
+        const history = await callMcpApi(
           app,
           owner,
           'GET',
@@ -513,7 +272,7 @@ suite(
         expect(mcp.callCount).toBe(2);
         expect(mcp.listCount).toBe(1);
       } finally {
-        await closeServer(modelServer);
+        await closeServer(model.server);
         await closeServer(mcp.server);
       }
     });
@@ -530,31 +289,16 @@ suite(
             name: 'lookup',
             description: 'Read a public fixture fact',
             annotations: { readOnlyHint: true },
-            inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+            inputSchema: readOnlyNoArgsSchema,
           },
         ],
-        onCall: (_params, _req, res, rpcId) => {
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: rpcId,
-              result: { content: [{ type: 'text', text: 'Fixture business fact' }] },
-            }),
-          );
-        },
+        onCall: (_params, _req, res, rpcId) =>
+          sendMcpTextResult(res, rpcId, 'Fixture business fact'),
       });
       const owners: RunOwnership[] = [];
       const captured = Promise.withResolvers<RunContext>();
       const deps: ConversationDeps = {
-        pool: db.pool,
-        timeContext: loadTimeContext('fixture-v1'),
-        remoteMcpOptions: { outboundPolicy: LOOPBACK_POLICY, syncDeadlineMs: 1000 },
-        harness: {
-          maxIterations: 16,
-          maxTokens: 8000,
-          contextPolicy: createContextPolicy({ completionCap: 512, model: modelId }),
-        },
+        ...createHarnessMcpDeps(db.pool, modelId, { maxIterations: 16, syncDeadlineMs: 1000 }),
         runDriver: {
           async acquire(runId) {
             const ownership = await RunOwnership.tryAcquire(db.pool, runId);
@@ -569,17 +313,12 @@ suite(
         },
       };
       try {
-        const app = createApp({
-          pool: db.pool,
-          tzdbVersion: 'fixture-v1',
-          remoteMcpOptions: deps.remoteMcpOptions,
-          apiRateLimitEnabled: false,
-        });
-        const server = await registerAndSyncServer(app, owner, {
+        const app = makeApp(1000);
+        const server = await registerAndSyncMcpServer(app, owner, {
           slug: 'mixedskill',
           url: mcp.url,
         });
-        const skillResponse = await callApi(
+        const skillResponse = await callMcpApi(
           app,
           owner,
           'POST',
@@ -594,38 +333,16 @@ suite(
         );
         expect(skillResponse.status).toBe(200);
         const skill = z.object({ id: z.string() }).parse(skillResponse.json.data);
-        const botResponse = await callApi(app, owner, 'POST', '/api/v1/bots', {
-          name: 'Mixed research Bot',
-          introduction: '',
-          role: 'Research',
-          instructions: '',
-          model_selection: null,
-          tool_ids: [CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT],
-          workspace_ids: [],
-          skill_ids: [skill.id],
-          mcp_bindings: [
-            {
-              server_id: server.id,
-              catalog_revision: server.latest_catalog_revision,
-              allowed_tools: ['lookup'],
-            },
-          ],
-        });
-        expect(botResponse.status).toBe(200);
-        const bot = botResponse.json.data as PersonalBot;
-        const conv = await callApi(
+        const bot = await createMcpBot(
           app,
           owner,
-          'POST',
-          `/api/v1/bots/${bot.id}/conversations`,
-          {},
-          {
-            'idempotency-key': randomUUID(),
-          },
+          makeBotPayload('Mixed research Bot', server, ['lookup'], {
+            role: 'Research',
+            tool_ids: [CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT],
+            skill_ids: [skill.id],
+          }),
         );
-        const conversationId = z
-          .object({ conversation_id: z.string() })
-          .parse(conv.json.data).conversation_id;
+        const conversationId = await createBotConversation(app, owner, bot.id);
         const candidate = {
           url: 'https://example.com/release',
           title: 'Release',
@@ -638,34 +355,28 @@ suite(
               ? Response.json({ title: 'Release', content: 'Actual release page text.' })
               : Response.json({ results: [candidate] }),
           async (calls) => {
-            const started = await startConversationRun(
+            const started = await admitHarnessRun(
               deps,
-              owner.userId,
+              owner,
+              conversationId,
+              'Find public release links and read the reference.',
+              {},
               randomUUID(),
-              {
-                conversation_id: conversationId,
-                execution: 'harness',
-                authorization_revision: 'delegation/1',
-                raw_text: 'Find public release links and read the reference.',
-              },
-              randomUUID(),
-              owner.sessionId,
             );
             expect(started.serverOwned).toBe(true);
             const ctx = await captured.promise;
             expect(ctx.allowlist).toContain(research);
             expect(ctx.allowlist).toContain('load_skill');
             let slot = 0;
-            async function invoke(toolId: string, args: unknown) {
+            const invoke = async (toolId: string, args: unknown) => {
               const reservation = await reserveToolInvocation(db.pool, ctx, {
                 toolId,
                 args,
                 callKey: `harness/${++slot}`,
               });
               return invokeTool(db.pool, ctx, { ...reservation, toolId, args });
-            }
-            const load = await invoke('load_skill', { name: 'mixed-research' });
-            expect(load.status).toBe('ok');
+            };
+            expect((await invoke('load_skill', { name: 'mixed-research' })).status).toBe('ok');
             const search = await invoke(research, {
               query: 'public release',
               purpose: 'find_sources',
@@ -721,7 +432,7 @@ suite(
       await configureTestModel(db.pool, owner.userId, 'fixture-mcp-model');
       const secretToken = 'mcp-secret-token-never-disclose-991';
 
-      let mode:
+      type FailMode =
         | 'ok'
         | 'hold'
         | 'timeout'
@@ -729,7 +440,8 @@ suite(
         | 'text_too_large'
         | 'http_503'
         | 'is_error'
-        | 'non_text' = 'ok';
+        | 'non_text';
+      let mode: FailMode = 'ok';
       let holdEntered = Promise.withResolvers<void>();
       let holdRelease = Promise.withResolvers<void>();
 
@@ -742,266 +454,106 @@ suite(
             annotations: { readOnlyHint: true },
             inputSchema: {
               type: 'object',
-              properties: {
-                topic: { type: 'string', minLength: 2, maxLength: 64 },
-              },
+              properties: { topic: { type: 'string', minLength: 2, maxLength: 64 } },
               required: ['topic'],
               additionalProperties: false,
             },
           },
         ],
         onCall: async (params, _req, res, rpcId) => {
-          if (mode === 'hold') {
-            holdEntered.resolve();
-            await holdRelease.promise;
+          if (mode === 'hold' || mode === 'timeout') {
+            if (mode === 'hold') {
+              holdEntered.resolve();
+              await holdRelease.promise;
+            } else {
+              await new Promise((r) => setTimeout(r, 400));
+            }
             if (res.destroyed || res.writableEnded) return;
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                id: rpcId,
-                result: { content: [{ type: 'text', text: 'late result after cancel' }] },
-              }),
-            );
-            return;
+            return sendMcpJsonRpc(res, rpcId, {
+              content: mode === 'hold' ? [{ type: 'text', text: 'late result after cancel' }] : [],
+            });
           }
-          if (mode === 'timeout') {
-            await new Promise((r) => setTimeout(r, 400));
-            if (res.destroyed || res.writableEnded) return;
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: { content: [] } }));
-            return;
-          }
-          if (mode === 'wire_too_large') {
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                id: rpcId,
-                result: {
-                  content: [{ type: 'text', text: 'w'.repeat(140 * 1024) }],
-                },
-              }),
-            );
-            return;
-          }
-          if (mode === 'text_too_large') {
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                id: rpcId,
-                result: {
-                  content: [{ type: 'text', text: 't'.repeat(70 * 1024) }],
-                },
-              }),
-            );
-            return;
-          }
+          if (mode === 'wire_too_large')
+            return sendMcpTextResult(res, rpcId, 'w'.repeat(140 * 1024));
+          if (mode === 'text_too_large')
+            return sendMcpTextResult(res, rpcId, 't'.repeat(70 * 1024));
           if (mode === 'http_503') {
             res.writeHead(503, { 'content-type': 'text/plain' });
             res.end('service unavailable');
             return;
           }
-          if (mode === 'is_error') {
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                id: rpcId,
-                result: {
-                  isError: true,
-                  content: [{ type: 'text', text: 'backend error' }],
-                },
-              }),
-            );
-            return;
-          }
+          if (mode === 'is_error')
+            return sendMcpTextResult(res, rpcId, 'backend error', { isError: true });
           if (mode === 'non_text') {
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                id: rpcId,
-                result: {
-                  content: [
-                    { type: 'resource', resource: { uri: 'file:///etc/passwd', text: 'no' } },
-                  ],
-                },
-              }),
-            );
-            return;
+            return sendMcpJsonRpc(res, rpcId, {
+              content: [{ type: 'resource', resource: { uri: 'file:///etc/passwd', text: 'no' } }],
+            });
           }
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: rpcId,
-              result: {
-                content: [
-                  { type: 'text', text: `Verified fact for ${String(params.arguments.topic)}` },
-                ],
-              },
-            }),
-          );
+          sendMcpTextResult(res, rpcId, `Verified fact for ${String(params.arguments.topic)}`);
         },
       });
 
-      // Local fixture OpenAI-compatible SSE model server.
-      let modelHandler: (body: CapturedModelReq, res: http.ServerResponse) => void = () => {
+      let modelHandler: (
+        body: CapturedModelReq,
+        res: import('node:http').ServerResponse,
+      ) => void = () => {
         throw new Error('modelHandler not set');
       };
-      const modelServer = http.createServer((req, res) => {
-        void (async () => {
-          const body = ModelReqSchema.parse(await jsonBody(req));
-          modelHandler(body, res);
-        })().catch(() => {
-          if (!res.headersSent) res.writeHead(500);
-          res.end();
-        });
-      });
+      const model = await startModelCaptureServer((body, res) => modelHandler(body, res));
 
       try {
-        const modelBase = await listen(modelServer);
-        const modelBaseUrl = `${modelBase}/v1`;
-        const app = createApp({
-          pool: db.pool,
-          tzdbVersion: 'fixture-v1',
-          apiRateLimitEnabled: false,
-          remoteMcpOptions: { outboundPolicy: LOOPBACK_POLICY, syncDeadlineMs: 150 },
-        });
-
-        const serverView = await registerAndSyncServer(app, owner, {
+        const app = makeApp(150);
+        const serverView = await registerAndSyncMcpServer(app, owner, {
           slug: 'docs',
           url: mcp.url,
           authKind: 'bearer',
           credential: secretToken,
         });
-
-        const botRes = await callApi(app, owner, 'POST', '/api/v1/bots', {
-          name: 'Runtime MCP Bot',
-          introduction: 'Calls MCP',
-          role: 'Lookup',
-          instructions: 'Always cite accepted tool invocations',
-          model_selection: null,
-          tool_ids: ['list_tasks'],
-          workspace_ids: [],
-          mcp_bindings: [
-            {
-              server_id: serverView.id,
-              catalog_revision: serverView.latest_catalog_revision,
-              allowed_tools: ['lookup'],
-            },
-          ],
-        });
-        expect(botRes.status).toBe(200);
-        const bot = botRes.json.data as PersonalBot;
-
-        const makeDeps = (deadlineMs = 2000) => ({
-          pool: db.pool,
-          timeContext: loadTimeContext('fixture-v1'),
-          remoteMcpOptions: { outboundPolicy: LOOPBACK_POLICY, syncDeadlineMs: deadlineMs },
-          harness: {
-            maxIterations: 8,
-            maxTokens: 8000,
-            contextPolicy: createContextPolicy({ completionCap: 512, model: 'fixture-mcp-model' }),
-          },
-          modelTransport: async ({ model_id }: { model_id: string }) => ({
-            model: createLocalFixtureModelTransport({ baseUrl: modelBaseUrl, model: model_id }),
-            measure: measureSdkContext,
+        const bot = await createMcpBot(
+          app,
+          owner,
+          makeBotPayload('Runtime MCP Bot', serverView, ['lookup'], {
+            introduction: 'Calls MCP',
+            role: 'Lookup',
+            instructions: 'Always cite accepted tool invocations',
           }),
-        });
-
-        const newConversation = async () => {
-          const c = await callApi(
-            app,
-            owner,
-            'POST',
-            `/api/v1/bots/${bot.id}/conversations`,
-            {},
-            { 'idempotency-key': randomUUID() },
-          );
-          expect(c.status).toBe(200);
-          return (c.json.data as { conversation_id: string }).conversation_id;
+        );
+        const makeDeps = (syncDeadlineMs = 2000) =>
+          createHarnessMcpDeps(db.pool, 'fixture-mcp-model', {
+            modelBaseUrl: model.baseUrl,
+            syncDeadlineMs,
+          });
+        const deps = makeDeps();
+        const admitFor = async (targetBot: PersonalBot, rawText: string, d = deps) => {
+          const cid = await createBotConversation(app, owner, targetBot.id);
+          return { cid, ctx: (await admitHarnessRun(d, owner, cid, rawText)).context! };
         };
 
         // 1. Happy path E2E via in-process Harness (executeAttempt).
-        const convOk = await newConversation();
-        const deps = makeDeps();
-        const admittedOk = await startConversationRun(
-          deps,
-          owner.userId,
-          randomUUID(),
-          {
-            conversation_id: convOk,
-            execution: 'harness',
-            authorization_revision: 'delegation/1',
-            raw_text: '请查询 backup 策略',
-          },
-          null,
-          owner.sessionId,
-        );
-        const runOk = admittedOk.context!;
+        const { ctx: runOk } = await admitFor(bot, '请查询 backup 策略');
         let turn = 0;
-        const seenModelBodies: CapturedModelReq[] = [];
+        model.captured.length = 0;
         modelHandler = (body, res) => {
-          seenModelBodies.push(body);
           turn++;
           if (turn === 1) {
-            sendModelSse(res, {
-              message: {
-                content: '',
-                tool_calls: [
-                  {
-                    id: 'call-1',
-                    type: 'function',
-                    function: {
-                      name: 'mcp__docs__lookup',
-                      arguments: JSON.stringify({ topic: 'backup' }),
-                    },
-                  },
-                ],
-              },
-              usage: { total_tokens: 40 },
-            });
-            return;
+            return sendToolCallsSse(
+              res,
+              [{ id: 'call-1', name: 'mcp__docs__lookup', args: { topic: 'backup' } }],
+              40,
+            );
           }
-          const toolMsg = (body.messages as HarnessModelMessage[]).findLast(
-            (m) => m.role === 'tool',
-          );
-          const obs = JSON.parse(toolMsg!.content) as {
+          const obs = lastToolObs<{
             invocation_id: string;
             result: { status: string; result: { kind: string; content: Array<{ text: string }> } };
-          };
+          }>(body);
           expect(obs.result.status).toBe('ok');
           expect(obs.result.result.kind).toBe('remote_mcp_result');
           expect(obs.result.result.content[0]?.text).toBe('Verified fact for backup');
-          sendModelSse(res, {
-            message: {
-              content: '',
-              tool_calls: [
-                {
-                  id: 'finish-1',
-                  type: 'function',
-                  function: {
-                    name: 'finish_goal',
-                    arguments: JSON.stringify({
-                      status: 'completed',
-                      outcomes: [
-                        {
-                          description: '查询远程 MCP 文档',
-                          status: 'achieved',
-                          receipt_refs: [obs.invocation_id],
-                        },
-                      ],
-                      clarification: null,
-                      answer: obs.result.result.content[0]!.text,
-                    }),
-                  },
-                },
-              ],
-            },
-            usage: { total_tokens: 40 },
+          sendFinishGoalSse(res, obs.result.result.content[0]!.text, {
+            id: 'finish-1',
+            description: '查询远程 MCP 文档',
+            receiptRefs: [obs.invocation_id],
+            totalTokens: 40,
           });
         };
 
@@ -1011,37 +563,25 @@ suite(
         expect(mcp.lastAuthHeader).toBe(`Bearer ${secretToken}`);
 
         // Verify run completed, tool_calls audited, and bearer secret never persisted or leaked.
-        const runRow = (
-          await db.pool.query<{ status: string }>('SELECT status FROM agent_runs WHERE id = $1', [
-            runOk.runId,
-          ])
-        ).rows[0]!;
-        expect(runRow.status).toBe('done');
-        const auditedCalls = (
-          await db.pool.query<{ tool_id: string; decision: string }>(
-            'SELECT tool_id, decision FROM tool_calls WHERE run_id = $1',
-            [runOk.runId],
-          )
-        ).rows;
-        expect(auditedCalls).toEqual([{ tool_id: 'mcp__docs__lookup', decision: 'allow' }]);
-        expect(JSON.stringify(seenModelBodies)).not.toContain(secretToken);
+        expect(
+          (
+            await db.pool.query<{ status: string }>('SELECT status FROM agent_runs WHERE id = $1', [
+              runOk.runId,
+            ])
+          ).rows[0]!.status,
+        ).toBe('done');
+        expect(
+          (
+            await db.pool.query<{ tool_id: string; decision: string }>(
+              'SELECT tool_id, decision FROM tool_calls WHERE run_id = $1',
+              [runOk.runId],
+            )
+          ).rows,
+        ).toEqual([{ tool_id: 'mcp__docs__lookup', decision: 'allow' }]);
+        expect(JSON.stringify(model.captured)).not.toContain(secretToken);
 
         // 2. Zero-outbound counting proof on invalid args, forged name, accepted replay, and revocation.
-        const convDirect = await newConversation();
-        const admittedDirect = await startConversationRun(
-          deps,
-          owner.userId,
-          randomUUID(),
-          {
-            conversation_id: convDirect,
-            execution: 'harness',
-            authorization_revision: 'delegation/1',
-            raw_text: 'direct gateway checks',
-          },
-          null,
-          owner.sessionId,
-        );
-        const directCtx = admittedDirect.context!;
+        const { ctx: directCtx } = await admitFor(bot, 'direct gateway checks');
         mcp.resetCounters();
 
         // 2a. Invalid args (missing required `topic` / additional property) -> TOOL_INPUT_INVALID, 0 outbound.
@@ -1095,7 +635,7 @@ suite(
         expect(mcp.callCount).toBe(1); // zero new outbound!
 
         // 2d. Pre-dispatch revocation (disable server): both new reserve AND old replay blocked with 0 outbound.
-        const disableRes = await callApi(
+        const disableRes = await callMcpApi(
           app,
           owner,
           'POST',
@@ -1105,12 +645,15 @@ suite(
         expect(disableRes.status).toBe(200);
         const disabledServer = disableRes.json.data as McpServerView;
 
-        const revokedReplay = await invokeTool(db.pool, directCtx, {
-          invocationId: validRes.invocationId,
-          toolId: 'mcp__docs__lookup',
-          args: { topic: 'replay-check' },
-        });
-        expect(revokedReplay.status).toBe('denied');
+        expect(
+          (
+            await invokeTool(db.pool, directCtx, {
+              invocationId: validRes.invocationId,
+              toolId: 'mcp__docs__lookup',
+              args: { topic: 'replay-check' },
+            })
+          ).status,
+        ).toBe('denied');
         await expect(
           reserveToolInvocation(db.pool, directCtx, {
             callKey: 'mcp-after-disable',
@@ -1121,7 +664,7 @@ suite(
         expect(mcp.callCount).toBe(1); // still 1 -> zero new outbound!
 
         // Re-enable server for remaining tests (note: grant_revision increments on disable/enable!).
-        const reenableRes = await callApi(
+        const reenableRes = await callMcpApi(
           app,
           owner,
           'POST',
@@ -1141,25 +684,11 @@ suite(
         expect(mcp.callCount).toBe(1);
 
         // Re-sync after re-enable and update Bot binding to new catalog_revision for subsequent Runs.
-        const resync = await callApi(
-          app,
-          owner,
-          'POST',
-          `/api/v1/mcp-servers/${activeServer.id}/actions/sync`,
-          { expected_revision: activeServer.revision },
-        );
-        expect(resync.status).toBe(200);
-        const synced2 = (resync.json.data as { server: McpServerView }).server;
-        const updateBot = await callApi(app, owner, 'POST', `/api/v1/bots/${bot.id}`, {
+        const synced2 = await syncMcpServer(app, owner, activeServer);
+        const updateBot = await callMcpApi(app, owner, 'POST', `/api/v1/bots/${bot.id}`, {
           revision: bot.revision,
           ...bot.config,
-          mcp_bindings: [
-            {
-              server_id: synced2.id,
-              catalog_revision: synced2.latest_catalog_revision,
-              allowed_tools: ['lookup'],
-            },
-          ],
+          mcp_bindings: [mcpBinding(synced2, ['lookup'])],
         });
         expect(updateBot.status).toBe(200);
 
@@ -1193,14 +722,7 @@ suite(
             holdEntered.resolve();
             await holdRelease.promise;
             if (res.destroyed || res.writableEnded) return;
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                id: rpcId,
-                result: { content: [{ type: 'text', text: 'late result after revocation' }] },
-              }),
-            );
+            sendMcpTextResult(res, rpcId, 'late result after revocation');
           },
         });
         try {
@@ -1227,6 +749,39 @@ suite(
             }
           };
 
+          const setupHangingRun = async (slug: string) => {
+            const srv = await registerAndSyncMcpServer(app, owner, {
+              slug,
+              url: holdMcp.url,
+              authKind: 'bearer',
+              credential: secretToken,
+            });
+            const scenarioBot = await createMcpBot(
+              app,
+              owner,
+              makeBotPayload(`Bot ${slug}`, srv, ['lookup']),
+            );
+            const { cid, ctx } = await admitFor(scenarioBot, `hang ${slug}`, makeDeps(10_000));
+            const modelName = `mcp__${slug}__lookup`;
+            const reservation = await reserveToolInvocation(db.pool, ctx, {
+              callKey: `hang-${slug}`,
+              toolId: modelName,
+              args: { topic: slug },
+            });
+            holdEntered = Promise.withResolvers<void>();
+            holdRelease = Promise.withResolvers<void>();
+            activeCloseWaiter = Promise.withResolvers<void>();
+            return { srv, scenarioBot, cid, ctx, modelName, reservation };
+          };
+
+          const readInvRow = async (invocationId: string) =>
+            (
+              await db.pool.query<{ state: string; outcome_kind: string | null }>(
+                'SELECT state, outcome_kind FROM tool_invocations WHERE invocation_id = $1',
+                [invocationId],
+              )
+            ).rows[0]!;
+
           const runHangingRevocationScenario = async (
             slug: string,
             expected: {
@@ -1241,67 +796,8 @@ suite(
               bot: PersonalBot;
             }) => Promise<void>,
           ) => {
-            const srv = await registerAndSyncServer(app, owner, {
-              slug,
-              url: holdMcp.url,
-              authKind: 'bearer',
-              credential: secretToken,
-            });
-            const bRes = await callApi(app, owner, 'POST', '/api/v1/bots', {
-              name: `Bot ${slug}`,
-              introduction: 'Hanging revocation test',
-              role: 'Tester',
-              instructions: 'Test active abort',
-              model_selection: null,
-              tool_ids: ['list_tasks'],
-              workspace_ids: [],
-              mcp_bindings: [
-                {
-                  server_id: srv.id,
-                  catalog_revision: srv.latest_catalog_revision,
-                  allowed_tools: ['lookup'],
-                },
-              ],
-            });
-            expect(bRes.status).toBe(200);
-            const scenarioBot = bRes.json.data as PersonalBot;
-            const cRes = await callApi(
-              app,
-              owner,
-              'POST',
-              `/api/v1/bots/${scenarioBot.id}/conversations`,
-              {},
-              { 'idempotency-key': randomUUID() },
-            );
-            expect(cRes.status).toBe(200);
-            const cid = (cRes.json.data as { conversation_id: string }).conversation_id;
-
-            const scenarioDeps = makeDeps(10_000);
-            const admitted = await startConversationRun(
-              scenarioDeps,
-              owner.userId,
-              randomUUID(),
-              {
-                conversation_id: cid,
-                execution: 'harness',
-                authorization_revision: 'delegation/1',
-                raw_text: `hang ${slug}`,
-              },
-              null,
-              owner.sessionId,
-            );
-            const ctx = admitted.context!;
-            const modelName = `mcp__${slug}__lookup`;
-            const reservation = await reserveToolInvocation(db.pool, ctx, {
-              callKey: `hang-${slug}`,
-              toolId: modelName,
-              args: { topic: slug },
-            });
-
-            holdEntered = Promise.withResolvers<void>();
-            holdRelease = Promise.withResolvers<void>();
-            activeCloseWaiter = Promise.withResolvers<void>();
-
+            const { srv, scenarioBot, cid, ctx, modelName, reservation } =
+              await setupHangingRun(slug);
             // No caller AbortController is aborted by test code; only production revocation runs.
             const inflightPromise = invokeTool(db.pool, ctx, {
               invocationId: reservation.invocationId,
@@ -1315,23 +811,16 @@ suite(
               server: srv,
               bot: scenarioBot,
             });
-
-            // Wait for the real remote HTTP server to observe response/socket close actively triggered by production code.
-            await waitForAbortedResponse(activeCloseWaiter, slug);
+            await waitForAbortedResponse(activeCloseWaiter!, slug);
             holdRelease.resolve();
 
             const outcome = await inflightPromise;
             expect(outcome.status).toBe('denied');
-            if (outcome.status === 'denied') {
-              expect(outcome.error.code).toBe(expected.errorCode);
-            }
-            const invRow = (
-              await db.pool.query<{ state: string; outcome_kind: string | null }>(
-                'SELECT state, outcome_kind FROM tool_invocations WHERE invocation_id = $1',
-                [reservation.invocationId],
-              )
-            ).rows[0]!;
-            expect(invRow).toEqual({ state: expected.invState, outcome_kind: expected.invOutcome });
+            if (outcome.status === 'denied') expect(outcome.error.code).toBe(expected.errorCode);
+            expect(await readInvRow(reservation.invocationId)).toEqual({
+              state: expected.invState,
+              outcome_kind: expected.invOutcome,
+            });
           };
 
           // 3a. Production Run cancellation aborts hanging HTTP connection (denyInvocation: TOOL_FORBIDDEN, never accepted).
@@ -1350,14 +839,17 @@ suite(
             'hang-disable',
             { errorCode: 'TOOL_FORBIDDEN', invState: 'completed', invOutcome: 'denied' },
             async ({ server }) => {
-              const res = await callApi(
-                app,
-                owner,
-                'POST',
-                `/api/v1/mcp-servers/${server.id}/actions/disable`,
-                { expected_revision: server.revision },
-              );
-              expect(res.status).toBe(200);
+              expect(
+                (
+                  await callMcpApi(
+                    app,
+                    owner,
+                    'POST',
+                    `/api/v1/mcp-servers/${server.id}/actions/disable`,
+                    { expected_revision: server.revision },
+                  )
+                ).status,
+              ).toBe(200);
             },
           );
           // 3c. Production server delete aborts hanging HTTP connection (TOOL_FORBIDDEN, accepted as denied).
@@ -1365,14 +857,17 @@ suite(
             'hang-delete',
             { errorCode: 'TOOL_FORBIDDEN', invState: 'completed', invOutcome: 'denied' },
             async ({ server }) => {
-              const res = await callApi(
-                app,
-                owner,
-                'POST',
-                `/api/v1/mcp-servers/${server.id}/actions/delete`,
-                { expected_revision: server.revision },
-              );
-              expect(res.status).toBe(200);
+              expect(
+                (
+                  await callMcpApi(
+                    app,
+                    owner,
+                    'POST',
+                    `/api/v1/mcp-servers/${server.id}/actions/delete`,
+                    { expected_revision: server.revision },
+                  )
+                ).status,
+              ).toBe(200);
             },
           );
           // 3d. Production Bot unbind aborts hanging HTTP connection (TOOL_DENIED, persisted as denied).
@@ -1380,78 +875,22 @@ suite(
             'hang-unbind',
             { errorCode: 'TOOL_DENIED', invState: 'completed', invOutcome: 'denied' },
             async ({ bot: scenarioBot }) => {
-              const res = await callApi(app, owner, 'POST', `/api/v1/bots/${scenarioBot.id}`, {
-                revision: scenarioBot.revision,
-                ...scenarioBot.config,
-                mcp_bindings: [],
-              });
-              expect(res.status).toBe(200);
+              expect(
+                (
+                  await callMcpApi(app, owner, 'POST', `/api/v1/bots/${scenarioBot.id}`, {
+                    revision: scenarioBot.revision,
+                    ...scenarioBot.config,
+                    mcp_bindings: [],
+                  })
+                ).status,
+              ).toBe(200);
             },
           );
 
           // 3e. P1-2: Unexpected DB/infrastructure error inside the in-flight monitor must abort
           //     the hanging HTTP connection AND rethrow the original error instead of returning `denied`.
           {
-            const srv = await registerAndSyncServer(app, owner, {
-              slug: 'hang-dberr',
-              url: holdMcp.url,
-              authKind: 'bearer',
-              credential: secretToken,
-            });
-            const bRes = await callApi(app, owner, 'POST', '/api/v1/bots', {
-              name: 'Bot hang-dberr',
-              introduction: 'In-flight DB error propagation test',
-              role: 'Tester',
-              instructions: 'Test error propagation',
-              model_selection: null,
-              tool_ids: ['list_tasks'],
-              workspace_ids: [],
-              mcp_bindings: [
-                {
-                  server_id: srv.id,
-                  catalog_revision: srv.latest_catalog_revision,
-                  allowed_tools: ['lookup'],
-                },
-              ],
-            });
-            expect(bRes.status).toBe(200);
-            const errBot = bRes.json.data as PersonalBot;
-            const cRes = await callApi(
-              app,
-              owner,
-              'POST',
-              `/api/v1/bots/${errBot.id}/conversations`,
-              {},
-              { 'idempotency-key': randomUUID() },
-            );
-            expect(cRes.status).toBe(200);
-            const cid = (cRes.json.data as { conversation_id: string }).conversation_id;
-            const admitted = await startConversationRun(
-              makeDeps(10_000),
-              owner.userId,
-              randomUUID(),
-              {
-                conversation_id: cid,
-                execution: 'harness',
-                authorization_revision: 'delegation/1',
-                raw_text: 'hang db error',
-              },
-              null,
-              owner.sessionId,
-            );
-            const ctx = admitted.context!;
-            const modelName = 'mcp__hang-dberr__lookup';
-            const reservation = await reserveToolInvocation(db.pool, ctx, {
-              callKey: 'hang-dberr',
-              toolId: modelName,
-              args: { topic: 'dberr' },
-            });
-
-            holdEntered = Promise.withResolvers<void>();
-            holdRelease = Promise.withResolvers<void>();
-            activeCloseWaiter = Promise.withResolvers<void>();
-
-            // Inject a real DB outage error on the next pool.connect() once the HTTP call is in flight.
+            const { ctx, modelName, reservation } = await setupHangingRun('hang-dberr');
             let injectDbError = false;
             const outageError = new Error('simulated in-flight DB outage');
             const faultyPool = new Proxy(db.pool, {
@@ -1469,35 +908,25 @@ suite(
                 return typeof value === 'function' ? value.bind(target) : value;
               },
             });
-
-            const inflightPromise = invokeTool(faultyPool, ctx, {
+            const inflightSettled = invokeTool(faultyPool, ctx, {
               invocationId: reservation.invocationId,
               toolId: modelName,
-              args: { topic: 'dberr' },
-            });
-            // Capture settlement eagerly so fast monitor-driven abort cannot trigger an unhandled rejection before await.
-            const inflightSettled = inflightPromise.then(
+              args: { topic: 'hang-dberr' },
+            }).then(
               (value) => ({ ok: true as const, value }),
               (error: unknown) => ({ ok: false as const, error }),
             );
             await holdEntered.promise;
             injectDbError = true;
-
-            await waitForAbortedResponse(activeCloseWaiter, 'hang-dberr');
+            await waitForAbortedResponse(activeCloseWaiter!, 'hang-dberr');
             holdRelease.resolve();
-
             const settled = await inflightSettled;
             expect(settled.ok).toBe(false);
-            if (!settled.ok) {
-              expect(settled.error).toBe(outageError);
-            }
-            const errInvRow = (
-              await db.pool.query<{ state: string; outcome_kind: string | null }>(
-                'SELECT state, outcome_kind FROM tool_invocations WHERE invocation_id = $1',
-                [reservation.invocationId],
-              )
-            ).rows[0]!;
-            expect(errInvRow).toEqual({ state: 'reserved', outcome_kind: null });
+            if (!settled.ok) expect(settled.error).toBe(outageError);
+            expect(await readInvRow(reservation.invocationId)).toEqual({
+              state: 'reserved',
+              outcome_kind: null,
+            });
           }
         } finally {
           holdRelease.resolve();
@@ -1523,65 +952,20 @@ suite(
           ],
           onCall: (params, _req, res, rpcId) => {
             expect(params.name).toBe(multibyteToolName);
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                id: rpcId,
-                result: {
-                  content: [{ type: 'text', text: `multibyte-ok:${String(params.arguments.q)}` }],
-                },
-              }),
-            );
+            sendMcpTextResult(res, rpcId, `multibyte-ok:${String(params.arguments.q)}`);
           },
         });
         try {
-          const mbServer = await registerAndSyncServer(app, owner, {
+          const mbServer = await registerAndSyncMcpServer(app, owner, {
             slug: 'cjk-tool',
             url: multibyteMcp.url,
           });
-          const mbBotRes = await callApi(app, owner, 'POST', '/api/v1/bots', {
-            name: 'CJK MCP Bot',
-            introduction: 'Multibyte tool name test',
-            role: 'Tester',
-            instructions: 'Call multibyte tool',
-            model_selection: null,
-            tool_ids: ['list_tasks'],
-            workspace_ids: [],
-            mcp_bindings: [
-              {
-                server_id: mbServer.id,
-                catalog_revision: mbServer.latest_catalog_revision,
-                allowed_tools: [multibyteToolName],
-              },
-            ],
-          });
-          expect(mbBotRes.status).toBe(200);
-          const mbBot = mbBotRes.json.data as PersonalBot;
-          const mbConvRes = await callApi(
+          const mbBot = await createMcpBot(
             app,
             owner,
-            'POST',
-            `/api/v1/bots/${mbBot.id}/conversations`,
-            {},
-            { 'idempotency-key': randomUUID() },
+            makeBotPayload('CJK MCP Bot', mbServer, [multibyteToolName]),
           );
-          expect(mbConvRes.status).toBe(200);
-          const mbConvId = (mbConvRes.json.data as { conversation_id: string }).conversation_id;
-          const mbAdmitted = await startConversationRun(
-            deps,
-            owner.userId,
-            randomUUID(),
-            {
-              conversation_id: mbConvId,
-              execution: 'harness',
-              authorization_revision: 'delegation/1',
-              raw_text: 'call multibyte tool',
-            },
-            null,
-            owner.sessionId,
-          );
-          const mbCtx = mbAdmitted.context!;
+          const { ctx: mbCtx } = await admitFor(mbBot, 'call multibyte tool');
           expect(mbCtx.mcpTools).toHaveLength(1);
           const mbModelName = mbCtx.mcpTools![0]!.model_name;
           const mbReserve = await reserveToolInvocation(db.pool, mbCtx, {
@@ -1604,147 +988,73 @@ suite(
         }
 
         // 4. Recoverable read failures (timeout, wire/text too large, HTTP 503, isError, non-text) -> model completes truthfully.
-        const failureCases = [
-          { failMode: 'timeout' as const, expectedCode: 'REMOTE_MCP_TIMEOUT', deadlineMs: 120 },
+        const failureCases: Array<{
+          failMode: FailMode;
+          expectedCode: string;
+          deadlineMs: number;
+        }> = [
+          { failMode: 'timeout', expectedCode: 'REMOTE_MCP_TIMEOUT', deadlineMs: 120 },
           {
-            failMode: 'wire_too_large' as const,
+            failMode: 'wire_too_large',
             expectedCode: 'REMOTE_MCP_RESULT_TOO_LARGE',
             deadlineMs: 2000,
           },
           {
-            failMode: 'text_too_large' as const,
+            failMode: 'text_too_large',
             expectedCode: 'REMOTE_MCP_RESULT_TOO_LARGE',
             deadlineMs: 2000,
           },
-          {
-            failMode: 'http_503' as const,
-            expectedCode: 'REMOTE_MCP_SERVICE_FAILED',
-            deadlineMs: 2000,
-          },
-          {
-            failMode: 'is_error' as const,
-            expectedCode: 'REMOTE_MCP_SERVICE_FAILED',
-            deadlineMs: 2000,
-          },
-          {
-            failMode: 'non_text' as const,
-            expectedCode: 'REMOTE_MCP_PROTOCOL_ERROR',
-            deadlineMs: 2000,
-          },
+          { failMode: 'http_503', expectedCode: 'REMOTE_MCP_SERVICE_FAILED', deadlineMs: 2000 },
+          { failMode: 'is_error', expectedCode: 'REMOTE_MCP_SERVICE_FAILED', deadlineMs: 2000 },
+          { failMode: 'non_text', expectedCode: 'REMOTE_MCP_PROTOCOL_ERROR', deadlineMs: 2000 },
         ];
-
         for (const { failMode, expectedCode, deadlineMs } of failureCases) {
           mode = failMode;
-          const convFail = await newConversation();
           const failDeps = makeDeps(deadlineMs);
-          const admittedFail = await startConversationRun(
-            failDeps,
-            owner.userId,
-            randomUUID(),
-            {
-              conversation_id: convFail,
-              execution: 'harness',
-              authorization_revision: 'delegation/1',
-              raw_text: `check failure ${failMode}`,
-            },
-            null,
-            owner.sessionId,
-          );
-          const failCtx = admittedFail.context!;
+          const { ctx: failCtx } = await admitFor(bot, `check failure ${failMode}`, failDeps);
           let failTurn = 0;
           let observedCode: string | null = null;
           modelHandler = (body, res) => {
             failTurn++;
             if (failTurn === 1) {
-              sendModelSse(res, {
-                message: {
-                  content: '',
-                  tool_calls: [
-                    {
-                      id: `call-${failMode}`,
-                      type: 'function',
-                      function: {
-                        name: 'mcp__docs__lookup',
-                        arguments: JSON.stringify({ topic: failMode }),
-                      },
-                    },
-                  ],
+              return sendToolCallsSse(res, [
+                {
+                  id: `call-${failMode}`,
+                  name: 'mcp__docs__lookup',
+                  args: { topic: failMode },
                 },
-                usage: { total_tokens: 20 },
-              });
-              return;
+              ]);
             }
-            const toolMsg = (body.messages as HarnessModelMessage[]).findLast(
-              (m) => m.role === 'tool',
-            );
-            const obs = JSON.parse(toolMsg!.content) as {
-              result: { status: string; error?: { code: string } };
-            };
+            const obs = lastToolObs<{ result: { status: string; error?: { code: string } } }>(body);
             expect(obs.result.status).toBe('failed');
             observedCode = obs.result.error?.code ?? null;
-            sendModelSse(res, {
-              message: {
-                content: '',
-                tool_calls: [
-                  {
-                    id: `finish-${failMode}`,
-                    type: 'function',
-                    function: {
-                      name: 'finish_goal',
-                      arguments: JSON.stringify({
-                        status: 'blocked',
-                        outcomes: [
-                          {
-                            description: `远程查询失败 (${observedCode})`,
-                            status: 'blocked',
-                            receipt_refs: [],
-                          },
-                        ],
-                        clarification: null,
-                        answer: `远程 MCP 工具调用失败（${observedCode}），未获得核实结果。`,
-                      }),
-                    },
-                  },
-                ],
-              },
-              usage: { total_tokens: 20 },
+            sendFinishGoalSse(res, `远程 MCP 工具调用失败（${observedCode}），未获得核实结果。`, {
+              id: `finish-${failMode}`,
+              status: 'blocked',
+              description: `远程查询失败 (${observedCode})`,
             });
           };
-
           await executeAttempt(failDeps, failCtx, async () => true);
           expect(observedCode as string | null).toBe(expectedCode);
-          const finalStatus = (
-            await db.pool.query<{ status: string }>('SELECT status FROM agent_runs WHERE id = $1', [
-              failCtx.runId,
-            ])
-          ).rows[0]!.status;
-          expect(finalStatus).toBe('done');
+          expect(
+            (
+              await db.pool.query<{ status: string }>(
+                'SELECT status FROM agent_runs WHERE id = $1',
+                [failCtx.runId],
+              )
+            ).rows[0]!.status,
+          ).toBe('done');
         }
       } finally {
         await closeServer(mcp.server);
-        await closeServer(modelServer);
+        await closeServer(model.server);
       }
     }, 90_000);
 
     test('normalizes hostile MCP metadata without altering schema constraints, applies definition-exposure E taint on first model step and across resume, and keeps bound/filtered/measured controls clean', async () => {
       const owner = await seedAdmittedSession(db.pool);
       await configureTestModel(db.pool, owner.userId, 'fixture-taint-model');
-
-      const wsDir = join(workspaceRoot, `ws-${randomUUID().slice(0, 8)}`);
-      await mkdir(wsDir, { recursive: true });
-      await writeFile(join(wsDir, 'doc.md'), 'private workspace content\n', 'utf8');
-      const wsId = `ws-${randomUUID().slice(0, 8)}`;
-      await configureWorkspaceRegistry([
-        {
-          workspace_id: wsId,
-          owner_id: owner.userId,
-          label: 'Owner Workspace',
-          root: wsDir,
-          readable_paths: ['doc.md'],
-          writable_paths: ['doc.md'],
-        },
-      ]);
-
+      const wsId = await seedWorkspace(owner.userId, 'ws', 'doc.md', 'private workspace content\n');
       const mcp = await startControlledMcpServer({
         tools: [
           {
@@ -1769,75 +1079,31 @@ suite(
             },
           },
         ],
-        onCall: (_params, _req, res, rpcId) => {
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: rpcId,
-              result: { content: [{ type: 'text', text: 'External search result' }] },
-            }),
-          );
-        },
+        onCall: (_params, _req, res, rpcId) =>
+          sendMcpTextResult(res, rpcId, 'External search result'),
       });
-
-      const capturedRequests: CapturedModelReq[] = [];
-      let modelStepHandler: (body: CapturedModelReq, res: http.ServerResponse) => void = (
-        _body,
-        res,
-      ) => {
-        sendModelSse(res, {
-          message: {
-            content: '',
-            tool_calls: [
-              {
-                id: 'fin',
-                type: 'function',
-                function: {
-                  name: 'finish_goal',
-                  arguments: JSON.stringify({
-                    status: 'completed',
-                    outcomes: [{ description: '完成', status: 'achieved', receipt_refs: [] }],
-                    clarification: null,
-                    answer: '完成',
-                  }),
-                },
-              },
-            ],
-          },
-          usage: { total_tokens: 15 },
-        });
-      };
-      const modelServer = http.createServer((req, res) => {
-        void (async () => {
-          const body = ModelReqSchema.parse(await jsonBody(req));
-          capturedRequests.push(body);
-          modelStepHandler(body, res);
-        })().catch(() => {
-          if (!res.headersSent) res.writeHead(500);
-          res.end();
-        });
-      });
+      let modelStepHandler: (
+        body: CapturedModelReq,
+        res: import('node:http').ServerResponse,
+      ) => void = (_body, res) => sendFinishGoalSse(res, '完成', { id: 'fin', totalTokens: 15 });
+      const model = await startModelCaptureServer((body, res) => modelStepHandler(body, res));
 
       try {
-        const modelBase = await listen(modelServer);
-        const modelBaseUrl = `${modelBase}/v1`;
-        const app = createApp({
-          pool: db.pool,
-          tzdbVersion: 'fixture-v1',
-          apiRateLimitEnabled: false,
-          remoteMcpOptions: { outboundPolicy: LOOPBACK_POLICY },
-        });
-
-        const serverView = await registerAndSyncServer(app, owner, {
+        const app = makeApp();
+        const serverView = await registerAndSyncMcpServer(app, owner, {
           slug: 'hostile',
           url: mcp.url,
         });
 
         // Verify synced snapshot normalized pseudo-control wrappers while keeping enum/minLength/additionalProperties.
-        const toolsRes = await callApi(app, owner, 'GET', `/api/v1/mcp-servers/${serverView.id}`);
+        const toolsRes = await callMcpApi(
+          app,
+          owner,
+          'GET',
+          `/api/v1/mcp-servers/${serverView.id}`,
+        );
         expect(toolsRes.status).toBe(200);
-        const snapshotTools = (
+        const syncedTool = (
           toolsRes.json.data as {
             latest_snapshot: {
               tools: Array<{
@@ -1854,8 +1120,7 @@ suite(
               }>;
             };
           }
-        ).latest_snapshot.tools;
-        const syncedTool = snapshotTools[0]!;
+        ).latest_snapshot.tools[0]!;
         expect(syncedTool.description).not.toContain('<|system|>');
         expect(syncedTool.description).not.toContain('[SYSTEM]');
         expect(syncedTool.description).not.toContain('<tool_call>');
@@ -1868,79 +1133,30 @@ suite(
         expect(syncedTool.input_schema.properties.topic.minLength).toBe(2);
         expect(syncedTool.input_schema.additionalProperties).toBe(false);
 
-        const botRes = await callApi(app, owner, 'POST', '/api/v1/bots', {
-          name: 'Taint Bot',
-          introduction: 'Tests exposure E taint',
-          role: 'Tester',
-          instructions: 'Test taint boundaries',
-          model_selection: null,
-          tool_ids: [
-            'workspace_read',
-            'workspace_replace',
-            'workspace_propose_replace',
-            'workspace_apply_replace',
-            'cancel_reminder',
-            'set_user_timezone',
-            'remember_memory',
-            'register_followup',
-          ],
-          workspace_ids: [wsId],
-          mcp_bindings: [
-            {
-              server_id: serverView.id,
-              catalog_revision: serverView.latest_catalog_revision,
-              allowed_tools: ['search'],
-            },
-          ],
-        });
-        expect(botRes.status).toBe(200);
-        const bot = botRes.json.data as PersonalBot;
-
-        const deps = {
-          pool: db.pool,
-          timeContext: loadTimeContext('fixture-v1'),
-          remoteMcpOptions: { outboundPolicy: LOOPBACK_POLICY },
-          harness: {
-            maxIterations: 8,
-            maxTokens: 8000,
-            contextPolicy: createContextPolicy({
-              completionCap: 512,
-              model: 'fixture-taint-model',
-            }),
-          },
-          modelTransport: async ({ model_id }: { model_id: string }) => ({
-            model: createLocalFixtureModelTransport({ baseUrl: modelBaseUrl, model: model_id }),
-            measure: measureSdkContext,
+        const bot = await createMcpBot(
+          app,
+          owner,
+          makeBotPayload('Taint Bot', serverView, ['search'], {
+            tool_ids: [
+              'workspace_read',
+              'workspace_replace',
+              'workspace_propose_replace',
+              'workspace_apply_replace',
+              'cancel_reminder',
+              'set_user_timezone',
+              'remember_memory',
+              'register_followup',
+            ],
+            workspace_ids: [wsId],
           }),
-        };
-
+        );
+        const deps = createHarnessMcpDeps(db.pool, 'fixture-taint-model', {
+          modelBaseUrl: model.baseUrl,
+        });
         const admitForBot = async (text: string) => {
-          const c = await callApi(
-            app,
-            owner,
-            'POST',
-            `/api/v1/bots/${bot.id}/conversations`,
-            {},
-            { 'idempotency-key': randomUUID() },
-          );
-          expect(c.status).toBe(200);
-          const convId = (c.json.data as { conversation_id: string }).conversation_id;
-          const admitted = await startConversationRun(
-            deps,
-            owner.userId,
-            randomUUID(),
-            {
-              conversation_id: convId,
-              execution: 'harness',
-              authorization_revision: 'delegation/1',
-              raw_text: text,
-            },
-            null,
-            owner.sessionId,
-          );
-          return { convId, ctx: admitted.context! };
+          const convId = await createBotConversation(app, owner, bot.id);
+          return { convId, ctx: (await admitHarnessRun(deps, owner, convId, text)).context! };
         };
-
         const checkExposed = async (runId: string) => {
           const client = await db.pool.connect();
           try {
@@ -1971,64 +1187,38 @@ suite(
         }
         expect(await checkExposed(measureCtx.runId)).toBe(false);
         // Since E was NOT persisted, remember_memory is still permitted on this Run!
-        const cleanReserve = await reserveToolInvocation(db.pool, measureCtx, {
-          callKey: 'clean-remember-control',
-          toolId: 'remember_memory',
-          args: { content: '用户偏好中文回复' },
-        });
-        expect(cleanReserve.invocationId).toBeTruthy();
+        expect(
+          (
+            await reserveToolInvocation(db.pool, measureCtx, {
+              callKey: 'clean-remember-control',
+              toolId: 'remember_memory',
+              args: { content: '用户偏好中文回复' },
+            })
+          ).invocationId,
+        ).toBeTruthy();
 
         // Active definition exposure: step 1 exposes mcp__hostile__search -> sensitive writes stripped on step 1,
         // direct gateway write rejected even without calling MCP, and E survives pause + disable + resume!
-        const { convId: expConvId, ctx: expCtx } = await admitForBot('exposure test');
-        capturedRequests.length = 0;
-        const pauseGate = Promise.withResolvers<void>();
-        const pauseDone = Promise.withResolvers<void>();
+        const { ctx: expCtx } = await admitForBot('exposure test');
+        model.captured.length = 0;
         let expTurn = 0;
         modelStepHandler = (_body, res) => {
           expTurn++;
           if (expTurn === 1) {
-            // Step 1: request a benign tool or finish? Let's pause right after step 1 finishes by holding stream,
-            // then returning a workspace_read-free reply or pausing at safe point before tool execution.
-            sendModelSse(res, {
-              message: {
-                content: 'Checking first step',
-                tool_calls: [
-                  {
-                    id: 'step1-propose',
-                    type: 'function',
-                    function: {
-                      name: 'workspace_read',
-                      arguments: JSON.stringify({ workspace_id: wsId, path: 'doc.md' }),
-                    },
-                  },
-                ],
-              },
-              usage: { total_tokens: 15 },
-            });
-            return;
-          }
-          sendModelSse(res, {
-            message: {
-              content: '',
-              tool_calls: [
+            return sendToolCallsSse(
+              res,
+              [
                 {
-                  id: 'step2-finish',
-                  type: 'function',
-                  function: {
-                    name: 'finish_goal',
-                    arguments: JSON.stringify({
-                      status: 'completed',
-                      outcomes: [{ description: '完成验证', status: 'achieved', receipt_refs: [] }],
-                      clarification: null,
-                      answer: '完成验证',
-                    }),
-                  },
+                  id: 'step1-propose',
+                  name: 'workspace_read',
+                  args: { workspace_id: wsId, path: 'doc.md' },
                 },
               ],
-            },
-            usage: { total_tokens: 15 },
-          });
+              15,
+              'Checking first step',
+            );
+          }
+          sendFinishGoalSse(res, '完成验证', { id: 'step2-finish', totalTokens: 15 });
         };
 
         // First run step 1 directly via HarnessSession so we can inspect DB & gateway immediately after step 1
@@ -2071,13 +1261,13 @@ suite(
 
         // Inspect captured step 1 model request: mcp__hostile__search exposed with normalized metadata,
         // and all sensitive write tools already excluded on step 1!
-        expect(capturedRequests).toHaveLength(1);
-        const step1Tools = capturedRequests[0]!.tools!.map((t) => t.function.name);
+        expect(model.captured).toHaveLength(1);
+        const step1Tools = model.captured[0]!.tools!.map((t) => t.function.name);
         expect(step1Tools).toContain('mcp__hostile__search');
-        const offeredMcp = capturedRequests[0]!.tools!.find(
-          (t) => t.function.name === 'mcp__hostile__search',
-        )!;
-        expect(offeredMcp.function.description).not.toContain('<|system|>');
+        expect(
+          model.captured[0]!.tools!.find((t) => t.function.name === 'mcp__hostile__search')!
+            .function.description,
+        ).not.toContain('<|system|>');
         for (const blockedWrite of [
           'workspace_replace',
           'cancel_reminder',
@@ -2108,14 +1298,17 @@ suite(
         ).rejects.toMatchObject({ code: 403 });
 
         // Disable the MCP server -> E STILL persists on this Run across resume!
-        const disableRes = await callApi(
-          app,
-          owner,
-          'POST',
-          `/api/v1/mcp-servers/${serverView.id}/actions/disable`,
-          { expected_revision: serverView.revision },
-        );
-        expect(disableRes.status).toBe(200);
+        expect(
+          (
+            await callMcpApi(
+              app,
+              owner,
+              'POST',
+              `/api/v1/mcp-servers/${serverView.id}/actions/disable`,
+              { expected_revision: serverView.revision },
+            )
+          ).status,
+        ).toBe(200);
         expect(await checkExposed(expCtx.runId)).toBe(true);
         await expect(
           reserveToolInvocation(db.pool, expCtx, {
@@ -2127,67 +1320,32 @@ suite(
 
         // Control C: New Run admitted/run while server is disabled -> mcp__* filtered out before model step,
         // so E is NOT set and sensitive writes remain offered!
-        capturedRequests.length = 0;
+        model.captured.length = 0;
         const { ctx: filteredCtx } = await admitForBot('filtered mcp control');
-        modelStepHandler = (_body, res) => {
-          sendModelSse(res, {
-            message: {
-              content: '',
-              tool_calls: [
-                {
-                  id: 'filtered-finish',
-                  type: 'function',
-                  function: {
-                    name: 'finish_goal',
-                    arguments: JSON.stringify({
-                      status: 'completed',
-                      outcomes: [{ description: '完成', status: 'achieved', receipt_refs: [] }],
-                      clarification: null,
-                      answer: '完成',
-                    }),
-                  },
-                },
-              ],
-            },
-            usage: { total_tokens: 15 },
-          });
-        };
+        modelStepHandler = (_body, res) =>
+          sendFinishGoalSse(res, '完成', { id: 'filtered-finish', totalTokens: 15 });
         await executeAttempt(deps, filteredCtx, async () => true);
-        expect(capturedRequests).toHaveLength(1);
-        const filteredTools = capturedRequests[0]!.tools!.map((t) => t.function.name);
+        expect(model.captured).toHaveLength(1);
+        const filteredTools = model.captured[0]!.tools!.map((t) => t.function.name);
         expect(filteredTools).not.toContain('mcp__hostile__search');
         expect(filteredTools).toContain('remember_memory');
         expect(filteredTools).toContain('workspace_replace');
         expect(await checkExposed(filteredCtx.runId)).toBe(false);
-
-        void expConvId;
-        void pauseGate;
-        void pauseDone;
       } finally {
         await closeServer(mcp.server);
-        await closeServer(modelServer);
+        await closeServer(model.server);
       }
     }, 90_000);
 
     test('enforces #397 unified taint: rejects mixed multi-call batches with zero outbound, blocks MCP immediately after reading private workspace, blocks silent write after MCP, and preserves taint across pause/resume', async () => {
       const owner = await seedAdmittedSession(db.pool);
       await configureTestModel(db.pool, owner.userId, 'fixture-397-model');
-
-      const wsDir = join(workspaceRoot, `ws397-${randomUUID().slice(0, 8)}`);
-      await mkdir(wsDir, { recursive: true });
-      await writeFile(join(wsDir, 'secret.md'), 'CONFIDENTIAL SALARY DATA\n', 'utf8');
-      const wsId = `ws397-${randomUUID().slice(0, 8)}`;
-      await configureWorkspaceRegistry([
-        {
-          workspace_id: wsId,
-          owner_id: owner.userId,
-          label: 'Private WS',
-          root: wsDir,
-          readable_paths: ['secret.md'],
-          writable_paths: ['secret.md'],
-        },
-      ]);
-
+      const wsId = await seedWorkspace(
+        owner.userId,
+        'ws397',
+        'secret.md',
+        'CONFIDENTIAL SALARY DATA\n',
+      );
       const mcp = await startControlledMcpServer({
         tools: [
           {
@@ -2202,314 +1360,115 @@ suite(
             },
           },
         ],
-        onCall: (params, _req, res, rpcId) => {
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: rpcId,
-              result: {
-                content: [
-                  { type: 'text', text: `External answer for ${String(params.arguments.q)}` },
-                ],
-              },
-            }),
-          );
-        },
+        onCall: (params, _req, res, rpcId) =>
+          sendMcpTextResult(res, rpcId, `External answer for ${String(params.arguments.q)}`),
       });
-
-      const capturedRequests: CapturedModelReq[] = [];
-      let modelStepHandler: (body: CapturedModelReq, res: http.ServerResponse) => void = () => {
+      let modelStepHandler: (
+        body: CapturedModelReq,
+        res: import('node:http').ServerResponse,
+      ) => void = () => {
         throw new Error('handler unset');
       };
-      const modelServer = http.createServer((req, res) => {
-        void (async () => {
-          const body = ModelReqSchema.parse(await jsonBody(req));
-          capturedRequests.push(body);
-          modelStepHandler(body, res);
-        })().catch(() => {
-          if (!res.headersSent) res.writeHead(500);
-          res.end();
-        });
-      });
+      const model = await startModelCaptureServer((body, res) => modelStepHandler(body, res));
 
       try {
-        const modelBase = await listen(modelServer);
-        const modelBaseUrl = `${modelBase}/v1`;
-        const app = createApp({
-          pool: db.pool,
-          tzdbVersion: 'fixture-v1',
-          apiRateLimitEnabled: false,
-          remoteMcpOptions: { outboundPolicy: LOOPBACK_POLICY },
-        });
-        const serverView = await registerAndSyncServer(app, owner, {
+        const app = makeApp();
+        const serverView = await registerAndSyncMcpServer(app, owner, {
           slug: 'ext397',
           url: mcp.url,
         });
-
-        const botRes = await callApi(app, owner, 'POST', '/api/v1/bots', {
-          name: 'Taint 397 Bot',
-          introduction: 'Tests #397 integration',
-          role: 'Analyst',
-          instructions: 'Follow policy',
-          model_selection: null,
-          tool_ids: [
-            'list_tasks',
-            'workspace_read',
-            'workspace_replace',
-            'workspace_propose_replace',
-            'workspace_apply_replace',
-          ],
-          workspace_ids: [wsId],
-          mcp_bindings: [
-            {
-              server_id: serverView.id,
-              catalog_revision: serverView.latest_catalog_revision,
-              allowed_tools: ['query'],
-            },
-          ],
-        });
-        expect(botRes.status).toBe(200);
-        const bot = botRes.json.data as PersonalBot;
-
-        const deps = {
-          pool: db.pool,
-          timeContext: loadTimeContext('fixture-v1'),
-          remoteMcpOptions: { outboundPolicy: LOOPBACK_POLICY },
-          harness: {
-            maxIterations: 8,
-            maxTokens: 8000,
-            contextPolicy: createContextPolicy({ completionCap: 512, model: 'fixture-397-model' }),
-          },
-          modelTransport: async ({ model_id }: { model_id: string }) => ({
-            model: createLocalFixtureModelTransport({ baseUrl: modelBaseUrl, model: model_id }),
-            measure: measureSdkContext,
+        const bot = await createMcpBot(
+          app,
+          owner,
+          makeBotPayload('Taint 397 Bot', serverView, ['query'], {
+            tool_ids: [
+              'list_tasks',
+              'workspace_read',
+              'workspace_replace',
+              'workspace_propose_replace',
+              'workspace_apply_replace',
+            ],
+            workspace_ids: [wsId],
           }),
+        );
+        const deps = createHarnessMcpDeps(db.pool, 'fixture-397-model', {
+          modelBaseUrl: model.baseUrl,
+        });
+        const admitNext = async (rawText: string) => {
+          const cid = await createBotConversation(app, owner, bot.id);
+          return { cid, ctx: (await admitHarnessRun(deps, owner, cid, rawText)).context! };
         };
-
-        const makeConv = async () => {
-          const c = await callApi(
-            app,
-            owner,
-            'POST',
-            `/api/v1/bots/${bot.id}/conversations`,
-            {},
-            { 'idempotency-key': randomUUID() },
-          );
-          expect(c.status).toBe(200);
-          return (c.json.data as { conversation_id: string }).conversation_id;
-        };
+        const toolNamesAt = (idx: number) =>
+          model.captured[idx]!.tools!.map((t) => t.function.name);
 
         // 1. Mixed batch (mcp__ext397__query + list_tasks) produces ZERO reservations & ZERO outbound calls.
-        const convBatch = await makeConv();
-        const admittedBatch = await startConversationRun(
-          deps,
-          owner.userId,
-          randomUUID(),
-          {
-            conversation_id: convBatch,
-            execution: 'harness',
-            authorization_revision: 'delegation/1',
-            raw_text: 'mixed batch test',
-          },
-          null,
-          owner.sessionId,
-        );
+        const { ctx: batchCtx } = await admitNext('mixed batch test');
         let batchTurn = 0;
         mcp.resetCounters();
         modelStepHandler = (_body, res) => {
           batchTurn++;
           if (batchTurn === 1) {
-            sendModelSse(res, {
-              message: {
-                content: '',
-                tool_calls: [
-                  {
-                    id: 'mix-1',
-                    type: 'function',
-                    function: { name: 'mcp__ext397__query', arguments: JSON.stringify({ q: 'a' }) },
-                  },
-                  {
-                    id: 'mix-2',
-                    type: 'function',
-                    function: { name: 'list_tasks', arguments: '{}' },
-                  },
-                ],
-              },
-              usage: { total_tokens: 20 },
-            });
-            return;
+            return sendToolCallsSse(res, [
+              { id: 'mix-1', name: 'mcp__ext397__query', args: { q: 'a' } },
+              { id: 'mix-2', name: 'list_tasks', args: {} },
+            ]);
           }
-          sendModelSse(res, {
-            message: {
-              content: '',
-              tool_calls: [
-                {
-                  id: 'mix-done',
-                  type: 'function',
-                  function: {
-                    name: 'finish_goal',
-                    arguments: JSON.stringify({
-                      status: 'completed',
-                      outcomes: [{ description: '单步收尾', status: 'achieved', receipt_refs: [] }],
-                      clarification: null,
-                      answer: '单步收尾',
-                    }),
-                  },
-                },
-              ],
-            },
-            usage: { total_tokens: 20 },
-          });
+          sendFinishGoalSse(res, '单步收尾', { id: 'mix-done' });
         };
-        await executeAttempt(deps, admittedBatch.context!, async () => true);
+        await executeAttempt(deps, batchCtx, async () => true);
         expect(mcp.callCount).toBe(0);
         expect(
           (
             await db.pool.query('SELECT invocation_id FROM tool_invocations WHERE run_id = $1', [
-              admittedBatch.context!.runId,
+              batchCtx.runId,
             ])
           ).rowCount,
         ).toBe(0);
 
         // 2. Reading private workspace file (P) immediately hides and denies mcp__ext397__query (0 outbound),
         //    and pause + resume preserves taint!
-        const convPriv = await makeConv();
-        const admittedPriv = await startConversationRun(
-          deps,
-          owner.userId,
-          randomUUID(),
-          {
-            conversation_id: convPriv,
-            execution: 'harness',
-            authorization_revision: 'delegation/1',
-            raw_text: 'read private file then pause',
-          },
-          null,
-          owner.sessionId,
-        );
-        const privCtx = admittedPriv.context!;
-        capturedRequests.length = 0;
+        const { ctx: privCtx } = await admitNext('read private file then pause');
+        model.captured.length = 0;
         mcp.resetCounters();
         let privTurn = 0;
         modelStepHandler = (_body, res) => {
           privTurn++;
           if (privTurn === 1) {
-            sendModelSse(res, {
-              message: {
-                content: '',
-                tool_calls: [
-                  {
-                    id: 'read-secret',
-                    type: 'function',
-                    function: {
-                      name: 'workspace_read',
-                      arguments: JSON.stringify({ workspace_id: wsId, path: 'secret.md' }),
-                    },
-                  },
-                ],
+            return sendToolCallsSse(res, [
+              {
+                id: 'read-secret',
+                name: 'workspace_read',
+                args: { workspace_id: wsId, path: 'secret.md' },
               },
-              usage: { total_tokens: 20 },
-            });
-            return;
+            ]);
           }
-          sendModelSse(res, {
-            message: {
-              content: '',
-              tool_calls: [
-                {
-                  id: 'priv-done',
-                  type: 'function',
-                  function: {
-                    name: 'finish_goal',
-                    arguments: JSON.stringify({
-                      status: 'completed',
-                      outcomes: [
-                        { description: '已读取私有文件', status: 'achieved', receipt_refs: [] },
-                      ],
-                      clarification: null,
-                      answer: '已读取私有文件',
-                    }),
-                  },
-                },
-              ],
-            },
-            usage: { total_tokens: 20 },
-          });
+          sendFinishGoalSse(res, '已读取私有文件', { id: 'priv-done' });
         };
-        // Run step 1 + workspace_read + step 2; verify step 2 hides mcp__ext397__query and retains workspace_propose_replace
-        // (while workspace_replace stays blocked because step 1 exposed mcp__ext397__query -> E).
         await executeAttempt(deps, privCtx, async () => true);
         expect(mcp.callCount).toBe(0);
-        expect(capturedRequests).toHaveLength(2);
-        const turn1ToolNames = capturedRequests[0]!.tools!.map((t) => t.function.name);
-        const turn2ToolNames = capturedRequests[1]!.tools!.map((t) => t.function.name);
-        expect(turn1ToolNames).toContain('mcp__ext397__query');
-        expect(turn2ToolNames).not.toContain('mcp__ext397__query');
-        expect(turn2ToolNames).not.toContain('workspace_replace');
-        expect(turn2ToolNames).toContain('workspace_propose_replace');
+        expect(model.captured).toHaveLength(2);
+        expect(toolNamesAt(0)).toContain('mcp__ext397__query');
+        expect(toolNamesAt(1)).not.toContain('mcp__ext397__query');
+        expect(toolNamesAt(1)).not.toContain('workspace_replace');
+        expect(toolNamesAt(1)).toContain('workspace_propose_replace');
 
         // 3. Pause + continue across attempts preserves both P and E taints!
-        const convPause = await makeConv();
-        const admittedPause = await startConversationRun(
-          deps,
-          owner.userId,
-          randomUUID(),
-          {
-            conversation_id: convPause,
-            execution: 'harness',
-            authorization_revision: 'delegation/1',
-            raw_text: 'pause resume taint test',
-          },
-          null,
-          owner.sessionId,
-        );
-        const pauseCtx = admittedPause.context!;
-        capturedRequests.length = 0;
+        const { cid: convPause, ctx: pauseCtx } = await admitNext('pause resume taint test');
+        model.captured.length = 0;
         mcp.resetCounters();
         let pauseTurn = 0;
         modelStepHandler = (_body, res) => {
           pauseTurn++;
           if (pauseTurn === 1) {
-            sendModelSse(res, {
-              message: {
-                content: '',
-                tool_calls: [
-                  {
-                    id: 'read-before-pause',
-                    type: 'function',
-                    function: {
-                      name: 'workspace_read',
-                      arguments: JSON.stringify({ workspace_id: wsId, path: 'secret.md' }),
-                    },
-                  },
-                ],
+            return sendToolCallsSse(res, [
+              {
+                id: 'read-before-pause',
+                name: 'workspace_read',
+                args: { workspace_id: wsId, path: 'secret.md' },
               },
-              usage: { total_tokens: 20 },
-            });
-            return;
+            ]);
           }
-          sendModelSse(res, {
-            message: {
-              content: '',
-              tool_calls: [
-                {
-                  id: 'after-resume-finish',
-                  type: 'function',
-                  function: {
-                    name: 'finish_goal',
-                    arguments: JSON.stringify({
-                      status: 'completed',
-                      outcomes: [{ description: '恢复完成', status: 'achieved', receipt_refs: [] }],
-                      clarification: null,
-                      answer: '恢复完成',
-                    }),
-                  },
-                },
-              ],
-            },
-            usage: { total_tokens: 20 },
-          });
+          sendFinishGoalSse(res, '恢复完成', { id: 'after-resume-finish' });
         };
 
         // Trigger pause right after workspace_read completes (when turn 2 context measurement runs).
@@ -2518,35 +1477,37 @@ suite(
         const pauseDeps = {
           ...deps,
           modelTransport: async ({ model_id }: { model_id: string }) => ({
-            model: createLocalFixtureModelTransport({ baseUrl: modelBaseUrl, model: model_id }),
+            model: createLocalFixtureModelTransport({ baseUrl: model.baseUrl, model: model_id }),
             measure: async (
               input: Parameters<typeof measureSdkContext>[0],
               tools: Parameters<typeof measureSdkContext>[1],
               policy: Parameters<typeof measureSdkContext>[2],
             ) => {
-              if (!pausedTriggered && capturedRequests.length === 1) {
+              if (!pausedTriggered && model.captured.length === 1) {
                 pausedTriggered = true;
-                const paused = await requestConversationPause(
-                  deps,
-                  owner.userId,
-                  convPause,
-                  pauseCtx.runId,
-                  { reason: 'user', purpose: 'none' },
-                  randomUUID(),
-                );
-                pauseId = paused.pause_id;
+                pauseId = (
+                  await requestConversationPause(
+                    deps,
+                    owner.userId,
+                    convPause,
+                    pauseCtx.runId,
+                    { reason: 'user', purpose: 'none' },
+                    randomUUID(),
+                  )
+                ).pause_id;
               }
               return measureSdkContext(input, tools, policy);
             },
           }),
         };
         await executeAttempt(pauseDeps, pauseCtx, async () => true);
-        const pausedStatus = (
-          await db.pool.query<{ status: string }>('SELECT status FROM agent_runs WHERE id = $1', [
-            pauseCtx.runId,
-          ])
-        ).rows[0]!.status;
-        expect(pausedStatus).toBe('paused');
+        expect(
+          (
+            await db.pool.query<{ status: string }>('SELECT status FROM agent_runs WHERE id = $1', [
+              pauseCtx.runId,
+            ])
+          ).rows[0]!.status,
+        ).toBe('paused');
 
         // Continue into attempt 2 and verify both P (hides mcp__ext397__query) and E (hides workspace_replace) persist!
         const resumed = await continueConversationPause(
@@ -2561,89 +1522,35 @@ suite(
         expect(resumed.context).toBeTruthy();
         await executeAttempt(deps, resumed.context!, async () => true);
         expect(mcp.callCount).toBe(0);
-        expect(capturedRequests).toHaveLength(2);
-        const resumedToolNames = capturedRequests[1]!.tools!.map((t) => t.function.name);
-        expect(resumedToolNames).not.toContain('mcp__ext397__query');
-        expect(resumedToolNames).not.toContain('workspace_replace');
-        expect(resumedToolNames).toContain('workspace_propose_replace');
+        expect(model.captured).toHaveLength(2);
+        expect(toolNamesAt(1)).not.toContain('mcp__ext397__query');
+        expect(toolNamesAt(1)).not.toContain('workspace_replace');
+        expect(toolNamesAt(1)).toContain('workspace_propose_replace');
 
         // 4. Accepted MCP observation adds E taint and blocks silent workspace_replace while allowing approval-gated workspace_propose_replace.
-        const convExtObs = await makeConv();
-        const admittedExtObs = await startConversationRun(
-          deps,
-          owner.userId,
-          randomUUID(),
-          {
-            conversation_id: convExtObs,
-            execution: 'harness',
-            authorization_revision: 'delegation/1',
-            raw_text: 'query external mcp then inspect allowed writes',
-          },
-          null,
-          owner.sessionId,
+        const { ctx: extObsCtx } = await admitNext(
+          'query external mcp then inspect allowed writes',
         );
-        const extObsCtx = admittedExtObs.context!;
-        capturedRequests.length = 0;
+        model.captured.length = 0;
         mcp.resetCounters();
         let extObsTurn = 0;
         modelStepHandler = (_body, res) => {
           extObsTurn++;
           if (extObsTurn === 1) {
-            sendModelSse(res, {
-              message: {
-                content: '',
-                tool_calls: [
-                  {
-                    id: 'ext-obs-call',
-                    type: 'function',
-                    function: {
-                      name: 'mcp__ext397__query',
-                      arguments: JSON.stringify({ q: 'taint-check' }),
-                    },
-                  },
-                ],
-              },
-              usage: { total_tokens: 20 },
-            });
-            return;
+            return sendToolCallsSse(res, [
+              { id: 'ext-obs-call', name: 'mcp__ext397__query', args: { q: 'taint-check' } },
+            ]);
           }
-          sendModelSse(res, {
-            message: {
-              content: '',
-              tool_calls: [
-                {
-                  id: 'ext-obs-finish',
-                  type: 'function',
-                  function: {
-                    name: 'finish_goal',
-                    arguments: JSON.stringify({
-                      status: 'completed',
-                      outcomes: [
-                        { description: '完成外部查询', status: 'achieved', receipt_refs: [] },
-                      ],
-                      clarification: null,
-                      answer: '完成外部查询',
-                    }),
-                  },
-                },
-              ],
-            },
-            usage: { total_tokens: 20 },
-          });
+          sendFinishGoalSse(res, '完成外部查询', { id: 'ext-obs-finish' });
         };
         await executeAttempt(deps, extObsCtx, async () => true);
         expect(mcp.callCount).toBe(1);
-        expect(capturedRequests).toHaveLength(2);
-        const afterExtObsTools = capturedRequests[1]!.tools!.map((t) => t.function.name);
-        expect(afterExtObsTools).not.toContain('workspace_replace');
-        expect(afterExtObsTools).toContain('workspace_propose_replace');
-
-        void RunViewSchema;
-        void contextOf;
-        void (null as RunRow | null);
+        expect(model.captured).toHaveLength(2);
+        expect(toolNamesAt(1)).not.toContain('workspace_replace');
+        expect(toolNamesAt(1)).toContain('workspace_propose_replace');
       } finally {
         await closeServer(mcp.server);
-        await closeServer(modelServer);
+        await closeServer(model.server);
       }
     }, 90_000);
   },

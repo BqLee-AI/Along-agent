@@ -594,6 +594,7 @@ const timeContext = loadTimeContext('fixture-v1');
       `);
 
       const errors: unknown[] = [];
+      const errorTimestamps: number[] = [];
       const deps = {
         pool: db.pool,
         timeContext,
@@ -616,16 +617,24 @@ const timeContext = loadTimeContext('fixture-v1');
 
       const poller = startWakeablePoller({
         name: 'test-admission-backoff',
-        run: () => runFollowupTick(deps, (err) => errors.push(err)),
+        run: () =>
+          runFollowupTick(deps, (err) => {
+            errors.push(err);
+            errorTimestamps.push(Date.now());
+          }),
         subscribeWake: [(onWake) => driver.onSlotReleased(onWake)],
         fallbackMs: 15_000,
         errorRetryMs: 120,
       });
       try {
-        // Under continuous admission failure with errorRetryMs=120ms, 300ms must yield ~2-4 ticks
-        // (never a 0ms self-wake storm!).
-        await delay(300);
+        // Under continuous admission failure with errorRetryMs=120ms, poll up to 2s for 2 errors
+        // and verify retry spacing obeys backoff (never a 0ms self-wake storm).
+        const retryDeadline = Date.now() + 2_000;
+        while (errors.length < 2 && Date.now() < retryDeadline) {
+          await delay(20);
+        }
         expect(errors.length).toBeGreaterThanOrEqual(2);
+        expect(errorTimestamps[1]! - errorTimestamps[0]!).toBeGreaterThanOrEqual(90);
         expect(poller.completedTicks).toBeLessThanOrEqual(5);
 
         // Remove injected fault: without calling poller.wake(), automatic error retry recovers

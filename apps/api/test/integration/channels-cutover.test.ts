@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withOwnerTransaction, withTransaction } from '../../src/db/transaction.js';
@@ -8,7 +8,6 @@ import {
   buildDeliveryIdempotencyKey,
   createChannelBindings,
   enqueueChannelDelivery,
-  sealWechatIlinkBinding,
 } from '../../src/features/channels/public.js';
 import {
   createProactiveService,
@@ -22,6 +21,11 @@ import { listStandingTaskRunProjection } from '../../src/features/standing-tasks
 import { createApp } from '../../src/http/app.js';
 import { runUnifiedChannelDeliveryTick } from '../../src/worker/channel-deliveries.js';
 import { seedPersonalBot } from '../helpers/bot-conversation.js';
+import {
+  installChannelTestEnv,
+  seedActiveWechatBinding,
+  seedNewsEditionAndDelivery,
+} from '../helpers/channels-fixture.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -59,24 +63,16 @@ describe('channels boundary purity (static)', () => {
 });
 
 maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => {
-  const savedKey = process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
-  const savedAuth = process.env.BETTER_AUTH_SECRET;
-  const savedOrigin = process.env.APP_ORIGIN;
+  let restoreEnv: (() => void) | undefined;
 
   beforeAll(() => {
-    process.env.MODEL_PROVIDER_ENCRYPTION_KEY = randomBytes(32).toString('base64');
-    process.env.BETTER_AUTH_SECRET = randomBytes(32).toString('hex');
-    process.env.APP_ORIGIN = 'http://localhost:3000';
+    restoreEnv = installChannelTestEnv();
   });
 
   afterAll(() => {
-    if (savedKey === undefined) delete process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
-    else process.env.MODEL_PROVIDER_ENCRYPTION_KEY = savedKey;
-    if (savedAuth === undefined) delete process.env.BETTER_AUTH_SECRET;
-    else process.env.BETTER_AUTH_SECRET = savedAuth;
-    if (savedOrigin === undefined) delete process.env.APP_ORIGIN;
-    else process.env.APP_ORIGIN = savedOrigin;
+    restoreEnv?.();
   });
+
   test('covers mixed bot_run+proactive scan, frozen 429 retry payload, real im_run_reply merge+worker send, paused account convergence, standing dueAt stability, and fairness', async () => {
     const db: IntegrationDatabase = await createIntegrationDatabase();
     try {
@@ -84,28 +80,18 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
       const other = await seedAdmittedSession(db.pool, { timezoneId: 'UTC' });
       const ownerId = session.userId;
       const otherId = other.userId;
-      const bindingId = randomUUID();
-      const otherBinding = randomUUID();
-      const cipher = sealWechatIlinkBinding(ownerId, bindingId, {
-        origin: 'https://ilinkai.weixin.qq.com',
+      const { bindingId } = await seedActiveWechatBinding(db.pool, ownerId, {
+        platformUserId: 'wx-1',
         token: 't1',
         botId: 'b1',
-        recipient: 'wx-1',
         contextToken: 'ctx-1',
       });
-      const otherCipher = sealWechatIlinkBinding(otherId, otherBinding, {
-        origin: 'https://ilinkai.weixin.qq.com',
+      const { bindingId: otherBinding } = await seedActiveWechatBinding(db.pool, otherId, {
+        platformUserId: 'wx-2',
         token: 't2',
         botId: 'b2',
-        recipient: 'wx-2',
         contextToken: 'ctx-2',
       });
-      await db.pool.query(
-        `INSERT INTO channel_bindings(id,owner_id,channel_kind,platform_user_id,credential_ciphertext,status) VALUES
-         ($1,$3,'wechat_ilink','wx-1',$4,'active'),
-         ($2,$5,'wechat_ilink','wx-2',$6,'active')`,
-        [bindingId, otherBinding, ownerId, cipher, otherId, otherCipher],
-      );
 
       const botId = await seedPersonalBot(db.pool, ownerId);
       const convId = randomUUID();
@@ -221,11 +207,9 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
         command: 'reply',
         text: 'hold on',
       });
-      const viewBefore = await proactive.readConversation(
-        { ownerId, sessionId: session.sessionId },
-        proactiveConv,
-      );
-      expect(viewBefore).toMatchObject({ availability: 'available', delivery: 'skipped' });
+      expect(
+        await proactive.readConversation({ ownerId, sessionId: session.sessionId }, proactiveConv),
+      ).toMatchObject({ availability: 'available', delivery: 'skipped' });
       const actBefore = await readProactiveActivity(
         db.pool,
         { ownerId, sessionId: session.sessionId, limit: 10 },
@@ -237,11 +221,9 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
         'UPDATE proactive_feedback SET processed_at=clock_timestamp() WHERE id=$1',
         [replyId],
       );
-      const viewAfterProcessed = await proactive.readConversation(
-        { ownerId, sessionId: session.sessionId },
-        proactiveConv,
-      );
-      expect(viewAfterProcessed).toMatchObject({ availability: 'available', delivery: 'skipped' });
+      expect(
+        await proactive.readConversation({ ownerId, sessionId: session.sessionId }, proactiveConv),
+      ).toMatchObject({ availability: 'available', delivery: 'skipped' });
 
       // 2. Frozen 429 retry payload invariant (A7 · P0).
       let projectCalls = 0;
@@ -293,45 +275,39 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
         ),
       );
       const imAuthEnabledAt = imAuth!.enabled_at_utc;
+      const imChannelOrigin = {
+        authKind: 'channel_im' as const,
+        channelKind: 'wechat_ilink' as const,
+        bindingId,
+        authEnabledAt: imAuthEnabledAt,
+      };
       const imRun = await seedRun('done');
       await withTransaction(db.pool, (client) =>
-        insertAttempt(client, {
-          ownerId,
-          runId: imRun,
-          attemptId: randomUUID(),
-          attemptNo: 1,
-        }),
+        insertAttempt(client, { ownerId, runId: imRun, attemptId: randomUUID(), attemptNo: 1 }),
       );
       await withOwnerTransaction(db.pool, ownerId, async (client) => {
         await freezeRunWechat(client, {
           ownerId,
           runId: imRun,
           botName: 'B',
-          channelOrigin: {
-            authKind: 'channel_im',
-            channelKind: 'wechat_ilink',
-            bindingId,
-            authEnabledAt: imAuthEnabledAt,
-          },
+          channelOrigin: imChannelOrigin,
         });
         // Idempotent second call must not create duplicate im_run_reply or bot_run rows.
         await freezeRunWechat(client, {
           ownerId,
           runId: imRun,
           botName: 'B-renamed',
-          channelOrigin: {
-            authKind: 'channel_im',
-            channelKind: 'wechat_ilink',
-            bindingId,
-            authEnabledAt: imAuthEnabledAt,
-          },
+          channelOrigin: imChannelOrigin,
         });
       });
-      const imRows = await db.pool.query<{ source_kind: string; idempotency_key: string }>(
-        'SELECT source_kind, idempotency_key FROM channel_deliveries WHERE source_id=$1 ORDER BY source_kind',
-        [imRun],
-      );
-      expect(imRows.rows).toEqual([
+      expect(
+        (
+          await db.pool.query<{ source_kind: string; idempotency_key: string }>(
+            'SELECT source_kind, idempotency_key FROM channel_deliveries WHERE source_id=$1 ORDER BY source_kind',
+            [imRun],
+          )
+        ).rows,
+      ).toEqual([
         { source_kind: 'im_run_reply', idempotency_key: `im_run_reply:${imRun}:wechat_ilink` },
       ]);
 
@@ -345,10 +321,9 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
           },
           send: async (_c, _o, _b, _r, text, clientId) => {
             imSent.push({ clientId, text });
-            if (attempt === 1) {
-              return { status: 'failed', failureCode: 'http_429', retryable: true };
-            }
-            return { status: 'accepted' };
+            return attempt === 1
+              ? { status: 'failed', failureCode: 'http_429', retryable: true }
+              : { status: 'accepted' };
           },
         });
         if (attempt === 1) {
@@ -370,12 +345,7 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
           ownerId,
           runId: imSingleRun,
           botName: 'B',
-          channelOrigin: {
-            authKind: 'channel_im',
-            channelKind: 'wechat_ilink',
-            bindingId,
-            authEnabledAt: imAuthEnabledAt,
-          },
+          channelOrigin: imChannelOrigin,
         }),
       );
       let singleSendCount = 0;
@@ -442,15 +412,19 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
           metadata: { standing_task_id: stTask, due_at: frozenDueAt },
         }),
       );
-      const proj1 = await listStandingTaskRunProjection(db.pool, ownerId, { taskId: stTask });
-      expect(proj1[0]?.delivery?.dueAt).toBe(frozenDueAt);
+      expect(
+        (await listStandingTaskRunProjection(db.pool, ownerId, { taskId: stTask }))[0]?.delivery
+          ?.dueAt,
+      ).toBe(frozenDueAt);
       await db.pool.query(
         `UPDATE channel_deliveries SET eligible_at='2026-12-20T08:05:00.000Z'::timestamptz, failure_code='http_429'
           WHERE source_kind='standing' AND source_id=$1`,
         [stRun],
       );
-      const proj2 = await listStandingTaskRunProjection(db.pool, ownerId, { taskId: stTask });
-      expect(proj2[0]?.delivery?.dueAt).toBe(frozenDueAt);
+      expect(
+        (await listStandingTaskRunProjection(db.pool, ownerId, { taskId: stTask }))[0]?.delivery
+          ?.dueAt,
+      ).toBe(frozenDueAt);
       // Clear the fixture standing delivery so it does not consume ownerId's rank-1 fairness slot below.
       await db.pool.query(
         `DELETE FROM channel_deliveries WHERE source_kind='standing' AND source_id=$1`,
@@ -465,43 +439,21 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
         [ownerId, bindingId, otherId, otherBinding],
       );
       for (let d = 1; d <= 10; d++) {
-        const eid = randomUUID();
-        await db.pool.query(
-          `INSERT INTO news_editions(id,owner_id,binding_id,local_date,timezone_id,cutoff_at,topics,claim_id,lease_until,coverage,items)
-           VALUES($1,$2,$3,$4::date,'UTC',now()-interval '1 hour',ARRAY['a'],gen_random_uuid(),now(),'complete','[]'::jsonb)`,
-          [eid, ownerId, bindingId, `2026-11-${String(d).padStart(2, '0')}`],
-        );
-        await withOwnerTransaction(db.pool, ownerId, (c) =>
-          enqueueChannelDelivery(c, {
-            ownerId,
-            channelKind: 'wechat_ilink',
-            bindingId,
-            sourceKind: 'news',
-            sourceId: eid,
-            idempotencyKey: `news:${eid}:wechat_ilink`,
-            payloadText: '',
-            eligibleAt: new Date(Date.now() - 60_000 + d),
-          }),
-        );
+        await seedNewsEditionAndDelivery(db.pool, {
+          ownerId,
+          bindingId,
+          localDate: `2026-11-${String(d).padStart(2, '0')}`,
+          topics: ['a'],
+          eligibleAt: new Date(Date.now() - 60_000 + d),
+        });
       }
-      const otherEid = randomUUID();
-      await db.pool.query(
-        `INSERT INTO news_editions(id,owner_id,binding_id,local_date,timezone_id,cutoff_at,topics,claim_id,lease_until,coverage,items)
-         VALUES($1,$2,$3,'2026-11-20','UTC',now()-interval '1 hour',ARRAY['b'],gen_random_uuid(),now(),'complete','[]'::jsonb)`,
-        [otherEid, otherId, otherBinding],
-      );
-      await withOwnerTransaction(db.pool, otherId, (c) =>
-        enqueueChannelDelivery(c, {
-          ownerId: otherId,
-          channelKind: 'wechat_ilink',
-          bindingId: otherBinding,
-          sourceKind: 'news',
-          sourceId: otherEid,
-          idempotencyKey: `news:${otherEid}:wechat_ilink`,
-          payloadText: '',
-          eligibleAt: new Date(Date.now() - 10_000),
-        }),
-      );
+      await seedNewsEditionAndDelivery(db.pool, {
+        ownerId: otherId,
+        bindingId: otherBinding,
+        localDate: '2026-11-20',
+        topics: ['b'],
+        eligibleAt: new Date(Date.now() - 10_000),
+      });
       const pickedOwners: string[] = [];
       await runUnifiedChannelDeliveryTick(db.pool, {
         batchSize: 2,
@@ -518,40 +470,26 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
       const pausedStandingRun = randomUUID();
       const pausedBotRun = await seedRun('done');
       const pausedImRun = await seedRun('done');
-      const pausedNewsEid = randomUUID();
       const pausedMatter = randomUUID();
       await db.pool.query(
         `INSERT INTO standing_task_runs(owner_id,id,standing_task_id,revision,generation,trigger_kind,slot_end,created_at)
          VALUES($1,$2,$3,1,1,'trial',now()+interval '1 hour',now())`,
         [ownerId, pausedStandingRun, stTask],
       );
-      await db.pool.query(
-        `INSERT INTO news_editions(id,owner_id,binding_id,local_date,timezone_id,cutoff_at,topics,claim_id,lease_until,coverage,items)
-         VALUES($1,$2,$3,'2026-10-01','UTC',now()-interval '1 hour',ARRAY['a'],gen_random_uuid(),now(),'complete','[]'::jsonb)`,
-        [pausedNewsEid, ownerId, bindingId],
-      );
+      const pausedNewsEid = await seedNewsEditionAndDelivery(db.pool, {
+        ownerId,
+        bindingId,
+        localDate: '2026-10-01',
+        topics: ['a'],
+      });
+      const pastEligible = new Date(Date.now() - 30_000);
       await withOwnerTransaction(db.pool, ownerId, async (c) => {
-        await enqueueChannelDelivery(c, {
-          ownerId,
-          channelKind: 'wechat_ilink',
-          bindingId,
-          sourceKind: 'news',
-          sourceId: pausedNewsEid,
-          idempotencyKey: `news:${pausedNewsEid}:wechat_ilink`,
-          payloadText: '',
-          eligibleAt: new Date(Date.now() - 30_000),
-        });
         await freezeRunWechat(c, { ownerId, runId: pausedBotRun, botName: 'B' });
         await freezeRunWechat(c, {
           ownerId,
           runId: pausedImRun,
           botName: 'B',
-          channelOrigin: {
-            authKind: 'channel_im',
-            channelKind: 'wechat_ilink',
-            bindingId,
-            authEnabledAt: imAuthEnabledAt,
-          },
+          channelOrigin: imChannelOrigin,
         });
         await enqueueChannelDelivery(c, {
           ownerId,
@@ -561,11 +499,8 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
           sourceId: pausedStandingRun,
           idempotencyKey: `standing:${pausedStandingRun}:wechat_ilink`,
           payloadText: '',
-          eligibleAt: new Date(Date.now() - 30_000),
-          metadata: {
-            standing_task_id: stTask,
-            due_at: new Date(Date.now() - 30_000).toISOString(),
-          },
+          eligibleAt: pastEligible,
+          metadata: { standing_task_id: stTask, due_at: pastEligible.toISOString() },
         });
         await enqueueChannelDelivery(c, {
           ownerId,
@@ -575,34 +510,22 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
           sourceId: `${pausedMatter}:1`,
           idempotencyKey: `proactive:${pausedMatter}:1:wechat_ilink`,
           payloadText: '',
-          eligibleAt: new Date(Date.now() - 30_000),
+          eligibleAt: pastEligible,
           metadata: {
             matter_id: pausedMatter,
             revision: 1,
             settings_revision: 1,
-            eligible_at: new Date(Date.now() - 30_000).toISOString(),
+            eligible_at: pastEligible.toISOString(),
           },
         });
       });
       // Seed an active otherId edition to verify paused owner does not starve active delivery.
-      const activeEid = randomUUID();
-      await db.pool.query(
-        `INSERT INTO news_editions(id,owner_id,binding_id,local_date,timezone_id,cutoff_at,topics,claim_id,lease_until,coverage,items)
-         VALUES($1,$2,$3,'2026-10-02','UTC',now()-interval '1 hour',ARRAY['b'],gen_random_uuid(),now(),'complete','[]'::jsonb)`,
-        [activeEid, otherId, otherBinding],
-      );
-      await withOwnerTransaction(db.pool, otherId, (c) =>
-        enqueueChannelDelivery(c, {
-          ownerId: otherId,
-          channelKind: 'wechat_ilink',
-          bindingId: otherBinding,
-          sourceKind: 'news',
-          sourceId: activeEid,
-          idempotencyKey: `news:${activeEid}:wechat_ilink`,
-          payloadText: '',
-          eligibleAt: new Date(Date.now() - 30_000),
-        }),
-      );
+      await seedNewsEditionAndDelivery(db.pool, {
+        ownerId: otherId,
+        bindingId: otherBinding,
+        localDate: '2026-10-02',
+        topics: ['b'],
+      });
       await db.pool.query(
         `INSERT INTO account_background_pauses(owner_id, paused_since, paused_until, resumed_at, updated_at)
          VALUES($1, clock_timestamp(), NULL, NULL, clock_timestamp())
@@ -654,32 +577,21 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
       expect(pausedOwnerSends).toBe(0);
 
       // 7. Unbind prior to permit skips an explicitly pending delivery with binding_revoked and zero outbound send.
-      const unbindCheckEid = randomUUID();
-      await db.pool.query(
-        `INSERT INTO news_editions(id,owner_id,binding_id,local_date,timezone_id,cutoff_at,topics,claim_id,lease_until,coverage,items)
-         VALUES($1,$2,$3,'2026-10-03','UTC',now()+interval '1 minute',ARRAY['a'],gen_random_uuid(),now(),'complete','[]'::jsonb)`,
-        [unbindCheckEid, ownerId, bindingId],
-      );
-      await withOwnerTransaction(db.pool, ownerId, (c) =>
-        enqueueChannelDelivery(c, {
-          ownerId,
-          channelKind: 'wechat_ilink',
-          bindingId,
-          sourceKind: 'news',
-          sourceId: unbindCheckEid,
-          idempotencyKey: `news:${unbindCheckEid}:wechat_ilink`,
-          payloadText: '',
-          eligibleAt: new Date(Date.now() - 30_000),
-        }),
-      );
-      expect(
+      const unbindCheckEid = await seedNewsEditionAndDelivery(db.pool, {
+        ownerId,
+        bindingId,
+        localDate: '2026-10-03',
+        topics: ['a'],
+        cutoffOffsetSql: "+interval '1 minute'",
+      });
+      const readNewsStatus = async () =>
         (
-          await db.pool.query<{ status: string }>(
-            "SELECT status FROM channel_deliveries WHERE owner_id=$1 AND source_kind='news' AND source_id=$2",
+          await db.pool.query<{ status: string; failure_code: string | null }>(
+            "SELECT status, failure_code FROM channel_deliveries WHERE owner_id=$1 AND source_kind='news' AND source_id=$2",
             [ownerId, unbindCheckEid],
           )
-        ).rows[0]?.status,
-      ).toBe('pending');
+        ).rows[0];
+      expect((await readNewsStatus())?.status).toBe('pending');
       await createChannelBindings(db.pool).remove(ownerId);
       let sendsAfterUnbind = 0;
       await runUnifiedChannelDeliveryTick(db.pool, {
@@ -690,14 +602,10 @@ maybe('0092 legacy WeChat cutover upgrade and runtime invariants (PG16)', () => 
         },
       });
       expect(sendsAfterUnbind).toBe(0);
-      expect(
-        (
-          await db.pool.query<{ status: string; failure_code: string | null }>(
-            "SELECT status, failure_code FROM channel_deliveries WHERE owner_id=$1 AND source_kind='news' AND source_id=$2",
-            [ownerId, unbindCheckEid],
-          )
-        ).rows[0],
-      ).toEqual({ status: 'skipped', failure_code: 'binding_revoked' });
+      expect(await readNewsStatus()).toEqual({
+        status: 'skipped',
+        failure_code: 'binding_revoked',
+      });
     } finally {
       await db.close();
     }
