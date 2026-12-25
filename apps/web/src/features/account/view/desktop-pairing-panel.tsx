@@ -2,15 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowLeft, Check, Copy, Monitor, Plus, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Monitor, Plus, Radio, RefreshCw, Square } from 'lucide-react';
 import type {
   DesktopActionEventView,
   DesktopDeviceView,
   DesktopSessionView,
+  DesktopSkydiveSessionResponse,
+  ProviderView,
 } from '@along/contracts';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Input } from '@lorelum/lumen-ui/components/input';
+import { Select } from '@lorelum/lumen-ui/components/select';
 import { EmptyState, ErrorNotice, PageHeading } from '@/shared/ui/page';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { DesktopApprovalCard } from './desktop-approval-card';
@@ -18,12 +21,15 @@ import {
   createDesktopDevice,
   decideDesktopApproval,
   desktopDeviceError,
+  endDesktopSession,
   extractPendingDesktopApprovals,
   formatFrozenUtc,
   listDesktopDevices,
   listDesktopSessionEvents,
   listDesktopSessions,
+  listRealtimeDesktopProviders,
   revokeDesktopDevice,
+  startSkydiveGuideSession,
 } from '../model/desktop-devices';
 
 const EVENT_KIND_LABEL: Record<DesktopActionEventView['kind'], string> = {
@@ -42,6 +48,18 @@ const SESSION_STATUS_LABEL: Record<DesktopSessionView['status'], string> = {
   revoked: '已吊销',
 };
 
+const SESSION_MODE_LABEL: Record<DesktopSessionView['mode'], string> = {
+  turn_based: '回合制',
+  skydive_guide: '实时指导',
+  skydive_act: '实时直控',
+};
+
+const SKYDIVE_DURATION_OPTIONS = [
+  { value: '300', label: '5 分钟（300 秒）' },
+  { value: '600', label: '10 分钟（600 秒 · 默认）' },
+  { value: '1200', label: '20 分钟（1200 秒）' },
+];
+
 export function DesktopPairingPanel({
   showBackToConnectors = false,
 }: {
@@ -50,8 +68,18 @@ export function DesktopPairingPanel({
   const loadSeqRef = useRef(0);
   const [devices, setDevices] = useState<DesktopDeviceView[] | null>(null);
   const [sessions, setSessions] = useState<DesktopSessionView[]>([]);
+  const [realtimeProviders, setRealtimeProviders] = useState<ProviderView[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [skydiveDeviceId, setSkydiveDeviceId] = useState('');
+  const [skydiveProviderId, setSkydiveProviderId] = useState('');
+  const [skydiveDurationSec, setSkydiveDurationSec] = useState('600');
+  const [startingSkydive, setStartingSkydive] = useState(false);
+  const [skydiveError, setSkydiveError] = useState<string | null>(null);
+  const [startedSkydive, setStartedSkydive] = useState<DesktopSkydiveSessionResponse | null>(null);
+  const [endingSessionId, setEndingSessionId] = useState<string | null>(null);
+  const [endSessionError, setEndSessionError] = useState<string | null>(null);
 
   const [newName, setNewName] = useState('');
   const [creating, setCreating] = useState(false);
@@ -77,14 +105,23 @@ export function DesktopPairingPanel({
     setLoading(true);
     setLoadError(null);
     try {
-      const [nextDevices, nextSessions] = await Promise.all([
+      const [nextDevices, nextSessions, nextProviders] = await Promise.all([
         listDesktopDevices(),
         listDesktopSessions(),
+        listRealtimeDesktopProviders().catch(() => []),
       ]);
       if (seq !== loadSeqRef.current) return;
       setDevices(nextDevices);
       setSessions(nextSessions);
+      setRealtimeProviders(nextProviders);
       setSelectedSessionId((current) => current ?? nextSessions[0]?.id ?? null);
+      const online = nextDevices.filter((item) => item.status === 'active' && item.online);
+      setSkydiveDeviceId((current) =>
+        online.some((item) => item.id === current) ? current : (online[0]?.id ?? ''),
+      );
+      setSkydiveProviderId((current) =>
+        nextProviders.some((item) => item.id === current) ? current : (nextProviders[0]?.id ?? ''),
+      );
     } catch (error) {
       if (seq !== loadSeqRef.current) return;
       setLoadError(desktopDeviceError(error));
@@ -189,7 +226,46 @@ export function DesktopPairingPanel({
     }
   }
 
+  async function handleStartSkydive(event: FormEvent) {
+    event.preventDefault();
+    if (!skydiveDeviceId || !skydiveProviderId || startingSkydive) return;
+    setStartingSkydive(true);
+    setSkydiveError(null);
+    setStartedSkydive(null);
+    try {
+      const started = await startSkydiveGuideSession({
+        device_id: skydiveDeviceId,
+        provider_id: skydiveProviderId,
+        max_duration_sec: Number(skydiveDurationSec) || 600,
+      });
+      setStartedSkydive(started);
+      setSessions((prev) => [started.session, ...prev.filter((s) => s.id !== started.session.id)]);
+      setSelectedSessionId(started.session.id);
+    } catch (error) {
+      setSkydiveError(desktopDeviceError(error));
+    } finally {
+      setStartingSkydive(false);
+    }
+  }
+
+  async function handleEndSession(sessionId: string) {
+    if (endingSessionId) return;
+    setEndingSessionId(sessionId);
+    setEndSessionError(null);
+    try {
+      const result = await endDesktopSession(sessionId, 'user_stopped');
+      setSessions((prev) => prev.map((item) => (item.id === sessionId ? result.session : item)));
+      await loadSessionEvents(sessionId);
+    } catch (error) {
+      setEndSessionError(desktopDeviceError(error));
+    } finally {
+      setEndingSessionId(null);
+    }
+  }
+
   const activeCount = devices?.filter((item) => item.status === 'active').length ?? 0;
+  const onlineDevices = devices?.filter((item) => item.status === 'active' && item.online) ?? [];
+  const selectedSession = sessions.find((item) => item.id === selectedSessionId) ?? null;
   const pendingApprovals = events ? extractPendingDesktopApprovals(events) : [];
 
   return (
@@ -434,6 +510,128 @@ export function DesktopPairingPanel({
         ) : null}
       </div>
 
+      {/* Skydive Guide realtime voice + overlay coaching console */}
+      <form
+        onSubmit={(e) => void handleStartSkydive(e)}
+        className="space-y-3 rounded-2xl border border-separator bg-surface p-4"
+        data-testid="desktop-skydive-console"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-1">
+            <h2 className="type-title-sm flex items-center gap-1.5 text-foreground">
+              <Radio className="size-4 text-brand-ink" aria-hidden="true" />
+              实时指导（Skydive Guide · 只看不控）
+            </h2>
+            <p className="type-body-sm text-muted-foreground">
+              语音对话结合屏幕透明高亮标注；此模式硬禁一切键鼠注入，且受单次与每日累计时长上限保护。
+            </p>
+          </div>
+          {realtimeProviders.length === 0 ? (
+            <Button
+              render={<WorkspaceLink href="/models" />}
+              nativeButton={false}
+              role="link"
+              variant="glass"
+              size="sm"
+              className="rounded-control!"
+            >
+              前往配置实时模型
+            </Button>
+          ) : null}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Select
+            items={onlineDevices.map((d) => ({ value: d.id, label: d.name }))}
+            value={skydiveDeviceId}
+            disabled={startingSkydive || onlineDevices.length === 0}
+            onValueChange={(value) => setSkydiveDeviceId(value ?? '')}
+          >
+            <Select.Trigger aria-label="选择在线桌面设备" className="w-full" variant="flat">
+              <Select.Value placeholder="无在线设备" />
+            </Select.Trigger>
+            <Select.Content className="!bg-popover">
+              {onlineDevices.map((d) => (
+                <Select.Item key={d.id} value={d.id}>
+                  {d.name}
+                </Select.Item>
+              ))}
+            </Select.Content>
+          </Select>
+
+          <Select
+            items={realtimeProviders.map((p) => ({
+              value: p.id,
+              label: `${p.name} (${p.realtime_protocol === 'gemini_live_ws' ? 'Gemini Live' : 'OpenAI Realtime'})`,
+            }))}
+            value={skydiveProviderId}
+            disabled={startingSkydive || realtimeProviders.length === 0}
+            onValueChange={(value) => setSkydiveProviderId(value ?? '')}
+          >
+            <Select.Trigger aria-label="选择实时模型接入" className="w-full" variant="flat">
+              <Select.Value placeholder="未配置实时接入" />
+            </Select.Trigger>
+            <Select.Content className="!bg-popover">
+              {realtimeProviders.map((p) => (
+                <Select.Item key={p.id} value={p.id}>
+                  {p.name} (
+                  {p.realtime_protocol === 'gemini_live_ws' ? 'Gemini Live' : 'OpenAI Realtime'})
+                </Select.Item>
+              ))}
+            </Select.Content>
+          </Select>
+
+          <Select
+            items={SKYDIVE_DURATION_OPTIONS}
+            value={skydiveDurationSec}
+            disabled={startingSkydive}
+            onValueChange={(value) => {
+              if (value) setSkydiveDurationSec(value);
+            }}
+          >
+            <Select.Trigger aria-label="选择单次最长时长" className="w-full" variant="flat">
+              <Select.Value />
+            </Select.Trigger>
+            <Select.Content className="!bg-popover">
+              {SKYDIVE_DURATION_OPTIONS.map((opt) => (
+                <Select.Item key={opt.value} value={opt.value}>
+                  {opt.label}
+                </Select.Item>
+              ))}
+            </Select.Content>
+          </Select>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="type-label-sm text-muted-foreground">
+            {onlineDevices.length === 0
+              ? '请先在本机启动已配对的桌面伴侣端。'
+              : realtimeProviders.length === 0
+                ? '请先在模型设置中启用 OpenAI Realtime WS 或 Gemini Live WS。'
+                : '启动后将独占所选设备租约，随时可在本页或伴侣端一键停止。'}
+          </span>
+          <Button
+            type="submit"
+            variant="solid"
+            disabled={startingSkydive || !skydiveDeviceId || !skydiveProviderId}
+            className="along-brand-action min-h-9 rounded-control! px-4!"
+          >
+            <Radio className="size-4" aria-hidden="true" />
+            {startingSkydive ? '启动中…' : '启动实时指导'}
+          </Button>
+        </div>
+
+        {skydiveError ? <ErrorNotice message={skydiveError} /> : null}
+        {startedSkydive ? (
+          <p role="status" className="type-body-sm text-brand-ink">
+            已启动实时指导（
+            {startedSkydive.protocol === 'gemini_live_ws' ? 'Gemini Live WS' : 'OpenAI Realtime WS'}
+            ），单次上限 {startedSkydive.budget.max_duration_sec} 秒，今日剩余配额{' '}
+            {startedSkydive.budget.remaining_daily_sec} 秒。
+          </p>
+        ) : null}
+      </form>
+
       {/* Pending frozen approvals & sanitized audit timeline */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -447,25 +645,43 @@ export function DesktopPairingPanel({
           <p className="type-body-sm text-muted-foreground">暂无桌面控制会话记录。</p>
         ) : (
           <div className="space-y-4">
-            <div className="flex flex-wrap gap-2">
-              {sessions.map((session) => {
-                const selected = session.id === selectedSessionId;
-                return (
-                  <Button
-                    key={session.id}
-                    type="button"
-                    variant={selected ? 'solid' : 'glass'}
-                    size="sm"
-                    onClick={() => setSelectedSessionId(session.id)}
-                    className="rounded-control!"
-                  >
-                    {SESSION_STATUS_LABEL[session.status]} · 代次 {session.control_generation} ·{' '}
-                    {formatFrozenUtc(session.started_at)}
-                  </Button>
-                );
-              })}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-2">
+                {sessions.map((session) => {
+                  const selected = session.id === selectedSessionId;
+                  return (
+                    <Button
+                      key={session.id}
+                      type="button"
+                      variant={selected ? 'solid' : 'glass'}
+                      size="sm"
+                      onClick={() => setSelectedSessionId(session.id)}
+                      className="rounded-control!"
+                    >
+                      {SESSION_MODE_LABEL[session.mode]} · {SESSION_STATUS_LABEL[session.status]} ·
+                      代次 {session.control_generation} · {formatFrozenUtc(session.started_at)}
+                    </Button>
+                  );
+                })}
+              </div>
+              {selectedSession &&
+              (selectedSession.status === 'active' ||
+                selectedSession.status === 'paused_by_human') ? (
+                <Button
+                  type="button"
+                  color="danger"
+                  size="sm"
+                  disabled={endingSessionId === selectedSession.id}
+                  onClick={() => void handleEndSession(selectedSession.id)}
+                  className="gap-1.5 rounded-control!"
+                >
+                  <Square className="size-3" aria-hidden="true" />
+                  {endingSessionId === selectedSession.id ? '结束中…' : '结束当前会话'}
+                </Button>
+              ) : null}
             </div>
 
+            {endSessionError ? <ErrorNotice message={endSessionError} /> : null}
             {decideError ? <ErrorNotice message={decideError} /> : null}
 
             {/* Frozen approval cards */}

@@ -51,15 +51,17 @@ function fromApi(provider: api.Provider): Provider {
     defaultModelId: provider.default_model_id,
     modelContextWindows: provider.model_context_windows,
     modelParameters: provider.model_parameters ?? {},
+    realtimeProtocol: provider.realtime_protocol ?? 'none',
+    realtimeWsUrl: provider.realtime_ws_url ?? null,
+    realtimeModel: provider.realtime_model ?? null,
   };
 }
 function credential(draft: ProviderDraft, saved: Provider | null): api.Credential {
   if (draft.credentialAction === 'replace') return { action: 'replace', api_key: draft.apiKey };
-  if (
-    draft.credentialAction === 'keep' &&
-    !saved?.hasApiKey &&
-    draft.apiHost.trim() !== (saved?.apiHost ?? '')
-  )
+  const endpointChanged =
+    draft.apiHost.trim() !== (saved?.apiHost ?? '') ||
+    draft.realtimeWsUrl.trim() !== (saved?.realtimeWsUrl ?? '');
+  if (draft.credentialAction === 'keep' && !saved?.hasApiKey && endpointChanged)
     return { action: 'clear' };
   return { action: draft.credentialAction };
 }
@@ -93,9 +95,13 @@ export function useModelSettings() {
   const [connectionTest, setConnectionTest] = useState<TestState<api.ConnectionResult>>({
     kind: 'idle',
   });
+  const [realtimeTest, setRealtimeTest] = useState<TestState<api.RealtimeTestResult>>({
+    kind: 'idle',
+  });
   const [modelTests, setModelTests] = useState<Record<string, TestState<api.TestResult>>>({});
   const clearTests = useCallback(() => {
     setConnectionTest({ kind: 'idle' });
+    setRealtimeTest({ kind: 'idle' });
     setModelTests({});
   }, []);
   useEffect(() => {
@@ -167,6 +173,9 @@ export function useModelSettings() {
             await api.updateProvider(selectedId, {
               base_url: draft.apiHost.trim(),
               credential: credential(draft, selected),
+              realtime_protocol: draft.realtimeProtocol,
+              realtime_ws_url: draft.realtimeWsUrl.trim() || null,
+              realtime_model: draft.realtimeModel.trim() || null,
             }),
             true,
           );
@@ -210,6 +219,35 @@ export function useModelSettings() {
       const state = { kind: 'failed' as const, message: messageOf(error) };
       if (modelId) setModelTests((all) => ({ ...all, [modelId]: state }));
       else setConnectionTest(state);
+    } finally {
+      setBusy('idle');
+    }
+  };
+  const runRealtimeTest = async () => {
+    if (!selectedId || working) return;
+    setShowErrors(true);
+    if (Object.keys(errors).length) return;
+    if (draft.realtimeProtocol === 'none') {
+      setRealtimeTest({
+        kind: 'failed',
+        message: '请先选择实时协议（OpenAI Realtime WS 或 Gemini Live WS）。',
+      });
+      return;
+    }
+    setBusy('testing');
+    setNotice(null);
+    setRealtimeTest({ kind: 'testing' });
+    try {
+      const result = await api.testRealtime(selectedId, {
+        base_url: draft.apiHost.trim(),
+        credential: credential(draft, selected),
+        realtime_protocol: draft.realtimeProtocol,
+        realtime_ws_url: draft.realtimeWsUrl.trim() || null,
+        realtime_model: draft.realtimeModel.trim() || null,
+      });
+      setRealtimeTest({ kind: 'ok', result });
+    } catch (error) {
+      setRealtimeTest({ kind: 'failed', message: messageOf(error) });
     } finally {
       setBusy('idle');
     }
@@ -362,6 +400,7 @@ export function useModelSettings() {
     working,
     notice,
     connectionTest,
+    realtimeTest,
     modelTests,
     select,
     edit,
@@ -369,6 +408,7 @@ export function useModelSettings() {
     reset,
     clearKey,
     runTest,
+    runRealtimeTest,
     setEnabled,
     addModel,
     updateModel,

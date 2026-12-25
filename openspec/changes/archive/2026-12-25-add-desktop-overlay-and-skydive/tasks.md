@@ -18,6 +18,6 @@
 
 ## 4. Phase 2B — Web 配置控制台、PG16 集成验证与归档收口
 
-- [ ] 4.1 在 `apps/web/` 模型接入设置页补齐实时协议配置与「测试实时连接」交互；在桌面伴侣管理页（`/connectors?app=desktop`）新增 `skydive_guide` 实时指导启停控制台与 `overlay` / `session_end` 审计展示。
-- [ ] 4.2 在既有领域测试文件（`apps/api/test/integration/desktop-control-plane.test.ts` 与 Web 单测）补齐 `skydive_guide` 独占租约、每日预算聚合与 `overlay` 只追加审计的 PG16 集成验证。
-- [ ] 4.3 完成全部门禁验证并将 `openspec/changes/add-desktop-overlay-and-skydive/` 归档合并至 `openspec/specs/desktop/spec.md`。
+- [x] 4.1 在 `apps/web/` 模型接入设置页补齐实时协议配置与「测试实时连接」交互；在桌面伴侣管理页（`/connectors?app=desktop`）新增 `skydive_guide` 实时指导启停控制台与 `overlay` / `session_end` 审计展示。
+- [x] 4.2 在既有领域测试文件（`apps/api/test/integration/desktop-control-plane.test.ts` 与 Web 单测）补齐 `skydive_guide` 独占租约、每日预算聚合与 `overlay` 只追加审计的 PG16 集成验证。
+- [x] 4.3 完成全部门禁验证并将 `openspec/changes/add-desktop-overlay-and-skydive/` 归档合并至 `openspec/specs/desktop/spec.md`。

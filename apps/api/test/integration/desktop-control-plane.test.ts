@@ -14,13 +14,20 @@ import {
   claimDesktopApprovalRelease,
   computeDesktopApprovalHash,
   createDesktopAgentHub,
+  createDesktopSkydiveRelayManager,
   decideDesktopApproval,
   ensureDesktopTurnSession,
   isDesktopDeviceActive,
   markDesktopSessionHumanTakeover,
+  readOwnerDailySkydiveSeconds,
   saveDesktopApprovalInTx,
   type DesktopAgentHub,
 } from '../../src/features/desktop/public.js';
+import {
+  createProvider,
+  updateProvider,
+  type OutboundWsClient,
+} from '../../src/features/model-providers/public.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -565,6 +572,158 @@ const APP_ORIGIN = process.env.APP_ORIGIN ?? 'http://localhost:3000';
     } finally {
       unsubRemote();
       await remoteHub.close();
+    }
+  });
+
+  test('enforces skydive_guide exclusive lease, daily budget aggregation, and append-only overlay/session_end audit', async () => {
+    const prevEncKey = process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
+    const prevDailyLimit = process.env.DESKTOP_SKYDIVE_DAILY_LIMIT_SEC;
+    process.env.MODEL_PROVIDER_ENCRYPTION_KEY ??= Buffer.alloc(32, 9).toString('base64');
+    process.env.DESKTOP_SKYDIVE_DAILY_LIMIT_SEC = '300';
+
+    const relay = createDesktopSkydiveRelayManager(hub, { tickIntervalMs: 60_000 });
+    try {
+      const ownerS = await seedAdmittedSession(db.pool);
+      const actorS = {
+        ownerId: ownerS.userId,
+        sessionId: ownerS.sessionId,
+        displayName: 'Owner Skydive',
+        timezoneId: null,
+      };
+
+      const createdDev = await webReq(ownerS, 'POST', '/api/v1/desktop/devices', {
+        name: 'Skydive-Win11',
+        platform: 'windows',
+      });
+      expect(createdDev.status).toBe(200);
+      const deviceId = (createdDev.body!.data as { item: { id: string } }).item.id;
+
+      // Register online companion connection in hub.
+      const sentToDevice: unknown[] = [];
+      const transport = {
+        deviceId,
+        ownerId: ownerS.userId,
+        send(payload: string) {
+          sentToDevice.push(JSON.parse(payload));
+        },
+        close() {},
+      };
+      hub.registerConnection(transport);
+
+      const createdProvider = await createProvider(db.pool, ownerS.userId, 'Skydive-Realtime-Test');
+      const providerId = createdProvider.id;
+
+      await updateProvider(db.pool, ownerS.userId, providerId, {
+        base_url: 'https://api.openai.com/v1',
+        credential: { action: 'replace', api_key: 'sk-skydive-secret-never-persist' },
+        realtime_protocol: 'openai_realtime_ws',
+        realtime_model: 'gpt-realtime-mini',
+      });
+
+      const fakeConnectWs = async (): Promise<OutboundWsClient> => ({
+        sendText: () => undefined,
+        onMessage: () => () => undefined,
+        onClose: () => () => undefined,
+        close: () => undefined,
+        isOpen: () => true,
+      });
+
+      // 1. Start skydive_guide session and verify model_binding_json persists zero plaintext keys.
+      const started = await relay.startGuideSession({
+        pool: db.pool,
+        actor: actorS,
+        body: { device_id: deviceId, provider_id: providerId, max_duration_sec: 120 },
+        connectWs: fakeConnectWs,
+      });
+      expect(started.session.mode).toBe('skydive_guide');
+      expect(started.protocol).toBe('openai_realtime_ws');
+      expect(started.budget.remaining_daily_sec).toBeLessThanOrEqual(300);
+
+      const bindingRow = await withOwnerTransaction(db.pool, ownerS.userId, (client) =>
+        client.query<{ model_binding_json: Record<string, unknown> }>(
+          'SELECT model_binding_json FROM desktop_sessions WHERE id = $1',
+          [started.session.id],
+        ),
+      );
+      const bindingText = JSON.stringify(bindingRow.rows[0]?.model_binding_json ?? {});
+      expect(bindingText).toContain('openai_realtime_ws');
+      expect(bindingText).not.toContain('sk-skydive-secret-never-persist');
+
+      // 2. Exclusive active lease: concurrent skydive or turn_based row on same device is rejected.
+      await expect(
+        relay.startGuideSession({
+          pool: db.pool,
+          actor: actorS,
+          body: { device_id: deviceId, provider_id: providerId, max_duration_sec: 120 },
+          connectWs: fakeConnectWs,
+        }),
+      ).rejects.toMatchObject({ code: 400010, errorCode: 'STATE_CONFLICT' });
+
+      await expect(
+        withOwnerTransaction(db.pool, ownerS.userId, (client) =>
+          client.query(
+            `INSERT INTO desktop_sessions (id, owner_id, device_id, mode, status)
+             VALUES ($1, $2, $3, 'turn_based', 'active')`,
+            [randomUUID(), ownerS.userId, deviceId],
+          ),
+        ),
+      ).rejects.toMatchObject({ code: '23505' });
+
+      // 3. Record overlay audit event, then end session and confirm overlay + session_end are persisted.
+      await withOwnerTransaction(db.pool, ownerS.userId, (client) =>
+        appendDesktopActionEvent(client, {
+          ownerId: ownerS.userId,
+          sessionId: started.session.id,
+          kind: 'overlay',
+          foregroundApp: 'notepad.exe',
+          summary: { primitive: 'highlight_box', display_id: 'display-1' },
+          outcome: 'dispatched',
+        }),
+      );
+
+      const ended = await relay.endSession({
+        pool: db.pool,
+        actor: actorS,
+        sessionId: started.session.id,
+        body: { reason: 'user_stopped' },
+      });
+      expect(ended.session.status).toBe('ended');
+
+      const eventsRes = await webReq(
+        ownerS,
+        'GET',
+        `/api/v1/desktop/sessions/${started.session.id}/events`,
+      );
+      expect(eventsRes.status).toBe(200);
+      const eventItems = (eventsRes.body!.data as { items: Array<{ kind: string }> }).items;
+      expect(eventItems.map((e) => e.kind)).toEqual(['overlay', 'session_end']);
+
+      // 4. Exhaust daily budget via persisted active_sec and verify 429 DESKTOP_BUDGET_EXCEEDED.
+      await withOwnerTransaction(db.pool, ownerS.userId, async (client) => {
+        await client.query(
+          'UPDATE desktop_sessions SET active_sec = 300 WHERE id = $1 AND owner_id = $2',
+          [started.session.id, ownerS.userId],
+        );
+        const used = await readOwnerDailySkydiveSeconds(client, ownerS.userId);
+        expect(used).toBeGreaterThanOrEqual(300);
+      });
+
+      await expect(
+        relay.startGuideSession({
+          pool: db.pool,
+          actor: actorS,
+          body: { device_id: deviceId, provider_id: providerId, max_duration_sec: 120 },
+          connectWs: fakeConnectWs,
+        }),
+      ).rejects.toMatchObject({ code: 429, errorCode: 'DESKTOP_BUDGET_EXCEEDED' });
+
+      hub.unregisterConnection(deviceId, transport);
+    } finally {
+      relay.disposeAll();
+      if (prevEncKey === undefined) delete process.env.MODEL_PROVIDER_ENCRYPTION_KEY;
+      else process.env.MODEL_PROVIDER_ENCRYPTION_KEY = prevEncKey;
+      if (prevDailyLimit === undefined) delete process.env.DESKTOP_SKYDIVE_DAILY_LIMIT_SEC;
+      else process.env.DESKTOP_SKYDIVE_DAILY_LIMIT_SEC = prevDailyLimit;
     }
   });
 });

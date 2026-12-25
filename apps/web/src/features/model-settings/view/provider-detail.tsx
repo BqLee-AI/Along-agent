@@ -15,6 +15,7 @@ import {
   LoaderCircle,
   MoreHorizontal,
   Plus,
+  Radio,
   RefreshCw,
   RotateCcw,
   Settings2,
@@ -302,7 +303,11 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
   const reduced = useReducedContentMotion();
   const configured = isConfigured(provider);
   const toast = useToastManager();
-  const previous = useRef({ connection: vm.connectionTest, models: vm.modelTests });
+  const previous = useRef({
+    connection: vm.connectionTest,
+    realtime: vm.realtimeTest,
+    models: vm.modelTests,
+  });
 
   useEffect(() => {
     const before = previous.current;
@@ -318,6 +323,25 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
         toast.add({
           type: 'error',
           title: '服务商检测失败',
+          description: test.message,
+          timeout: 10000,
+        });
+      }
+    }
+    if (before.realtime !== vm.realtimeTest) {
+      const test = vm.realtimeTest;
+      if (test.kind === 'ok') {
+        const protocolLabel =
+          test.result.protocol === 'gemini_live_ws' ? 'Gemini Live WS' : 'OpenAI Realtime WS';
+        toast.add({
+          type: 'success',
+          title: '实时连接握手通过',
+          description: `${protocolLabel} · ${test.result.latency_ms} ms`,
+        });
+      } else if (test.kind === 'failed') {
+        toast.add({
+          type: 'error',
+          title: '实时连接检测失败',
           description: test.message,
           timeout: 10000,
         });
@@ -344,8 +368,12 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
         });
       }
     }
-    previous.current = { connection: vm.connectionTest, models: vm.modelTests };
-  }, [toast, vm.connectionTest, vm.modelTests]);
+    previous.current = {
+      connection: vm.connectionTest,
+      realtime: vm.realtimeTest,
+      models: vm.modelTests,
+    };
+  }, [toast, vm.connectionTest, vm.realtimeTest, vm.modelTests]);
 
   const tabs: ReadonlyArray<{ id: ProviderTab; label: string; icon: typeof Link2 }> = [
     { id: 'connection', label: '连接配置', icon: Link2 },
@@ -507,6 +535,107 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
               ) : null}
             </div>
 
+            <div className="space-y-3 border-t border-separator/75 pt-4">
+              <div className="space-y-1">
+                <Label
+                  className="type-label-md flex items-center gap-1.5 text-foreground"
+                  htmlFor="provider-realtime-protocol"
+                >
+                  <Radio className="size-3.5 text-brand-ink" aria-hidden="true" />
+                  实时语音与看屏协议（Skydive）
+                </Label>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  供桌面伴侣实时指导（skydive_guide）复用当前加密密钥连接上游实时流，密钥仅在服务端使用。
+                </p>
+              </div>
+              <Select
+                items={[
+                  { value: 'none', label: '不启用实时协议' },
+                  { value: 'openai_realtime_ws', label: 'OpenAI Realtime WS' },
+                  { value: 'gemini_live_ws', label: 'Gemini Live WS' },
+                ]}
+                value={vm.draft.realtimeProtocol}
+                disabled={vm.working}
+                onValueChange={(value) => {
+                  if (
+                    value === 'none' ||
+                    value === 'openai_realtime_ws' ||
+                    value === 'gemini_live_ws'
+                  )
+                    vm.edit('realtimeProtocol', value);
+                }}
+              >
+                <Select.Trigger
+                  id="provider-realtime-protocol"
+                  className="w-full max-w-full"
+                  variant="flat"
+                >
+                  <Select.Value />
+                </Select.Trigger>
+                <Select.Content className="!bg-popover">
+                  <Select.Item value="none">不启用实时协议</Select.Item>
+                  <Select.Item value="openai_realtime_ws">OpenAI Realtime WS</Select.Item>
+                  <Select.Item value="gemini_live_ws">Gemini Live WS</Select.Item>
+                </Select.Content>
+              </Select>
+
+              {vm.draft.realtimeProtocol !== 'none' ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label
+                      className="type-label-md text-foreground"
+                      htmlFor="provider-realtime-model"
+                    >
+                      实时模型 ID
+                    </Label>
+                    <Input
+                      id="provider-realtime-model"
+                      type="text"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={vm.draft.realtimeModel}
+                      readOnly={vm.working}
+                      placeholder={
+                        vm.draft.realtimeProtocol === 'gemini_live_ws'
+                          ? 'gemini-2.5-flash-native-audio-preview'
+                          : 'gpt-realtime-mini'
+                      }
+                      variant="flat"
+                      onChange={(event) => vm.edit('realtimeModel', event.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label
+                      className="type-label-md text-foreground"
+                      htmlFor="provider-realtime-ws-url"
+                    >
+                      独立实时 WS 地址（可选）
+                    </Label>
+                    <Input
+                      id="provider-realtime-ws-url"
+                      type="url"
+                      inputMode="url"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={vm.draft.realtimeWsUrl}
+                      readOnly={vm.working}
+                      placeholder="留空则由 baseURL 自动推导 wss:// 端点"
+                      aria-invalid={Boolean(vm.errors.realtimeWsUrl)}
+                      aria-describedby={
+                        vm.errors.realtimeWsUrl ? 'provider-realtime-ws-url-error' : undefined
+                      }
+                      variant="flat"
+                      onChange={(event) => vm.edit('realtimeWsUrl', event.target.value)}
+                    />
+                    <FieldError
+                      id="provider-realtime-ws-url-error"
+                      message={vm.errors.realtimeWsUrl}
+                    />
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
             {vm.notice ? (
               <div aria-live="polite">
                 {vm.notice.kind === 'failed' ? (
@@ -535,6 +664,21 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
                   )}
                   检测连接
                 </button>
+                {vm.draft.realtimeProtocol !== 'none' ? (
+                  <button
+                    type="button"
+                    disabled={vm.working}
+                    onClick={() => void vm.runRealtimeTest()}
+                    className="along-control inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-surface px-3.5 text-xs font-medium text-foreground shadow-2xs hover:border-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {vm.realtimeTest.kind === 'testing' ? (
+                      <LoaderCircle className="along-spinner size-3.5" aria-hidden="true" />
+                    ) : (
+                      <Radio className="size-3.5 text-brand-ink" aria-hidden="true" />
+                    )}
+                    检测实时连接
+                  </button>
+                ) : null}
                 {vm.dirty ? (
                   <button
                     type="button"

@@ -1,9 +1,12 @@
 import {
   ProviderListSchema,
   ProviderModelContextWindowSchema,
+  ProviderRealtimeTestResultSchema,
   ProviderTestResultSchema,
   ProviderViewSchema,
   type ModelSelection,
+  type ProviderRealtimeProtocol,
+  type ProviderRealtimeTest,
   type ProviderUpdate as SharedProviderUpdate,
   type ProviderView,
 } from '@along/contracts';
@@ -14,6 +17,9 @@ import { MeSchema } from '@/shared/session/identity';
 
 export type Provider = ProviderView;
 export type Selection = ModelSelection;
+export type RealtimeProtocol = ProviderRealtimeProtocol;
+export type RealtimeTestDraft = ProviderRealtimeTest;
+export type RealtimeTestResult = z.infer<typeof ProviderRealtimeTestResultSchema>;
 export type ProviderList = z.infer<typeof ProviderListSchema>;
 export type TestResult = z.infer<typeof ProviderTestResultSchema>;
 export type ProviderUpdate = SharedProviderUpdate;
@@ -102,6 +108,15 @@ export async function testConnection(id: string, draft: Draft) {
     await readEnvelope(
       await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).actions[
         'test-connection'
+      ].post(draft, await csrfOptions()),
+    ),
+  );
+}
+export async function testRealtime(id: string, draft: RealtimeTestDraft) {
+  return ProviderRealtimeTestResultSchema.parse(
+    await readEnvelope(
+      await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).actions[
+        'test-realtime'
       ].post(draft, await csrfOptions()),
     ),
   );
