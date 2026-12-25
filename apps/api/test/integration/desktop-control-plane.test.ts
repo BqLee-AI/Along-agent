@@ -657,7 +657,7 @@ const APP_ORIGIN = process.env.APP_ORIGIN ?? 'http://localhost:3000';
           body: { device_id: deviceId, provider_id: providerId, max_duration_sec: 120 },
           connectWs: fakeConnectWs,
         }),
-      ).rejects.toMatchObject({ code: 409, errorCode: 'DESKTOP_DEVICE_BUSY' });
+      ).rejects.toMatchObject({ code: 400010, errorCode: 'STATE_CONFLICT' });
 
       await expect(
         withOwnerTransaction(db.pool, ownerS.userId, (client) =>
