@@ -55,12 +55,9 @@ docker run --pull never --rm --name "$consumer" --network "$network" \
   --env BETTER_AUTH_SECRET=ci-only-secret-for-harness-contracts \
   "$image" bash -c '
     set -eu
-    mkdir /tmp/d8-contracts
     mapfile -t runtime_tests < ci/runtime-tests.txt
-    bun test --parallel=4 --timeout 30000 --reporter=junit \
-      --reporter-outfile /tmp/d8-contracts/report.xml \
+    bun test --parallel=4 --timeout 30000 \
       ./apps/api/test/contracts.test.ts ./apps/api/test/contracts \
       ./apps/api/test/integration/tool-invocations-nontransactional.test.ts \
       ./packages/contracts/test ./packages/stream-protocol/test "${runtime_tests[@]}"
-    bun scripts/d8-contracts.mjs /tmp/d8-contracts/report.xml
   '

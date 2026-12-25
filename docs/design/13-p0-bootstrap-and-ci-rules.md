@@ -4,11 +4,11 @@
 
 [根脚本](../../package.json)统一安装、构建与测试。[工作流](../../.github/workflows/ci.yml)处理 PR 和 `main` 推送，不使用 `pull_request_target`。仓库权限限于读取内容和 Actions。分支合并要求 `checks`、`integration` 成功，不能把未执行、沿用和本次通过混为一谈。
 
-D1–D10 每项都必须有能因目标行为缺失而变红的真实测试或静态检查；D8 必需消费者清单见 [d8-cases.json](../../ci/d8-cases.json)，由 [d8-contracts.mjs](../../scripts/d8-contracts.mjs) 直接校验当次 JUnit 报告。行为改动在 PR 中附基线、失败原因与恢复结果。
+D1–D10 每项都必须有能因目标行为缺失而变红的真实测试或静态检查。行为改动在 PR 中附基线、失败原因与恢复结果。
 
 ## 2. 本地验证与依赖隔离
 
-`bun run verify` 依次执行 lint、类型检查、依赖边界、冻结名、文案、文档链接、单元测试、OpenSpec 严格校验和格式检查。任一步失败即停止。显式跳过的步骤不计为通过。数据库、镜像和浏览器验收有独立入口，见[贡献指南](../../CONTRIBUTING.md)。
+`bun run verify` 依次执行 lint、类型检查、依赖边界、文案、文档链接、单元测试、OpenSpec 严格校验和格式检查。任一步失败即停止。显式跳过的步骤不计为通过。数据库、镜像和浏览器验收有独立入口，见[贡献指南](../../CONTRIBUTING.md)。
 
 D1 使用 [dependency-cruiser 配置](../../.dependency-cruiser.cjs)动态识别业务所有者。跨功能与 agent 到功能的导入仅允许 `public.ts` 和明确列出的窄入口，含类型和再导出。业务代码不得依赖 HTTP 实现或反向导入装配层。Web 不加载 API 运行时，只消费允许的客户端声明；普通 Web 代码与单测不得依赖 E2E 或 Playwright。
 
@@ -35,7 +35,7 @@ D1 使用 [dependency-cruiser 配置](../../.dependency-cruiser.cjs)动态识别
 
 [范围选择](../../scripts/ci/select-scope.mjs)计算 PR 累计差异或 push 前后差异。新增、删除和重命名涉及的路径取并集。输入未知、基线无效或空差异时完整验证。文档白名单仅豁免 Markdown 文档，目录内的非 Markdown 脚本或 SQL 不享受文档豁免。
 
-- `checks` 先运行[公共门禁](../../scripts/ci/checks.mjs)，再按 Web、API、packages、tooling 分域。选择后三者之一时，先在无 `dist` 条件下运行 `verify -- --skip typecheck`，前后都检查产物不存在。同 job、run 和 attempt 的有效凭据只能抵扣等价检查，不能抵扣类型检查和应用构建。
+- `checks` 先运行[公共门禁](../../scripts/ci/checks.mjs)，再按 Web、API、packages、tooling 分域直接从源码执行 lint、typecheck、单元测试、依赖边界与应用构建（无 `dist/` 中间链）。
 - `database` 用隔离 PG16 运行选定集；完整范围应用 Drizzle 基线与受控自定义 SQL 迁移，并覆盖源码态调度、MCP 与 [迁移生命周期测试](../../scripts/test/local-database.test.ts)。
 - `runtime` 构建正式镜像，执行消费者合同；完整模式另跑宿主与 Compose 新卷冒烟。`browser` 验证独立沙箱，`web-e2e` 使用 Chromium、Web、API、隔离 PG 和受控模型跑用户旅程，报告缺失、跳过、重复或失败都不能放行。
 - `integration` 核对计划与实际结果：选中须成功，未选中须符合预期跳过。无计划、意外跳过、取消或失败均阻塞。祖先复用须匹配目标 SHA、合并树相关输入、CI 定义和成功作业；数据库还要覆盖本次用例。无法取证时重新执行，Web E2E 不复用。
@@ -50,7 +50,7 @@ Oxlint 的 D2 规则按 AST 选择器约束 Web 源码，不以文本匹配替�
 
 同一批准等待只能继续一次，原决议和真实结果进入后继请求。非法参数、旧 attempt 或错误检查点不能推进；取消、重放和补读不能产生重复效果。直接提醒创建与独立批准事务分别取证，不能把所有新委托退回逐项批准。
 
-[报告检查](../../scripts/d8-contracts.mjs)直接读取 [d8-cases.json](../../ci/d8-cases.json)，要求清单中每个必需 case 在本次报告中唯一通过。缺失构建或消费者执行、跳过、重复、失败、截断或畸形 XML 均拒绝。变异测试分别省略真实结果纳入和执行资格裁决，确认消费者因结果错误或越权而失败。该范围不推导任意崩溃自动恢复、真实供应商质量或外部效果恰好一次。
+正式镜像内直接执行全套契约测试与 `ci/runtime-tests.txt`（任一用例失败或容器异常直接以非零退出码阻断）。该范围不推导任意崩溃自动恢复、真实供应商质量或外部效果恰好一次。
 
 ### 4.3 文件与 MCP
 

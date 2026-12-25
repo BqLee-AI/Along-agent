@@ -3,13 +3,7 @@
   "plugins": ["eslint", "typescript"],
   "jsPlugins": ["./scripts/lint-rules.mjs"],
   "categories": { "correctness": "warn" },
-  "ignorePatterns": [
-    "**/dist/**",
-    "**/node_modules/**",
-    "**/coverage/**",
-    "**/.next/**",
-    "scripts/fixtures/lint/**"
-  ],
+  "ignorePatterns": ["**/dist/**", "**/node_modules/**", "**/coverage/**", "**/.next/**"],
   "rules": {
     "typescript/ban-ts-comment": [
       "error",

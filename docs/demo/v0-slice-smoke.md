@@ -4,7 +4,7 @@
 
 ## 1. 准备独占环境
 
-1. 按[开发环境](../../README.md)使用 Bun 1.4.2 和全新 PostgreSQL 16 数据库。仅对专属空库运行 `bash scripts/db/apply.sh`。确认 `ROLE=all` 或有且仅有一组配套的 API 与 Worker；不启动第二套写者。保持宿主、数据库与 Worker 在线。
+1. 按[开发环境](../../README.md)使用 Bun 1.5.0 和全新 PostgreSQL 16 数据库。仅对专属空库运行 `bash scripts/db/apply.sh`。确认 `ROLE=all` 或有且仅有一组配套的 API 与 Worker；不启动第二套写者。保持宿主、数据库与 Worker 在线。
 2. 记录版本、角色、规则标识和时钟。`/healthz` 验证存活，`/readyz` 核对实际时间资源和数据库。使用 `fixture-v1` 时，选择[规则覆盖](../design/05-time-core.md)内的时刻。
 3. 通过 Web 正式建号或登录，确认本人身份、默认时区、可用模型和具备提醒能力的 Bot。浏览器经同源代理发起带 CSRF 的写入；不要把 Cookie、凭据、原始授权头或 DSN 存入证据。
 4. 在正向任务到点前接通 §4 的调用观察。独占环境只读核账，不手动插入任务、改钟、推动租约或填充回执。

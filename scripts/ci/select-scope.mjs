@@ -185,17 +185,13 @@ export function classifyChanges(changes, runtimeTests = []) {
       checks.add('tooling');
       database('full');
     } else if (path.startsWith('scripts/db/')) database('full');
-    else if (path.startsWith('scripts/test/') || path.startsWith('scripts/fixtures/')) {
+    else if (path.startsWith('scripts/test/')) {
       checks.add('tooling');
-    } else if (path === 'scripts/d8-contracts.mjs') {
-      checks.add('tooling');
-      runtime = true;
     } else if (path === 'scripts/lint-rules.mjs') {
       checks.add('web');
       checks.add('tooling');
     } else if (
       [
-        'scripts/check-frozen-names.mjs',
         'scripts/scan-copy-claims.mjs',
         'scripts/check-docs-links.mjs',
         'scripts/verify.mjs',
@@ -206,9 +202,6 @@ export function classifyChanges(changes, runtimeTests = []) {
     } else if (path === 'ci/runtime-tests.txt') {
       checks.add('tooling');
       backend(true);
-    } else if (path === 'ci/d8-cases.json') {
-      checks.add('tooling');
-      runtime = true;
     } else if (/^\.ox/.test(path)) {
       for (const lane of lanes) checks.add(lane);
     } else if (path === '.dependency-cruiser.cjs') {

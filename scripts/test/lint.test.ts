@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,19 +8,104 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 let target: string;
 
+const directClock = 'export const built = new Date();\nexport const clock = Date.now();\n';
+const directFetch =
+  "export function directRequests() {\n  fetch('/tasks');\n  window.fetch('/tasks');\n  globalThis.fetch('/tasks');\n}\n";
+const directFetchJsx =
+  "export function directRequests() {\n  fetch('/tasks');\n  window.fetch('/tasks');\n  globalThis.fetch('/tasks');\n  return <div />;\n}\n";
+
+// Declarative lint fixtures materialized into an isolated temp directory per run.
+const lintFixtures: Record<string, string> = {
+  'red/apps/web/bad.js': directClock,
+  'red/apps/web/bad.jsx': directClock,
+  'red/apps/web/bad.ts': directClock,
+  'red/apps/web/bad.tsx': directClock,
+  'red/apps/web/nested/edges.ts': [
+    'export function shadow(Date: { new (...args: unknown[]): unknown; now(): number }) {',
+    "  const now = 'now';",
+    '  new Date();',
+    "  new Date('2026-10-20');",
+    '  new Date;',
+    '  new (Date)();',
+    '  Date.now();',
+    '  (Date.now)();',
+    '  Date[now]();',
+    '  Date?.now();',
+    '  Date.now?.();',
+    '}',
+    '',
+  ].join('\n'),
+  'architecture-red/apps/web/src/features/tasks/view/bad.js': directFetch,
+  'architecture-red/apps/web/src/features/tasks/view/bad.jsx': directFetchJsx,
+  'architecture-red/apps/web/src/features/tasks/view/bad.ts': directFetch,
+  'architecture-red/apps/web/src/features/tasks/view/bad.tsx': directFetchJsx,
+  'architecture-red/apps/web/src/features/tasks/view/nested/edges.ts': [
+    'export function edgeRequests() {',
+    "  fetch?.('/tasks');",
+    "  window?.fetch('/tasks');",
+    "  window.fetch?.('/tasks');",
+    "  globalThis['fetch']('/tasks');",
+    "  window['fetch']('/tasks');",
+    "  (fetch)('/tasks');",
+    "  (globalThis.fetch)('/tasks');",
+    '}',
+    '',
+  ].join('\n'),
+  'green/apps/api/allowed.ts': directClock,
+  'green/apps/web/allowed.cjs': 'module.exports = { built: new Date(), clock: Date.now() };\n',
+  'green/apps/web/allowed.cts': directClock,
+  'green/apps/web/allowed.mjs': directClock,
+  'green/apps/web/allowed.mts': directClock,
+  'green/apps/web/allowed.ts': [
+    "'use client';",
+    'const alias = Date.now;',
+    'export const clock = alias();',
+    "export const computed = Date['now']();",
+    'export const property = new globalThis.Date();',
+    "export const parsed = Date.parse('2026-10-20');",
+    'export const asserted = new (Date as typeof Date)();',
+    '',
+  ].join('\n'),
+  'green/apps/web/src/features/tasks/model/allowed.ts':
+    "export function loadTasks() {\n  return fetch('/tasks');\n}\n",
+  'green/apps/web/src/features/tasks/view/allowed.ts':
+    'export function localAdapter(service: { fetch(): string }) {\n  return service.fetch();\n}\n',
+  'green/apps/web/src/features/tasks/viewmodel/allowed.ts':
+    "export function refreshTasks() {\n  return window.fetch('/tasks');\n}\n",
+  'green/apps/web/src/shared/http/allowed.ts':
+    "export function request() {\n  return globalThis.fetch('/tasks');\n}\n",
+  'green/apps/webish/allowed.ts': directClock,
+  'green/packages/time-core/allowed.ts': directClock,
+  'policy/apps/api/bad.ts': [
+    'const _unused = 1;',
+    'const onlyTypeValue = 1;',
+    'export type OnlyType = typeof onlyTypeValue;',
+    'export type Unsafe = any;',
+    'export function tail(used: number, _unused: number) {',
+    '  return used;',
+    '}',
+    'true;',
+    '',
+  ].join('\n'),
+};
+
 beforeAll(() => {
   target = mkdtempSync(join(tmpdir(), 'along-lint-'));
-  cpSync(join(root, 'scripts/fixtures/lint'), target, { recursive: true });
+  for (const [relPath, content] of Object.entries(lintFixtures)) {
+    const dest = join(target, relPath);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, content);
+  }
   for (const group of ['red', 'green', 'policy', 'architecture-red']) {
     const cwd = join(target, group);
     cpSync(join(root, '.oxlintrc.json'), join(cwd, '.oxlintrc.json'));
-    mkdirSync(join(cwd, 'scripts'));
+    mkdirSync(join(cwd, 'scripts'), { recursive: true });
     cpSync(join(root, 'scripts/lint-rules.mjs'), join(cwd, 'scripts/lint-rules.mjs'));
   }
   for (const ignored of ['dist', 'node_modules', 'coverage', '.next']) {
     const dir = join(target, 'green/apps/web', ignored);
     mkdirSync(dir, { recursive: true });
-    cpSync(join(root, 'scripts/fixtures/lint/red/apps/web/bad.ts'), join(dir, 'ignored.ts'));
+    writeFileSync(join(dir, 'ignored.ts'), directClock);
   }
 });
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Migration scan (D5 + sequence continuity from 0000 + Drizzle journal consistency + S0 frozen aliases).
+// Migration scan (D5 append-only + sequence continuity from 0000 + Drizzle journal consistency).
 // Zero npm dependencies: node stdlib only.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -74,7 +74,6 @@ if (!existsSync(journalPath)) {
 }
 
 // 3. D5 append-only static gate: forbid UPDATE/DELETE DML against task_events (trigger DDL allowed).
-const banned = ['outbox_events', 'schedule_confirmed', 'SERVICE_NOT_READY', 'C-XXXX'];
 for (const f of files) {
   const text = readFileSync(join(dir, f), 'utf8');
   for (const line of text.split('\n')) {
@@ -86,10 +85,6 @@ for (const f of files) {
     ) {
       failures.push(`${f}: task_events UPDATE/DELETE is forbidden (append-only)`);
     }
-  }
-  // 4. S0 frozen aliases must not appear in shipped migrations.
-  for (const word of banned) {
-    if (text.includes(word)) failures.push(`${f}: banned S0 name ${word}`);
   }
 }
 

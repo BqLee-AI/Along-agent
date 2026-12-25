@@ -9,7 +9,6 @@
     "**/.next/**",
     "**/coverage/**",
     "**/next-env.d.ts",
-    "bun.lock",
-    "scripts/fixtures/lint/**"
+    "bun.lock"
   ]
 }

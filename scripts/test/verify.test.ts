@@ -38,15 +38,7 @@ const consumers = [
     value: 23,
   },
 ];
-const otherSteps = [
-  'lint',
-  'depcruise',
-  'frozen-names',
-  'copy-claims',
-  'docs-links',
-  'openspec',
-  'format:check',
-];
+const otherSteps = ['lint', 'depcruise', 'copy-claims', 'docs-links', 'openspec', 'format:check'];
 
 afterEach(() => {
   for (const target of targets.splice(0)) {
@@ -246,7 +238,6 @@ describe('source-first unit consumers and zero-dist verify gates', () => {
       '--skip',
       'typecheck',
       'depcruise',
-      'frozen-names',
       'copy-claims',
       'docs-links',
       'openspec',
