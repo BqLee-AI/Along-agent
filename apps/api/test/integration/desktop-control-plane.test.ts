@@ -23,7 +23,11 @@ import {
   saveDesktopApprovalInTx,
   type DesktopAgentHub,
 } from '../../src/features/desktop/public.js';
-import type { OutboundWsClient } from '../../src/features/model-providers/public.js';
+import {
+  createProvider,
+  updateProvider,
+  type OutboundWsClient,
+} from '../../src/features/model-providers/public.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -606,24 +610,15 @@ const APP_ORIGIN = process.env.APP_ORIGIN ?? 'http://localhost:3000';
       };
       hub.registerConnection(transport);
 
-      const createdProvider = await webReq(ownerS, 'POST', '/api/v1/model-providers', {
-        name: 'Skydive-Realtime-Test',
-      });
-      expect(createdProvider.status).toBe(200);
-      const providerId = (createdProvider.body!.data as { id: string }).id;
+      const createdProvider = await createProvider(db.pool, ownerS.userId, 'Skydive-Realtime-Test');
+      const providerId = createdProvider.id;
 
-      const updatedProvider = await webReq(
-        ownerS,
-        'POST',
-        `/api/v1/model-providers/${providerId}/actions/update`,
-        {
-          base_url: 'https://api.openai.com/v1',
-          credential: { action: 'replace', api_key: 'sk-skydive-secret-never-persist' },
-          realtime_protocol: 'openai_realtime_ws',
-          realtime_model: 'gpt-realtime-mini',
-        },
-      );
-      expect(updatedProvider.status).toBe(200);
+      await updateProvider(db.pool, ownerS.userId, providerId, {
+        base_url: 'https://api.openai.com/v1',
+        credential: { action: 'replace', api_key: 'sk-skydive-secret-never-persist' },
+        realtime_protocol: 'openai_realtime_ws',
+        realtime_model: 'gpt-realtime-mini',
+      });
 
       const fakeConnectWs = async (): Promise<OutboundWsClient> => ({
         sendText: () => undefined,
