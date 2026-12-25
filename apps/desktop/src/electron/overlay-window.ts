@@ -32,6 +32,7 @@ export interface ElectronOverlayWindow {
   loadURL(url: string): Promise<void> | void;
   webContents: {
     executeJavaScript(code: string): Promise<unknown> | void;
+    once?(event: string, listener: () => void): void;
   };
 }
 
@@ -125,6 +126,7 @@ export const OVERLAY_DATA_URL = `data:text/html;charset=utf-8,${encodeURICompone
  */
 export class ElectronOverlaySurface implements OverlaySurface {
   private readonly windows = new Map<string, ElectronOverlayWindow>();
+  private readonly latestItems = new Map<string, readonly ResolvedOverlayItem[]>();
 
   constructor(private readonly WindowCtor: ElectronOverlayWindowCtor) {}
 
@@ -133,6 +135,7 @@ export class ElectronOverlaySurface implements OverlaySurface {
       this.clearDisplay(bounds.display_id);
       return;
     }
+    this.latestItems.set(bounds.display_id, items);
     const win = this.ensureWindow(bounds);
     win.setBounds({ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height });
     win.setIgnoreMouseEvents(true, { forward: true });
@@ -145,6 +148,7 @@ export class ElectronOverlaySurface implements OverlaySurface {
   }
 
   clearDisplay(displayId: string): void {
+    this.latestItems.delete(displayId);
     const win = this.windows.get(displayId);
     if (!win || win.isDestroyed()) {
       this.windows.delete(displayId);
@@ -194,6 +198,16 @@ export class ElectronOverlaySurface implements OverlaySurface {
     });
     win.setIgnoreMouseEvents(true, { forward: true });
     win.setAlwaysOnTop(true, 'screen-saver');
+    win.webContents.once?.('did-finish-load', () => {
+      const pending = this.latestItems.get(bounds.display_id);
+      if (pending && pending.length > 0 && !win.isDestroyed()) {
+        void Promise.resolve(
+          win.webContents.executeJavaScript(
+            `window.__alongRenderOverlay?.(${JSON.stringify(pending)});`,
+          ),
+        ).catch(() => undefined);
+      }
+    });
     void Promise.resolve(win.loadURL(OVERLAY_DATA_URL)).catch(() => undefined);
     this.windows.set(bounds.display_id, win);
     return win;

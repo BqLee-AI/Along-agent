@@ -231,11 +231,24 @@ describe('Phase 2B Skydive guide relay, dual protocol adapters, reconnect & budg
     ).toContain('"name":"desktop_action"');
     expect(
       gemini.buildInitialFrames({
-        model: 'gemini-2.5-flash-native-audio-preview',
+        model: 'gemini-2.5-flash-native-audio-latest',
         mode: 'skydive_act',
         systemInstruction: 'act',
       })[0],
-    ).toContain('"name":"desktop_action"');
+    ).toContain('"inputAudioTranscription":{}');
+    expect(
+      gemini.parseServerFrame(
+        JSON.stringify({
+          serverContent: {
+            inputTranscription: { text: '帮我打开设置' },
+            outputTranscription: { text: '好的，我先帮你画圈标注' },
+          },
+        }),
+      ),
+    ).toEqual([
+      { kind: 'transcript', role: 'user', text: '帮我打开设置', final: true },
+      { kind: 'transcript', role: 'assistant', text: '好的，我先帮你画圈标注', final: false },
+    ]);
 
     const hub = createDesktopAgentHub();
     const relay = createDesktopSkydiveRelayManager(hub, { tickIntervalMs: 60_000 });
