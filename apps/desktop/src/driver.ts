@@ -16,7 +16,8 @@ export interface CapturedFrame {
 
 export type DriverEvent =
   | { type: 'human_takeover'; reason: string; controlGeneration: number }
-  | { type: 'hotkey_kill'; controlGeneration: number };
+  | { type: 'hotkey_kill'; controlGeneration: number }
+  | { type: 'ptt_state'; pressed: boolean };
 
 export interface DesktopDriver {
   start(): Promise<void>;
@@ -24,6 +25,7 @@ export interface DesktopDriver {
   onEvent(listener: (event: DriverEvent) => void): void;
   arm(controlGeneration?: number, thresholdPx?: number): Promise<void>;
   disarm(): Promise<void>;
+  setPushToTalkWatch?(enabled: boolean): Promise<void>;
   getDisplays(): Promise<DisplayGeometry[]>;
   getForegroundWindow(): Promise<ForegroundWindowInfo>;
   captureDisplay(displayId: string, maxEdgePx?: number): Promise<CapturedFrame>;
@@ -133,6 +135,13 @@ export class Win32HelperDriver implements DesktopDriver {
       });
       return;
     }
+    if (msg.event === 'ptt_state') {
+      this.listener?.({
+        type: 'ptt_state',
+        pressed: Boolean(msg.pressed),
+      });
+      return;
+    }
     const waiter = this.pending.shift();
     if (!waiter) return;
     clearTimeout(waiter.timer);
@@ -168,6 +177,10 @@ export class Win32HelperDriver implements DesktopDriver {
 
   async disarm(): Promise<void> {
     await this.call({ cmd: 'disarm' });
+  }
+
+  async setPushToTalkWatch(enabled: boolean): Promise<void> {
+    await this.call({ cmd: 'set_ptt', enabled });
   }
 
   async getDisplays(): Promise<DisplayGeometry[]> {

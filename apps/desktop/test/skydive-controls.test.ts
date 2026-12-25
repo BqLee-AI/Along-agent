@@ -368,4 +368,111 @@ describe('Phase 2B Skydive companion frame-diff, VAD/AEC, floating bar & hard no
     expect(confirmEvents).toEqual([`req:${approvalId}`]);
     await agent.stop();
   });
+
+  test('push_to_talk blocks bystander audio & barge-in when released, streams on Right-Ctrl or UI hold, and flushes trailing silence', async () => {
+    const sent: DesktopAgentMessage[] = [];
+    const pttWatchCalls: boolean[] = [];
+    const pttHookEvents: boolean[] = [];
+    let emitDriverEvent: ((ev: DriverEvent) => void) | null = null;
+    let clearedPlayback = 0;
+
+    const driver: DesktopDriver = {
+      async start() {},
+      async stop() {},
+      onEvent(listener) {
+        emitDriverEvent = listener;
+      },
+      async arm() {},
+      async disarm() {},
+      async setPushToTalkWatch(enabled) {
+        pttWatchCalls.push(enabled);
+      },
+      async getDisplays() {
+        return [];
+      },
+      async getForegroundWindow() {
+        return { process: 'notepad.exe', title: 'Untitled', privilege: 'standard' };
+      },
+      async captureDisplay() {
+        return { width: 1280, height: 720, screenshotBase64: '' };
+      },
+      async move() {},
+      async click() {},
+      async drag() {},
+      async scroll() {},
+      async typeText() {},
+      async pressKey() {},
+    };
+
+    const agent = new DesktopCompanionAgent({
+      appVersion: '0.3.0',
+      driver,
+      skydiveHooks: {
+        onPttActiveChange: (active) => pttHookEvents.push(active),
+        onBargeInClearPlayback: () => {
+          clearedPlayback += 1;
+        },
+      },
+      send: (msg) => sent.push(msg),
+    });
+
+    await agent.start();
+    await agent.handleServerMessage({
+      type: 'session_lease',
+      session_id: 'sky-ptt-1',
+      mode: 'skydive_act',
+      control_generation: 1,
+    });
+
+    // Switch to push_to_talk -> enables native key watcher.
+    agent.setMicMode('push_to_talk');
+    expect(pttWatchCalls.at(-1)).toBe(true);
+
+    // Assistant is speaking; loud bystander speech while PTT is NOT pressed is completely blocked.
+    await agent.handleServerMessage({
+      type: 'skydive_audio_out',
+      session_id: 'sky-ptt-1',
+      pcm16_base64: 'AAAA',
+      sample_rate: 24000,
+    });
+    const loud = makePcm16(0.6);
+    const soft = makePcm16(0.005);
+    expect(agent.pushMicrophonePcm16(loud, 16000, 1000)).toBe(false);
+    expect(agent.pushMicrophonePcm16(loud, 16000, 1020)).toBe(false);
+    expect(sent.filter((m) => m.type === 'skydive_audio_in')).toHaveLength(0);
+    expect(sent.filter((m) => m.type === 'skydive_barge_in')).toHaveLength(0);
+
+    // Global Right-Ctrl press (driver ptt_state) must NOT trigger human_takeover; it interrupts playback & streams even soft speech.
+    emitDriverEvent!({ type: 'ptt_state', pressed: true });
+    expect(agent.isPushToTalkActive()).toBe(true);
+    expect(sent.filter((m) => m.type === 'human_takeover')).toHaveLength(0);
+    expect(sent.filter((m) => m.type === 'skydive_barge_in')).toHaveLength(1);
+    expect(clearedPlayback).toBe(1);
+    expect(agent.pushMicrophonePcm16(soft, 16000, 1100)).toBe(true);
+
+    // Releasing Right-Ctrl emits 4 x 200ms zero-PCM16 silence tail frames so upstream server VAD closes the turn immediately.
+    const beforeRelease = sent.filter((m) => m.type === 'skydive_audio_in').length;
+    emitDriverEvent!({ type: 'ptt_state', pressed: false });
+    expect(agent.isPushToTalkActive()).toBe(false);
+    const afterRelease = sent.filter((m) => m.type === 'skydive_audio_in');
+    expect(afterRelease.length - beforeRelease).toBe(4);
+    const lastTail = afterRelease.at(-1)!;
+    if (lastTail.type === 'skydive_audio_in') {
+      const tailBytes = Buffer.from(lastTail.pcm16_base64, 'base64');
+      expect(tailBytes.byteLength).toBe(6400);
+      expect(tailBytes.every((b) => b === 0)).toBe(true);
+    }
+
+    // UI button hold also opens PTT; switching back to free_mic disables watcher and restores VAD.
+    agent.setPushToTalkUiPressed(true);
+    expect(agent.isPushToTalkActive()).toBe(true);
+    expect(agent.pushMicrophonePcm16(loud, 16000, 1200)).toBe(true);
+    agent.setMicMode('free_mic');
+    expect(agent.isPushToTalkActive()).toBe(false);
+    expect(pttWatchCalls.at(-1)).toBe(false);
+    expect(agent.pushMicrophonePcm16(loud, 16000, 1300)).toBe(true);
+    expect(pttHookEvents).toEqual([true, false, true, false]);
+
+    await agent.stop();
+  });
 });

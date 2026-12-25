@@ -28,6 +28,7 @@ namespace AlongWin32Helper
         private const uint MOD_CONTROL = 0x0002;
         private const uint MOD_NOREPEAT = 0x4000;
         private const uint VK_BACK = 0x08;
+        private const int VK_RCONTROL = 0xA3;
         private const int HOTKEY_ID_KILL = 1;
 
         private const uint INPUT_MOUSE = 0;
@@ -141,6 +142,7 @@ namespace AlongWin32Helper
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string lpModuleName);
         [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
         [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
         [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
         [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
@@ -160,6 +162,9 @@ namespace AlongWin32Helper
 
         private static volatile bool _armed = false;
         private static volatile bool _pausedByHuman = false;
+        private static volatile bool _pttWatchEnabled = false;
+        private static volatile bool _pttPressed = false;
+        private static volatile bool _exiting = false;
         private static int _controlGeneration = 1;
         private static int _thresholdPx = 24;
         private static bool _hasPhysicalAnchor = false;
@@ -246,6 +251,38 @@ namespace AlongWin32Helper
 
             if (hkOk) UnregisterHotKey(IntPtr.Zero, HOTKEY_ID_KILL);
             if (_hookHandle != IntPtr.Zero) UnhookWindowsHookEx(_hookHandle);
+        }
+
+        private static void StartPttWatchThread()
+        {
+            while (!_exiting)
+            {
+                if (!_pttWatchEnabled)
+                {
+                    if (_pttPressed)
+                    {
+                        _pttPressed = false;
+                        Emit(new Dictionary<string, object>
+                        {
+                            { "event", "ptt_state" },
+                            { "pressed", false }
+                        });
+                    }
+                    Thread.Sleep(120);
+                    continue;
+                }
+                bool down = (GetAsyncKeyState(VK_RCONTROL) & 0x8000) != 0;
+                if (down != _pttPressed)
+                {
+                    _pttPressed = down;
+                    Emit(new Dictionary<string, object>
+                    {
+                        { "event", "ptt_state" },
+                        { "pressed", down }
+                    });
+                }
+                Thread.Sleep(25);
+            }
         }
 
         private static List<Dictionary<string, object>> EnumDisplays()
@@ -504,6 +541,8 @@ namespace AlongWin32Helper
             var ready = new ManualResetEventSlim(false);
             var t = new Thread(() => StartHookThread(ready)) { IsBackground = true };
             t.Start();
+            var pttThread = new Thread(StartPttWatchThread) { IsBackground = true };
+            pttThread.Start();
             ready.Wait(3000);
 
             string line;
@@ -536,6 +575,21 @@ namespace AlongWin32Helper
                     {
                         _armed = false;
                         Emit(new Dictionary<string, object> { { "reply", "disarm" }, { "ok", true } });
+                    }
+                    else if (cmd == "set_ptt")
+                    {
+                        bool enabled = req.ContainsKey("enabled") && Convert.ToBoolean(req["enabled"], CultureInfo.InvariantCulture);
+                        _pttWatchEnabled = enabled;
+                        if (!enabled && _pttPressed)
+                        {
+                            _pttPressed = false;
+                            Emit(new Dictionary<string, object>
+                            {
+                                { "event", "ptt_state" },
+                                { "pressed", false }
+                            });
+                        }
+                        Emit(new Dictionary<string, object> { { "reply", "set_ptt" }, { "ok", true } });
                     }
                     else if (cmd == "capture")
                     {
@@ -607,8 +661,11 @@ namespace AlongWin32Helper
                 }
             }
 
+            _exiting = true;
+            _pttWatchEnabled = false;
             PostThreadMessage(_hookThreadId, 0x0012, IntPtr.Zero, IntPtr.Zero);
             t.Join(1000);
+            pttThread.Join(500);
         }
     }
 }

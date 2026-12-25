@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { DesktopServerMessage } from '@along/contracts';
+import type { SkydiveMicMode } from '../vad.js';
 
 export interface SkydiveBarPendingConfirmation {
   approvalId: string;
@@ -18,6 +19,8 @@ export interface SkydiveBarStatusSnapshot {
   maxDurationSec: number;
   remainingDailySec: number;
   micEnabled: boolean;
+  micMode?: SkydiveMicMode;
+  pttActive?: boolean;
   screenEnabled: boolean;
   pausedByHuman?: boolean;
   pendingConfirmation?: SkydiveBarPendingConfirmation | null;
@@ -101,6 +104,9 @@ const SKYDIVE_BAR_HTML = `<!doctype html>
     color: #f8fafc; border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 600; white-space: nowrap;
   }
   button.off { opacity: 0.55; }
+  button.mode-ptt { background: rgba(14, 116, 144, 0.85); border-color: rgba(56, 189, 248, 0.7); }
+  button.ptt-hold { background: rgba(30, 64, 175, 0.88); border-color: rgba(96, 165, 250, 0.75); }
+  button.ptt-hold.active { background: rgba(22, 163, 74, 0.95); border-color: rgba(134, 239, 172, 0.9); box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.35); }
   button.danger { background: rgba(220, 38, 38, 0.85); border-color: rgba(248, 113, 113, 0.7); }
   button.ok { background: rgba(22, 163, 74, 0.88); border-color: rgba(74, 222, 128, 0.7); }
   .confirm {
@@ -118,6 +124,8 @@ const SKYDIVE_BAR_HTML = `<!doctype html>
       <span class="pill" id="mode">Skydive 指导</span>
       <span class="timer" id="timer">00:00 / 10:00</span>
       <span class="transcript" id="transcript">正在开启麦克风…</span>
+      <button type="button" id="micModeBtn" title="切换自由麦 / 按住说话">自由麦</button>
+      <button type="button" id="pttBtn" class="ptt-hold" style="display:none" title="按住此按钮或键盘右Ctrl说话">按住说话(右Ctrl)</button>
       <button type="button" id="micBtn">麦:开</button>
       <button type="button" id="scrBtn">屏:开</button>
       <button type="button" id="resumeBtn" class="ok" style="display:none">交回控制</button>
@@ -212,18 +220,27 @@ async function ensureMicRunning(shouldRun) {
     const dot = document.getElementById('dot');
     captureProc.onaudioprocess = (ev) => {
       if (!currentState || !currentState.micEnabled || currentState.state === 'ended') return;
+      const isPtt = currentState.micMode === 'push_to_talk';
+      if (isPtt && !currentState.pttActive) {
+        if (dot) dot.classList.remove('speaking');
+        return;
+      }
       const samples = ev.inputBuffer.getChannelData(0);
       let sumSq = 0;
       for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
       const rms = Math.sqrt(sumSq / Math.max(1, samples.length));
-      if (dot) dot.classList.toggle('speaking', rms >= 0.015);
+      if (dot) dot.classList.toggle('speaking', isPtt ? Boolean(currentState.pttActive) : rms >= 0.015);
       const pcm = downsampleTo16kPcm16(samples, captureCtx.sampleRate);
       window.alongSkydive.pushAudioIn(pcm, 16000);
     };
     src.connect(captureProc);
     captureProc.connect(muteGain);
     muteGain.connect(captureCtx.destination);
-    setTranscriptFallback('麦克风已就绪，请直接说话…');
+    setTranscriptFallback(
+      currentState && currentState.micMode === 'push_to_talk'
+        ? '按住右Ctrl或按钮说话（已屏蔽旁人）'
+        : '麦克风已就绪，请直接说话…',
+    );
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);
     setTranscriptFallback('麦克风启动失败: ' + msg);
@@ -270,6 +287,31 @@ if (window.alongSkydive) {
   window.alongSkydive.onClearPlayback(() => window.__alongClearSkydivePlayback());
 }
 
+document.getElementById('micModeBtn')?.addEventListener('click', () => {
+  if (!currentState || !window.alongSkydive) return;
+  const next = currentState.micMode === 'push_to_talk' ? 'free_mic' : 'push_to_talk';
+  window.alongSkydive.setMicMode(next);
+});
+const pttBtnEl = document.getElementById('pttBtn');
+if (pttBtnEl) {
+  let holdingPtt = false;
+  const releasePtt = () => {
+    if (!holdingPtt) return;
+    holdingPtt = false;
+    window.alongSkydive?.setPttPressed(false);
+  };
+  pttBtnEl.addEventListener('pointerdown', (ev) => {
+    ev.preventDefault();
+    if (!currentState || currentState.micMode !== 'push_to_talk' || !currentState.micEnabled) return;
+    holdingPtt = true;
+    try { pttBtnEl.setPointerCapture(ev.pointerId); } catch {}
+    window.alongSkydive?.setPttPressed(true);
+  });
+  pttBtnEl.addEventListener('pointerup', releasePtt);
+  pttBtnEl.addEventListener('pointercancel', releasePtt);
+  pttBtnEl.addEventListener('lostpointercapture', releasePtt);
+  window.addEventListener('blur', releasePtt);
+}
 document.getElementById('micBtn')?.addEventListener('click', () => {
   if (!currentState || !window.alongSkydive) return;
   window.alongSkydive.setMicEnabled(!currentState.micEnabled);
@@ -301,12 +343,21 @@ window.__alongUpdateSkydiveBar = function(st) {
   const mode = document.getElementById('mode');
   const timer = document.getElementById('timer');
   const tr = document.getElementById('transcript');
+  const micModeBtn = document.getElementById('micModeBtn');
+  const pttBtn = document.getElementById('pttBtn');
   const micBtn = document.getElementById('micBtn');
   const scrBtn = document.getElementById('scrBtn');
   const resumeBtn = document.getElementById('resumeBtn');
   const confirmBar = document.getElementById('confirmBar');
   const confirmText = document.getElementById('confirmText');
-  if (dot) dot.className = 'dot' + (st.pausedByHuman ? ' paused' : st.state === 'reconnecting' ? ' reconnecting' : '');
+  const isPtt = st.micMode === 'push_to_talk';
+  const pttLive = isPtt && Boolean(st.pttActive) && Boolean(st.micEnabled);
+  if (dot) {
+    dot.className =
+      'dot' +
+      (st.pausedByHuman ? ' paused' : st.state === 'reconnecting' ? ' reconnecting' : '') +
+      (pttLive ? ' speaking' : '');
+  }
   if (mode) {
     mode.textContent = st.pausedByHuman
       ? '人工已接管'
@@ -315,9 +366,20 @@ window.__alongUpdateSkydiveBar = function(st) {
         : 'Skydive 语音直控';
   }
   if (timer) timer.textContent = fmt(st.activeSec) + ' / ' + fmt(st.maxDurationSec);
+  if (micModeBtn) {
+    micModeBtn.textContent = isPtt ? '按住说话' : '自由麦';
+    micModeBtn.className = isPtt ? 'mode-ptt' : '';
+  }
+  if (pttBtn) {
+    pttBtn.style.display = isPtt && st.micEnabled ? 'inline-block' : 'none';
+    pttBtn.textContent = pttLive ? '正在收音(松开发送)' : '按住说话(右Ctrl)';
+    pttBtn.className = pttLive ? 'ptt-hold active' : 'ptt-hold';
+  }
   if (tr) {
     if (st.pendingConfirmation) tr.textContent = '待确认: ' + st.pendingConfirmation.actionSummary;
+    else if (pttLive) tr.textContent = '正在收音，松开即发送…';
     else if (st.lastTranscript) tr.textContent = st.lastTranscript;
+    else if (isPtt && st.micEnabled) tr.textContent = '按住右Ctrl或按钮说话（已屏蔽旁人）';
     else if (micStatusText) tr.textContent = micStatusText;
   }
   if (micBtn) {
@@ -446,7 +508,7 @@ export class ElectronSkydiveBar {
   private ensureWindow(): SkydiveBarWindow {
     if (this.win && !this.win.isDestroyed()) return this.win;
     const win = new this.WindowCtor({
-      width: 680,
+      width: 820,
       height: 96,
       frame: false,
       transparent: true,

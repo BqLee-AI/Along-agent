@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { DesktopWsClient } from '../agent-client.js';
+import { DesktopWsClient, type SkydiveMicMode } from '../agent-client.js';
 import { Win32HelperDriver, type DesktopDriver } from '../driver.js';
 import { DesktopOverlayController } from '../overlay.js';
 import { ElectronOverlaySurface, type ElectronOverlayWindowCtor } from './overlay-window.js';
@@ -78,6 +78,8 @@ export interface CompanionClientHandle {
   stop(): Promise<void>;
   pushMicrophonePcm16?(pcm16Bytes: Uint8Array, sampleRate: 16000 | 24000): boolean;
   setMicEnabled?(enabled: boolean): void;
+  setMicMode?(mode: SkydiveMicMode): void;
+  setPushToTalkUiPressed?(pressed: boolean): void;
   setScreenShareEnabled?(enabled: boolean): void;
   submitSkydiveConfirmDecision?(
     approvalId: string,
@@ -192,6 +194,8 @@ export async function startElectronCompanion(
   let status: CompanionTrayStatus = activeConfig ? 'disconnected' : 'unpaired';
   let autoStartEnabled = Boolean(electron.app.getLoginItemSettings?.().openAtLogin);
   let micEnabled = true;
+  let micMode: SkydiveMicMode = 'free_mic';
+  let pttActive = false;
   let screenEnabled = true;
   let activeSkydiveMode: 'skydive_guide' | 'skydive_act' = 'skydive_guide';
   let lastBarSnapshot: SkydiveBarStatusSnapshot | null = null;
@@ -237,6 +241,16 @@ export async function startElectronCompanion(
     skydiveBar?.update(snapshot);
   };
 
+  const applyMicMode = (nextMode: SkydiveMicMode) => {
+    micMode = nextMode;
+    pttActive = false;
+    client?.setMicMode?.(micMode);
+    if (lastBarSnapshot) {
+      syncBar({ ...lastBarSnapshot, micMode, pttActive: false });
+    }
+    refreshMenu();
+  };
+
   const connectWithConfig = (cfg: DesktopPairingConfig) => {
     const driver = options.createDriver
       ? options.createDriver(helperPath)
@@ -255,6 +269,7 @@ export async function startElectronCompanion(
         overlay.clearAll();
         skydiveBar?.clearPlayback();
         skydiveBar?.hide();
+        pttActive = false;
         lastBarSnapshot = null;
       } else if (next === 'paused_by_human' && lastBarSnapshot) {
         syncBar({ ...lastBarSnapshot, pausedByHuman: true, pendingConfirmation: null });
@@ -286,6 +301,13 @@ export async function startElectronCompanion(
             if (mode === 'skydive_guide' || mode === 'skydive_act') {
               activeSkydiveMode = mode;
             }
+            pttActive = false;
+          },
+          onPttActiveChange: (active) => {
+            pttActive = active;
+            if (lastBarSnapshot) {
+              syncBar({ ...lastBarSnapshot, micMode, pttActive });
+            }
           },
           onAudioOut: (pcm16Base64, sampleRate) => {
             skydiveBar?.playAudioOut(pcm16Base64, sampleRate);
@@ -294,6 +316,9 @@ export async function startElectronCompanion(
             skydiveBar?.clearPlayback();
           },
           onStatus: (msg) => {
+            const carriedTranscript =
+              msg.state === 'ended' ? undefined : (msg.message ?? lastBarSnapshot?.lastTranscript);
+            if (msg.state === 'ended') pttActive = false;
             syncBar({
               sessionId: msg.session_id,
               mode: activeSkydiveMode,
@@ -302,10 +327,12 @@ export async function startElectronCompanion(
               maxDurationSec: msg.max_duration_sec,
               remainingDailySec: msg.remaining_daily_sec,
               micEnabled,
+              micMode,
+              pttActive,
               screenEnabled,
               pausedByHuman: status === 'paused_by_human',
               pendingConfirmation: lastBarSnapshot?.pendingConfirmation ?? null,
-              ...(msg.message ? { lastTranscript: msg.message } : {}),
+              ...(carriedTranscript ? { lastTranscript: carriedTranscript } : {}),
             });
           },
           onTranscript: (_role, text) => {
@@ -337,6 +364,7 @@ export async function startElectronCompanion(
         onStatusChange: handleStatus,
       });
     }
+    client.setMicMode?.(micMode);
     client.start();
   };
 
@@ -384,8 +412,15 @@ export async function startElectronCompanion(
     });
     ipc.on('along:skydive:set-mic', (_ev, enabled) => {
       micEnabled = Boolean(enabled);
+      if (!micEnabled) pttActive = false;
       client?.setMicEnabled?.(micEnabled);
-      if (lastBarSnapshot) syncBar({ ...lastBarSnapshot, micEnabled });
+      if (lastBarSnapshot) syncBar({ ...lastBarSnapshot, micEnabled, pttActive });
+    });
+    ipc.on('along:skydive:set-mic-mode', (_ev, mode) => {
+      applyMicMode(mode === 'push_to_talk' ? 'push_to_talk' : 'free_mic');
+    });
+    ipc.on('along:skydive:ptt-pressed', (_ev, pressed) => {
+      client?.setPushToTalkUiPressed?.(Boolean(pressed));
     });
     ipc.on('along:skydive:set-screen', (_ev, enabled) => {
       screenEnabled = Boolean(enabled);
@@ -437,6 +472,16 @@ export async function startElectronCompanion(
         {
           label: '配对设置…',
           click: () => openPairingDialog(),
+        },
+        {
+          label: '语音模式：按住说话 (右Ctrl)',
+          type: 'checkbox',
+          checked: micMode === 'push_to_talk',
+          click: (item: { checked?: boolean }) => {
+            applyMicMode(
+              (item?.checked ?? micMode !== 'push_to_talk') ? 'push_to_talk' : 'free_mic',
+            );
+          },
         },
         {
           label: '开机自动启动',
