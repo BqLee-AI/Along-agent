@@ -15,6 +15,13 @@ import {
 
 export { OutboundError, type AuthorizeDispatch, type OutboundFailure, type OutboundWsClient };
 
+function normalizedHttpOrigin(url: URL): string | null {
+  if (url.protocol === 'https:' || url.protocol === 'http:') return url.origin;
+  if (url.protocol === 'wss:') return `https://${url.host}`;
+  if (url.protocol === 'ws:') return `http://${url.host}`;
+  return null;
+}
+
 // Only literal private or loopback targets may be explicitly permitted for model
 // providers; DNS names, link-local addresses and metadata endpoints cannot enter
 // this exception, and other features (such as remote MCP) must not inherit it.
@@ -31,11 +38,12 @@ function isApprovedLocalOrigin(url: URL, address: string): boolean {
     local = address === '::1' || (first >= 0xfc00 && first <= 0xfdff);
   }
   if (!local) return false;
+  const httpOrigin = normalizedHttpOrigin(url);
   return (process.env.MODEL_PROVIDER_ALLOWED_LOCAL_ORIGINS ?? '').split(',').some((entry) => {
     try {
       const allowed = new URL(entry.trim());
       return (
-        allowed.origin === url.origin &&
+        (allowed.origin === url.origin || (httpOrigin !== null && allowed.origin === httpOrigin)) &&
         allowed.pathname === '/' &&
         !allowed.search &&
         !allowed.hash &&
@@ -48,15 +56,23 @@ function isApprovedLocalOrigin(url: URL, address: string): boolean {
   });
 }
 
-// A deployment may explicitly trust fake-IP DNS for exact model-provider HTTPS origins.
+// A deployment may explicitly trust fake-IP DNS for exact model-provider HTTPS/WSS origins.
 // TLS still authenticates the original hostname; DNS answers are pinned in platform/net.
 function isApprovedFakeDnsOrigin(url: URL, address: string): boolean {
-  if (url.protocol !== 'https:' || isIP(url.hostname) !== 0 || isIP(address) !== 4) return false;
+  if (
+    (url.protocol !== 'https:' && url.protocol !== 'wss:') ||
+    isIP(url.hostname) !== 0 ||
+    isIP(address) !== 4
+  ) {
+    return false;
+  }
   const [a, b] = address.split('.').map(Number);
   if (a !== 198 || (b !== 18 && b !== 19)) return false;
-  return (process.env.MODEL_PROVIDER_ALLOWED_FAKE_DNS_ORIGINS ?? '')
-    .split(',')
-    .some((entry) => entry.trim() === url.origin);
+  const httpsEquivalent = url.protocol === 'wss:' ? `https://${url.host}` : url.origin;
+  return (process.env.MODEL_PROVIDER_ALLOWED_FAKE_DNS_ORIGINS ?? '').split(',').some((entry) => {
+    const trimmed = entry.trim();
+    return trimmed === url.origin || trimmed === httpsEquivalent;
+  });
 }
 
 const modelProviderOutboundPolicy: OutboundAddressPolicy = {
