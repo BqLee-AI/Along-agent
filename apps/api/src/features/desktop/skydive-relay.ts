@@ -3,7 +3,9 @@ import type { Pool, PoolClient } from 'pg';
 import {
   DesktopSessionEndBodySchema,
   DesktopSkydiveStartSchema,
+  type DesktopActionPayload,
   type DesktopAgentMessage,
+  type DesktopApprovalReason,
   type DesktopSessionEndResponse,
   type DesktopSessionView,
   type DesktopSkydiveSessionResponse,
@@ -31,10 +33,19 @@ import { appendDesktopActionEvent } from './audit.js';
 import type { DesktopAgentHub } from './hub.js';
 import {
   createRealtimeUpstreamAdapter,
+  parseDesktopActionToolArgs,
   parseDrawOverlayArgs,
+  SKYDIVE_ACT_SYSTEM_INSTRUCTION,
   SKYDIVE_GUIDE_SYSTEM_INSTRUCTION,
   type RealtimeUpstreamAdapter,
+  type SkydiveSessionMode,
 } from './realtime-adapters.js';
+import {
+  buildDesktopActionPreviewOverlay,
+  computeDesktopApprovalHash,
+  evaluateDesktopActionRisk,
+  markDesktopSessionHumanTakeover,
+} from './sessions.js';
 
 const DEFAULT_DAILY_SKYDIVE_LIMIT_SEC = 3600;
 const MAX_UPSTREAM_RECONNECTS = 3;
@@ -98,10 +109,26 @@ function toSessionView(row: SessionRow): DesktopSessionView {
 
 export type RealtimeWsConnector = typeof outboundWsConnect;
 
+interface PendingSkydiveConfirmation {
+  approvalId: string;
+  presentationHash: string;
+  controlGeneration: number;
+  reason: DesktopApprovalReason;
+  foregroundApp: string | null;
+  actionSummary: string;
+  action: DesktopActionPayload;
+  claimed: boolean;
+}
+
 interface ActiveRelay {
   sessionId: string;
   ownerId: string;
   deviceId: string;
+  mode: SkydiveSessionMode;
+  appScope: string[];
+  controlGeneration: number;
+  pausedByHuman: boolean;
+  pendingConfirmation: PendingSkydiveConfirmation | null;
   target: RealtimeUpstreamTarget;
   adapter: RealtimeUpstreamAdapter;
   maxDurationSec: number;
@@ -131,11 +158,25 @@ export interface DesktopSkydiveRelayManager {
     sessionId: string;
     body: unknown;
   }): Promise<DesktopSessionEndResponse>;
+  /**
+   * Notifies an active `skydive_act` relay when the owner approves or denies a
+   * pending high-risk confirmation via the signed Web console.
+   */
+  notifyWebApprovalDecision(input: {
+    ownerId: string;
+    sessionId: string;
+    approvalId: string;
+    presentationHash: string;
+    decision: 'approve' | 'deny';
+  }): Promise<void>;
   /** Exposed for focused unit tests verifying relay lifecycle without PG16. */
   attachRelayForTest(params: {
     sessionId: string;
     ownerId: string;
     deviceId: string;
+    mode?: SkydiveSessionMode;
+    appScope?: string[];
+    controlGeneration?: number;
     target: RealtimeUpstreamTarget;
     maxDurationSec: number;
     remainingDailySec: number;
@@ -195,6 +236,21 @@ export function createDesktopSkydiveRelayManager(
   async function finalizeSession(relay: ActiveRelay, reason: string): Promise<void> {
     if (relay.closed) return;
     relay.closed = true;
+    if (relay.pendingConfirmation) {
+      const stale = relay.pendingConfirmation;
+      relay.pendingConfirmation = null;
+      hub.sendServerMessage({
+        deviceId: relay.deviceId,
+        ownerId: relay.ownerId,
+        sessionId: relay.sessionId,
+        message: {
+          type: 'skydive_confirm_cleared',
+          session_id: relay.sessionId,
+          approval_id: stale.approvalId,
+          status: 'cancelled',
+        },
+      });
+    }
     if (relay.tickTimer) {
       clearInterval(relay.tickTimer);
       relay.tickTimer = null;
@@ -233,11 +289,408 @@ export function createDesktopSkydiveRelayManager(
           sessionId: relay.sessionId,
           kind: 'session_end',
           foregroundApp: relay.lastForegroundApp,
-          summary: { mode: 'skydive_guide', active_sec: relay.activeSec, reason },
+          summary: { mode: relay.mode, active_sec: relay.activeSec, reason },
           outcome: reason,
         });
       }).catch(() => undefined);
     }
+  }
+
+  function sendToolResultSafe(
+    relay: ActiveRelay,
+    callId: string,
+    toolName: string,
+    result: Record<string, unknown>,
+  ) {
+    if (!relay.ws?.isOpen()) return;
+    try {
+      relay.ws.sendText(relay.adapter.encodeToolResult(callId, toolName, result));
+    } catch {
+      // Ignore write error on closing socket.
+    }
+  }
+
+  function clearPendingConfirmation(
+    relay: ActiveRelay,
+    status: 'approved' | 'rejected' | 'cancelled',
+  ): PendingSkydiveConfirmation | null {
+    const pending = relay.pendingConfirmation;
+    if (!pending) return null;
+    relay.pendingConfirmation = null;
+    hub.sendServerMessage({
+      deviceId: relay.deviceId,
+      ownerId: relay.ownerId,
+      sessionId: relay.sessionId,
+      message: {
+        type: 'skydive_confirm_cleared',
+        session_id: relay.sessionId,
+        approval_id: pending.approvalId,
+        status,
+      },
+    });
+    return pending;
+  }
+
+  async function dispatchSkydiveAction(
+    relay: ActiveRelay,
+    action: DesktopActionPayload,
+    source: 'direct' | 'confirmed',
+  ): Promise<Record<string, unknown>> {
+    if (relay.closed || relay.mode !== 'skydive_act') {
+      return { ok: false, error: 'DESKTOP_MODE_ACTION_FORBIDDEN' };
+    }
+    if (relay.pausedByHuman) {
+      return {
+        ok: false,
+        error: 'DESKTOP_CONTROL_TAKEN_OVER',
+        control_generation: relay.controlGeneration,
+      };
+    }
+
+    const preview = buildDesktopActionPreviewOverlay(action, 'accent');
+    if (preview) {
+      const previewSent = hub.sendOverlay({
+        deviceId: relay.deviceId,
+        ownerId: relay.ownerId,
+        sessionId: relay.sessionId,
+        primitives: [preview],
+      });
+      if (previewSent && relay.pool) {
+        void withOwnerTransaction(relay.pool, relay.ownerId, (client) =>
+          appendDesktopActionEvent(client, {
+            ownerId: relay.ownerId,
+            sessionId: relay.sessionId,
+            kind: 'overlay',
+            foregroundApp: relay.lastForegroundApp,
+            summary: { mode: relay.mode, primitive_kinds: [preview.kind], preview: true },
+            outcome: 'sent',
+          }),
+        ).catch(() => undefined);
+      }
+    }
+
+    const dispatched = await hub.dispatchCommand({
+      deviceId: relay.deviceId,
+      ownerId: relay.ownerId,
+      sessionId: relay.sessionId,
+      expectedGeneration: relay.controlGeneration,
+      command: {
+        type: 'action_request',
+        request_id: randomUUID(),
+        control_generation: relay.controlGeneration,
+        action,
+      },
+      timeoutMs: 15_000,
+    });
+
+    if (!dispatched.ok) {
+      const outcome = dispatched.code;
+      if (relay.pool) {
+        void withOwnerTransaction(relay.pool, relay.ownerId, (client) =>
+          appendDesktopActionEvent(client, {
+            ownerId: relay.ownerId,
+            sessionId: relay.sessionId,
+            kind: outcome === 'DESKTOP_CONTROL_TAKEN_OVER' ? 'human_takeover' : 'action',
+            foregroundApp: relay.lastForegroundApp,
+            summary: { mode: relay.mode, action: action.kind, source, error_code: outcome },
+            outcome,
+          }),
+        ).catch(() => undefined);
+      }
+      return {
+        ok: false,
+        error: outcome,
+        ...(outcome === 'TOOL_EFFECT_UNKNOWN'
+          ? {
+              retry_forbidden: true,
+              message: '动作已派发但回执丢失，严禁自动重试点击，请先核实当前屏幕状态。',
+            }
+          : {}),
+      };
+    }
+
+    const resp = dispatched.response;
+    if (resp.type !== 'action_result') {
+      return { ok: false, error: 'DESKTOP_ACTION_FAILED' };
+    }
+    if (resp.foreground_app) relay.lastForegroundApp = resp.foreground_app;
+    if (resp.control_generation && resp.control_generation > relay.controlGeneration) {
+      relay.controlGeneration = resp.control_generation;
+    }
+
+    if (relay.pool) {
+      void withOwnerTransaction(relay.pool, relay.ownerId, (client) =>
+        appendDesktopActionEvent(client, {
+          ownerId: relay.ownerId,
+          sessionId: relay.sessionId,
+          kind:
+            !resp.ok &&
+            (resp.error_code === 'DESKTOP_APP_BLOCKED' ||
+              resp.error_code === 'DESKTOP_ELEVATED_WINDOW_BLOCKED')
+              ? 'blocked'
+              : 'action',
+          foregroundApp: resp.foreground_app ?? relay.lastForegroundApp,
+          summary: {
+            mode: relay.mode,
+            action: action.kind,
+            source,
+            ...(resp.error_code ? { error_code: resp.error_code } : {}),
+          },
+          outcome: resp.ok ? 'ok' : (resp.error_code ?? 'failed'),
+        }),
+      ).catch(() => undefined);
+    }
+
+    return resp.ok
+      ? {
+          ok: true,
+          action: action.kind,
+          foreground_app: resp.foreground_app ?? relay.lastForegroundApp,
+          control_generation: relay.controlGeneration,
+        }
+      : {
+          ok: false,
+          error: resp.error_code ?? 'DESKTOP_ACTION_FAILED',
+          ...(resp.message ? { message: resp.message } : {}),
+          ...(resp.foreground_app ? { foreground_app: resp.foreground_app } : {}),
+        };
+  }
+
+  async function handleSkydiveActToolCall(
+    relay: ActiveRelay,
+    callId: string,
+    args: unknown,
+  ): Promise<void> {
+    const parsed = parseDesktopActionToolArgs(args);
+    if (!parsed) {
+      sendToolResultSafe(relay, callId, 'desktop_action', {
+        ok: false,
+        error: 'INVALID_DESKTOP_ACTION',
+      });
+      return;
+    }
+
+    if (parsed.kind === 'observe') {
+      const dispatched = await hub.dispatchCommand({
+        deviceId: relay.deviceId,
+        ownerId: relay.ownerId,
+        sessionId: relay.sessionId,
+        expectedGeneration: relay.controlGeneration,
+        command: {
+          type: 'observe_request',
+          request_id: randomUUID(),
+          ...(parsed.displayId ? { display_id: parsed.displayId } : {}),
+        },
+        timeoutMs: 12_000,
+      });
+      if (!dispatched.ok || dispatched.response.type !== 'observe_result') {
+        const errorCode = !dispatched.ok
+          ? dispatched.code
+          : dispatched.response.type === 'action_result'
+            ? (dispatched.response.error_code ?? 'DESKTOP_ACTION_FAILED')
+            : 'DESKTOP_ACTION_FAILED';
+        sendToolResultSafe(relay, callId, 'desktop_action', {
+          ok: false,
+          error: errorCode,
+        });
+        return;
+      }
+      const obs = dispatched.response;
+      relay.lastForegroundApp = obs.foreground_app;
+      if (relay.ws?.isOpen() && obs.screenshot_base64) {
+        try {
+          relay.ws.sendText(
+            relay.adapter.encodeVideoFrame(obs.screenshot_base64, {
+              displayId: obs.display_id,
+              foregroundApp: obs.foreground_app,
+            }),
+          );
+        } catch {
+          // Best-effort frame push.
+        }
+      }
+      sendToolResultSafe(relay, callId, 'desktop_action', {
+        ok: true,
+        capture_id: obs.capture_id,
+        display_id: obs.display_id,
+        foreground_app: obs.foreground_app,
+        foreground_title: obs.foreground_title,
+      });
+      return;
+    }
+
+    if (relay.pausedByHuman) {
+      sendToolResultSafe(relay, callId, 'desktop_action', {
+        ok: false,
+        error: 'DESKTOP_CONTROL_TAKEN_OVER',
+        control_generation: relay.controlGeneration,
+      });
+      return;
+    }
+
+    const risk = evaluateDesktopActionRisk({
+      action: parsed.payload,
+      foregroundApp: relay.lastForegroundApp,
+      appScope: relay.appScope,
+      targetLabel: parsed.targetLabel,
+      riskHint: parsed.riskHint,
+    });
+
+    if (risk.requiresApproval) {
+      // Cancel any superseded pending confirmation before creating the new frozen approval.
+      clearPendingConfirmation(relay, 'cancelled');
+      const approvalId = randomUUID();
+      const presentationHash = computeDesktopApprovalHash({
+        ownerId: relay.ownerId,
+        runId: relay.sessionId,
+        sessionId: relay.sessionId,
+        deviceId: relay.deviceId,
+        controlGeneration: relay.controlGeneration,
+        reason: risk.reason,
+        foregroundApp: relay.lastForegroundApp,
+        action: parsed.payload,
+      });
+      const pending: PendingSkydiveConfirmation = {
+        approvalId,
+        presentationHash,
+        controlGeneration: relay.controlGeneration,
+        reason: risk.reason,
+        foregroundApp: relay.lastForegroundApp,
+        actionSummary: risk.actionSummary,
+        action: parsed.payload,
+        claimed: false,
+      };
+      relay.pendingConfirmation = pending;
+
+      const warnPreview = buildDesktopActionPreviewOverlay(parsed.payload, 'warning');
+      if (warnPreview) {
+        hub.sendOverlay({
+          deviceId: relay.deviceId,
+          ownerId: relay.ownerId,
+          sessionId: relay.sessionId,
+          primitives: [warnPreview],
+        });
+      }
+
+      if (relay.pool) {
+        await withOwnerTransaction(relay.pool, relay.ownerId, (client) =>
+          appendDesktopActionEvent(client, {
+            ownerId: relay.ownerId,
+            sessionId: relay.sessionId,
+            kind: 'approval_wait',
+            foregroundApp: pending.foregroundApp,
+            summary: {
+              mode: relay.mode,
+              approval_id: pending.approvalId,
+              presentation_hash: pending.presentationHash,
+              control_generation: pending.controlGeneration,
+              reason: pending.reason,
+              action_summary: pending.actionSummary,
+            },
+            outcome: 'pending',
+          }),
+        ).catch(() => undefined);
+      }
+
+      hub.sendServerMessage({
+        deviceId: relay.deviceId,
+        ownerId: relay.ownerId,
+        sessionId: relay.sessionId,
+        message: {
+          type: 'skydive_confirm_request',
+          session_id: relay.sessionId,
+          approval_id: pending.approvalId,
+          presentation_hash: pending.presentationHash,
+          control_generation: pending.controlGeneration,
+          reason: pending.reason,
+          foreground_app: pending.foregroundApp,
+          action_summary: pending.actionSummary,
+        },
+      });
+
+      sendToolResultSafe(relay, callId, 'desktop_action', {
+        ok: false,
+        status: 'awaiting_user_confirmation',
+        approval_id: pending.approvalId,
+        reason: pending.reason,
+        action_summary: pending.actionSummary,
+      });
+      return;
+    }
+
+    const result = await dispatchSkydiveAction(relay, parsed.payload, 'direct');
+    sendToolResultSafe(relay, callId, 'desktop_action', result);
+  }
+
+  async function settlePendingConfirmation(
+    relay: ActiveRelay,
+    input: {
+      approvalId: string;
+      presentationHash: string;
+      decision: 'approve' | 'deny';
+      source: 'web' | 'companion';
+    },
+  ): Promise<void> {
+    const pending = relay.pendingConfirmation;
+    if (
+      !pending ||
+      pending.claimed ||
+      pending.approvalId !== input.approvalId ||
+      pending.presentationHash !== input.presentationHash
+    ) {
+      return;
+    }
+    if (
+      input.decision === 'approve' &&
+      (relay.pausedByHuman || pending.controlGeneration !== relay.controlGeneration)
+    ) {
+      clearPendingConfirmation(relay, 'cancelled');
+      return;
+    }
+
+    // Mark claimed and clear BEFORE any WS dispatch to enforce at-most-once execution.
+    pending.claimed = true;
+    clearPendingConfirmation(relay, input.decision === 'approve' ? 'approved' : 'rejected');
+
+    if (relay.pool && input.source === 'companion') {
+      await withOwnerTransaction(relay.pool, relay.ownerId, (client) =>
+        appendDesktopActionEvent(client, {
+          ownerId: relay.ownerId,
+          sessionId: relay.sessionId,
+          kind: 'approval_wait',
+          foregroundApp: pending.foregroundApp,
+          summary: {
+            approval_id: pending.approvalId,
+            presentation_hash: pending.presentationHash,
+            control_generation: pending.controlGeneration,
+            decided_by: 'companion',
+          },
+          outcome: input.decision === 'approve' ? 'approved' : 'rejected',
+        }),
+      ).catch(() => undefined);
+    }
+
+    if (input.decision === 'deny') return;
+
+    if (relay.pool) {
+      await withOwnerTransaction(relay.pool, relay.ownerId, (client) =>
+        appendDesktopActionEvent(client, {
+          ownerId: relay.ownerId,
+          sessionId: relay.sessionId,
+          kind: 'approval_wait',
+          foregroundApp: pending.foregroundApp,
+          summary: {
+            approval_id: pending.approvalId,
+            presentation_hash: pending.presentationHash,
+            control_generation: pending.controlGeneration,
+            source: input.source,
+          },
+          outcome: 'claimed',
+        }),
+      ).catch(() => undefined);
+    }
+
+    await dispatchSkydiveAction(relay, pending.action, 'confirmed');
   }
 
   async function connectUpstream(relay: ActiveRelay, resumeSummary?: string): Promise<void> {
@@ -300,20 +753,20 @@ export function createDesktopSkydiveRelayManager(
           continue;
         }
         if (ev.kind === 'tool_call') {
+          if (ev.name === 'desktop_action' && relay.mode === 'skydive_act') {
+            void handleSkydiveActToolCall(relay, ev.callId, ev.args);
+            continue;
+          }
           if (ev.name !== 'draw_overlay') {
             // Hard guardrail: skydive_guide ONLY permits draw_overlay, never input injection.
-            try {
-              ws.sendText(
-                relay.adapter.encodeToolResult(ev.callId, ev.name, {
-                  ok: false,
-                  error: 'DESKTOP_MODE_ACTION_FORBIDDEN',
-                  message:
-                    'skydive_guide mode strictly forbids input injection; use draw_overlay only.',
-                }),
-              );
-            } catch {
-              // Ignore write error on closing socket.
-            }
+            sendToolResultSafe(relay, ev.callId, ev.name, {
+              ok: false,
+              error: 'DESKTOP_MODE_ACTION_FORBIDDEN',
+              message:
+                relay.mode === 'skydive_guide'
+                  ? 'skydive_guide mode strictly forbids input injection; use draw_overlay only.'
+                  : `unsupported realtime tool: ${ev.name}`,
+            });
             if (relay.pool) {
               void withOwnerTransaction(relay.pool, relay.ownerId, (client) =>
                 appendDesktopActionEvent(client, {
@@ -321,7 +774,11 @@ export function createDesktopSkydiveRelayManager(
                   sessionId: relay.sessionId,
                   kind: 'blocked',
                   foregroundApp: relay.lastForegroundApp,
-                  summary: { tool_name: ev.name, error_code: 'DESKTOP_MODE_ACTION_FORBIDDEN' },
+                  summary: {
+                    mode: relay.mode,
+                    tool_name: ev.name,
+                    error_code: 'DESKTOP_MODE_ACTION_FORBIDDEN',
+                  },
                   outcome: 'DESKTOP_MODE_ACTION_FORBIDDEN',
                 }),
               ).catch(() => undefined);
@@ -330,16 +787,10 @@ export function createDesktopSkydiveRelayManager(
           }
           const primitives = parseDrawOverlayArgs(ev.args);
           if (!primitives) {
-            try {
-              ws.sendText(
-                relay.adapter.encodeToolResult(ev.callId, ev.name, {
-                  ok: false,
-                  error: 'INVALID_OVERLAY_PRIMITIVES',
-                }),
-              );
-            } catch {
-              // Ignore write error.
-            }
+            sendToolResultSafe(relay, ev.callId, ev.name, {
+              ok: false,
+              error: 'INVALID_OVERLAY_PRIMITIVES',
+            });
             continue;
           }
           const sent = hub.sendOverlay({
@@ -348,16 +799,10 @@ export function createDesktopSkydiveRelayManager(
             sessionId: relay.sessionId,
             primitives,
           });
-          try {
-            ws.sendText(
-              relay.adapter.encodeToolResult(ev.callId, ev.name, {
-                ok: sent,
-                rendered_count: sent ? primitives.length : 0,
-              }),
-            );
-          } catch {
-            // Ignore write error.
-          }
+          sendToolResultSafe(relay, ev.callId, ev.name, {
+            ok: sent,
+            rendered_count: sent ? primitives.length : 0,
+          });
           if (sent && relay.pool) {
             void withOwnerTransaction(relay.pool, relay.ownerId, (client) =>
               appendDesktopActionEvent(client, {
@@ -366,7 +811,7 @@ export function createDesktopSkydiveRelayManager(
                 kind: 'overlay',
                 foregroundApp: relay.lastForegroundApp,
                 summary: {
-                  mode: 'skydive_guide',
+                  mode: relay.mode,
                   primitive_kinds: primitives.map((p) => p.kind),
                   count: primitives.length,
                 },
@@ -403,7 +848,11 @@ export function createDesktopSkydiveRelayManager(
 
     const initialFrames = relay.adapter.buildInitialFrames({
       model: relay.target.model,
-      systemInstruction: SKYDIVE_GUIDE_SYSTEM_INSTRUCTION,
+      mode: relay.mode,
+      systemInstruction:
+        relay.mode === 'skydive_act'
+          ? SKYDIVE_ACT_SYSTEM_INSTRUCTION
+          : SKYDIVE_GUIDE_SYSTEM_INSTRUCTION,
       ...(resumeSummary ? { resumeSummary } : {}),
     });
     for (const frame of initialFrames) {
@@ -445,6 +894,63 @@ export function createDesktopSkydiveRelayManager(
       void finalizeSession(relay, 'hotkey_kill');
       return;
     }
+    if (msg.type === 'human_takeover') {
+      relay.pausedByHuman = true;
+      relay.controlGeneration = Math.max(relay.controlGeneration + 1, msg.control_generation);
+      clearPendingConfirmation(relay, 'cancelled');
+      if (relay.pool) {
+        void withOwnerTransaction(relay.pool, relay.ownerId, (client) =>
+          markDesktopSessionHumanTakeover(client, {
+            ownerId: relay.ownerId,
+            sessionId: relay.sessionId,
+            controlGeneration: relay.controlGeneration,
+            reason: msg.reason,
+          }),
+        ).catch(() => undefined);
+      }
+      return;
+    }
+    if (msg.type === 'skydive_resume_control' && msg.session_id === relay.sessionId) {
+      const resumedGen = hub.resumeFromHumanTakeover(
+        relay.deviceId,
+        relay.sessionId,
+        msg.control_generation,
+      );
+      if (resumedGen !== null) {
+        relay.pausedByHuman = false;
+        relay.controlGeneration = resumedGen;
+        if (relay.pool) {
+          void withOwnerTransaction(relay.pool, relay.ownerId, (client) =>
+            client.query(
+              `UPDATE desktop_sessions
+                  SET status = 'active', control_generation = GREATEST(control_generation, $3)
+                WHERE id = $1 AND owner_id = $2 AND status = 'paused_by_human'`,
+              [relay.sessionId, relay.ownerId, resumedGen],
+            ),
+          ).catch(() => undefined);
+        }
+        hub.sendServerMessage({
+          deviceId: relay.deviceId,
+          ownerId: relay.ownerId,
+          sessionId: relay.sessionId,
+          message: {
+            type: 'skydive_control_resumed',
+            session_id: relay.sessionId,
+            control_generation: resumedGen,
+          },
+        });
+      }
+      return;
+    }
+    if (msg.type === 'skydive_confirm_decision' && msg.session_id === relay.sessionId) {
+      void settlePendingConfirmation(relay, {
+        approvalId: msg.approval_id,
+        presentationHash: msg.presentation_hash,
+        decision: msg.decision,
+        source: 'companion',
+      });
+      return;
+    }
     if (msg.type === 'skydive_blocked' && msg.session_id === relay.sessionId) {
       relay.lastForegroundApp = msg.foreground_app;
       if (relay.pool) {
@@ -454,7 +960,7 @@ export function createDesktopSkydiveRelayManager(
             sessionId: relay.sessionId,
             kind: 'blocked',
             foregroundApp: msg.foreground_app,
-            summary: { mode: 'skydive_guide', error_code: msg.error_code },
+            summary: { mode: relay.mode, error_code: msg.error_code },
             outcome: msg.error_code,
           }),
         ).catch(() => undefined);
@@ -462,6 +968,8 @@ export function createDesktopSkydiveRelayManager(
       return;
     }
     if (msg.type === 'skydive_barge_in' && msg.session_id === relay.sessionId) {
+      // Mid-utterance redirection cancels any unconfirmed queued action cleanly.
+      clearPendingConfirmation(relay, 'cancelled');
       const cancelFrame = relay.adapter.encodeBargeIn();
       if (cancelFrame && relay.ws?.isOpen()) {
         try {
@@ -523,8 +1031,11 @@ export function createDesktopSkydiveRelayManager(
       const {
         device_id: deviceId,
         provider_id: providerId,
+        mode: requestedMode,
+        app_scope: requestedAppScope,
         max_duration_sec: requestedMaxSec,
       } = parsed.data;
+      const appScope = requestedAppScope ?? [];
 
       // Resolve realtime provider config first (decodes API key server-side only).
       const providerConfig = await resolveRealtimeProviderConfig(pool, actor.ownerId, providerId);
@@ -584,9 +1095,17 @@ export function createDesktopSkydiveRelayManager(
                id, owner_id, device_id, run_id, mode, model_binding_json,
                app_scope_json, control_generation, max_duration_sec, active_sec, status
              )
-             VALUES ($1, $2, $3, NULL, 'skydive_guide', $4::jsonb, '[]'::jsonb, 1, $5, 0, 'active')
+             VALUES ($1, $2, $3, NULL, $4, $5::jsonb, $6::jsonb, 1, $7, 0, 'active')
              RETURNING id, device_id, run_id, mode, control_generation, status, started_at, ended_at`,
-            [sessionId, actor.ownerId, deviceId, JSON.stringify(modelBindingJson), effectiveMaxSec],
+            [
+              sessionId,
+              actor.ownerId,
+              deviceId,
+              requestedMode,
+              JSON.stringify(modelBindingJson),
+              JSON.stringify(appScope),
+              effectiveMaxSec,
+            ],
           );
           return inserted.rows[0]!;
         } catch (err) {
@@ -603,7 +1122,7 @@ export function createDesktopSkydiveRelayManager(
         deviceId,
         ownerId: actor.ownerId,
         sessionId: row.id,
-        mode: 'skydive_guide',
+        mode: requestedMode,
       });
       if (!lease.ok) {
         await withOwnerTransaction(pool, actor.ownerId, async (client) => {
@@ -625,6 +1144,11 @@ export function createDesktopSkydiveRelayManager(
         sessionId: row.id,
         ownerId: actor.ownerId,
         deviceId,
+        mode: requestedMode,
+        appScope,
+        controlGeneration: lease.controlGeneration,
+        pausedByHuman: false,
+        pendingConfirmation: null,
         target,
         adapter: createRealtimeUpstreamAdapter(target.protocol),
         maxDurationSec: effectiveMaxSec,
@@ -733,10 +1257,30 @@ export function createDesktopSkydiveRelayManager(
       return { ended: true, session: toSessionView(row) };
     },
 
+    async notifyWebApprovalDecision({
+      ownerId,
+      sessionId,
+      approvalId,
+      presentationHash,
+      decision,
+    }) {
+      const relay = relaysBySession.get(sessionId);
+      if (!relay || relay.closed || relay.ownerId !== ownerId) return;
+      await settlePendingConfirmation(relay, {
+        approvalId,
+        presentationHash,
+        decision,
+        source: 'web',
+      });
+    },
+
     async attachRelayForTest({
       sessionId,
       ownerId,
       deviceId,
+      mode = 'skydive_guide',
+      appScope = [],
+      controlGeneration = 1,
       target,
       maxDurationSec,
       remainingDailySec,
@@ -746,6 +1290,11 @@ export function createDesktopSkydiveRelayManager(
         sessionId,
         ownerId,
         deviceId,
+        mode,
+        appScope,
+        controlGeneration,
+        pausedByHuman: false,
+        pendingConfirmation: null,
         target,
         adapter: createRealtimeUpstreamAdapter(target.protocol),
         maxDurationSec,

@@ -32,6 +32,7 @@ export {
   type DesktopWsUpgradeDeps,
 } from './ws-upgrade.js';
 export {
+  buildDesktopActionPreviewOverlay,
   claimDesktopApprovalRelease,
   computeDesktopApprovalHash,
   decideDesktopApproval,
@@ -49,11 +50,15 @@ export {
 } from './sessions.js';
 export {
   createRealtimeUpstreamAdapter,
+  parseDesktopActionToolArgs,
   parseDrawOverlayArgs,
+  SKYDIVE_ACT_SYSTEM_INSTRUCTION,
   SKYDIVE_GUIDE_SYSTEM_INSTRUCTION,
+  type ParsedDesktopActionToolCall,
   type RealtimeNormalizedEvent,
   type RealtimeProtocolKind,
   type RealtimeUpstreamAdapter,
+  type SkydiveSessionMode,
 } from './realtime-adapters.js';
 export {
   createDesktopSkydiveRelayManager,

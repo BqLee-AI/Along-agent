@@ -70,6 +70,11 @@ export interface DesktopAgentHub {
   }): AcquireLeaseResult;
   releaseLease(deviceId: string, sessionId: string, reason?: string): void;
   recordHumanTakeover(deviceId: string, reason: string, reportedGeneration?: number): number | null;
+  resumeFromHumanTakeover(
+    deviceId: string,
+    sessionId: string,
+    reportedGeneration?: number,
+  ): number | null;
   handleIncomingMessage(deviceId: string, rawText: string): DesktopAgentMessage | null;
   onIncomingMessage(
     listener: (deviceId: string, ownerId: string, msg: DesktopAgentMessage) => void,
@@ -237,6 +242,17 @@ export function createDesktopAgentHub(): DesktopAgentHub {
       // Pending actions issued under the superseded generation must not be retried.
       failAllPending(entry, 'DESKTOP_CONTROL_TAKEN_OVER');
       return nextGen;
+    },
+
+    resumeFromHumanTakeover(deviceId, sessionId, reportedGeneration) {
+      const entry = devices.get(deviceId);
+      if (!entry || !entry.lease || entry.lease.sessionId !== sessionId) return null;
+      if (reportedGeneration && reportedGeneration > entry.controlGeneration) {
+        entry.controlGeneration = reportedGeneration;
+      }
+      entry.lease.controlGeneration = entry.controlGeneration;
+      entry.lease.pausedByHuman = false;
+      return entry.controlGeneration;
     },
 
     handleIncomingMessage(deviceId, rawText) {

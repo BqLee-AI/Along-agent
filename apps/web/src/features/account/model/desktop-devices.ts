@@ -94,8 +94,14 @@ export async function listRealtimeDesktopProviders(signal?: AbortSignal): Promis
   );
 }
 
-export async function startSkydiveGuideSession(
-  input: { device_id: string; provider_id: string; max_duration_sec?: number },
+export async function startSkydiveSession(
+  input: {
+    device_id: string;
+    provider_id: string;
+    mode?: 'skydive_guide' | 'skydive_act';
+    app_scope?: string[];
+    max_duration_sec?: number;
+  },
   signal?: AbortSignal,
 ): Promise<DesktopSkydiveSessionResponse> {
   const data = await postWithCsrf(
@@ -104,6 +110,14 @@ export async function startSkydiveGuideSession(
     signal,
   );
   return DesktopSkydiveSessionResponseSchema.parse(data);
+}
+
+export function parseAppScopeInput(raw: string): string[] {
+  return raw
+    .split(/[,，\s]+/u)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+    .slice(0, 32);
 }
 
 export async function endDesktopSession(

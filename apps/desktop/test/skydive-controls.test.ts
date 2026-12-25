@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { DesktopAgentMessage } from '@along/contracts';
 import { DesktopCompanionAgent } from '../src/agent-client.js';
-import type { DesktopDriver, ForegroundWindowInfo } from '../src/driver.js';
+import type { DesktopDriver, DriverEvent, ForegroundWindowInfo } from '../src/driver.js';
 import { FrameDiffThrottler } from '../src/frame-diff.js';
 import { AudioVadGate } from '../src/vad.js';
 import {
@@ -220,6 +220,140 @@ describe('Phase 2B Skydive companion frame-diff, VAD/AEC, floating bar & hard no
     expect(capturedOpts!.focusable).toBe(false);
     expect(capturedOpts!.alwaysOnTop).toBe(true);
     bar.dispose();
+    await agent.stop();
+  });
+
+  test('skydive_act allows controlled clicks, confirms high-risk actions, and enforces takeover/blacklist', async () => {
+    const sent: DesktopAgentMessage[] = [];
+    const clicks: Array<[number, number]> = [];
+    let emitDriverEvent: ((ev: DriverEvent) => void) | null = null;
+    let fg: ForegroundWindowInfo = {
+      process: 'notepad.exe',
+      title: 'Untitled',
+      privilege: 'standard',
+    };
+    const driver: DesktopDriver = {
+      async start() {},
+      async stop() {},
+      async arm() {},
+      async disarm() {},
+      async getDisplays() {
+        return [
+          {
+            display_id: 'DISPLAY1',
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale: 1,
+            primary: true,
+          },
+        ];
+      },
+      async getForegroundWindow() {
+        return fg;
+      },
+      async captureDisplay() {
+        return { width: 1280, height: 720, screenshotBase64: '/9j/act-frame' };
+      },
+      async click(x, y) {
+        clicks.push([x, y]);
+      },
+      async move() {},
+      async drag() {},
+      async scroll() {},
+      async typeText() {},
+      async pressKey() {},
+      onEvent(listener) {
+        emitDriverEvent = listener;
+        return () => {
+          emitDriverEvent = null;
+        };
+      },
+    };
+
+    const confirmEvents: string[] = [];
+    const agent = new DesktopCompanionAgent({
+      appVersion: '0.3.0',
+      driver,
+      send: (m) => sent.push(m),
+      skydiveHooks: {
+        onConfirmRequest: (req) => confirmEvents.push(`req:${req.approval_id}`),
+        onConfirmCleared: (clr) => confirmEvents.push(`clr:${clr.status}`),
+      },
+    });
+    await agent.start();
+    await agent.handleServerMessage({
+      type: 'session_lease',
+      session_id: 'sky-act-1',
+      mode: 'skydive_act',
+      control_generation: 1,
+    });
+
+    // Controlled click executes in skydive_act.
+    await agent.handleServerMessage({
+      type: 'action_request',
+      request_id: 'act-ok',
+      control_generation: 1,
+      action: { kind: 'click', display_id: 'DISPLAY1', x_norm: 500, y_norm: 500 },
+    });
+    expect(clicks).toHaveLength(1);
+
+    // High-risk confirmation round-trip.
+    const approvalId = '11111111-1111-4111-8111-111111111111';
+    const hash = 'a'.repeat(64);
+    await agent.handleServerMessage({
+      type: 'skydive_confirm_request',
+      session_id: 'sky-act-1',
+      approval_id: approvalId,
+      presentation_hash: hash,
+      control_generation: 1,
+      reason: 'high_risk_action',
+      foreground_app: 'notepad.exe',
+      action_summary: '点击高风险目标: 确认发送',
+    });
+    expect(agent.submitSkydiveConfirmDecision(approvalId, hash, 'approve')).toBe(true);
+    expect(sent.at(-1)).toMatchObject({
+      type: 'skydive_confirm_decision',
+      approval_id: approvalId,
+      decision: 'approve',
+    });
+
+    // Physical takeover blocks stale generation until explicit resume.
+    emitDriverEvent!({ type: 'human_takeover', reason: 'human_mouse_move', controlGeneration: 2 });
+    await agent.handleServerMessage({
+      type: 'action_request',
+      request_id: 'act-stale',
+      control_generation: 1,
+      action: { kind: 'click', display_id: 'DISPLAY1', x_norm: 100, y_norm: 100 },
+    });
+    expect(sent.at(-1)).toMatchObject({
+      type: 'action_result',
+      request_id: 'act-stale',
+      ok: false,
+      error_code: 'DESKTOP_CONTROL_TAKEN_OVER',
+    });
+    expect(await agent.resumeControlAfterTakeover()).toBe(true);
+    expect(sent.at(-1)).toMatchObject({
+      type: 'skydive_resume_control',
+      control_generation: 2,
+    });
+
+    // Local blacklist still blocks action_request in skydive_act.
+    fg = { process: 'Bitwarden.exe', title: 'Vault', privilege: 'standard' };
+    await agent.handleServerMessage({
+      type: 'action_request',
+      request_id: 'act-blocked',
+      control_generation: 2,
+      action: { kind: 'click', display_id: 'DISPLAY1', x_norm: 200, y_norm: 200 },
+    });
+    expect(sent.at(-1)).toMatchObject({
+      type: 'action_result',
+      request_id: 'act-blocked',
+      ok: false,
+      error_code: 'DESKTOP_APP_BLOCKED',
+    });
+    expect(confirmEvents).toEqual([`req:${approvalId}`]);
     await agent.stop();
   });
 });

@@ -8,6 +8,8 @@ import {
   type DesktopApprovalDecision,
   type DesktopApprovalReason,
   type DesktopApprovalReference,
+  type DesktopOverlayColor,
+  type DesktopOverlayPrimitive,
   type DesktopSessionList,
   type DesktopSessionMode,
   type DesktopSessionStatus,
@@ -27,6 +29,49 @@ import {
 import { lockViewerAccess, readViewerAccess, type Actor } from '../identity/public.js';
 import { appendDesktopActionEvent } from './audit.js';
 import type { DesktopAgentHub } from './hub.js';
+
+/**
+ * Builds a short-TTL declarative preview highlight for spatial pointer/drag/scroll
+ * actions so the user can visually see where an upcoming action will land.
+ * Returns null for non-spatial actions (`type_text`, `press_key`, `wait`).
+ */
+export function buildDesktopActionPreviewOverlay(
+  wireAction: DesktopActionPayload,
+  color: DesktopOverlayColor = 'accent',
+): DesktopOverlayPrimitive | null {
+  if (
+    wireAction.kind === 'click' ||
+    wireAction.kind === 'double_click' ||
+    wireAction.kind === 'right_click' ||
+    wireAction.kind === 'move' ||
+    wireAction.kind === 'scroll'
+  ) {
+    return {
+      kind: 'pulse_ring',
+      display_id: wireAction.display_id,
+      x_norm: wireAction.x_norm,
+      y_norm: wireAction.y_norm,
+      radius_norm: 22,
+      label: wireAction.kind,
+      color,
+      ttl_ms: color === 'accent' ? 1400 : 4000,
+    };
+  }
+  if (wireAction.kind === 'drag') {
+    return {
+      kind: 'arrow',
+      display_id: wireAction.display_id,
+      from_x_norm: wireAction.from_x_norm,
+      from_y_norm: wireAction.from_y_norm,
+      to_x_norm: wireAction.to_x_norm,
+      to_y_norm: wireAction.to_y_norm,
+      label: 'drag',
+      color,
+      ttl_ms: color === 'accent' ? 1600 : 4000,
+    };
+  }
+  return null;
+}
 
 /** Converts a `desktop_use` tool action into the wire `DesktopActionPayload` dispatched over WS. */
 export function toDesktopActionPayload(action: DesktopUseAction): DesktopActionPayload | null {

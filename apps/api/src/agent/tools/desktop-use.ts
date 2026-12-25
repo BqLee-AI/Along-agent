@@ -5,10 +5,10 @@ import {
   DesktopUsePayloadSchema,
   type DesktopActionPayload,
   type DesktopApprovalReference,
-  type DesktopOverlayPrimitive,
 } from '@along/contracts';
 import {
   appendDesktopActionEvent,
+  buildDesktopActionPreviewOverlay,
   claimDesktopApprovalRelease,
   computeDesktopApprovalHash,
   ensureDesktopTurnSession,
@@ -138,47 +138,8 @@ async function readLatestObservedForegroundApp(
   return rows[0]?.fg ?? null;
 }
 
-/**
- * Builds a short-TTL declarative preview highlight for pointer/drag/scroll actions
- * so the user can visually see where a turn-based action is about to land.
- * Returns null for non-spatial actions (`type_text`, `press_key`, `wait`).
- */
-export function buildActionPreviewOverlay(
-  wireAction: DesktopActionPayload,
-): DesktopOverlayPrimitive | null {
-  if (
-    wireAction.kind === 'click' ||
-    wireAction.kind === 'double_click' ||
-    wireAction.kind === 'right_click' ||
-    wireAction.kind === 'move' ||
-    wireAction.kind === 'scroll'
-  ) {
-    return {
-      kind: 'pulse_ring',
-      display_id: wireAction.display_id,
-      x_norm: wireAction.x_norm,
-      y_norm: wireAction.y_norm,
-      radius_norm: 22,
-      label: wireAction.kind,
-      color: 'accent',
-      ttl_ms: 1400,
-    };
-  }
-  if (wireAction.kind === 'drag') {
-    return {
-      kind: 'arrow',
-      display_id: wireAction.display_id,
-      from_x_norm: wireAction.from_x_norm,
-      from_y_norm: wireAction.from_y_norm,
-      to_x_norm: wireAction.to_x_norm,
-      to_y_norm: wireAction.to_y_norm,
-      label: 'drag',
-      color: 'accent',
-      ttl_ms: 1600,
-    };
-  }
-  return null;
-}
+/** Re-exported from `features/desktop` so turn-based and Skydive Act share one preview geometry. */
+export const buildActionPreviewOverlay = buildDesktopActionPreviewOverlay;
 
 export async function invokeDesktopUse(
   pool: Pool,

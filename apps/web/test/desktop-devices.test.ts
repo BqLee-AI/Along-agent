@@ -3,6 +3,7 @@ import type { DesktopActionEventView, ProviderView } from '@along/contracts';
 import {
   extractPendingDesktopApprovals,
   filterRealtimeDesktopProviders,
+  parseAppScopeInput,
 } from '../src/features/account/model/desktop-devices.js';
 
 const SESS = '11111111-1111-4111-8111-111111111111';
@@ -92,5 +93,14 @@ describe('desktop-devices web model helpers', () => {
       { ...base, id: '44444444-4444-4444-8444-444444444444', realtime_protocol: undefined },
     ]);
     expect(filtered.map((item) => item.id)).toEqual([APP_A]);
+  });
+
+  test('parseAppScopeInput splits English/Chinese commas and whitespace cleanly', () => {
+    expect(parseAppScopeInput(' notepad.exe, excel.exe，WeChat.exe  ')).toEqual([
+      'notepad.exe',
+      'excel.exe',
+      'WeChat.exe',
+    ]);
+    expect(parseAppScopeInput('   ')).toEqual([]);
   });
 });

@@ -1,9 +1,9 @@
 ## 1. Phase 3A — Skydive 语音直控模式（skydive_act）协议、流式拦截与 Web 控制台
 
-- [ ] 1.1 在 `packages/contracts/src/desktop.ts` 扩展 `skydive_act` 启动参数（`mode: 'skydive_guide' | 'skydive_act'`、可选 `app_scope`）及流式高危确认与控制权交回消息契约（`skydive_confirm_request`、`skydive_confirm_decision`、`skydive_resume_control`）。
-- [ ] 1.2 在 `apps/api/src/features/desktop/`（`realtime-adapters.ts`、`skydive-relay.ts`、`hub.ts`、`sessions.ts`、`controller.ts`）实现 `skydive_act` 工具暴露（`draw_overlay` + `desktop_action`）、定位预告 Overlay、复用 `evaluateDesktopActionRisk` 的流式一次性冻结确认、说话打断（`skydive_barge_in`）取消待执行/待确认动作、物理夺权旧代次拒绝与 `TOOL_EFFECT_UNKNOWN` 零自动重试；保持 `skydive_guide` 双端硬禁注入不变。
-- [ ] 1.3 在 `apps/desktop/src/`（`agent-client.ts`、`electron/skydive-bar.ts`）支持 `skydive_act` 模式下的受控动作派发、悬浮条高危确认与交回控制权交互，并保持本地黑名单、UIPI 与物理鼠标 0ms 夺权不可绕过。
-- [ ] 1.4 在 `apps/web/src/features/account/`（`desktop-devices.ts`、`desktop-pairing-panel.tsx`）扩展 Skydive 控制台支持切换 `skydive_guide` / `skydive_act` 与可选应用白名单，支持流式高危确认批准/拒绝；补齐服务端、伴侣端与 Web 单测。
+- [x] 1.1 在 `packages/contracts/src/desktop.ts` 扩展 `skydive_act` 启动参数（`mode: 'skydive_guide' | 'skydive_act'`、可选 `app_scope`）及流式高危确认与控制权交回消息契约（`skydive_confirm_request`、`skydive_confirm_decision`、`skydive_resume_control`）。
+- [x] 1.2 在 `apps/api/src/features/desktop/`（`realtime-adapters.ts`、`skydive-relay.ts`、`hub.ts`、`sessions.ts`、`controller.ts`）实现 `skydive_act` 工具暴露（`draw_overlay` + `desktop_action`）、定位预告 Overlay、复用 `evaluateDesktopActionRisk` 的流式一次性冻结确认、说话打断（`skydive_barge_in`）取消待执行/待确认动作、物理夺权旧代次拒绝与 `TOOL_EFFECT_UNKNOWN` 零自动重试；保持 `skydive_guide` 双端硬禁注入不变。
+- [x] 1.3 在 `apps/desktop/src/`（`agent-client.ts`、`electron/skydive-bar.ts`）支持 `skydive_act` 模式下的受控动作派发、悬浮条高危确认与交回控制权交互，并保持本地黑名单、UIPI 与物理鼠标 0ms 夺权不可绕过。
+- [x] 1.4 在 `apps/web/src/features/account/`（`desktop-devices.ts`、`desktop-pairing-panel.tsx`）扩展 Skydive 控制台支持切换 `skydive_guide` / `skydive_act` 与可选应用白名单，支持流式高危确认批准/拒绝；补齐服务端、伴侣端与 Web 单测。
 
 ## 2. Phase 3B — Windows .exe 打包、托盘配对弹窗、PG16 验证与收口归档
 
