@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Pool } from 'pg';
 import {
@@ -45,28 +44,6 @@ suite('draft model provider probe', () => {
     });
     pool = isolated.pool;
     await setupProviderSchema(pool);
-    // This isolated provider-only fixture omits unrelated 0029–0036 tables.
-    await pool.query("INSERT INTO schema_migrations(version) VALUES ('0036')");
-    await pool.query(
-      await readFile(
-        new URL('../../../../infra/migrations/0037_model_context_windows.sql', import.meta.url),
-        'utf8',
-      ),
-    );
-    await pool.query(
-      await readFile(
-        new URL('../../../../infra/migrations/0038_model_provider_defaults.sql', import.meta.url),
-        'utf8',
-      ),
-    );
-    // This isolated provider-only fixture also omits unrelated 0039–0045 tables.
-    await pool.query("INSERT INTO schema_migrations(version) VALUES ('0045')");
-    await pool.query(
-      await readFile(
-        new URL('../../../../infra/migrations/0046_model_parameters.sql', import.meta.url),
-        'utf8',
-      ),
-    );
   });
   afterAll(async () => {
     delete process.env.MODEL_PROVIDER_ENCRYPTION_KEY;

@@ -5,155 +5,18 @@ import { createIsolatedSchemaDatabase } from '../helpers/pg.js';
 import { databaseUrl } from './setup.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
-const MIGRATION_0088 = new URL(
-  '../../../../infra/migrations/0088_unified_channels.sql',
-  import.meta.url,
-);
 const INIT_ROLES = new URL('../../../../infra/db/init-roles.sql', import.meta.url);
 
-function stripOuterTx(sql: string): string {
-  return sql.replace(/^\s*(?:--[^\n]*\n|\s)*BEGIN\s*;/i, '').replace(/COMMIT\s*;\s*$/i, '');
-}
-
-maybe('0088 unified channels migration, composite FKs, FORCE RLS and roles (PG16)', () => {
-  test('backfills news_wechat_bindings and only unexpired pairings as a non-BYPASSRLS owner without creating inbound authorizations', async () => {
-    const db = await createIsolatedSchemaDatabase(databaseUrl!, { beforeMigration: '0088' });
-    const ownerRole = `mig_owner_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
-    try {
-      const alice = randomUUID();
-      const bob = randomUUID();
-      const activeBinding = randomUUID();
-      const revokedBinding = randomUUID();
-      const livePairing = randomUUID();
-      const expiredPairing = randomUUID();
-
-      await db.pool.query('INSERT INTO users (id, auth_email) VALUES ($1, $2), ($3, $4)', [
-        alice,
-        `${alice}@ch.test`,
-        bob,
-        `${bob}@ch.test`,
-      ]);
-      await db.pool.query(
-        `INSERT INTO news_wechat_bindings (id, owner_id, platform_user_id, credential_ciphertext, revoked_at)
-         VALUES ($1, $3, 'wx-alice', 'cipher-active', NULL),
-                ($2, $4, 'wx-bob', 'cipher-revoked', clock_timestamp())`,
-        [activeBinding, revokedBinding, alice, bob],
-      );
-      await db.pool.query(
-        `INSERT INTO news_wechat_pairings (owner_id, id, secret_ciphertext, expires_at)
-         VALUES ($1, $2, 'pair-live', clock_timestamp() + interval '5 minutes'),
-                ($3, $4, 'pair-expired', clock_timestamp() - interval '1 minute')`,
-        [alice, livePairing, bob, expiredPairing],
-      );
-
-      // Re-assign ownership to a plain non-BYPASSRLS role to prove FORCE RLS upgrade works.
-      const client = await db.pool.connect();
-      try {
-        await client.query('BEGIN');
-        await client.query(
-          `CREATE ROLE ${ownerRole} NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOLOGIN`,
-        );
-        await client.query(`DO $$ BEGIN
-          EXECUTE format('GRANT USAGE, CREATE ON SCHEMA %I TO ${ownerRole}', current_schema());
-        END $$`);
-        await client.query(
-          `GRANT REFERENCES ON TABLE users, personal_bots, conversations, agent_runs TO ${ownerRole}`,
-        );
-        await client.query(`ALTER TABLE schema_migrations OWNER TO ${ownerRole}`);
-        await client.query(`ALTER TABLE news_wechat_bindings OWNER TO ${ownerRole}`);
-        await client.query(`ALTER TABLE news_wechat_pairings OWNER TO ${ownerRole}`);
-        await client.query(`SET LOCAL ROLE ${ownerRole}`);
-        await client.query(stripOuterTx(await readFile(MIGRATION_0088, 'utf8')));
-        await client.query('RESET ROLE');
-
-        // Confirm FORCE RLS was restored on both legacy tables in this schema.
-        const relFlags = await client.query<{ relname: string; relforcerowsecurity: boolean }>(
-          `SELECT c.relname, c.relforcerowsecurity
-           FROM pg_class c
-           JOIN pg_namespace n ON n.oid = c.relnamespace
-           WHERE n.nspname = current_schema()
-             AND c.relname IN ('news_wechat_bindings', 'news_wechat_pairings')
-           ORDER BY c.relname`,
-        );
-        expect(relFlags.rows).toEqual([
-          { relname: 'news_wechat_bindings', relforcerowsecurity: true },
-          { relname: 'news_wechat_pairings', relforcerowsecurity: true },
-        ]);
-
-        const bindings = await client.query<{
-          id: string;
-          owner_id: string;
-          channel_kind: string;
-          platform_user_id: string;
-          credential_ciphertext: string;
-          status: string;
-          revoked_at: Date | null;
-        }>(
-          'SELECT id, owner_id, channel_kind, platform_user_id, credential_ciphertext, status, revoked_at FROM channel_bindings ORDER BY platform_user_id',
-        );
-        expect(bindings.rows.map((r) => ({ ...r, revoked_at: Boolean(r.revoked_at) }))).toEqual([
-          {
-            id: activeBinding,
-            owner_id: alice,
-            channel_kind: 'wechat_ilink',
-            platform_user_id: 'wx-alice',
-            credential_ciphertext: 'cipher-active',
-            status: 'active',
-            revoked_at: false,
-          },
-          {
-            id: revokedBinding,
-            owner_id: bob,
-            channel_kind: 'wechat_ilink',
-            platform_user_id: 'wx-bob',
-            credential_ciphertext: 'cipher-revoked',
-            status: 'revoked',
-            revoked_at: true,
-          },
-        ]);
-
-        const pairings = await client.query<{
-          owner_id: string;
-          channel_kind: string;
-          id: string;
-          secret_ciphertext: string;
-        }>('SELECT owner_id, channel_kind, id, secret_ciphertext FROM channel_pairings');
-        expect(pairings.rows).toEqual([
-          {
-            owner_id: alice,
-            channel_kind: 'wechat_ilink',
-            id: livePairing,
-            secret_ciphertext: 'pair-live',
-          },
-        ]);
-
-        // Legacy one-way bindings must NEVER be silently upgraded to bidirectional inbound.
-        const inboundAuth = await client.query(
-          'SELECT count(*)::int AS c FROM channel_inbound_authorizations',
-        );
-        expect(inboundAuth.rows[0].c).toBe(0);
-
-        // Idempotent replay inside the same transaction.
-        await client.query(stripOuterTx(await readFile(MIGRATION_0088, 'utf8')));
-        await client.query('ROLLBACK');
-      } finally {
-        client.release();
-      }
-    } finally {
-      await db.close();
-    }
-  }, 90_000);
-
+maybe('unified channels composite FKs, FORCE RLS and least-privilege roles (PG16)', () => {
   test('enforces composite tenant+channel_kind FKs, active uniqueness, FORCE RLS, and least-privilege roles across init-roles re-runs', async () => {
-    const db = await createIsolatedSchemaDatabase(databaseUrl!, { beforeMigration: '0088' });
+    const db = await createIsolatedSchemaDatabase(databaseUrl!, { applyMigrations: true });
     try {
       const client = await db.pool.connect();
       try {
         await client.query('BEGIN');
         const initRolesSql = await readFile(INIT_ROLES, 'utf8');
         await client.query(initRolesSql);
-        await client.query(stripOuterTx(await readFile(MIGRATION_0088, 'utf8')));
-        // Re-run init-roles.sql after 0088 to verify least-privilege preservation.
+        // Re-run init-roles.sql to verify least-privilege preservation.
         await client.query(initRolesSql);
 
         const alice = randomUUID();
@@ -267,7 +130,7 @@ maybe('0088 unified channels migration, composite FKs, FORCE RLS and roles (PG16
         );
         await client.query('RESET ROLE');
 
-        // Confirm 0084–0087 narrow privileges survived init-roles.sql re-run.
+        // Confirm narrow least-privilege guards survived init-roles.sql re-run.
         const mcpWorkerDel = await client.query<{ ok: boolean }>(
           `SELECT has_table_privilege('along_worker', 'mcp_servers', 'DELETE') AS ok`,
         );

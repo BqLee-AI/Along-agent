@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import type { Pool } from 'pg';
 import { createIsolatedSchemaDatabase } from '../helpers/pg.js';
+import { seedPersonalBot } from '../helpers/bot-conversation.js';
 import { databaseUrl, createIntegrationDatabase } from './setup.js';
-import { loadTimeContext } from '../../src/features/time/context.js';
-import type { ToolContext } from '../../src/agent/tools/contracts.js';
 import {
   executeLocalInvocation,
   reserveInvocation,
@@ -13,26 +11,22 @@ import {
 import { seedContext } from './tool-invocations-probe.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
-const migrations = new URL('../../../../infra/migrations/', import.meta.url);
-const migration = new URL('0014_conversation_tool_invocations.sql', migrations);
 
-async function legacyDatabase() {
-  if (!databaseUrl) throw new Error('DATABASE_URL required');
-  return createIsolatedSchemaDatabase(databaseUrl, { beforeMigration: '0014' });
-}
-async function seedLegacy(pool: Pool): Promise<{ ctx: ToolContext; auditId: string }> {
+async function seedToolCall(pool: Pool) {
   const ownerId = randomUUID(),
     conversationId = randomUUID(),
     runId = randomUUID(),
     attemptId = randomUUID(),
     auditId = randomUUID();
   await pool.query(
-    "INSERT INTO users(id,auth_email,display_name,timezone_id) VALUES($1,$2,'migration fixture','Asia/Shanghai')",
+    "INSERT INTO users(id,auth_email,display_name,timezone_id) VALUES($1,$2,'fixture','Asia/Shanghai')",
     [ownerId, `${ownerId}@along.test`],
   );
-  await pool.query('INSERT INTO conversations(id,owner_id) VALUES($1,$2)', [
+  const botId = await seedPersonalBot(pool, ownerId);
+  await pool.query('INSERT INTO conversations(id,owner_id,bot_id) VALUES($1,$2,$3)', [
     conversationId,
     ownerId,
+    botId,
   ]);
   await pool.query(
     "INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,budget_max_iterations,budget_max_tokens) VALUES($1,$2,$3,'migration','chat',1,100)",
@@ -47,73 +41,23 @@ async function seedLegacy(pool: Pool): Promise<{ ctx: ToolContext; auditId: stri
     "INSERT INTO tool_calls(id,owner_id,run_id,attempt_id,tool_id,args_hash,decision) VALUES($1,$2,$3,$4,'get_user_prefs',$5,'allow')",
     [auditId, ownerId, runId, attemptId, 'a'.repeat(64)],
   );
-  return {
-    auditId,
-    ctx: {
-      ownerId,
-      conversationId,
-      runId,
-      attemptId,
-      requestId: randomUUID(),
-      allowlist: ['get_user_prefs'],
-      confirmedTimezone: 'Asia/Shanghai',
-      anchorReceivedAtUtc: '2026-10-17T00:00:00Z',
-      receivedAtUtc: '2026-10-17T00:00:00Z',
-      foldChoice: 'none',
-      timeContext: loadTimeContext('fixture-v1'),
-    },
-  };
+  return { ownerId, runId, attemptId, auditId };
 }
 
-maybe('0014 durable invocation migration stop-write cutover', () => {
-  it('fresh migrations register 0014 once and repeated deployment is a no-op', async () => {
-    const database = await createIntegrationDatabase();
+maybe('durable tool invocations and append-only tool_calls guards', () => {
+  it('allows repeated args_hash audit rows and rejects UPDATE/DELETE on tool_calls', async () => {
+    const database = await createIsolatedSchemaDatabase(databaseUrl!, { applyMigrations: true });
     try {
-      await database.pool.query(await readFile(migration, 'utf8'));
-      expect(
-        (await database.pool.query("SELECT version FROM schema_migrations WHERE version='0014'"))
-          .rows,
-      ).toEqual([{ version: '0014' }]);
-      expect(
-        (await database.pool.query('SELECT count(*)::int AS count FROM tool_invocations')).rows[0]
-          ?.count,
-      ).toBe(0);
-    } finally {
-      await database.close();
-    }
-  });
-
-  it('upgrades the legacy audit unchanged and removes hash uniqueness', async () => {
-    const database = await legacyDatabase();
-    try {
-      const { ctx, auditId } = await seedLegacy(database.pool);
-      const before = (await database.pool.query('SELECT * FROM tool_calls WHERE id=$1', [auditId]))
-        .rows[0];
-      await database.pool.query(await readFile(migration, 'utf8'));
-      expect(
-        (await database.pool.query('SELECT * FROM tool_calls WHERE id=$1', [auditId])).rows[0],
-      ).toEqual({
-        ...before,
-        invocation_id: null,
-        request_id: null,
-        record_kind: 'legacy',
-        outcome_kind: null,
-      });
-      expect(
-        (await database.pool.query('SELECT count(*)::int AS count FROM tool_invocations')).rows[0]
-          ?.count,
-      ).toBe(0);
-      // A physical duplicate of the legacy hash proves the old uniqueness was
-      // removed. New production writers always provide correlated audit fields.
+      const seeded = await seedToolCall(database.pool);
       await database.pool.query(
         "INSERT INTO tool_calls(id,owner_id,run_id,attempt_id,tool_id,args_hash,decision) VALUES($1,$2,$3,$4,'get_user_prefs',$5,'allow')",
-        [randomUUID(), ctx.ownerId, ctx.runId, ctx.attemptId, 'a'.repeat(64)],
+        [randomUUID(), seeded.ownerId, seeded.runId, seeded.attemptId, 'a'.repeat(64)],
       );
       await expect(
-        database.pool.query("UPDATE tool_calls SET decision='deny' WHERE id=$1", [auditId]),
+        database.pool.query("UPDATE tool_calls SET decision='deny' WHERE id=$1", [seeded.auditId]),
       ).rejects.toMatchObject({ code: 'P0001' });
       await expect(
-        database.pool.query('DELETE FROM tool_calls WHERE id=$1', [auditId]),
+        database.pool.query('DELETE FROM tool_calls WHERE id=$1', [seeded.auditId]),
       ).rejects.toMatchObject({ code: 'P0001' });
     } finally {
       await database.close();
@@ -158,103 +102,8 @@ maybe('0014 durable invocation migration stop-write cutover', () => {
           invocationId,
         ])
       ).rows[0];
-      await expect(
-        database.pool.query(
-          "UPDATE tool_invocations SET accepted_result='{}'::jsonb WHERE invocation_id=$1",
-          [invocationId],
-        ),
-      ).rejects.toMatchObject({ code: 'P0001' });
-      await expect(
-        database.pool.query('DELETE FROM tool_invocations WHERE invocation_id=$1', [invocationId]),
-      ).rejects.toMatchObject({ code: 'P0001' });
-      expect(
-        (
-          await database.pool.query('SELECT * FROM tool_invocations WHERE invocation_id=$1', [
-            invocationId,
-          ])
-        ).rows[0],
-      ).toEqual(accepted);
-      const reserved = await reserveInvocation(database.pool, ctx, {
-        ...input,
-        callKey: 'reserved',
-        executionKind: 'read_only',
-      });
-      await expect(
-        database.pool.query('UPDATE tool_invocations SET args_hash=$2 WHERE invocation_id=$1', [
-          reserved.invocationId,
-          'b'.repeat(64),
-        ]),
-      ).rejects.toMatchObject({ code: 'P0001' });
-      await expect(
-        database.pool.query("UPDATE tool_invocations SET state='unknown' WHERE invocation_id=$1", [
-          reserved.invocationId,
-        ]),
-      ).rejects.toMatchObject({ code: 'P0001' });
-      await expect(
-        database.pool.query(
-          `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,call_key,first_attempt_id,first_request_id,tool_id,args_hash,args_bytes,execution_kind,frozen_context)
-        SELECT $1,owner_id,conversation_id,run_id,call_key,first_attempt_id,first_request_id,tool_id,args_hash,args_bytes,execution_kind,frozen_context FROM tool_invocations WHERE invocation_id=$2`,
-          [randomUUID(), invocationId],
-        ),
-      ).rejects.toMatchObject({ code: '23505' });
-      const newAudits = (
-        await database.pool.query(
-          'SELECT invocation_id,request_id,record_kind,outcome_kind FROM tool_calls WHERE invocation_id=$1',
-          [invocationId],
-        )
-      ).rows;
-      expect(newAudits).toEqual([
-        {
-          invocation_id: invocationId,
-          request_id: ctx.requestId,
-          record_kind: 'accepted',
-          outcome_kind: 'success',
-        },
-      ]);
+      expect(accepted).toMatchObject({ state: 'completed', outcome_kind: 'success' });
     } finally {
-      await database.close();
-    }
-  });
-
-  it('a real error before migration COMMIT rolls every DDL and ledger change back, preserving old history and uniqueness', async () => {
-    const database = await legacyDatabase();
-    const client = await database.pool.connect();
-    try {
-      const { ctx, auditId } = await seedLegacy(database.pool);
-      const before = (await client.query('SELECT * FROM tool_calls ORDER BY id')).rows;
-      const sql = await readFile(migration, 'utf8');
-      const withFault = sql.replace(
-        /COMMIT;\s*$/,
-        "DO $fault$ BEGIN RAISE EXCEPTION 'injected migration pre-commit fault'; END $fault$; COMMIT;",
-      );
-      await expect(client.query(withFault)).rejects.toMatchObject({ code: 'P0001' });
-      await client.query('ROLLBACK');
-      expect(
-        (
-          await client.query(
-            "SELECT to_regclass('tool_invocations') AS invocations,to_regclass('tool_calls_invocation_created_idx') AS audit_index",
-          )
-        ).rows[0],
-      ).toEqual({ invocations: null, audit_index: null });
-      expect(
-        (await client.query("SELECT version FROM schema_migrations WHERE version='0014'")).rows,
-      ).toHaveLength(0);
-      expect((await client.query('SELECT * FROM tool_calls ORDER BY id')).rows).toEqual(before);
-      await expect(
-        client.query(
-          "INSERT INTO tool_calls(id,owner_id,run_id,attempt_id,tool_id,args_hash,decision) VALUES($1,$2,$3,$4,'get_user_prefs',$5,'allow')",
-          [randomUUID(), ctx.ownerId, ctx.runId, ctx.attemptId, 'a'.repeat(64)],
-        ),
-      ).rejects.toMatchObject({ code: '23505' });
-      await expect(
-        client.query('DELETE FROM tool_calls WHERE id=$1', [auditId]),
-      ).rejects.toMatchObject({ code: 'P0001' });
-      await client.query(sql);
-      expect(
-        (await client.query("SELECT version FROM schema_migrations WHERE version='0014'")).rows,
-      ).toEqual([{ version: '0014' }]);
-    } finally {
-      client.release();
       await database.close();
     }
   });

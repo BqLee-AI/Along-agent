@@ -1,6 +1,6 @@
 # 模型接入数据合同
 
-`model-providers` 持有本人接入配置、配置版本、模型选择、Run 绑定及账号后台推理计量。DDL 真源为 [0028](../../infra/migrations/0028_model_providers.sql)、[0037](../../infra/migrations/0037_model_context_windows.sql)、[0038](../../infra/migrations/0038_model_provider_defaults.sql)、[0046](../../infra/migrations/0046_model_parameters.sql)、[0062](../../infra/migrations/0062_account_memory.sql)、[0068](../../infra/migrations/0068_assistant_oversight.sql)、[0069](../../infra/migrations/0069_standing_tasks.sql)。接口与出站边界见 [模型设计](../design/22-model-provider-settings.md) 与 [模型 API](../api/model-providers.md)。
+`model-providers` 持有本人接入配置、配置版本、模型选择、Run 绑定及账号后台推理计量。DDL 真源见 [platform schema](../../apps/api/src/platform/db/schema/platform.ts) 与 [基线迁移](../../infra/migrations/0000_baseline.sql)。接口与出站边界见 [模型设计](../design/22-model-provider-settings.md) 与 [模型 API](../api/model-providers.md)。
 
 ## 配置与冻结绑定
 

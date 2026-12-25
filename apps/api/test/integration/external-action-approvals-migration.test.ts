@@ -81,9 +81,9 @@ async function decision(
   );
 }
 
-maybe('0090 external action approval database guards (PG16)', () => {
+maybe('external action approval database guards (PG16)', () => {
   it('requires owner-bound pending proposals, paired terminal decisions and single-use effects', async () => {
-    const db = await createIsolatedSchemaDatabase(databaseUrl!, { beforeMigration: '0090' });
+    const db = await createIsolatedSchemaDatabase(databaseUrl!, { applyMigrations: true });
     const client = await db.pool.connect();
     try {
       await client.query('BEGIN');
@@ -95,13 +95,6 @@ maybe('0090 external action approval database guards (PG16)', () => {
         'utf8',
       );
       await client.query(bootstrap);
-      const migration = await readFile(
-        new URL('../../../../infra/migrations/0090_external_action_approvals.sql', import.meta.url),
-        'utf8',
-      );
-      const sql = migration.replace(/^\s*BEGIN;\s*$/m, '').replace(/^\s*COMMIT;\s*$/m, '');
-      await client.query(sql);
-      await client.query(sql);
       const alice = await owner(client),
         bob = await owner(client);
       const run = await standing(client, alice),

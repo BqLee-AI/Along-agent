@@ -380,11 +380,11 @@ describe('CI event entry point', () => {
       'utf8',
     );
     expect(workflow).toContain('\n  web-e2e:\n');
-    expect(workflow).toContain('needs: [plan, runtime, database, history, browser, web-e2e]');
+    expect(workflow).toContain('needs: [plan, runtime, database, browser, web-e2e]');
     expect(workflow).toContain('WEB_E2E: ${{ needs.web-e2e.result }}');
 
     const match = workflow.match(
-      /jq -e --arg db "\$DATABASE" --arg history "\$HISTORY" --arg runtime "\$RUNTIME" --arg browser "\$BROWSER" --arg web_e2e "\$WEB_E2E" '([\s\S]*?)' <<< "\$PLAN"/,
+      /jq -e --arg db "\$DATABASE" --arg runtime "\$RUNTIME" --arg browser "\$BROWSER" --arg web_e2e "\$WEB_E2E" '([\s\S]*?)' <<< "\$PLAN"/,
     );
     expect(match).not.toBeNull();
     const jqFilter = match![1]!;
@@ -438,9 +438,6 @@ describe('CI event entry point', () => {
           'db',
           'skipped',
           '--arg',
-          'history',
-          'skipped',
-          '--arg',
           'runtime',
           'skipped',
           '--arg',
@@ -487,7 +484,6 @@ function context(repo: string, base: string, head: string, prior: string) {
       (lane) => `Check ${lane === 'web' ? 'Web' : lane === 'api' ? 'API' : lane}`,
     ),
     database: ['Verify PostgreSQL'],
-    history: ['Verify historical upgrades'],
     runtime: ['Verify production runtime'],
   };
   return {

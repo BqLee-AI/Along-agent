@@ -12,8 +12,7 @@ const usage = `本机生命周期（Bun 1.4.2 / Windows + Docker Linux x64）
   bun --no-env-file run local:init --adopt [--config <私有 JSON>]
   bun --no-env-file run local:start [--config <私有 JSON>]
   bun --no-env-file run local:stop [--config <私有 JSON>]
-  bun --no-env-file run local:upgrade [--preserve-legacy-history | --stop-waiting] [--config <私有 JSON>]
-  --preserve-legacy-history：将升级前的会话按原账户保留为只读历史
+  bun --no-env-file run local:upgrade [--stop-waiting] [--config <私有 JSON>]
   --stop-waiting：在交互终端选择并确认停止一个无法适配的等待，再前向升级
   bun --no-env-file run local:account [--admit | --workspace | --reset-password] [--config <私有 JSON>]
   --admit：明确选择原普通用户并验证/设置本人凭证后准入，不绑定管理员
@@ -35,7 +34,6 @@ function options(args) {
     mode: null,
     operation: 'administrator',
     stopWaiting: false,
-    preserveLegacyHistory: false,
     file: null,
     help: false,
   };
@@ -49,12 +47,6 @@ function options(args) {
     else if (flag === '--stop-waiting' && action === 'upgrade' && !value.stopWaiting)
       value.stopWaiting = true;
     else if (
-      flag === '--preserve-legacy-history' &&
-      action === 'upgrade' &&
-      !value.preserveLegacyHistory
-    )
-      value.preserveLegacyHistory = true;
-    else if (
       ['--admit', '--workspace', '--reset-password'].includes(flag) &&
       value.operation === 'administrator' &&
       action === 'account'
@@ -62,7 +54,6 @@ function options(args) {
       value.operation = flag.slice(2);
     else throw failure('ARGUMENT_INVALID');
   }
-  if (value.stopWaiting && value.preserveLegacyHistory) throw failure('ARGUMENT_INVALID');
   return value;
 }
 
@@ -296,9 +287,7 @@ try {
         }
         result = await actions[request.action](
           file,
-          request.action === 'upgrade'
-            ? { stopWaiting: io, preserveLegacyHistory: request.preserveLegacyHistory }
-            : initialInput,
+          request.action === 'upgrade' ? { stopWaiting: io } : initialInput,
         );
       } finally {
         io?.close();

@@ -13,6 +13,7 @@
   ],
   "catalog": {
     "@types/node": "20.19.43",
+    "drizzle-orm": "0.45.4",
     "pg": "8.23.1",
     "typescript": "5.9.3",
     "zod": "3.25.76"
@@ -35,6 +36,7 @@
     "test:scheduler": "bun test --parallel=4 --timeout 30000 ./apps/api/test/integration/scheduler-fault.test.ts ./apps/api/test/integration/scheduler-schedule.test.ts ./apps/api/test/integration/tasks-cancel.test.ts ./apps/api/test/integration/scheduler-recovery.test.ts ./apps/api/test/integration/recurring-fence.test.ts",
     "depcruise": "bun node_modules/dependency-cruiser/bin/dependency-cruiser.mjs --config .dependency-cruiser.cjs apps packages",
     "verify": "bun scripts/verify.mjs",
+    "db:generate": "bun scripts/db/generate.ts",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check ."
   },
@@ -43,6 +45,8 @@
     "@fission-ai/openspec": "1.3.1",
     "@types/bun": "1.4.2",
     "dependency-cruiser": "18.6.0",
+    "drizzle-kit": "0.31.11",
+    "drizzle-orm": "catalog:",
     "oxfmt": "0.74.0",
     "oxlint": "1.89.0",
     "typescript": "catalog:"

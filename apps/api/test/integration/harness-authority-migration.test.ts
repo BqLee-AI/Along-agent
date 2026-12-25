@@ -1,20 +1,13 @@
 import { describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import type { Pool } from 'pg';
 import { createIsolatedSchemaDatabase } from '../helpers/pg.js';
+import { seedPersonalBot } from '../helpers/bot-conversation.js';
 import { databaseUrl } from './setup.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
-const migrations = new URL('../../../../infra/migrations/', import.meta.url);
-const authorityMigration = new URL('0015_cangjie_harness_authority.sql', migrations);
 
-async function legacyDatabase() {
-  if (!databaseUrl) throw new Error('DATABASE_URL required');
-  return createIsolatedSchemaDatabase(databaseUrl, { beforeMigration: '0015' });
-}
-
-async function seedLegacy(pool: Pool) {
+async function seedRunAndCheckpoint(pool: Pool) {
   const ownerId = randomUUID(),
     conversationId = randomUUID(),
     runId = randomUUID(),
@@ -24,9 +17,11 @@ async function seedLegacy(pool: Pool) {
     ownerId,
     `${ownerId}@along.test`,
   ]);
-  await pool.query('INSERT INTO conversations(id,owner_id) VALUES($1,$2)', [
+  const botId = await seedPersonalBot(pool, ownerId);
+  await pool.query('INSERT INTO conversations(id,owner_id,bot_id) VALUES($1,$2,$3)', [
     conversationId,
     ownerId,
+    botId,
   ]);
   await pool.query(
     `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,status,budget_max_iterations,budget_max_tokens)
@@ -54,106 +49,24 @@ async function seedLegacy(pool: Pool) {
   return { ownerId, conversationId, runId, attemptId, checkpointId };
 }
 
-maybe('0015 harness authority forward-only migration', () => {
-  it('upgrades actual 0014 business history without fabricated snapshots and preserves append-only/frozen authority', async () => {
-    const database = await legacyDatabase();
+maybe('harness authority append-only and frozen runtime guards', () => {
+  it('forbids mutating frozen agent_runs execution authority and mutating/deleting run_checkpoints', async () => {
+    const database = await createIsolatedSchemaDatabase(databaseUrl!, { applyMigrations: true });
     try {
-      const legacy = await seedLegacy(database.pool);
-      const before = (
-        await database.pool.query('SELECT * FROM run_checkpoints WHERE id=$1', [
-          legacy.checkpointId,
-        ])
-      ).rows[0];
-      const sql = await readFile(authorityMigration, 'utf8');
-      await database.pool.query(sql);
-      await database.pool.query(sql);
-      expect(
-        (await database.pool.query("SELECT version FROM schema_migrations WHERE version='0015'"))
-          .rows,
-      ).toEqual([{ version: '0015' }]);
-      expect(
-        (
-          await database.pool.query(
-            `SELECT execution,status,tools_allowlist,frozen_context,input_message_id,
-        waiting_checkpoint_id,waiting_invocation_id,waiting_approval_id FROM agent_runs WHERE id=$1`,
-            [legacy.runId],
-          )
-        ).rows,
-      ).toEqual([
-        {
-          execution: 'business',
-          status: 'done',
-          tools_allowlist: [],
-          frozen_context: null,
-          input_message_id: null,
-          waiting_checkpoint_id: null,
-          waiting_invocation_id: null,
-          waiting_approval_id: null,
-        },
-      ]);
-      expect(
-        (
-          await database.pool.query('SELECT * FROM run_checkpoints WHERE id=$1', [
-            legacy.checkpointId,
-          ])
-        ).rows[0],
-      ).toEqual(before);
-      expect(
-        (
-          await database.pool.query(
-            "SELECT count(*)::int n FROM run_checkpoints WHERE kind='harness_snapshot'",
-          )
-        ).rows[0]?.n,
-      ).toBe(0);
+      const seeded = await seedRunAndCheckpoint(database.pool);
       await expect(
         database.pool.query("UPDATE agent_runs SET execution='harness' WHERE id=$1", [
-          legacy.runId,
+          seeded.runId,
         ]),
       ).rejects.toMatchObject({ code: 'P0001' });
       await expect(
-        database.pool.query('DELETE FROM run_checkpoints WHERE id=$1', [legacy.checkpointId]),
+        database.pool.query('DELETE FROM run_checkpoints WHERE id=$1', [seeded.checkpointId]),
       ).rejects.toMatchObject({ code: 'P0001' });
       await expect(
         database.pool.query("UPDATE run_checkpoints SET payload='{}' WHERE id=$1", [
-          legacy.checkpointId,
+          seeded.checkpointId,
         ]),
       ).rejects.toMatchObject({ code: 'P0001' });
-    } finally {
-      await database.close();
-    }
-  });
-
-  it('DDL failure rolls back the entire new boundary and leaves legacy facts intact for a clean retry', async () => {
-    const database = await legacyDatabase();
-    try {
-      const legacy = await seedLegacy(database.pool);
-      await database.pool.query('CREATE TABLE harness_resumes(fixture integer)');
-      const client = await database.pool.connect();
-      const sql = await readFile(authorityMigration, 'utf8');
-      try {
-        await expect(client.query(sql)).rejects.toMatchObject({ code: '42P07' });
-        await client.query('ROLLBACK');
-        expect(
-          (await client.query("SELECT version FROM schema_migrations WHERE version='0015'")).rows,
-        ).toEqual([]);
-        expect(
-          (
-            await client.query(`SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema()
-          AND table_name='agent_runs' AND column_name='execution'`)
-          ).rows,
-        ).toEqual([]);
-        expect(
-          (await client.query('SELECT status FROM agent_runs WHERE id=$1', [legacy.runId])).rows,
-        ).toEqual([{ status: 'done' }]);
-        await client.query('DROP TABLE harness_resumes');
-        await client.query(sql);
-        expect(
-          (await client.query('SELECT execution FROM agent_runs WHERE id=$1', [legacy.runId])).rows,
-        ).toEqual([{ execution: 'business' }]);
-      } finally {
-        await client.query('ROLLBACK');
-        client.release();
-      }
     } finally {
       await database.close();
     }

@@ -81,29 +81,8 @@ jobs:
       - name: Verify PostgreSQL
         if: fromJSON(needs.plan.outputs.plan).database.mode != 'none'
         env:
-          CI_SCOPE: ${{ fromJSON(needs.plan.outputs.plan).database.mode == 'full' && 'api' || fromJSON(needs.plan.outputs.plan).database.mode }}
+          CI_SCOPE: ${{ fromJSON(needs.plan.outputs.plan).database.mode }}
           CI_API_TESTS: ${{ join(fromJSON(needs.plan.outputs.plan).database.tests, ' ') }}
-        run: bash scripts/ci/database.sh
-
-  history:
-    needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || fromJSON(needs.plan.outputs.plan).database.mode == 'full') }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    steps:
-      - name: Require validation plan
-        env:
-          PLAN_RESULT: ${{ needs.plan.result }}
-        run: test "$PLAN_RESULT" = success
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        if: fromJSON(needs.plan.outputs.plan).database.mode == 'full'
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        if: fromJSON(needs.plan.outputs.plan).database.mode == 'full'
-      - name: Verify historical upgrades
-        env:
-          CI_SCOPE: history
         run: bash scripts/ci/database.sh
 
   runtime:
@@ -173,7 +152,7 @@ jobs:
 
   # Existing branch rules require this status. Include each independent heavy lane.
   integration:
-    needs: [plan, runtime, database, history, browser, web-e2e]
+    needs: [plan, runtime, database, browser, web-e2e]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     steps:
@@ -182,16 +161,14 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           PLAN: ${{ needs.plan.outputs.plan }}
           DATABASE: ${{ needs.database.result }}
-          HISTORY: ${{ needs.history.result }}
           RUNTIME: ${{ needs.runtime.result }}
           BROWSER: ${{ needs.browser.result }}
           WEB_E2E: ${{ needs.web-e2e.result }}
         run: |
           test "$PLAN_RESULT" = success
-          jq -e --arg db "$DATABASE" --arg history "$HISTORY" --arg runtime "$RUNTIME" --arg browser "$BROWSER" --arg web_e2e "$WEB_E2E" '
+          jq -e --arg db "$DATABASE" --arg runtime "$RUNTIME" --arg browser "$BROWSER" --arg web_e2e "$WEB_E2E" '
             def expected($needed): if $needed then "success" else "skipped" end;
             $db == expected(.database.mode != "none") and
-            $history == expected(.database.mode == "full") and
             (.browser | type) == "boolean" and
             $browser == expected(.browser) and
             (.webE2e | type) == "boolean" and

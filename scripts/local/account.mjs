@@ -82,14 +82,12 @@ async function prepare(file, config) {
   const database = new DeploymentDatabase({
     connectionString: hostDatabaseUrl(config),
     migrationsDirectory: path.join(artifact.source, 'infra/migrations'),
-    verificationDirectory: path.join(artifact.source, 'scripts/local/baselines'),
   });
   try {
     await database.connect();
     await database.acquireLease();
     const state = await database.classify();
     assertInstallationSchema(state, database.targetVersion, {
-      minimumVersion: '0024',
       unsupportedCode: 'DATABASE_UNSUPPORTED',
     });
   } finally {

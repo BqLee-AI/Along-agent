@@ -6,7 +6,6 @@ import { createIsolatedSchemaDatabase } from '../helpers/pg.js';
 
 const databaseUrl = process.env.DATABASE_URL;
 const maybe = databaseUrl ? describe : describe.skip;
-const migrations = new URL('../../../../infra/migrations/', import.meta.url);
 const rule = {
   start_local_date: '2027-01-01',
   time: '09:00',
@@ -56,9 +55,9 @@ async function exception(db: Pool | PoolClient, ownerId: string, seriesId: strin
   );
 }
 
-maybe('0087 recurring reminder database guards (PG16)', () => {
-  it('upgrades historical rows unchanged, but freezes identity, time, note and predecessor', async () => {
-    const db = await createIsolatedSchemaDatabase(databaseUrl!, { beforeMigration: '0087' });
+maybe('recurring reminder database guards (PG16)', () => {
+  it('freezes identity, time, note and predecessor and enforces source XOR', async () => {
+    const db = await createIsolatedSchemaDatabase(databaseUrl!, { applyMigrations: true });
     try {
       const o = await owner(db.pool);
       const legacy = randomUUID();
@@ -69,20 +68,6 @@ maybe('0087 recurring reminder database guards (PG16)', () => {
         [legacy, o, slot],
       );
       await db.pool.query('ALTER TABLE tasks ENABLE TRIGGER tasks_creation_source_required');
-      const before = (
-        await db.pool.query('SELECT to_jsonb(t) AS data FROM tasks t WHERE id=$1', [legacy])
-      ).rows[0].data;
-      await db.pool.query(
-        await readFile(new URL('0087_recurring_reminders.sql', migrations), 'utf8'),
-      );
-      expect(
-        (
-          await db.pool.query(
-            "SELECT to_jsonb(t)-ARRAY['series_id','series_revision','series_slot_key'] AS data FROM tasks t WHERE id=$1",
-            [legacy],
-          )
-        ).rows[0].data,
-      ).toEqual(before);
       await db.pool.query(
         "UPDATE tasks SET state='scheduled', state_version=2, schedule_receipt='scheduler' WHERE id=$1",
         [legacy],
@@ -144,8 +129,7 @@ maybe('0087 recurring reminder database guards (PG16)', () => {
   }, 30_000);
 
   it('enforces one slot generation and successor across competing transactions and keeps events append-only', async () => {
-    // The helper excludes its upper bound; exercise the schema immediately after 0087.
-    const db = await createIsolatedSchemaDatabase(databaseUrl!, { beforeMigration: '0088' });
+    const db = await createIsolatedSchemaDatabase(databaseUrl!, { applyMigrations: true });
     try {
       const o = await owner(db.pool),
         s = await series(db.pool, o);
@@ -212,7 +196,7 @@ maybe('0087 recurring reminder database guards (PG16)', () => {
   }, 30_000);
 
   it('enforces same-owner links and role privileges before and after bootstrap', async () => {
-    const db = await createIsolatedSchemaDatabase(databaseUrl!, { beforeMigration: '0087' });
+    const db = await createIsolatedSchemaDatabase(databaseUrl!, { applyMigrations: true });
     try {
       const client = await db.pool.connect();
       try {
@@ -222,11 +206,6 @@ maybe('0087 recurring reminder database guards (PG16)', () => {
           'utf8',
         );
         await client.query(bootstrap);
-        await client.query(
-          (await readFile(new URL('0087_recurring_reminders.sql', migrations), 'utf8'))
-            .replace(/^\s*BEGIN;\s*$/m, '')
-            .replace(/^\s*COMMIT;\s*$/m, ''),
-        );
         const alice = await owner(client),
           bob = await owner(client),
           other = await series(client, bob);

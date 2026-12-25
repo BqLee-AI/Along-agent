@@ -5,20 +5,15 @@ import { createIsolatedSchemaDatabase } from '../helpers/pg.js';
 
 const databaseUrl = process.env.DATABASE_URL;
 const maybe = databaseUrl ? describe : describe.skip;
-const migration = new URL(
-  '../../../../infra/migrations/0091_personal_skill_allowed_tools.sql',
-  import.meta.url,
-);
 const bootstrap = new URL('../../../../infra/db/init-roles.sql', import.meta.url);
 
-maybe('0091 immutable skill declarations (PG16)', () => {
-  it('preserves historical revisions and narrows effective privileges across bootstrap', async () => {
-    const db = await createIsolatedSchemaDatabase(databaseUrl!, { beforeMigration: '0091' });
+maybe('immutable skill declarations and least privileges (PG16)', () => {
+  it('preserves immutable revisions and narrows effective privileges across bootstrap re-runs', async () => {
+    const db = await createIsolatedSchemaDatabase(databaseUrl!, { applyMigrations: true });
     try {
       const client = await db.pool.connect();
       try {
         await client.query('BEGIN');
-        // Roll back cluster role creation and grants as well as local test facts.
         const init = await readFile(bootstrap, 'utf8');
         await client.query(init);
         const skill = randomUUID();
@@ -45,22 +40,6 @@ maybe('0091 immutable skill declarations (PG16)', () => {
             ['along_worker', 'SELECT'],
           ]);
         };
-        // Before migration the original schema has no declaration column.
-        await client.query(
-          (await readFile(migration, 'utf8'))
-            .replace(/^\s*BEGIN;\s*$/m, '')
-            .replace(/^\s*COMMIT;\s*$/m, ''),
-        );
-        expect(
-          (
-            await client.query(
-              'SELECT revision,body,allowed_tools FROM personal_skill_revisions WHERE skill_id=$1',
-              [skill],
-            )
-          ).rows,
-        ).toEqual([{ revision: 1, body: 'original', allowed_tools: null }]);
-        await assertPrivileges();
-        await client.query(init);
         await assertPrivileges();
         await client.query(init);
         await assertPrivileges();

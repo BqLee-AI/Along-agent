@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 scope="${CI_SCOPE:-full}"
-if [[ "$scope" != api && "$scope" != history && "$scope" != api-tests ]]; then scope=full; fi
+if [[ "$scope" != api && "$scope" != api-tests ]]; then scope=full; fi
 postgres="along-ci-postgres-$$"
 cleanup() {
   local result=$?
@@ -38,21 +38,6 @@ export DATABASE_URL="postgresql://along:along@127.0.0.1:$port/along"
 export BETTER_AUTH_SECRET=ci-only-secret-for-identity-tests
 # Match the fixture rules used by the API when tests start it without injecting time.
 export TZDB_VERSION=fixture-v1
-run_history() {
-  bun --no-env-file test --parallel=4 \
-    scripts/test/local-upgrade-database.test.ts \
-    scripts/test/local-event-inbox-database.test.ts \
-    scripts/test/local-goal-database.test.ts \
-    scripts/test/local-direct-reminder-database.test.ts \
-    scripts/test/local-invited-database.test.ts \
-    scripts/test/local-office-learning-device-database.test.ts \
-    scripts/test/local-116-convergence.test.ts \
-    scripts/test/local-personal-bot-database.test.ts
-}
-if [[ "$scope" == history ]]; then
-  run_history
-  exit
-fi
 sh scripts/db/apply.sh
 if [[ "$scope" == api-tests ]]; then
   read -r -a api_tests <<< "${CI_API_TESTS:-}"
@@ -74,9 +59,7 @@ bun test --timeout 30000 ./apps/api/test/integration/tool-invocations-workspace.
 bun scripts/check-migrations.mjs
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/db/verify-constraints.sql
 if [[ "$scope" == full ]]; then
-  run_history
-else
-  echo 'Skipping historical upgrade tests for API module changes'
+  bun --no-env-file test scripts/test/local-database.test.ts
 fi
 for sql in verify-conversation.sql d3-d5.test.sql conversation.test.sql verify-agent-support.sql agent-support.test.sql; do
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "scripts/db/$sql"

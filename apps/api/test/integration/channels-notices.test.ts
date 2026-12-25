@@ -56,14 +56,6 @@ import {
 
 const maybe = databaseUrl ? describe : describe.skip;
 const INIT_ROLES = new URL('../../../../infra/db/init-roles.sql', import.meta.url);
-const MIGRATION_0094 = new URL(
-  '../../../../infra/migrations/0094_channel_preference_worker_lock.sql',
-  import.meta.url,
-);
-
-function stripOuterTx(sql: string): string {
-  return sql.replace(/^\s*(?:--[^\n]*\n|\s)*BEGIN\s*;/i, '').replace(/COMMIT\s*;\s*$/i, '');
-}
 
 async function seedActiveBinding(
   pool: Pool,
@@ -191,7 +183,7 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
     else process.env.APP_ORIGIN = savedOrigin;
   });
 
-  test('0094 minimal grant lets real along_worker member acquire FOR SHARE without widening column UPDATE', async () => {
+  test('minimal grant lets real along_worker member acquire FOR SHARE without widening column UPDATE', async () => {
     // Never execute init-roles.sql, CREATE ROLE along_worker, or ALTER ROLE existing along_app/along_worker.
     // Precondition: cluster must already have along_worker provisioned (as CI database.sh does).
     const check = new Pool({ connectionString: databaseUrl!, max: 1 });
@@ -203,14 +195,14 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
       ).rows[0]?.exists;
       if (!exists) {
         throw new Error(
-          'Precondition failed: role along_worker must exist before running 0094 privilege test',
+          'Precondition failed: role along_worker must exist before running channel preference privilege test',
         );
       }
     } finally {
       await check.end();
     }
 
-    const iso = await createIsolatedSchemaDatabase(databaseUrl!, { beforeMigration: '0094' });
+    const iso = await createIsolatedSchemaDatabase(databaseUrl!, { applyMigrations: true });
     const workerRole = `tmp_wrk_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const rolePass = randomBytes(16).toString('hex');
     const url = new URL(iso.connectionString);
@@ -220,7 +212,6 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
     let workerPool: Pool | null = null;
     const errors: unknown[] = [];
     try {
-      const migrationSql = stripOuterTx(await readFile(MIGRATION_0094, 'utf8'));
       const initRolesSql = await readFile(INIT_ROLES, 'utf8');
       expect(initRolesSql).toContain(
         'GRANT UPDATE (updated_at) ON TABLE %I.channel_notification_preferences TO along_worker',
@@ -247,24 +238,8 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
       const client = await workerPool.connect();
       try {
         await client.query(`SET search_path TO ${iso.schema}`);
-        // (1) Before 0094: real along_worker member MUST fail FOR SHARE with permission denied.
-        await client.query('BEGIN');
-        await client.query(`SELECT set_config('app.current_owner_id', $1, true)`, [ownerId]);
-        await expect(
-          client.query(
-            `SELECT enabled FROM channel_notification_preferences
-              WHERE owner_id = $1 AND source_kind = 'reminder' AND channel_kind = 'wechat_ilink'
-              FOR SHARE`,
-            [ownerId],
-          ),
-        ).rejects.toThrow(/permission denied/i);
-        await client.query('ROLLBACK');
-
-        // (2) Apply real 0094 migration SQL (no manual GRANT on the test role).
-        await iso.pool.query(migrationSql);
-
-        // (3) After 0094: same FOR SHARE as along_worker member MUST succeed,
-        //     while UPDATE on enabled, binding_id, and revision MUST remain denied.
+        // FOR SHARE as along_worker member MUST succeed,
+        // while UPDATE on enabled, binding_id, and revision MUST remain denied.
         await client.query('BEGIN');
         await client.query(`SELECT set_config('app.current_owner_id', $1, true)`, [ownerId]);
         const { rows } = await client.query<{ enabled: boolean }>(
@@ -288,13 +263,6 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
       } finally {
         client.release();
       }
-
-      // Verify idempotent re-run and schema_migrations entry.
-      await iso.pool.query(migrationSql);
-      const mig = await iso.pool.query(
-        `SELECT version FROM schema_migrations WHERE version='0094'`,
-      );
-      expect(mig.rowCount).toBe(1);
     } catch (err) {
       errors.push(err);
     } finally {
@@ -311,7 +279,7 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
         errors.push(e);
       }
     }
-    if (errors.length > 0) throw new AggregateError(errors, '0094 role test failed');
+    if (errors.length > 0) throw new AggregateError(errors, 'channel preference role test failed');
   });
 
   test('V1 & V2: binding without pref sends inapp only; enabled pref enqueues on fired, delivers once with deterministic client_id, and splits TaskDetail/activity', async () => {
