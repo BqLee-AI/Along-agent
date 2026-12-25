@@ -9,6 +9,12 @@ contextBridge.exposeInMainWorld('alongSkydive', {
   setMicEnabled(enabled: boolean): void {
     ipcRenderer.send('along:skydive:set-mic', enabled);
   },
+  setMicMode(mode: 'free_mic' | 'push_to_talk'): void {
+    ipcRenderer.send('along:skydive:set-mic-mode', mode);
+  },
+  setPttPressed(pressed: boolean): void {
+    ipcRenderer.send('along:skydive:ptt-pressed', pressed);
+  },
   setScreenEnabled(enabled: boolean): void {
     ipcRenderer.send('along:skydive:set-screen', enabled);
   },

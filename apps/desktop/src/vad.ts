@@ -1,3 +1,21 @@
+export type SkydiveMicMode = 'free_mic' | 'push_to_talk';
+
+/**
+ * Generates zeroed PCM16 mono silence chunks so upstream realtime server-VAD
+ * (Gemini Live / OpenAI Realtime) cleanly detects end-of-speech right after
+ * releasing Push-to-Talk without picking up room background voices.
+ */
+export function createPcm16SilenceChunks(
+  sampleRate: 16000 | 24000 = 16000,
+  totalDurationMs = 800,
+  chunkMs = 200,
+): Uint8Array[] {
+  const safeChunkMs = Math.max(20, chunkMs);
+  const count = Math.max(1, Math.ceil(totalDurationMs / safeChunkMs));
+  const bytesPerChunk = Math.floor((sampleRate * safeChunkMs) / 1000) * 2;
+  return Array.from({ length: count }, () => new Uint8Array(bytesPerChunk));
+}
+
 export interface AudioVadGateOptions {
   /** RMS amplitude threshold in [0, 1] above which audio is classified as speech (default 0.02). */
   speechRmsThreshold?: number;
@@ -49,6 +67,10 @@ export class AudioVadGate {
   setAssistantSpeaking(speaking: boolean): void {
     this.assistantSpeaking = speaking;
     if (!speaking) this.consecutiveSpeechFrames = 0;
+  }
+
+  isAssistantSpeaking(): boolean {
+    return this.assistantSpeaking;
   }
 
   processPcm16(pcm16Bytes: Uint8Array, nowMs: number): AudioVadDecision {

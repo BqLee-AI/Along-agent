@@ -9,10 +9,13 @@ import type { DesktopDriver } from './driver.js';
 import { FrameDiffThrottler } from './frame-diff.js';
 import { DesktopOverlayController } from './overlay.js';
 import { CaptureRegistry, evaluateWindowSafety, mapNormalizedToPhysical } from './safety.js';
-import { AudioVadGate } from './vad.js';
+import { AudioVadGate, createPcm16SilenceChunks, type SkydiveMicMode } from './vad.js';
+
+export type { SkydiveMicMode };
 
 export interface CompanionSkydiveHooks {
   onSessionLease?: (sessionId: string, mode: DesktopSessionMode) => void;
+  onPttActiveChange?: (active: boolean) => void;
   onAudioOut?: (pcm16Base64: string, sampleRate: 16000 | 24000) => void;
   onTranscript?: (role: 'user' | 'assistant', text: string, final: boolean) => void;
   onStatus?: (msg: Extract<DesktopServerMessage, { type: 'skydive_status' }>) => void;
@@ -51,6 +54,12 @@ export class DesktopCompanionAgent {
   private controlGeneration = 1;
   private pausedByHuman = false;
   private micEnabled = true;
+  private micMode: SkydiveMicMode = 'free_mic';
+  private pttUiPressed = false;
+  private pttKeyPressed = false;
+  private pttActive = false;
+  private pttSentAudio = false;
+  private pttSampleRate: 16000 | 24000 = 16000;
   private screenShareEnabled = true;
   private readonly captures = new CaptureRegistry(16);
   private readonly overlay: DesktopOverlayController;
@@ -62,6 +71,11 @@ export class DesktopCompanionAgent {
     this.frameDiff = options.frameDiff ?? new FrameDiffThrottler();
     this.vad = options.vad ?? new AudioVadGate();
     this.options.driver.onEvent((ev) => {
+      if (ev.type === 'ptt_state') {
+        this.pttKeyPressed = ev.pressed;
+        this.reconcilePttState();
+        return;
+      }
       this.pausedByHuman = true;
       this.controlGeneration = Math.max(this.controlGeneration + 1, ev.controlGeneration);
       this.captures.clear();
@@ -85,6 +99,93 @@ export class DesktopCompanionAgent {
 
   setMicEnabled(enabled: boolean): void {
     this.micEnabled = enabled;
+    if (!enabled) {
+      this.clearPttState(false);
+    }
+    this.syncDriverPttWatch();
+  }
+
+  setMicMode(mode: SkydiveMicMode): void {
+    if (this.micMode === mode) return;
+    this.micMode = mode;
+    this.clearPttState(false);
+    this.vad.reset();
+    this.syncDriverPttWatch();
+  }
+
+  getMicMode(): SkydiveMicMode {
+    return this.micMode;
+  }
+
+  setPushToTalkUiPressed(pressed: boolean): void {
+    this.pttUiPressed = pressed;
+    this.reconcilePttState();
+  }
+
+  isPushToTalkActive(): boolean {
+    return this.pttActive;
+  }
+
+  private syncDriverPttWatch(): void {
+    const shouldWatch =
+      Boolean(this.activeSessionId) &&
+      this.isSkydiveSession() &&
+      this.micEnabled &&
+      this.micMode === 'push_to_talk';
+    void this.options.driver.setPushToTalkWatch?.(shouldWatch).catch(() => undefined);
+  }
+
+  private emitPttTrailingSilence(): void {
+    if (!this.activeSessionId || !this.isSkydiveSession() || !this.pttSentAudio) return;
+    this.pttSentAudio = false;
+    for (const chunk of createPcm16SilenceChunks(this.pttSampleRate, 800, 200)) {
+      this.options.send({
+        type: 'skydive_audio_in',
+        session_id: this.activeSessionId,
+        pcm16_base64: Buffer.from(chunk).toString('base64'),
+        sample_rate: this.pttSampleRate,
+      });
+    }
+  }
+
+  private clearPttState(emitSilence: boolean): void {
+    const wasActive = this.pttActive;
+    this.pttUiPressed = false;
+    this.pttKeyPressed = false;
+    this.pttActive = false;
+    if (wasActive && emitSilence) {
+      this.emitPttTrailingSilence();
+    } else {
+      this.pttSentAudio = false;
+    }
+    if (wasActive) {
+      this.options.skydiveHooks?.onPttActiveChange?.(false);
+    }
+  }
+
+  private reconcilePttState(): void {
+    const eligible =
+      Boolean(this.activeSessionId) &&
+      this.isSkydiveSession() &&
+      this.micEnabled &&
+      this.micMode === 'push_to_talk';
+    const nextActive = eligible && (this.pttUiPressed || this.pttKeyPressed);
+    if (nextActive === this.pttActive) return;
+
+    this.pttActive = nextActive;
+    if (nextActive) {
+      this.pttSentAudio = false;
+      if (this.activeSessionId && this.vad.isAssistantSpeaking()) {
+        this.vad.setAssistantSpeaking(false);
+        this.options.skydiveHooks?.onBargeInClearPlayback?.();
+        this.options.send({ type: 'skydive_barge_in', session_id: this.activeSessionId });
+      }
+      this.options.skydiveHooks?.onPttActiveChange?.(true);
+      return;
+    }
+
+    this.emitPttTrailingSilence();
+    this.options.skydiveHooks?.onPttActiveChange?.(false);
   }
 
   setScreenShareEnabled(enabled: boolean): void {
@@ -104,7 +205,9 @@ export class DesktopCompanionAgent {
     this.overlay.clearAll();
     this.frameDiff.reset();
     this.vad.reset();
+    this.clearPttState(false);
     this.options.skydiveHooks?.onBargeInClearPlayback?.();
+    await this.options.driver.setPushToTalkWatch?.(false).catch(() => undefined);
     await this.options.driver.disarm().catch(() => undefined);
     this.options.onStatusChange?.('paused_by_human');
     this.options.send({
@@ -157,6 +260,18 @@ export class DesktopCompanionAgent {
   ): boolean {
     if (!this.activeSessionId || !this.isSkydiveSession() || !this.micEnabled) {
       return false;
+    }
+    if (this.micMode === 'push_to_talk') {
+      if (!this.pttActive) return false;
+      this.pttSampleRate = sampleRate;
+      this.pttSentAudio = true;
+      this.options.send({
+        type: 'skydive_audio_in',
+        session_id: this.activeSessionId,
+        pcm16_base64: Buffer.from(pcm16Bytes).toString('base64'),
+        sample_rate: sampleRate,
+      });
+      return true;
     }
     const verdict = this.vad.processPcm16(pcm16Bytes, nowMs);
     if (verdict.bargeIn) {
@@ -235,12 +350,14 @@ export class DesktopCompanionAgent {
   }
 
   async stop(): Promise<void> {
+    this.clearPttState(false);
     this.activeSessionId = null;
     this.activeMode = null;
     this.captures.clear();
     this.overlay.clearAll();
     this.frameDiff.reset();
     this.vad.reset();
+    await this.options.driver.setPushToTalkWatch?.(false).catch(() => undefined);
     await this.options.driver.disarm().catch(() => undefined);
     await this.options.driver.stop();
   }
@@ -266,7 +383,9 @@ export class DesktopCompanionAgent {
       this.captures.clear();
       this.frameDiff.reset();
       this.vad.reset();
+      this.clearPttState(false);
       this.options.skydiveHooks?.onSessionLease?.(msg.session_id, msg.mode);
+      this.syncDriverPttWatch();
       await this.options.driver.arm(this.controlGeneration);
       this.options.onStatusChange?.('active');
       return;
@@ -274,6 +393,7 @@ export class DesktopCompanionAgent {
 
     if (msg.type === 'session_end') {
       if (this.activeSessionId === msg.session_id) {
+        this.clearPttState(false);
         this.activeSessionId = null;
         this.activeMode = null;
         this.pausedByHuman = false;
@@ -282,6 +402,7 @@ export class DesktopCompanionAgent {
         this.frameDiff.reset();
         this.vad.reset();
         this.options.skydiveHooks?.onBargeInClearPlayback?.();
+        await this.options.driver.setPushToTalkWatch?.(false).catch(() => undefined);
         await this.options.driver.disarm();
         this.options.onStatusChange?.('dormant');
       }
@@ -597,6 +718,9 @@ export class DesktopWsClient {
   private framePumpTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private attempt = 0;
+  private micEnabled = true;
+  private micMode: SkydiveMicMode = 'free_mic';
+  private screenShareEnabled = true;
 
   constructor(private readonly options: DesktopWsClientOptions) {}
 
@@ -610,10 +734,21 @@ export class DesktopWsClient {
   }
 
   setMicEnabled(enabled: boolean): void {
+    this.micEnabled = enabled;
     this.agent?.setMicEnabled(enabled);
   }
 
+  setMicMode(mode: SkydiveMicMode): void {
+    this.micMode = mode;
+    this.agent?.setMicMode(mode);
+  }
+
+  setPushToTalkUiPressed(pressed: boolean): void {
+    this.agent?.setPushToTalkUiPressed(pressed);
+  }
+
   setScreenShareEnabled(enabled: boolean): void {
+    this.screenShareEnabled = enabled;
     this.agent?.setScreenShareEnabled(enabled);
   }
 
@@ -683,6 +818,9 @@ export class DesktopWsClient {
         onStatusChange: (s) => this.options.onStatusChange?.(s),
       });
       this.agent = agent;
+      agent.setMicEnabled(this.micEnabled);
+      agent.setMicMode(this.micMode);
+      agent.setScreenShareEnabled(this.screenShareEnabled);
       void agent.start();
       this.heartbeatTimer = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
