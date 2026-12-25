@@ -285,12 +285,47 @@ export const DesktopServerMessageSchema = z.discriminatedUnion('type', [
       primitives: z.array(DesktopOverlayPrimitiveSchema).min(1).max(16),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal('skydive_audio_out'),
+      session_id: z.string().min(1).max(128),
+      pcm16_base64: z.string().min(1).max(512_000),
+      sample_rate: z.union([z.literal(16000), z.literal(24000)]),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('skydive_transcript'),
+      session_id: z.string().min(1).max(128),
+      role: z.enum(['user', 'assistant']),
+      text: z.string().min(1).max(4000),
+      final: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('skydive_status'),
+      session_id: z.string().min(1).max(128),
+      state: z.enum(['connecting', 'live', 'reconnecting', 'ended']),
+      active_sec: z.number().int().min(0),
+      max_duration_sec: z.number().int().min(1),
+      remaining_daily_sec: z.number().int().min(0),
+      message: z.string().max(256).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('skydive_barge_in_ack'),
+      session_id: z.string().min(1).max(128),
+    })
+    .strict(),
 ]);
 
 export const DesktopAgentErrorCodeSchema = z.enum([
   'DESKTOP_CONTROL_TAKEN_OVER',
   'DESKTOP_ELEVATED_WINDOW_BLOCKED',
   'DESKTOP_APP_BLOCKED',
+  'DESKTOP_MODE_ACTION_FORBIDDEN',
   'DESKTOP_STALE_CAPTURE',
   'DESKTOP_ACTION_FAILED',
 ]);
@@ -357,6 +392,39 @@ export const DesktopAgentMessageSchema = z.discriminatedUnion('type', [
       cleared: z.boolean().optional(),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal('skydive_audio_in'),
+      session_id: z.string().min(1).max(128),
+      pcm16_base64: z.string().min(1).max(256_000),
+      sample_rate: z.union([z.literal(16000), z.literal(24000)]),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('skydive_video_frame'),
+      session_id: z.string().min(1).max(128),
+      display_id: z.string().trim().min(1).max(64),
+      width: z.number().int().min(1).max(2560),
+      height: z.number().int().min(1).max(2560),
+      foreground_app: z.string().max(256),
+      jpeg_base64: z.string().min(1).max(1_500_000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('skydive_barge_in'),
+      session_id: z.string().min(1).max(128),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('skydive_blocked'),
+      session_id: z.string().min(1).max(128),
+      error_code: z.enum(['DESKTOP_APP_BLOCKED', 'DESKTOP_ELEVATED_WINDOW_BLOCKED']),
+      foreground_app: z.string().max(256),
+    })
+    .strict(),
 ]);
 
 export const DesktopActionEventKindSchema = z.enum([
@@ -403,6 +471,45 @@ export const DesktopSessionViewSchema = z
 export const DesktopSessionListSchema = z
   .object({
     items: z.array(DesktopSessionViewSchema),
+  })
+  .strict();
+
+export const DesktopSkydiveStartSchema = z
+  .object({
+    device_id: uuid,
+    provider_id: uuid,
+    max_duration_sec: z.number().int().min(30).max(7200).default(600),
+  })
+  .strict();
+
+export const DesktopSkydiveBudgetSchema = z
+  .object({
+    max_duration_sec: z.number().int().min(1),
+    daily_limit_sec: z.number().int().min(1),
+    daily_used_sec: z.number().int().min(0),
+    remaining_daily_sec: z.number().int().min(0),
+  })
+  .strict();
+
+export const DesktopSkydiveSessionResponseSchema = z
+  .object({
+    session: DesktopSessionViewSchema,
+    budget: DesktopSkydiveBudgetSchema,
+    protocol: z.enum(['openai_realtime_ws', 'gemini_live_ws']),
+    model: z.string().min(1).max(512),
+  })
+  .strict();
+
+export const DesktopSessionEndBodySchema = z
+  .object({
+    reason: z.string().trim().min(1).max(128).optional(),
+  })
+  .strict();
+
+export const DesktopSessionEndResponseSchema = z
+  .object({
+    ended: z.literal(true),
+    session: DesktopSessionViewSchema,
   })
   .strict();
 
@@ -601,6 +708,11 @@ export type DesktopActionEventView = z.infer<typeof DesktopActionEventViewSchema
 export type DesktopAuditList = z.infer<typeof DesktopAuditListSchema>;
 export type DesktopSessionView = z.infer<typeof DesktopSessionViewSchema>;
 export type DesktopSessionList = z.infer<typeof DesktopSessionListSchema>;
+export type DesktopSkydiveStartInput = z.infer<typeof DesktopSkydiveStartSchema>;
+export type DesktopSkydiveBudget = z.infer<typeof DesktopSkydiveBudgetSchema>;
+export type DesktopSkydiveSessionResponse = z.infer<typeof DesktopSkydiveSessionResponseSchema>;
+export type DesktopSessionEndBody = z.infer<typeof DesktopSessionEndBodySchema>;
+export type DesktopSessionEndResponse = z.infer<typeof DesktopSessionEndResponseSchema>;
 export type DesktopUseRunInput = z.infer<typeof DesktopUseRunInputSchema>;
 export type DesktopUseAction = z.infer<typeof DesktopUseActionSchema>;
 export type DesktopApprovalReason = z.infer<typeof DesktopApprovalReasonSchema>;

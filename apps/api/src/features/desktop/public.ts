@@ -47,3 +47,18 @@ export {
   type ClaimedDesktopRelease,
   type DesktopRiskAssessment,
 } from './sessions.js';
+export {
+  createRealtimeUpstreamAdapter,
+  parseDrawOverlayArgs,
+  SKYDIVE_GUIDE_SYSTEM_INSTRUCTION,
+  type RealtimeNormalizedEvent,
+  type RealtimeProtocolKind,
+  type RealtimeUpstreamAdapter,
+} from './realtime-adapters.js';
+export {
+  createDesktopSkydiveRelayManager,
+  getSkydiveDailyLimitSec,
+  readOwnerDailySkydiveSeconds,
+  type DesktopSkydiveRelayManager,
+  type RealtimeWsConnector,
+} from './skydive-relay.js';

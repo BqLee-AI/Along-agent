@@ -12,9 +12,9 @@
 
 ## 3. Phase 2B — Skydive 指导模式（skydive_guide）服务端中继与伴侣端采集控制
 
-- [ ] 3.1 在 `packages/contracts/src/desktop.ts` 扩展实时流消息契约（音频上下行、视频帧、转写、打断、状态）与 Skydive 会话启停契约。
-- [ ] 3.2 在 `apps/api/src/features/desktop/` 实现 `openai_realtime_ws` / `gemini_live_ws` 双协议适配器（含 `draw_overlay` 实时标注与上游断连摘要续接）、`skydive-relay.ts` 中继与硬预算熔断（单次时长 + 账户每日累计时长 `DESKTOP_BUDGET_EXCEEDED`）、`skydive_guide` 服务端硬禁键鼠注入及 HTTP 启停路由。
-- [ ] 3.3 在 `apps/desktop/src/` 实现缩略图帧差节流器（`frame-diff.ts`，静止 ≤ 0.2 FPS / 活动 ≤ 1 FPS）、RMS VAD 门控与打断检测（`vad.ts`）、不抢焦点悬浮语音控制条（`electron/skydive-bar.ts`），并在 `agent-client.ts` 落实 `skydive_guide` 本地硬禁注入与敏感窗口停帧拦截，补齐聚焦单测。
+- [x] 3.1 在 `packages/contracts/src/desktop.ts` 扩展实时流消息契约（音频上下行、视频帧、转写、打断、状态）与 Skydive 会话启停契约。
+- [x] 3.2 在 `apps/api/src/features/desktop/` 实现 `openai_realtime_ws` / `gemini_live_ws` 双协议适配器（含 `draw_overlay` 实时标注与上游断连摘要续接）、`skydive-relay.ts` 中继与硬预算熔断（单次时长 + 账户每日累计时长 `DESKTOP_BUDGET_EXCEEDED`）、`skydive_guide` 服务端硬禁键鼠注入及 HTTP 启停路由。
+- [x] 3.3 在 `apps/desktop/src/` 实现缩略图帧差节流器（`frame-diff.ts`，静止 ≤ 0.2 FPS / 活动 ≤ 1 FPS）、RMS VAD 门控与打断检测（`vad.ts`）、不抢焦点悬浮语音控制条（`electron/skydive-bar.ts`），并在 `agent-client.ts` 落实 `skydive_guide` 本地硬禁注入与敏感窗口停帧拦截，补齐聚焦单测。
 
 ## 4. Phase 2B — Web 配置控制台、PG16 集成验证与归档收口
 
