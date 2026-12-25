@@ -40,6 +40,7 @@ S0 冻结：错误码用 design 系（`PRESENTATION_MISMATCH 409`、时间四错
 - D1–D10 合并门槛与分域 CI 见 [CI 规则 §3–4](docs/design/13-p0-bootstrap-and-ci-rules.md)。
 - **变更规模边界**：独立小修、内部重构、测试/工具清理直接提聚焦 PR，无需先建空壳 Issue；涉及跨边界可观察行为变更、新授权/迁移契约时，先走 OpenSpec 变更并按任务实现（流程见 [CONTRIBUTING.md](CONTRIBUTING.md)）。
 - 行为变更须补/改对应测试并记录真实验证；明确行为默认测试先行（Red → Green → Refactor），不以删断言、吞错或跳过检查转绿。
+- **预防测试冗余**：同一条规则只在最贴近边界的测试层测一次，不跨单测、PG 集成与 E2E 重复铺同一套边界矩阵；先复用现有领域测试文件与共享夹具，禁止按 PR/期数开平行巨无霸文件或整块复制建数样板（细则见 [apps/api/AGENTS.md](apps/api/AGENTS.md) 与 [CONTRIBUTING §6.2](CONTRIBUTING.md#62-测试金字塔与评审)）。
 
 ## 不要碰
 
