@@ -7,8 +7,13 @@ import {
   type OutboundFailure,
   type OutboundTransport,
 } from '../../../platform/net/outbound-fetch.js';
+import {
+  connectOutboundWsWithOptions,
+  type OutboundWsClient,
+  type OutboundWsConnectOptions,
+} from '../../../platform/net/outbound-ws.js';
 
-export { OutboundError, type AuthorizeDispatch, type OutboundFailure };
+export { OutboundError, type AuthorizeDispatch, type OutboundFailure, type OutboundWsClient };
 
 // Only literal private or loopback targets may be explicitly permitted for model
 // providers; DNS names, link-local addresses and metadata endpoints cannot enter
@@ -72,6 +77,20 @@ export async function outboundFetch(
   return outboundFetchWithOptions(input, init, {
     policy: modelProviderOutboundPolicy,
     ...(authorizeDispatch ? { authorizeDispatch } : {}),
+  });
+}
+
+/**
+ * SSRF-safe outbound WebSocket connector for model providers, sharing the exact same
+ * local-origin and fake-DNS policy exceptions as `outboundFetch`.
+ */
+export async function outboundWsConnect(
+  url: string,
+  options: Omit<OutboundWsConnectOptions, 'policy'> = {},
+): Promise<OutboundWsClient> {
+  return connectOutboundWsWithOptions(url, {
+    ...options,
+    policy: modelProviderOutboundPolicy,
   });
 }
 

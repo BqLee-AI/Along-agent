@@ -31,6 +31,7 @@ import {
   bindRunSelection,
   resolveRunSelection,
   getRunSelections,
+  resolveRealtimeProviderConfig,
 } from '../../src/features/model-providers/public.js';
 
 const url = process.env.MODEL_PROVIDER_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -610,5 +611,45 @@ suite('provider settings', () => {
     } finally {
       client.release();
     }
+  });
+
+  test('persists realtime protocol fields, guards realtime_ws_url credential rebind, and resolves server-side config', async () => {
+    const account = randomUUID();
+    const provider = await createProvider(pool, account, 'Realtime Provider');
+    expect(provider.realtime_protocol).toBe('none');
+    expect(provider.realtime_ws_url).toBeNull();
+    expect(provider.realtime_model).toBeNull();
+    await expect(resolveRealtimeProviderConfig(pool, account, provider.id)).rejects.toMatchObject({
+      code: 502,
+      errorCode: 'REALTIME_PROVIDER_UNSUPPORTED',
+    });
+
+    const configured = await updateProvider(pool, account, provider.id, {
+      base_url: 'https://api.openai.com/v1',
+      realtime_protocol: 'openai_realtime_ws',
+      realtime_ws_url: 'wss://relay.example.test/v1/realtime',
+      realtime_model: 'gpt-4o-realtime-preview',
+      credential: { action: 'replace', api_key: 'sk-realtime-secret' },
+    });
+    expect(configured.realtime_protocol).toBe('openai_realtime_ws');
+    expect(configured.realtime_ws_url).toBe('wss://relay.example.test/v1/realtime');
+    expect(configured.realtime_model).toBe('gpt-4o-realtime-preview');
+    expect(JSON.stringify(configured)).not.toContain('sk-realtime-secret');
+
+    // Changing realtime_ws_url while keeping an existing encrypted credential must be rejected.
+    await expect(
+      updateProvider(pool, account, provider.id, {
+        realtime_ws_url: 'wss://attacker.example.test/v1/realtime',
+      }),
+    ).rejects.toThrow();
+
+    const resolved = await resolveRealtimeProviderConfig(pool, account, provider.id);
+    expect(resolved).toMatchObject({
+      providerId: provider.id,
+      protocol: 'openai_realtime_ws',
+      realtimeWsUrl: 'wss://relay.example.test/v1/realtime',
+      model: 'gpt-4o-realtime-preview',
+      apiKey: 'sk-realtime-secret',
+    });
   });
 });

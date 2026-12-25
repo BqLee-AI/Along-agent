@@ -4,6 +4,8 @@ export {
   ProviderDefaultSchema,
   ProviderModelDefaultSchema,
   ProviderConnectionTestSchema,
+  ProviderRealtimeTestSchema,
+  ProviderRealtimeTestResultSchema,
   ProviderTestSchema,
   ProviderModelCreateSchema,
   ProviderModelContextWindowSchema,

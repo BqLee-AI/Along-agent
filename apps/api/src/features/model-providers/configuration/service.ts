@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
-import type { ProviderUpdate, ProviderView } from '@along/contracts';
+import type { ProviderRealtimeProtocol, ProviderUpdate, ProviderView } from '@along/contracts';
 import { decryptCredential, encryptCredential, credentialKey } from './crypto.js';
 import { outboundJson } from '../outbound/outbound.js';
 import { externalFailure } from '../outbound/errors.js';
@@ -26,6 +26,9 @@ interface ProviderRow {
   current_version_id: string;
   base_url: string;
   credential_ciphertext: string | null;
+  realtime_protocol: ProviderRealtimeProtocol;
+  realtime_ws_url: string | null;
+  realtime_model: string | null;
 }
 
 export async function ownedProvider(
@@ -35,7 +38,8 @@ export async function ownedProvider(
   conflictIfDeleted = false,
 ): Promise<ProviderRow> {
   const result = await client.query<ProviderRow>(
-    `SELECT p.*, v.base_url, v.credential_ciphertext
+    `SELECT p.*, v.base_url, v.credential_ciphertext,
+            v.realtime_protocol, v.realtime_ws_url, v.realtime_model
     FROM model_providers p JOIN model_provider_versions v ON v.id = p.current_version_id
     WHERE p.id = $1 FOR UPDATE OF p`,
     [id],
@@ -65,6 +69,23 @@ function validateBaseUrl(value: string): void {
     url.hash
   )
     throw validationError('invalid base URL');
+}
+
+export function validateRealtimeWsUrl(value: string): void {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw validationError('invalid realtime WebSocket URL');
+  }
+  if (
+    !['ws:', 'wss:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  )
+    throw validationError('invalid realtime WebSocket URL');
 }
 
 async function providerView(client: PoolClient, row: ProviderRow): Promise<ProviderView> {
@@ -97,6 +118,9 @@ async function providerView(client: PoolClient, row: ProviderRow): Promise<Provi
         { max_output_tokens, image_input },
       ]),
     ),
+    realtime_protocol: row.realtime_protocol,
+    realtime_ws_url: row.realtime_ws_url,
+    realtime_model: row.realtime_model,
   };
 }
 
@@ -106,7 +130,8 @@ export async function listProviders(
 ): Promise<{ items: ProviderView[]; default_selection: ModelSelection | null }> {
   return withOwnerRead(pool, ownerId, async (client) => {
     const rows = await client.query<ProviderRow>(
-      `SELECT p.*, v.base_url, v.credential_ciphertext
+      `SELECT p.*, v.base_url, v.credential_ciphertext,
+              v.realtime_protocol, v.realtime_ws_url, v.realtime_model
       FROM model_providers p JOIN model_provider_versions v ON v.id = p.current_version_id
       WHERE p.owner_id = $1 AND p.deleted_at IS NULL ORDER BY p.created_at, p.id`,
       [ownerId],
@@ -164,14 +189,26 @@ export async function updateProvider(
     await lockOwner(client, ownerId);
     const row = await ownedProvider(client, ownerId, id);
     const credential = input.credential ?? { action: 'keep' as const };
+    const nextRealtimeWsUrl =
+      input.realtime_ws_url !== undefined
+        ? input.realtime_ws_url === ''
+          ? null
+          : input.realtime_ws_url
+        : row.realtime_ws_url;
+    const baseUrlChanged = input.base_url !== undefined && input.base_url !== row.base_url;
+    const realtimeWsUrlChanged =
+      input.realtime_ws_url !== undefined && nextRealtimeWsUrl !== row.realtime_ws_url;
     if (
-      input.base_url !== undefined &&
-      input.base_url !== row.base_url &&
+      (baseUrlChanged || realtimeWsUrlChanged) &&
       row.credential_ciphertext &&
       credential.action === 'keep'
     )
       throw validationError('changing endpoint requires replacing or clearing the credential');
     if (input.base_url) validateBaseUrl(input.base_url);
+    if (nextRealtimeWsUrl) validateRealtimeWsUrl(nextRealtimeWsUrl);
+    const nextRealtimeProtocol = input.realtime_protocol ?? row.realtime_protocol;
+    const nextRealtimeModel =
+      input.realtime_model !== undefined ? input.realtime_model : row.realtime_model;
     const ciphertext =
       credential.action === 'replace'
         ? encryptCredential(credentialKey(), ownerId, id, credential.api_key)
@@ -185,8 +222,19 @@ export async function updateProvider(
       );
     const version = randomUUID();
     await client.query(
-      'INSERT INTO model_provider_versions (id,owner_id,provider_id,base_url,credential_ciphertext) VALUES ($1,$2,$3,$4,$5)',
-      [version, ownerId, id, input.base_url ?? row.base_url, ciphertext],
+      `INSERT INTO model_provider_versions
+        (id, owner_id, provider_id, base_url, credential_ciphertext, realtime_protocol, realtime_ws_url, realtime_model)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        version,
+        ownerId,
+        id,
+        input.base_url ?? row.base_url,
+        ciphertext,
+        nextRealtimeProtocol,
+        nextRealtimeWsUrl,
+        nextRealtimeModel,
+      ],
     );
     await client.query(
       'UPDATE model_providers SET name = $3, enabled = $4, current_version_id = $5 WHERE id = $1 AND owner_id = $2',
@@ -211,6 +259,74 @@ export async function updateProvider(
       });
     return providerView(client, await ownedProvider(client, ownerId, id));
   });
+}
+
+export interface ResolvedRealtimeProviderConfig {
+  providerId: string;
+  providerName: string;
+  versionId: string;
+  protocol: 'openai_realtime_ws' | 'gemini_live_ws';
+  baseUrl: string;
+  realtimeWsUrl: string | null;
+  model: string;
+  apiKey: string | null;
+}
+
+/**
+ * Resolves an owner's enabled realtime model provider configuration (decrypting the
+ * stored credential server-side only; plaintext keys are never sent to desktop or web clients).
+ */
+export async function resolveRealtimeProviderConfig(
+  pool: Pool,
+  ownerId: string,
+  providerId: string,
+): Promise<ResolvedRealtimeProviderConfig> {
+  const row = await withOwnerRead(pool, ownerId, async (client) => {
+    const result = await client.query<ProviderRow>(
+      `SELECT p.*, v.base_url, v.credential_ciphertext,
+              v.realtime_protocol, v.realtime_ws_url, v.realtime_model
+         FROM model_providers p
+         JOIN model_provider_versions v ON v.id = p.current_version_id
+        WHERE p.id = $1 AND p.owner_id = $2 AND p.deleted_at IS NULL`,
+      [providerId, ownerId],
+    );
+    return result.rows[0] ?? null;
+  });
+  if (!row || !row.enabled) {
+    throw new ApplicationError(
+      502,
+      'REALTIME_PROVIDER_UNSUPPORTED',
+      '所选模型接入不可用或未启用。',
+    );
+  }
+  if (row.realtime_protocol === 'none') {
+    throw new ApplicationError(
+      502,
+      'REALTIME_PROVIDER_UNSUPPORTED',
+      '所选模型接入尚未配置实时协议（OpenAI Realtime WS 或 Gemini Live WS）。',
+    );
+  }
+  const model = row.realtime_model ?? row.default_model_id;
+  if (!model) {
+    throw new ApplicationError(
+      502,
+      'REALTIME_PROVIDER_UNSUPPORTED',
+      '所选模型接入缺少实时模型标识（realtime_model）。',
+    );
+  }
+  const apiKey = row.credential_ciphertext
+    ? decryptCredential(credentialKey(), ownerId, row.id, row.credential_ciphertext)
+    : null;
+  return {
+    providerId: row.id,
+    providerName: row.name,
+    versionId: row.current_version_id,
+    protocol: row.realtime_protocol,
+    baseUrl: row.base_url,
+    realtimeWsUrl: row.realtime_ws_url,
+    model,
+    apiKey,
+  };
 }
 
 export async function deleteProvider(
