@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { motion } from 'motion/react';
-import { AlertCircle, ChevronRight, Plus, ShieldCheck } from 'lucide-react';
+import { AlertCircle, ChevronRight, Monitor, Plus, ShieldCheck } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { instant, pillSpring, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { EmailOnboardingDialog } from './email-onboarding-dialog';
@@ -332,6 +332,31 @@ export function ConnectorListScreen({
           </h2>
 
           <div className="along-stagger grid grid-cols-1 gap-3 @xl/workspace:grid-cols-2">
+            <article className={tileClass} aria-label="Windows 桌面伴侣">
+              <span
+                aria-hidden="true"
+                className="grid size-11 shrink-0 place-items-center rounded-xl bg-(--along-selection) text-brand-ink"
+              >
+                <Monitor className="size-5" strokeWidth={1.9} />
+              </span>
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center gap-1.5">
+                  <h3 className="type-title-sm truncate text-foreground">Windows 桌面伴侣</h3>
+                  <span className={boundaryTagClass}>按需唤醒</span>
+                </div>
+                <p className="type-body-sm truncate text-muted-foreground">
+                  配对本机 Windows 托盘程序以启用桌面操控、冻结审批与脱敏审计
+                </p>
+              </div>
+              <WorkspaceLink
+                href="/connectors?app=desktop"
+                aria-label="管理 Windows 桌面伴侣"
+                className={manageChipClass}
+              >
+                管理
+              </WorkspaceLink>
+            </article>
+
             {/* Merged Feishu tile (Personal Docs/Calendar + Feishu Bot) */}
             <article className={tileClass} aria-label="飞书">
               <span className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-xl border border-separator/70 bg-surface [&_img]:size-9">

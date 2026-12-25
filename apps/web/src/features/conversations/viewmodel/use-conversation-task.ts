@@ -202,6 +202,7 @@ export interface ConversationTask {
   confirmDocument: (detail: DocumentApprovalDetail) => Promise<void>;
   resume: () => Promise<void>;
   resumeBrowser: (target: Identity, checkpointId: string, requestId: string) => Promise<void>;
+  resumeDesktop: (target: Identity, checkpointId: string, approvalId: string) => Promise<void>;
   controlBrowser: (
     target: Identity,
     action: BrowserCommand,
@@ -1409,7 +1410,7 @@ export function useConversationTask({
     target: Identity;
     checkpointId: string;
     approvalId: string;
-    kind: 'document' | 'browser';
+    kind: 'document' | 'browser' | 'desktop';
   }) {
     const target = selectedRef.current;
     if (!target || busyRef.current || stopRef.current || unknownRef.current) return;
@@ -1448,7 +1449,13 @@ export function useConversationTask({
             'approval_kind' in current.waiting &&
             current.waiting.approval_kind === 'browser' &&
             current.waiting.approval_id === expected.approvalId
-          : inlineDocumentWaiting(current, expected.approvalId)) ||
+          : expected.kind === 'desktop'
+            ? current.status === 'suspended_approval' &&
+              current.waiting &&
+              'approval_kind' in current.waiting &&
+              current.waiting.approval_kind === 'desktop' &&
+              current.waiting.approval_id === expected.approvalId
+            : inlineDocumentWaiting(current, expected.approvalId)) ||
           current.waiting?.checkpoint_id !== expected.checkpointId)
       ) {
         setError('授权已记录，但原等待点已变化；本次未继续，请读取最新状态。');
@@ -2218,6 +2225,8 @@ export function useConversationTask({
     resume,
     resumeBrowser: (target, checkpointId, approvalId) =>
       resume({ kind: 'browser', target, checkpointId, approvalId }),
+    resumeDesktop: (target, checkpointId, approvalId) =>
+      resume({ kind: 'desktop', target, checkpointId, approvalId }),
     controlBrowser: async (target, action, signal) => {
       const version = selectionVersion.current;
       const me = await loadMe(signal);

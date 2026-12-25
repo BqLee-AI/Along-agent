@@ -38,6 +38,7 @@ export {
   endDesktopRunSession,
   ensureDesktopTurnSession,
   evaluateDesktopActionRisk,
+  listDesktopSessions,
   markDesktopSessionHumanTakeover,
   readDesktopApprovalDecision,
   saveDesktopApprovalInTx,

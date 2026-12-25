@@ -8,9 +8,12 @@ import {
   type DesktopApprovalDecision,
   type DesktopApprovalReason,
   type DesktopApprovalReference,
+  type DesktopSessionList,
+  type DesktopSessionMode,
+  type DesktopSessionStatus,
   type DesktopUseAction,
 } from '@along/contracts';
-import { withOwnerTransaction } from '../../db/transaction.js';
+import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { canonicalJson } from '../../platform/canonical-json.js';
 import {
   ApplicationError,
@@ -21,7 +24,7 @@ import {
   unauthorized,
   validationError,
 } from '../../platform/errors.js';
-import { lockViewerAccess, type Actor } from '../identity/public.js';
+import { lockViewerAccess, readViewerAccess, type Actor } from '../identity/public.js';
 import { appendDesktopActionEvent } from './audit.js';
 import type { DesktopAgentHub } from './hub.js';
 
@@ -789,4 +792,49 @@ export async function claimDesktopApprovalRelease(
     foregroundApp: created.foreground_app,
     action: parsedAction.data,
   };
+}
+
+/** Lists recent owner-scoped desktop sessions for the Web audit & approval panel. */
+export async function listDesktopSessions(
+  pool: Pool | null,
+  actor: Actor,
+): Promise<DesktopSessionList> {
+  if (!pool) throw notReady('desktop sessions unavailable');
+  if (!actor.sessionId) {
+    throw new ApplicationError(403, 'FORBIDDEN', 'signed session required', {
+      reason: 'SIGNED_SESSION_REQUIRED',
+    });
+  }
+  return withOwnerRead(pool, actor.ownerId, async (client) => {
+    if (!(await readViewerAccess(client, actor.ownerId, actor.sessionId))) throw unauthorized();
+    const { rows } = await client.query<{
+      id: string;
+      device_id: string;
+      run_id: string | null;
+      mode: DesktopSessionMode;
+      control_generation: number;
+      status: DesktopSessionStatus;
+      started_at: Date;
+      ended_at: Date | null;
+    }>(
+      `SELECT id, device_id, run_id, mode, control_generation, status, started_at, ended_at
+         FROM desktop_sessions
+        WHERE owner_id = $1
+        ORDER BY started_at DESC, id DESC
+        LIMIT 50`,
+      [actor.ownerId],
+    );
+    return {
+      items: rows.map((row) => ({
+        id: row.id,
+        device_id: row.device_id,
+        run_id: row.run_id,
+        mode: row.mode,
+        control_generation: row.control_generation,
+        status: row.status,
+        started_at: new Date(row.started_at).toISOString(),
+        ended_at: row.ended_at ? new Date(row.ended_at).toISOString() : null,
+      })),
+    };
+  });
 }

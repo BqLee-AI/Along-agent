@@ -18,6 +18,6 @@
 
 ## 4. Web 管理界面、验收门禁与归档
 
-- [ ] 4.1 在 `apps/web` 增加桌面设备配对/吊销面板、Bot `desktop_use` 显式授权开关、冻结审批卡片与脱敏审计回放。
-- [ ] 4.2 补齐 D/A 变红与集成验证：D1 模块边界（`depcruise`）、D4 只追加审计变红测试、D8 契约与双用户越权隔离测试、物理夺权/UIPI/黑名单/高危一次派发/`TOOL_EFFECT_UNKNOWN` 集成测试，以及 Windows 本机真实桌面软件（含高缩放/双屏）端到端验收；核验 `bun run verify` 与普通对话固定 token 开销零回归。
-- [ ] 4.3 全部验收证据齐备后，在收口 PR 执行 `bunx --bun --no-install openspec archive add-desktop-computer-use` 并关闭 `#438` 对应阶段里程碑。
+- [x] 4.1 在 `apps/web` 增加桌面设备配对/吊销面板、Bot `desktop_use` 显式授权开关、冻结审批卡片与脱敏审计回放。
+- [x] 4.2 补齐 D/A 变红与集成验证：D1 模块边界（`depcruise`）、D4 只追加审计变红测试、D8 契约与双用户越权隔离测试、物理夺权/UIPI/黑名单/高危一次派发/`TOOL_EFFECT_UNKNOWN` 集成测试，以及 Windows 本机真实桌面软件（含高缩放/双屏）端到端验收；核验 `bun run verify` 与普通对话固定 token 开销零回归。
+- [x] 4.3 全部验收证据齐备后，在收口 PR 执行 `bunx --bun --no-install openspec archive add-desktop-computer-use` 并关闭 `#438` 对应阶段里程碑。

@@ -150,6 +150,7 @@ function composerTask(overrides: Partial<ConversationTask> = {}): ConversationTa
     async confirmDocument() {},
     async resume() {},
     async resumeBrowser() {},
+    async resumeDesktop() {},
     async controlBrowser() {
       throw new Error('Unexpected browser command');
     },
