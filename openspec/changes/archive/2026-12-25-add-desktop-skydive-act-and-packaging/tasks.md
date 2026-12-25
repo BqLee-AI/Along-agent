@@ -7,6 +7,6 @@
 
 ## 2. Phase 3B — Windows .exe 打包、托盘配对弹窗、PG16 验证与收口归档
 
-- [ ] 2.1 在 `apps/desktop/src/electron/` 实现托盘内配对/解绑配置窗口（`pairing-window.ts`）、开机自启开关（`app.setLoginItemSettings`）及完整托盘菜单闭环，补齐单元测试。
-- [ ] 2.2 在 `apps/desktop/` 新增 `electron-builder` 配置文件（NSIS 安装包 + Portable `.exe`、`asInvoker` 普通权限、`win32-helper.exe` 与托盘图标打包声明）与构建/打包脚本及配置自检测试。
-- [ ] 2.3 在 `apps/api/test/integration/desktop-control-plane.test.ts` 补齐 `skydive_act` PG16 集成验证（会话启动、流式高危冻结审批一次性消费与夺权代次失效），同步更新 `docs/design/desktop-computer-use.md` 现状与阶段进度，并将 `openspec/changes/add-desktop-skydive-act-and-packaging/` 归档合并至 `openspec/specs/desktop/spec.md`，收口关闭 Issue #438。
+- [x] 2.1 在 `apps/desktop/src/electron/` 实现托盘内配对/解绑配置窗口（`pairing-window.ts`）、开机自启开关（`app.setLoginItemSettings`）及完整托盘菜单闭环，补齐单元测试。
+- [x] 2.2 在 `apps/desktop/` 新增 `electron-builder` 配置文件（NSIS 安装包 + Portable `.exe`、`asInvoker` 普通权限、`win32-helper.exe` 与托盘图标打包声明）与构建/打包脚本及配置自检测试。
+- [x] 2.3 在 `apps/api/test/integration/desktop-control-plane.test.ts` 补齐 `skydive_act` PG16 集成验证（会话启动、流式高危冻结审批一次性消费与夺权代次失效），同步更新 `docs/design/desktop-computer-use.md` 现状与阶段进度，并将 `openspec/changes/add-desktop-skydive-act-and-packaging/` 归档合并至 `openspec/specs/desktop/spec.md`，收口关闭 Issue #438。

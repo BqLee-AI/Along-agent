@@ -1,12 +1,14 @@
 {
   "name": "@along/desktop",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "main": "./dist/electron/main.js",
   "scripts": {
     "build": "bun scripts/build.ts",
     "build:win32": "bun scripts/build-win32.mjs",
+    "package:check": "bun scripts/package-win.mjs --check",
+    "package:win": "bun scripts/package-win.mjs",
     "typecheck": "tsc --noEmit",
     "test": "bun test ./test"
   },

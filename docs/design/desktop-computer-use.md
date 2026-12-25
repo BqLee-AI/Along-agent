@@ -2,7 +2,7 @@
 
 本文定义 Along 的本机桌面操控能力设计，覆盖 **Windows 优先的 Electron 托盘伴侣端**、**回合制 Computer Use**、**全屏透明穿透 Overlay 标注**以及**实时流式语音直控（Skydive）**。核心结论是：两条能力在执行驱动、坐标系、安全黑名单与物理夺权上共用同一底座，必须**底座串行建设、上层按阶段并行演进**；长期模型凭据始终留在服务端，兼容官方端点与支持实时 WebSocket 的中转站/聚合平台。
 
-> 本文所述新组件（`apps/desktop`、`apps/api/src/features/desktop/`、`desktop_use` 工具及实时模型协议扩展）均属 **Proposed** 阶段设计，尚未进入现役实现；与既有仓库模块相关的描述均为 **Observed** 现状。
+> 本文定义桌面控制体系的现役架构与安全边界；Phase 1（共享底座与回合制 `desktop_use`）、Phase 2A（全局透明穿透 Overlay）、Phase 2B（`skydive_guide` 实时指导与账户级实时协议探测）及 Phase 3（`skydive_act` 语音直控合流与 Windows `.exe` 打包分发）均已落地并归档于 `openspec/specs/desktop/spec.md`。
 
 ## 1. 现状与设计驱动力
 
@@ -163,21 +163,21 @@ _迁移协调_：新增数据库迁移时须遵守仓库不可修改旧迁移红
 
 实施前按阶段分别提交独立 OpenSpec-only PR（`docs/<N>-spec-<slug>`）并通过严格校验，再进入代码实现：
 
-1. **Phase 0：Windows 底层技术 Spike（0 数据库迁移，前置串行）**
+1. **Phase 0：Windows 底层技术 Spike（已完成）**
    - 验证内容：选定 Win32 薄执行层并实测 `SendInput` + `WH_MOUSE_LL`（`LLMHF_INJECTED`）；验证多屏混合 DPI（如 150% + 100%）穿透 Overlay 对齐；实测 `openai_realtime_ws` / `gemini_live_ws` 真实握手与音频回环。
    - 验收门槛：物理动鼠标在 `50ms` 内中断连续模拟点击；混合 DPI 双屏画框误差 `≤ 2px`；真实实时端点首帧与打断事件跑通。
-2. **Phase 1：共享底座 + 回合制 Computer Use（核心串行）**
+2. **Phase 1：共享底座 + 回合制 Computer Use（已完成）**
    - 交付内容：`apps/desktop` 托盘配对与执行器、`features/desktop`（3 张表与出站 WS 控制面）、`desktop_use` 独占工具、`sdk-context.ts` 截图滑窗、Web 设备配对与审计页。
    - 验收门槛：聊天自然语言完成本机 Windows 桌面软件多步操作；物理动鼠标或急停热键立即停手且强制重观察；管理员窗口与黑名单应用返回类型化错误；高危动作经冻结审批最多执行一次，断连不明标 `TOOL_EFFECT_UNKNOWN` 零重放；历史截图滑窗生效且数据库零原图落盘。
-3. **Phase 2A：全局透明 Overlay 引擎（Phase 1 后与 2B 并行）**
+3. **Phase 2A：全局透明 Overlay 引擎（已完成）**
    - 交付内容：按显示器管理的透明穿透画布与 5 种标注原语，回合制执行前自动高亮预告。
    - 验收门槛：全屏标注全程不抢前台焦点、不拦截点击；混合 DPI 与窗口切换无残留框，急停或结束 100ms 内清屏。
-4. **Phase 2B：Skydive 指导模式 `skydive_guide`（Phase 1 后与 2A 并行）**
+4. **Phase 2B：Skydive 指导模式 `skydive_guide`（已完成）**
    - 交付内容：`model-providers` 实时协议配置与 `test-realtime` 探测、`apps/api` 实时 WS 中继与预算门、`apps/desktop` 悬浮语音条、AEC/VAD 与帧差节流（严格禁键鼠注入）。
    - 验收门槛：开麦询问任意桌面软件用法，模型实时语音回答并驱动 Overlay 画圈指引；说话中可随时打断播报；静止画面 10 秒内降帧至 `≤ 0.2 FPS`；中转站断线自动续接；达到时长上限自动停采熔断。
-5. **Phase 3：Skydive 语音直控合流 `skydive_act` + Windows `.exe` 打包（2A + 2B 合流串行）**
-   - 交付内容：实时通道接入 Phase 1 执行器与流式高危拦截；`electron-builder` 打包 Windows 安装版/便携版 `.exe`（托盘常驻、可选自启、配对/断开闭环）。
-   - 验收门槛：语音边说边操作本机软件并支持中途口头改向与物理鼠标夺权；在干净 Windows 环境双击 `.exe` 可完成配对、回合制操控、Skydive 指导与直控、以及 Web 端即时吊销全链路。
+5. **Phase 3：Skydive 语音直控合流 `skydive_act` + Windows `.exe` 打包（已完成）**
+   - 交付内容：实时通道接入 Phase 1 执行器、流式高危一次性冻结确认、说话打断改向与物理夺权恢复；`electron-builder.yml` Windows NSIS/Portable `.exe` 普通权限（`asInvoker`）打包配置、托盘配对/解绑弹窗与开机自启开关。
+   - 验收门槛：语音边说边操作本机软件并支持中途口头改向与物理鼠标夺权；在干净 Windows 环境构建安装/便携 `.exe` 可完成配对、回合制操控、Skydive 指导与直控、以及 Web 端即时吊销全链路。
 
 ### 明确留后项（Deferred）
 
