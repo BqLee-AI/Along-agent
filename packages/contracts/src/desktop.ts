@@ -297,6 +297,182 @@ export const DesktopAuditListSchema = z
   })
   .strict();
 
+const sha256Digest = z.string().regex(/^[a-f0-9]{64}$/u);
+
+/**
+ * Standalone per-message input for initiating a turn-based `desktop_use` Run.
+ * Always bound to one paired device and an optional list of permitted process names.
+ */
+export const DesktopUseRunInputSchema = z
+  .object({
+    device_id: uuid,
+    app_scope: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+  })
+  .strict();
+
+const DesktopToolRiskFields = {
+  target_label: z.string().trim().min(1).max(160).optional(),
+  risk_hint: z.enum(['normal', 'high']).optional(),
+} as const;
+
+/**
+ * Model-facing tool input contract for turn-based `desktop_use`.
+ * Uses 0–1000 normalized display coordinates; never accepts raw physical pixels or runtime IDs.
+ */
+export const DesktopUseActionSchema = z.discriminatedUnion('type', [
+  z
+    .object({
+      type: z.literal('observe'),
+      display_id: z.string().trim().min(1).max(64).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.enum(['click', 'double_click', 'right_click', 'move']),
+      ...DesktopPointerActionFields,
+      ...DesktopToolRiskFields,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('drag'),
+      ...DesktopDragActionFields,
+      ...DesktopToolRiskFields,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('scroll'),
+      ...DesktopScrollActionFields,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('type_text'),
+      ...DesktopTypeTextActionFields,
+      risk_hint: DesktopToolRiskFields.risk_hint,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('press_key'),
+      ...DesktopPressKeyActionFields,
+      risk_hint: DesktopToolRiskFields.risk_hint,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('wait'),
+      ...DesktopWaitActionFields,
+    })
+    .strict(),
+  z.object({ type: z.literal('release') }).strict(),
+]);
+
+export const DesktopApprovalReasonSchema = z.enum(['high_risk_action', 'out_of_scope_app']);
+
+export const DesktopApprovalReferenceSchema = z
+  .object({
+    approval_id: uuid,
+    session_id: uuid,
+    presentation_hash: sha256Digest,
+    control_generation: z.number().int().min(1),
+    reason: DesktopApprovalReasonSchema,
+    foreground_app: z.string().max(256).nullable(),
+    action_summary: z.string().min(1).max(256),
+  })
+  .strict();
+
+export const DesktopApprovalDecisionSchema = DesktopApprovalReferenceSchema.extend({
+  kind: z.literal('desktop'),
+  status: z.enum(['pending', 'approved', 'rejected']),
+});
+
+export const DesktopApprovalPayloadSchema = z
+  .object({
+    kind: z.literal('desktop_approval'),
+    approval: DesktopApprovalReferenceSchema,
+  })
+  .strict();
+
+export const DesktopApprovalDecideBodySchema = z
+  .object({
+    presentation_hash: sha256Digest,
+    decision: z.enum(['approve', 'deny']),
+  })
+  .strict();
+
+export const DesktopApprovalDecideResponseSchema = z
+  .object({
+    approval_id: uuid,
+    session_id: uuid,
+    status: z.enum(['approved', 'rejected']),
+    control_generation: z.number().int().min(1),
+  })
+  .strict();
+
+/**
+ * Accepted immutable `desktop_use` tool payload persisted in `tool_invocations`.
+ * Raw screenshot base64 bytes are explicitly excluded so PG and snapshot v4 stay image-free.
+ */
+export const DesktopUsePayloadSchema = z
+  .object({
+    kind: z.literal('desktop_use'),
+    session_id: uuid,
+    control_generation: z.number().int().min(1),
+    result: z.discriminatedUnion('kind', [
+      z
+        .object({
+          kind: z.literal('observation'),
+          capture_id: z.string().min(1).max(128),
+          display_id: z.string().min(1).max(64),
+          width: z.number().int().min(1).max(8192),
+          height: z.number().int().min(1).max(8192),
+          scale_factor: z.number().positive().max(8),
+          foreground_app: z.string().max(256),
+          foreground_title: z.string().max(512),
+          screenshot_captured: z.boolean(),
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal('action'),
+          action: DesktopActionKindSchema,
+          foreground_app: z.string().max(256).optional(),
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal('stale'),
+          reason: z.string().max(128).optional(),
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal('human_takeover'),
+          control_generation: z.number().int().min(1),
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal('blocked'),
+          code: z.enum(['DESKTOP_ELEVATED_WINDOW_BLOCKED', 'DESKTOP_APP_BLOCKED']),
+          foreground_app: z.string().max(256).optional(),
+          message: z.string().max(512).optional(),
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal('released'),
+          action: DesktopActionKindSchema,
+          foreground_app: z.string().max(256).optional(),
+        })
+        .strict(),
+    ]),
+    released_approval_id: uuid.optional(),
+  })
+  .strict();
+
 export type DesktopPlatform = z.infer<typeof DesktopPlatformSchema>;
 export type DesktopDeviceStatus = z.infer<typeof DesktopDeviceStatusSchema>;
 export type DesktopSessionMode = z.infer<typeof DesktopSessionModeSchema>;
@@ -312,3 +488,12 @@ export type DesktopAgentMessage = z.infer<typeof DesktopAgentMessageSchema>;
 export type DesktopActionEventKind = z.infer<typeof DesktopActionEventKindSchema>;
 export type DesktopActionEventView = z.infer<typeof DesktopActionEventViewSchema>;
 export type DesktopAuditList = z.infer<typeof DesktopAuditListSchema>;
+export type DesktopUseRunInput = z.infer<typeof DesktopUseRunInputSchema>;
+export type DesktopUseAction = z.infer<typeof DesktopUseActionSchema>;
+export type DesktopApprovalReason = z.infer<typeof DesktopApprovalReasonSchema>;
+export type DesktopApprovalReference = z.infer<typeof DesktopApprovalReferenceSchema>;
+export type DesktopApprovalDecision = z.infer<typeof DesktopApprovalDecisionSchema>;
+export type DesktopApprovalPayload = z.infer<typeof DesktopApprovalPayloadSchema>;
+export type DesktopApprovalDecideBody = z.infer<typeof DesktopApprovalDecideBodySchema>;
+export type DesktopApprovalDecideResponse = z.infer<typeof DesktopApprovalDecideResponseSchema>;
+export type DesktopUsePayload = z.infer<typeof DesktopUsePayloadSchema>;

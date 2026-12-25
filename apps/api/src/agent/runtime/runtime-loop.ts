@@ -155,6 +155,8 @@ function approvalOf(
     return { kind: 'document' as const, id: payload.approval.approval_id };
   if (payload.kind === 'browser_approval')
     return { kind: 'browser' as const, id: payload.approval.approval_id };
+  if (payload.kind === 'desktop_approval')
+    return { kind: 'desktop' as const, id: payload.approval.approval_id };
   return null;
 }
 
@@ -313,7 +315,7 @@ export async function executeRuntimeLoop(
 
   if (bootstrapFailure) return finish(bootstrapFailure);
   const { approval } = start;
-  let directBrowserRelease = false;
+  let directReleaseTool: 'browser_use' | 'desktop_use' | null = null;
   if (state.waiting) {
     const observation = state.observations.find(
       ({ invocation_id }) => invocation_id === state.waiting!.invocation_id,
@@ -330,7 +332,9 @@ export async function executeRuntimeLoop(
     if (approval.status !== 'approved') return finish(`APPROVAL_${approval.status}`);
     state.waiting = null;
     if (approval.kind === 'browser') {
-      directBrowserRelease = true;
+      directReleaseTool = 'browser_use';
+    } else if (approval.kind === 'desktop') {
+      directReleaseTool = 'desktop_use';
     } else {
       message(
         'user',
@@ -347,53 +351,59 @@ export async function executeRuntimeLoop(
     if (await pausePoint()) return;
     return finish('COMPACT_PAUSE_UNAVAILABLE');
   }
-  const notePausedBeforeBrowserRelease = () => {
+  const notePausedBeforeDirectRelease = () => {
     // Pause snapshots cannot retain `waiting` (`pause.ts` rejects it), so a continued
     // attempt will not have `initial.approval` to dispatch `release`. Record the exact
     // fact before persisting the pause snapshot so a later continue never guesses or
-    // repeats the original click/submit.
-    if (directBrowserRelease) {
+    // repeats the original action.
+    if (directReleaseTool === 'browser_use') {
       message(
         'user',
         'The run was paused before the approved browser release was dispatched. Do not repeat the original click, submit, or release action; report truthfully that the approved request was not sent.',
       );
+    } else if (directReleaseTool === 'desktop_use') {
+      message(
+        'user',
+        'The run was paused before the approved desktop release was dispatched. Do not repeat the original desktop action or release; report truthfully that the approved action was not sent.',
+      );
     }
   };
-  if (await pausePoint(false, notePausedBeforeBrowserRelease)) return;
-  if (directBrowserRelease) {
+  if (await pausePoint(false, notePausedBeforeDirectRelease)) return;
+  if (directReleaseTool) {
     // Trusted runtime dispatches the bound one-shot release directly after approval
     // resume without spending an extra LLM turn to decide whether to release.
-    // Preserves pause safe-points, claimBrowserRelease, 2s dispatch lock window,
+    // Preserves pause safe-points, one-shot claim, live authority checks,
     // revocation/cancellation checks, and snapshot v4 data-only observation framing.
     const releaseArgs = { type: 'release' as const };
-    if (!toolNames.has('browser_use')) return finish('TOOL_DENIED');
-    if (ops.permitsTool && !(await ops.permitsTool('browser_use'))) return finish('TOOL_DENIED');
+    if (!toolNames.has(directReleaseTool)) return finish('TOOL_DENIED');
+    if (ops.permitsTool && !(await ops.permitsTool(directReleaseTool)))
+      return finish('TOOL_DENIED');
     if (toolRefs.length >= 64) return finish('HARNESS_CONTEXT_LIMIT');
     if (state.nextCall >= Number.MAX_SAFE_INTEGER) protocolError('tool call key overflow');
     let reservation: Awaited<ReturnType<HarnessSessionOperations['reserveTool']>>;
     for (;;) {
       reservation = await ops.reserveTool({
         call_key: `harness/${state.nextCall}`,
-        tool_id: 'browser_use',
+        tool_id: directReleaseTool,
         args: releaseArgs,
       });
       if (!('pause_requested' in reservation)) break;
-      if (await pausePoint(false, notePausedBeforeBrowserRelease)) return;
+      if (await pausePoint(false, notePausedBeforeDirectRelease)) return;
     }
     const id = reservation.invocation_id;
     const reply = await captureRuntimeReply<ToolInvokeReply>((accept) =>
-      ops.invokeTool({ invocation_id: id, tool_id: 'browser_use', args: releaseArgs }, accept),
+      ops.invokeTool({ invocation_id: id, tool_id: directReleaseTool, args: releaseArgs }, accept),
     );
     const outcome = 'auxiliary_usage' in reply ? reply.outcome : reply;
     if ('auxiliary_usage' in reply) protocolError('unexpected auxiliary usage');
     if (outcome.invocationId !== id) protocolError('tool reply changed invocation');
     const classification = classifyToolOutcome(
-      'browser_use',
+      directReleaseTool,
       outcome.status,
       outcome.status === 'ok' ? undefined : outcome.error.code,
     );
     if (classification === 'unknown') return finish('TOOL_EFFECT_UNKNOWN');
-    const observation = recordOutcome('browser_use', outcome, releaseArgs);
+    const observation = recordOutcome(directReleaseTool, outcome, releaseArgs);
     // Append as a standard data-only observation (user entry) rather than fabricating
     // a synthetic assistant/tool_calls pair, keeping snapshot v4 validation intact.
     context.append(observation);
@@ -408,7 +418,9 @@ export async function executeRuntimeLoop(
     }
     message(
       'user',
-      'The user approved the original held browser request, and the trusted runtime has already dispatched that release once (see the accepted browser_use released observation). Never repeat the click, submit, or release action. Inspect the receipt and observe the page anew to confirm the actual business outcome before claiming success.',
+      directReleaseTool === 'desktop_use'
+        ? 'The user approved the frozen high-risk desktop action, and the trusted runtime has already dispatched that release once (see the accepted desktop_use released observation). Never repeat the action or call release; call observe to verify the new desktop state.'
+        : 'The user approved the original held browser request, and the trusted runtime has already dispatched that release once (see the accepted browser_use released observation). Never repeat the click, submit, or release action. Inspect the receipt and observe the page anew to confirm the actual business outcome before claiming success.',
     );
   }
   if (!state.restoredPause && budget.canStartModel) await context.restoreBootstrap(budget);
@@ -639,7 +651,8 @@ export async function executeRuntimeLoop(
         (pending.kind === 'document' &&
           name === 'workspace_propose_replace' &&
           toolNames.has('workspace_apply_replace')) ||
-        (pending.kind === 'browser' && name === 'browser_use' && state.protocol === 'harness/v8')
+        (pending.kind === 'browser' && name === 'browser_use' && state.protocol === 'harness/v8') ||
+        (pending.kind === 'desktop' && name === 'desktop_use' && state.protocol === 'harness/v8')
       )
     )
       protocolError('delegated proposal cannot suspend this Run');

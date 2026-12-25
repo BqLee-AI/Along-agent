@@ -690,6 +690,52 @@ export const DELEGATION_TOOL_DEFINITIONS = [
     ),
   },
   {
+    name: 'desktop_use',
+    description:
+      'Operate the user paired Windows desktop exclusively for this Run. Call observe first to capture a fresh screenshot bound to capture_id and display geometry. All pointer coordinates MUST use 0–1000 normalized coordinates bound to display_id and the latest capture_id (never raw pixels). High-risk actions (delete, send, payment/submit, destructive terminal input) or out-of-scope app switches pause for owner approval; when resumed after approval, the trusted runtime dispatches the bound one-shot release automatically—never call release yourself or repeat the original action. Stop immediately if TOOL_EFFECT_UNKNOWN or human takeover occurs.',
+    risk: 'high' as const,
+    parameters: workspaceParameters(
+      {
+        type: {
+          enum: [
+            'observe',
+            'click',
+            'double_click',
+            'right_click',
+            'move',
+            'drag',
+            'scroll',
+            'type_text',
+            'press_key',
+            'wait',
+            'release',
+          ],
+        },
+        display_id: { type: 'string', minLength: 1, maxLength: 64 },
+        x_norm: { type: 'number', minimum: 0, maximum: 1000 },
+        y_norm: { type: 'number', minimum: 0, maximum: 1000 },
+        from_x_norm: { type: 'number', minimum: 0, maximum: 1000 },
+        from_y_norm: { type: 'number', minimum: 0, maximum: 1000 },
+        to_x_norm: { type: 'number', minimum: 0, maximum: 1000 },
+        to_y_norm: { type: 'number', minimum: 0, maximum: 1000 },
+        delta_x: { type: 'integer', minimum: -5000, maximum: 5000 },
+        delta_y: { type: 'integer', minimum: -5000, maximum: 5000 },
+        capture_id: { type: 'string', minLength: 1, maxLength: 128 },
+        target_label: { type: 'string', minLength: 1, maxLength: 160 },
+        risk_hint: { enum: ['normal', 'high'] },
+        text: { type: 'string', minLength: 1, maxLength: 2000 },
+        key: { type: 'string', minLength: 1, maxLength: 64 },
+        modifiers: {
+          type: 'array',
+          maxItems: 4,
+          items: { enum: ['ctrl', 'alt', 'shift', 'win'] },
+        },
+        ms: { type: 'integer', minimum: 50, maximum: 10000 },
+      },
+      ['type'],
+    ),
+  },
+  {
     name: 'browser_search_public_web',
     description:
       '需要公开资料且主题可安全外发时，本轮最多搜索一次；先查公开资料，再读私有资料。搜索后可继续用户明确委托且仍获准的本地步骤。' +

@@ -12,9 +12,9 @@
 
 ## 3. 回合制 `desktop_use` 工具、视觉滑窗与冻结审批
 
-- [ ] 3.1 在 `apps/api/src/agent/tools/` 注册静态独占工具 `desktop_use` 及 Zod 契约（含 Bot 显式授权、独占白名单校验与 `image_input=true` 校验）。
-- [ ] 3.2 扩展 `sdk-context.ts` 支持 `desktop_use` 截图提取与最近 2 张截图滑窗退化，确保 PG 与检查点零原图落库。
-- [ ] 3.3 接通高危动作/越界应用冻结审批（绑定 `owner_id`/`run_id`/`control_generation`、一次性消费）及断连 `TOOL_EFFECT_UNKNOWN` 停止语义。
+- [x] 3.1 在 `apps/api/src/agent/tools/` 注册静态独占工具 `desktop_use` 及 Zod 契约（含 Bot 显式授权、独占白名单校验与 `image_input=true` 校验）。
+- [x] 3.2 扩展 `sdk-context.ts` 支持 `desktop_use` 截图提取与最近 2 张截图滑窗退化，确保 PG 与检查点零原图落库。
+- [x] 3.3 接通高危动作/越界应用冻结审批（绑定 `owner_id`/`run_id`/`control_generation`、一次性消费）及断连 `TOOL_EFFECT_UNKNOWN` 停止语义。
 
 ## 4. Web 管理界面、验收门禁与归档
 

@@ -5,6 +5,7 @@ import {
   BrowserUseUrlSchema,
   ChatFilesSchema,
   chatMessageLimit,
+  DesktopUseRunInputSchema,
   encodeChatMessage,
   ModelSelectionSchema,
   SkillSelectionSchema,
@@ -33,6 +34,7 @@ export const SendMessageBodySchema = z
       })
       .optional(),
     browser_use: z.object({ url: BrowserUseUrlSchema }).strict().optional(),
+    desktop_use: DesktopUseRunInputSchema.optional(),
     news_edition_id: z.string().uuid().optional(),
     skill: SkillSelectionSchema.transform(({ id, revision }) => ({
       id: id.toLowerCase(),
@@ -50,7 +52,8 @@ export const SendMessageBodySchema = z
   .refine(
     (input) =>
       !input.browser_use ||
-      (!input.skill &&
+      (!input.desktop_use &&
+        !input.skill &&
         !input.files &&
         !input.attachment_ids &&
         !input.workspace_ids &&
@@ -60,6 +63,22 @@ export const SendMessageBodySchema = z
     {
       message: 'interactive browsing requires a standalone delegated chat request',
       path: ['browser_use'],
+    },
+  )
+  .refine(
+    (input) =>
+      !input.desktop_use ||
+      (!input.browser_use &&
+        !input.skill &&
+        !input.files &&
+        !input.attachment_ids &&
+        !input.workspace_ids &&
+        !input.card_ref &&
+        !input.news_edition_id &&
+        !input.clarification_of_run_id),
+    {
+      message: 'desktop_use requires a standalone delegated chat request',
+      path: ['desktop_use'],
     },
   )
   .refine(

@@ -31,3 +31,18 @@ export {
   handleDesktopAgentWsUpgrade,
   type DesktopWsUpgradeDeps,
 } from './ws-upgrade.js';
+export {
+  claimDesktopApprovalRelease,
+  computeDesktopApprovalHash,
+  decideDesktopApproval,
+  endDesktopRunSession,
+  ensureDesktopTurnSession,
+  evaluateDesktopActionRisk,
+  markDesktopSessionHumanTakeover,
+  readDesktopApprovalDecision,
+  saveDesktopApprovalInTx,
+  toDesktopActionPayload,
+  type ActiveDesktopSession,
+  type ClaimedDesktopRelease,
+  type DesktopRiskAssessment,
+} from './sessions.js';

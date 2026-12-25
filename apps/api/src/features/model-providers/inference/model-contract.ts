@@ -41,6 +41,18 @@ export interface InMemoryBrowserImagePart extends InMemoryImagePart {
   som?: boolean;
 }
 
+/**
+ * Ephemeral in-memory desktop observation screenshot kept only in the 2-frame
+ * sliding window (never persisted to PG, desktop_action_events, or snapshot v4).
+ */
+export interface InMemoryDesktopImagePart extends InMemoryImagePart {
+  invocationId: string;
+  captureId: string;
+  displayId: string;
+  foregroundApp: string;
+  foregroundTitle: string;
+}
+
 // The trusted runtime computes parallel_tool_calls from the final offered catalog.
 // Non-agent consumers (e.g. compact and probe) keep the single-call default.
 type ProviderOptions = {
@@ -50,6 +62,7 @@ type ProviderOptions = {
   turnImagesMessageIndex?: number;
   chartImage?: InMemoryChartImagePart;
   browserImage?: InMemoryBrowserImagePart;
+  desktopImages?: readonly InMemoryDesktopImagePart[];
 };
 
 export type ModelStepTransport = (

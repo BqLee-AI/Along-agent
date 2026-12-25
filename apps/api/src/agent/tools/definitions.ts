@@ -140,6 +140,12 @@ const definitions: Record<ToolId, ResolvedToolPolicy> = {
     freeFormEgress: true,
     createsPersistentCopy: true,
   },
+  desktop_use: {
+    ...publicRead,
+    policyClass: 'L3',
+    freeFormEgress: true,
+    createsPersistentCopy: true,
+  },
   browser_download_public_csv: { ...publicRead, policyClass: 'L3', createsPersistentCopy: true },
 };
 

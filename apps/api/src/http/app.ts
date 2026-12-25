@@ -304,6 +304,7 @@ export function createApp(deps: AppDeps) {
             officeLearning: deps.officeLearning,
             proactiveService: deps.proactiveService,
             remoteMcpOptions: deps.remoteMcpOptions,
+            desktopHub: deps.desktopHub,
           },
           access,
         ),

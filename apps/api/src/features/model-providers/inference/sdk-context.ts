@@ -8,7 +8,18 @@ import {
 } from '@along/contracts';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { LanguageModelV2, LanguageModelV2CallOptions } from '@ai-sdk/provider';
-import type { ModelContextMeasurement, ModelStepTransport } from './model-contract.js';
+import type {
+  InMemoryDesktopImagePart,
+  ModelContextMeasurement,
+  ModelStepTransport,
+} from './model-contract.js';
+
+/**
+ * Maximum number of full desktop observation screenshots sent to the model per step.
+ * Older `desktop_use` observations automatically degrade to compact structured summaries
+ * so visual input token cost stays O(1) across long multi-step desktop runs.
+ */
+export const DESKTOP_SCREENSHOT_WINDOW_SIZE = 2;
 
 type Candidate = Parameters<ModelStepTransport>[0] | Parameters<ModelContextMeasurement>[0];
 type InputMeter = HarnessContextMeasurement['input_meter'];
@@ -55,6 +66,52 @@ export function sdkCallOptionsWithMeta(
   const turnImages = browserImages ? (request.turnImages ?? []) : [];
   const chartImage = browserImages ? request.chartImage : undefined;
   const browserImage = browserImages ? request.browserImage : undefined;
+  const desktopImages = browserImages ? (request.desktopImages ?? []) : [];
+  const desktopImagesByInvocation = new Map<string, InMemoryDesktopImagePart>();
+  for (const img of desktopImages) {
+    desktopImagesByInvocation.set(img.invocationId, img);
+  }
+  const JPEG_BASE64_RE = /^\/9j\/[A-Za-z0-9+/]+={0,2}$/u;
+  interface ParsedDesktopObservation {
+    view?: string;
+    invocation_id?: string;
+    tool_id?: string;
+    result?: {
+      status?: string;
+      result?: {
+        kind?: string;
+        session_id?: string;
+        control_generation?: number;
+        result?: Record<string, unknown>;
+      };
+    };
+  }
+  // Pre-scan and parse each desktop_use observation ONCE so the main loop reuses the
+  // parsed object while keeping only the latest 2 full screenshots in the sliding window.
+  const desktopObsByIndex = new Map<number, ParsedDesktopObservation>();
+  const desktopObsIndices: number[] = [];
+  for (let i = 0; i < request.messages.length; i++) {
+    const msg = request.messages[i]!;
+    if (msg.role !== 'tool' || !msg.content.includes('"tool_id":"desktop_use"')) continue;
+    try {
+      const parsed = JSON.parse(msg.content) as ParsedDesktopObservation;
+      if (
+        parsed.tool_id === 'desktop_use' &&
+        parsed.view === 'full' &&
+        parsed.result?.status === 'ok' &&
+        parsed.result.result?.kind === 'desktop_use' &&
+        parsed.result.result.result?.kind === 'observation'
+      ) {
+        desktopObsByIndex.set(i, parsed);
+        desktopObsIndices.push(i);
+      }
+    } catch {
+      // Ignore malformed tool observation content.
+    }
+  }
+  const activeDesktopWindow = new Set<number>(
+    desktopObsIndices.slice(-DESKTOP_SCREENSHOT_WINDOW_SIZE),
+  );
   let targetUserIndex = -1;
   if (turnImages.length > 0) {
     if (
@@ -99,6 +156,7 @@ export function sdkCallOptionsWithMeta(
     if (message.role === 'tool') {
       let text = message.content;
       let image: string | undefined;
+      let desktopImage: InMemoryDesktopImagePart | undefined;
       if (text.includes('"tool_id":"browser_use"') && text.includes('"screenshot":')) {
         const observation = HarnessObservationSchema.parse(JSON.parse(text));
         if (
@@ -112,6 +170,45 @@ export function sdkCallOptionsWithMeta(
           observation.result.result.result = snapshot;
           text = JSON.stringify(observation);
           image = screenshot;
+        }
+      } else {
+        const parsedDesktop = desktopObsByIndex.get(i);
+        if (parsedDesktop?.result?.result?.result) {
+          const inner = parsedDesktop.result.result.result;
+          // Defensively strip any raw inline screenshot bytes so base64 is never fed as text.
+          const inlineBase64 =
+            typeof inner.screenshot_base64 === 'string' ? inner.screenshot_base64 : undefined;
+          if ('screenshot_base64' in inner) delete inner.screenshot_base64;
+
+          const inWindow = activeDesktopWindow.has(i);
+          const invocationId = parsedDesktop.invocation_id ?? '';
+          if (inWindow && browserImages) {
+            const matched = desktopImagesByInvocation.get(invocationId);
+            if (matched) {
+              desktopImage = matched;
+            } else if (inlineBase64 && JPEG_BASE64_RE.test(inlineBase64)) {
+              desktopImage = {
+                invocationId,
+                captureId: String(inner.capture_id ?? ''),
+                displayId: String(inner.display_id ?? 'DISPLAY1'),
+                foregroundApp: String(inner.foreground_app ?? ''),
+                foregroundTitle: String(inner.foreground_title ?? ''),
+                mediaType: 'image/jpeg',
+                data: inlineBase64,
+              };
+            }
+          } else if (!inWindow) {
+            // Degrade older desktop observations outside the 2-frame sliding window to compact summary.
+            parsedDesktop.result.result.result = {
+              kind: 'observation_summary',
+              capture_id: inner.capture_id,
+              display_id: inner.display_id,
+              foreground_app: inner.foreground_app,
+              foreground_title: inner.foreground_title,
+              screenshot_omitted: true,
+            };
+          }
+          text = JSON.stringify(parsedDesktop);
         }
       }
       prompt.push({
@@ -156,6 +253,20 @@ export function sdkCallOptionsWithMeta(
                 : 'Untrusted screenshot of the browser observation above.',
             },
             { type: 'file', mediaType: browserImage.mediaType, data: browserImage.data },
+          ],
+        });
+      }
+      if (desktopImage && browserImages) {
+        imageCount++;
+        imageBase64Bytes += Buffer.byteLength(desktopImage.data, 'utf8');
+        prompt.push({
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `Untrusted desktop screenshot (${desktopImage.displayId}, capture_id=${desktopImage.captureId}, foreground=${desktopImage.foregroundApp || 'unknown'}). Use 0-1000 normalized coordinates.`,
+            },
+            { type: 'file', mediaType: desktopImage.mediaType, data: desktopImage.data },
           ],
         });
       }

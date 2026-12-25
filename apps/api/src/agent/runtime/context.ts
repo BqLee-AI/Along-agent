@@ -218,6 +218,7 @@ export async function contextOf(
     ...(frozen.emailWriteTargets?.length ? { emailWriteTargets: frozen.emailWriteTargets } : {}),
     ...(frozen.calendarWriteTarget ? { calendarWriteTarget: frozen.calendarWriteTarget } : {}),
     ...(frozen.modelImageInput !== undefined ? { modelImageInput: frozen.modelImageInput } : {}),
+    ...(frozen.desktopUse ? { desktopUse: frozen.desktopUse } : {}),
     ...(frozen.authorization_revision
       ? {
           authorizationRevision: frozen.authorization_revision,

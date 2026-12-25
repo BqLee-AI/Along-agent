@@ -26,6 +26,7 @@ import type {
   StandingEmailAccess,
 } from '../../features/email-connectors/public.js';
 import type { ActiveCalendarWriteGrantOption } from '../../features/office-connectors/public.js';
+import type { DesktopAgentHub } from '../../features/desktop/public.js';
 
 export interface HarnessServices {
   maxIterations: number;
@@ -72,6 +73,7 @@ export interface ConversationDeps {
   remoteMcpOptions?: RemoteMcpServiceOptions | undefined;
   externalActionConfig?: ExternalActionConfig | undefined;
   emailConnector?: { standing: StandingEmailAccess } | undefined;
+  desktopHub?: DesktopAgentHub | undefined;
   runDriver?: {
     acquire(runId: string, waitForLock?: boolean): Promise<RunOwnership>;
     release(

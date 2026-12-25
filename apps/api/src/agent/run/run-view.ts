@@ -180,6 +180,7 @@ export async function viewOf(
     status: run.status,
     ...(browserReport ? { browser_report: browserReport } : {}),
     ...(run.frozen_context?.browserUse ? { browser_use: true as const } : {}),
+    ...(run.frozen_context?.desktopUse ? { desktop_use: true as const } : {}),
     ...(run.frozen_context?.missingPermissions?.length
       ? { missing_permissions: run.frozen_context.missingPermissions }
       : {}),
@@ -210,7 +211,10 @@ export async function viewOf(
       waiting !== null,
     attempt_no: attempt.attempt_no,
     waiting:
-      waiting && (decision?.kind === 'document' || decision?.kind === 'browser')
+      waiting &&
+      (decision?.kind === 'document' ||
+        decision?.kind === 'browser' ||
+        decision?.kind === 'desktop')
         ? { ...waiting, approval_kind: decision.kind }
         : waiting,
     ...(documentEffects ? { document_effects: documentEffects } : {}),

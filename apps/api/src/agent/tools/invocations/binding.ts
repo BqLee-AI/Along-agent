@@ -1,4 +1,8 @@
-import { MAX_PARALLEL_READ_CALLS, workspaceGrantSchema } from '@along/contracts';
+import {
+  DesktopActionPayloadSchema,
+  MAX_PARALLEL_READ_CALLS,
+  workspaceGrantSchema,
+} from '@along/contracts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
@@ -105,6 +109,8 @@ export const frozenSchema = z
       .array(z.enum(['private_local', 'external_untrusted']))
       .max(2)
       .optional(),
+    /** Exact validated desktop action frozen at reservation for one-shot release after approval. */
+    desktopAction: DesktopActionPayloadSchema.optional(),
   })
   .strict();
 
