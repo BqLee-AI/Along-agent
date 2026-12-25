@@ -25,8 +25,23 @@ export interface ElectronApp {
   whenReady(): Promise<void>;
   quit(): void;
   on?(event: string, listener: (...args: unknown[]) => void): void;
+  commandLine?: { appendSwitch(key: string, value?: string): void };
   getLoginItemSettings?(): { openAtLogin: boolean };
   setLoginItemSettings?(settings: { openAtLogin: boolean }): void;
+}
+export interface ElectronSession {
+  defaultSession?: {
+    setPermissionRequestHandler?(
+      handler: (
+        webContents: unknown,
+        permission: string,
+        callback: (granted: boolean) => void,
+      ) => void,
+    ): void;
+    setPermissionCheckHandler?(
+      handler: (webContents: unknown, permission: string) => boolean,
+    ): void;
+  };
 }
 export interface ElectronTray {
   setToolTip(tip: string): void;
@@ -47,6 +62,7 @@ export interface ElectronModule {
   Tray: new (iconPath: string) => ElectronTray;
   BrowserWindow?: ElectronOverlayWindowCtor & SkydiveBarWindowCtor & PairingWindowCtor;
   ipcMain?: ElectronIpcMain;
+  session?: ElectronSession;
 }
 
 export type CompanionTrayStatus =
@@ -114,7 +130,15 @@ export async function startElectronCompanion(
   electron: ElectronModule,
   options: StartCompanionOptions = {},
 ): Promise<CompanionRuntimeController> {
+  electron.app.commandLine?.appendSwitch('autoplay-policy', 'no-user-gesture-required');
   await electron.app.whenReady();
+  // Explicitly grant microphone media permission to our local sandboxed Skydive bar.
+  electron.session?.defaultSession?.setPermissionRequestHandler?.((_wc, permission, callback) => {
+    callback(permission === 'media' || permission === 'audioCapture');
+  });
+  electron.session?.defaultSession?.setPermissionCheckHandler?.(
+    (_wc, permission) => permission === 'media' || permission === 'audioCapture',
+  );
   // Keep tray companion alive when the pairing window is closed.
   electron.app.on?.('window-all-closed', (ev: unknown) => {
     if (ev && typeof ev === 'object' && 'preventDefault' in ev) {
@@ -143,6 +167,7 @@ export async function startElectronCompanion(
   const skydivePreloadPath = join(import.meta.dirname, 'preload-skydive.cjs');
   const appVersion = options.appVersion ?? '0.3.0';
 
+  const uiDir = join(userDataDir, 'ui');
   const overlaySurface = electron.BrowserWindow
     ? new ElectronOverlaySurface(electron.BrowserWindow)
     : undefined;
@@ -151,6 +176,7 @@ export async function startElectronCompanion(
     ? new ElectronSkydiveBar(
         electron.BrowserWindow,
         existsSync(skydivePreloadPath) ? skydivePreloadPath : undefined,
+        uiDir,
       )
     : undefined;
   const pairingWindow = electron.BrowserWindow
@@ -167,6 +193,7 @@ export async function startElectronCompanion(
   let autoStartEnabled = Boolean(electron.app.getLoginItemSettings?.().openAtLogin);
   let micEnabled = true;
   let screenEnabled = true;
+  let activeSkydiveMode: 'skydive_guide' | 'skydive_act' = 'skydive_guide';
   let lastBarSnapshot: SkydiveBarStatusSnapshot | null = null;
 
   const openPairingDialog = () => {
@@ -255,6 +282,11 @@ export async function startElectronCompanion(
         driver,
         overlay,
         skydiveHooks: {
+          onSessionLease: (_sessionId, mode) => {
+            if (mode === 'skydive_guide' || mode === 'skydive_act') {
+              activeSkydiveMode = mode;
+            }
+          },
           onAudioOut: (pcm16Base64, sampleRate) => {
             skydiveBar?.playAudioOut(pcm16Base64, sampleRate);
           },
@@ -264,7 +296,7 @@ export async function startElectronCompanion(
           onStatus: (msg) => {
             syncBar({
               sessionId: msg.session_id,
-              mode: lastBarSnapshot?.mode ?? 'skydive_guide',
+              mode: activeSkydiveMode,
               state: msg.state,
               activeSec: msg.active_sec,
               maxDurationSec: msg.max_duration_sec,

@@ -360,6 +360,8 @@ function createGeminiLiveAdapter(): RealtimeUpstreamAdapter {
             generationConfig: {
               responseModalities: ['AUDIO'],
             },
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
             systemInstruction: {
               parts: [{ text: instructions }],
             },
@@ -432,6 +434,8 @@ function createGeminiLiveAdapter(): RealtimeUpstreamAdapter {
       const serverContent = msg.serverContent as
         | {
             interrupted?: boolean;
+            inputTranscription?: { text?: string };
+            outputTranscription?: { text?: string };
             modelTurn?: {
               parts?: Array<{
                 text?: string;
@@ -442,6 +446,28 @@ function createGeminiLiveAdapter(): RealtimeUpstreamAdapter {
         | undefined;
       if (serverContent?.interrupted) {
         events.push({ kind: 'barge_in' });
+      }
+      if (
+        typeof serverContent?.inputTranscription?.text === 'string' &&
+        serverContent.inputTranscription.text.trim().length > 0
+      ) {
+        events.push({
+          kind: 'transcript',
+          role: 'user',
+          text: serverContent.inputTranscription.text.trim(),
+          final: true,
+        });
+      }
+      if (
+        typeof serverContent?.outputTranscription?.text === 'string' &&
+        serverContent.outputTranscription.text.trim().length > 0
+      ) {
+        events.push({
+          kind: 'transcript',
+          role: 'assistant',
+          text: serverContent.outputTranscription.text.trim(),
+          final: false,
+        });
       }
       const parts = serverContent?.modelTurn?.parts;
       if (Array.isArray(parts)) {

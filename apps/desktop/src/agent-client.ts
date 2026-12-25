@@ -12,6 +12,7 @@ import { CaptureRegistry, evaluateWindowSafety, mapNormalizedToPhysical } from '
 import { AudioVadGate } from './vad.js';
 
 export interface CompanionSkydiveHooks {
+  onSessionLease?: (sessionId: string, mode: DesktopSessionMode) => void;
   onAudioOut?: (pcm16Base64: string, sampleRate: 16000 | 24000) => void;
   onTranscript?: (role: 'user' | 'assistant', text: string, final: boolean) => void;
   onStatus?: (msg: Extract<DesktopServerMessage, { type: 'skydive_status' }>) => void;
@@ -265,6 +266,7 @@ export class DesktopCompanionAgent {
       this.captures.clear();
       this.frameDiff.reset();
       this.vad.reset();
+      this.options.skydiveHooks?.onSessionLease?.(msg.session_id, msg.mode);
       await this.options.driver.arm(this.controlGeneration);
       this.options.onStatusChange?.('active');
       return;

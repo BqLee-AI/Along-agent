@@ -189,9 +189,18 @@ describe('Phase 2B Skydive companion frame-diff, VAD/AEC, floating bar & hard no
     // Verify ElectronSkydiveBar uses non-focusable floating flags & Chromium AEC constraints.
     expect(SKYDIVE_AUDIO_CONSTRAINTS.audio.echoCancellation).toBe(true);
     let capturedOpts: SkydiveBarWindowOptions | null = null;
+    const execCalls: string[] = [];
+    const loadCallbacks: Array<() => void> = [];
     class FakeBarWin implements SkydiveBarWindow {
       private destroyed = false;
-      readonly webContents = { executeJavaScript: () => {} };
+      readonly webContents = {
+        executeJavaScript: (code: string) => {
+          execCalls.push(code);
+        },
+        once: (ev: string, fn: () => void) => {
+          if (ev === 'did-finish-load') loadCallbacks.push(fn);
+        },
+      };
       constructor(opts: SkydiveBarWindowOptions) {
         capturedOpts = opts;
       }
@@ -219,6 +228,9 @@ describe('Phase 2B Skydive companion frame-diff, VAD/AEC, floating bar & hard no
     });
     expect(capturedOpts!.focusable).toBe(false);
     expect(capturedOpts!.alwaysOnTop).toBe(true);
+    const beforeLoad = execCalls.length;
+    for (const cb of loadCallbacks) cb();
+    expect(execCalls.length).toBeGreaterThan(beforeLoad);
     bar.dispose();
     await agent.stop();
   });

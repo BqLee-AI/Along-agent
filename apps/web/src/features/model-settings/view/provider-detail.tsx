@@ -597,7 +597,7 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
                       readOnly={vm.working}
                       placeholder={
                         vm.draft.realtimeProtocol === 'gemini_live_ws'
-                          ? 'gemini-2.5-flash-native-audio-preview'
+                          ? 'gemini-2.5-flash-native-audio-latest'
                           : 'gpt-realtime-mini'
                       }
                       variant="flat"

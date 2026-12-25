@@ -1,3 +1,6 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { DesktopServerMessage } from '@along/contracts';
 
 export interface SkydiveBarPendingConfirmation {
@@ -49,6 +52,7 @@ export interface SkydiveBarWindow {
   webContents: {
     executeJavaScript(code: string): Promise<unknown> | void;
     send?(channel: string, ...args: unknown[]): void;
+    once?(event: string, listener: () => void): void;
   };
 }
 
@@ -88,6 +92,7 @@ const SKYDIVE_BAR_HTML = `<!doctype html>
   .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex-shrink: 0; }
   .dot.reconnecting { background: #f59e0b; }
   .dot.paused { background: #ef4444; }
+  .dot.speaking { box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.35); }
   .pill { padding: 2px 8px; border-radius: 999px; background: rgba(37, 99, 235, 0.32); font-weight: 600; white-space: nowrap; }
   .timer { font-variant-numeric: tabular-nums; color: #cbd5e1; white-space: nowrap; }
   .transcript { flex: 1; min-width: 80px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #e2e8f0; }
@@ -112,7 +117,7 @@ const SKYDIVE_BAR_HTML = `<!doctype html>
       <span class="dot" id="dot"></span>
       <span class="pill" id="mode">Skydive 指导</span>
       <span class="timer" id="timer">00:00 / 10:00</span>
-      <span class="transcript" id="transcript">等待语音指令…</span>
+      <span class="transcript" id="transcript">正在开启麦克风…</span>
       <button type="button" id="micBtn">麦:开</button>
       <button type="button" id="scrBtn">屏:开</button>
       <button type="button" id="resumeBtn" class="ok" style="display:none">交回控制</button>
@@ -130,6 +135,9 @@ let currentState = null;
 let micStream = null;
 let captureCtx = null;
 let captureProc = null;
+let muteGain = null;
+let micStarting = false;
+let micStatusText = '';
 let playCtx = null;
 let playNextTime = 0;
 let activeSources = [];
@@ -160,9 +168,19 @@ function downsampleTo16kPcm16(input, inRate) {
   return new Uint8Array(out.buffer);
 }
 
+function setTranscriptFallback(text) {
+  micStatusText = text;
+  const tr = document.getElementById('transcript');
+  if (tr && (!currentState || (!currentState.lastTranscript && !currentState.pendingConfirmation))) {
+    tr.textContent = text;
+  }
+}
+
 async function ensureMicRunning(shouldRun) {
   if (!shouldRun) {
+    micStarting = false;
     if (captureProc) { try { captureProc.disconnect(); } catch {} captureProc = null; }
+    if (muteGain) { try { muteGain.disconnect(); } catch {} muteGain = null; }
     if (captureCtx) { try { await captureCtx.close(); } catch {} captureCtx = null; }
     if (micStream) {
       for (const t of micStream.getTracks()) t.stop();
@@ -170,24 +188,47 @@ async function ensureMicRunning(shouldRun) {
     }
     return;
   }
-  if (micStream || !navigator.mediaDevices || !window.alongSkydive) return;
+  if (micStream || micStarting) return;
+  if (!window.alongSkydive) {
+    setTranscriptFallback('桌面音频桥未就绪');
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setTranscriptFallback('当前上下文不支持麦克风采集');
+    return;
+  }
+  micStarting = true;
   try {
     micStream = await navigator.mediaDevices.getUserMedia(AUDIO_CONSTRAINTS);
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     captureCtx = new AudioCtx({ sampleRate: 16000 });
+    if (captureCtx.state === 'suspended') {
+      await captureCtx.resume();
+    }
     const src = captureCtx.createMediaStreamSource(micStream);
     captureProc = captureCtx.createScriptProcessor(1024, 1, 1);
+    muteGain = captureCtx.createGain();
+    muteGain.gain.value = 0;
+    const dot = document.getElementById('dot');
     captureProc.onaudioprocess = (ev) => {
       if (!currentState || !currentState.micEnabled || currentState.state === 'ended') return;
       const samples = ev.inputBuffer.getChannelData(0);
+      let sumSq = 0;
+      for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
+      const rms = Math.sqrt(sumSq / Math.max(1, samples.length));
+      if (dot) dot.classList.toggle('speaking', rms >= 0.015);
       const pcm = downsampleTo16kPcm16(samples, captureCtx.sampleRate);
       window.alongSkydive.pushAudioIn(pcm, 16000);
     };
     src.connect(captureProc);
-    captureProc.connect(captureCtx.destination);
+    captureProc.connect(muteGain);
+    muteGain.connect(captureCtx.destination);
+    setTranscriptFallback('麦克风已就绪，请直接说话…');
   } catch (err) {
-    const tr = document.getElementById('transcript');
-    if (tr) tr.textContent = '麦克风权限未就绪';
+    const msg = err && err.message ? err.message : String(err);
+    setTranscriptFallback('麦克风启动失败: ' + msg);
+  } finally {
+    micStarting = false;
   }
 }
 
@@ -277,6 +318,7 @@ window.__alongUpdateSkydiveBar = function(st) {
   if (tr) {
     if (st.pendingConfirmation) tr.textContent = '待确认: ' + st.pendingConfirmation.actionSummary;
     else if (st.lastTranscript) tr.textContent = st.lastTranscript;
+    else if (micStatusText) tr.textContent = micStatusText;
   }
   if (micBtn) {
     micBtn.textContent = st.micEnabled ? '麦:开' : '麦:关';
@@ -307,6 +349,18 @@ window.__alongUpdateSkydiveBar = function(st) {
 export const SKYDIVE_BAR_DATA_URL = `data:text/html;charset=utf-8,${encodeURIComponent(SKYDIVE_BAR_HTML)}`;
 
 /**
+ * Materializes the floating Skydive bar HTML on local disk and returns its `file://` URL.
+ * Chromium treats `data:` URLs as opaque insecure origins where `navigator.mediaDevices` is
+ * `undefined`; loading from `file://` keeps `sandbox: true` while enabling Web Audio AEC mic capture.
+ */
+export function ensureSkydiveBarFileUrl(uiDir: string): string {
+  mkdirSync(uiDir, { recursive: true });
+  const filePath = join(uiDir, 'skydive-bar.html');
+  writeFileSync(filePath, SKYDIVE_BAR_HTML, 'utf8');
+  return pathToFileURL(filePath).href;
+}
+
+/**
  * Non-focusable floating Electron status bar for Skydive sessions.
  * Displays live mode, elapsed/max timer, mic/screen toggles, high-risk confirmation
  * controls, and hosts Chromium Web Audio AEC mic capture + gapless PCM16 speaker playback.
@@ -318,6 +372,7 @@ export class ElectronSkydiveBar {
   constructor(
     private readonly WindowCtor: SkydiveBarWindowCtor,
     private readonly preloadPath?: string,
+    private readonly uiDir?: string,
   ) {}
 
   update(snapshot: SkydiveBarStatusSnapshot): void {
@@ -329,10 +384,7 @@ export class ElectronSkydiveBar {
     }
     const win = this.ensureWindow();
     win.setAlwaysOnTop(true, 'floating');
-    const serialized = JSON.stringify(snapshot);
-    void Promise.resolve(
-      win.webContents.executeJavaScript(`window.__alongUpdateSkydiveBar?.(${serialized});`),
-    ).catch(() => undefined);
+    this.pushSnapshotToRenderer(win, snapshot);
     win.showInactive();
   }
 
@@ -384,11 +436,18 @@ export class ElectronSkydiveBar {
     return this.snapshot;
   }
 
+  private pushSnapshotToRenderer(win: SkydiveBarWindow, snapshot: SkydiveBarStatusSnapshot): void {
+    const serialized = JSON.stringify(snapshot);
+    void Promise.resolve(
+      win.webContents.executeJavaScript(`window.__alongUpdateSkydiveBar?.(${serialized});`),
+    ).catch(() => undefined);
+  }
+
   private ensureWindow(): SkydiveBarWindow {
     if (this.win && !this.win.isDestroyed()) return this.win;
     const win = new this.WindowCtor({
-      width: 660,
-      height: 92,
+      width: 680,
+      height: 96,
       frame: false,
       transparent: true,
       focusable: false,
@@ -404,7 +463,13 @@ export class ElectronSkydiveBar {
       },
     });
     win.setAlwaysOnTop(true, 'floating');
-    void Promise.resolve(win.loadURL(SKYDIVE_BAR_DATA_URL)).catch(() => undefined);
+    win.webContents.once?.('did-finish-load', () => {
+      if (this.snapshot && this.snapshot.state !== 'ended' && !win.isDestroyed()) {
+        this.pushSnapshotToRenderer(win, this.snapshot);
+      }
+    });
+    const url = this.uiDir ? ensureSkydiveBarFileUrl(this.uiDir) : SKYDIVE_BAR_DATA_URL;
+    void Promise.resolve(win.loadURL(url)).catch(() => undefined);
     this.win = win;
     return win;
   }

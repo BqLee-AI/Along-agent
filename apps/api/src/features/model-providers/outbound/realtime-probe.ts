@@ -239,9 +239,32 @@ export async function testProviderRealtime(
       });
 
       const offClose = ws.onClose((info) => {
+        const cleanReason = info.reason
+          .replace(/(?:sk-|AIza)[A-Za-z0-9_-]{8,}/g, '[redacted]')
+          .trim()
+          .slice(0, 180);
+        if (
+          info.code === 1008 &&
+          /not found|not supported|bidigeneratecontent|model/i.test(cleanReason)
+        ) {
+          finish(
+            new ApplicationError(
+              502,
+              'REALTIME_PROVIDER_UNSUPPORTED',
+              `所选实时模型不支持实时协议或不存在：${cleanReason}`,
+            ),
+          );
+          return;
+        }
         if (info.code === 1008 || info.code === 4001 || info.code === 4003) {
           finish(
-            new ApplicationError(502, 'MODEL_PROVIDER_AUTHENTICATION', '实时端点认证被拒绝。'),
+            new ApplicationError(
+              502,
+              'MODEL_PROVIDER_AUTHENTICATION',
+              cleanReason
+                ? `实时端点拒绝连接（code=${info.code}）：${cleanReason}`
+                : '实时端点认证被拒绝。',
+            ),
           );
           return;
         }
@@ -249,7 +272,9 @@ export async function testProviderRealtime(
           new ApplicationError(
             502,
             'REALTIME_PROVIDER_UNSUPPORTED',
-            `实时连接在完成协议确认前关闭（code=${info.code}）。`,
+            cleanReason
+              ? `实时连接在完成协议确认前关闭（code=${info.code}）：${cleanReason}`
+              : `实时连接在完成协议确认前关闭（code=${info.code}）。`,
           ),
         );
       });
