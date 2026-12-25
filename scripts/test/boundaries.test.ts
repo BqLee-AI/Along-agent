@@ -1,14 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from 'bun:test';
 import { execFile } from 'node:child_process';
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -42,6 +34,295 @@ const inlinedPolicies = [
     rule: 'notifications-policy-purity',
   },
 ] as const;
+
+const leaf = 'export const value = 1;\nexport type Row = number;\n';
+
+const boundaryFixtures: Record<string, string> = {
+  'bad-owner-edges.ts': [
+    "export * as agent from './apps/api/src/agent/tools/bad-entrypoints.js';",
+    "export * as privateCancel from './apps/api/src/features/approvals/bad.js';",
+    "export * as conversationAdapter from './apps/api/src/features/conversations/controller.js';",
+    "export * as fakeController from './apps/api/src/features/identity/controller.js';",
+    "export * as futureModule from './apps/api/src/features/future-module/public.js';",
+    "export * as modelBinding from './apps/api/src/features/model-providers/runtime/bad-release-query.js';",
+  ].join('\n'),
+  'green.ts': [
+    "export * as identity from './apps/api/src/features/identity/own.js';",
+    "export * as brief from './apps/api/src/features/brief/own.js';",
+    "export * as notifications from './apps/api/src/features/notifications/own.js';",
+    "export * as conversations from './apps/api/src/features/conversations/own.js';",
+    "export * as tasks from './apps/api/src/features/tasks/own.js';",
+    "export * as tools from './apps/api/src/features/tools/own.js';",
+    "export * as approvals from './apps/api/src/features/approvals/own.js';",
+    "export * as futureModule from './apps/api/src/features/future-module/own.js';",
+    "export * as public0 from './apps/api/src/features/conversations/public.js';",
+    "export * as public1 from './apps/api/src/features/tasks/public.js';",
+    "export * as public2 from './apps/api/src/features/tools/public.js';",
+    "export * as public3 from './apps/api/src/features/approvals/confirm.js';",
+    "export * as public4 from './apps/api/src/features/brief/public.js';",
+    "export * as client from './apps/web/client.js';",
+    "export * as package0 from './packages/time-core/src/index.js';",
+    "export * as package1 from './packages/contracts/src/index.js';",
+    "export * as package2 from './packages/stream-protocol/src/index.js';",
+    "export * as allowed0 from './packages/contracts/src/zod.js';",
+    "export * as allowed1 from './packages/stream-protocol/src/zod.js';",
+    "export * as schedulerPolicy from './apps/api/src/features/tasks/scheduler/policy.js';",
+    "export * as notificationPolicy from './apps/api/src/features/notifications/policy.js';",
+    "export * as accountRoute from './apps/api/src/features/identity/account/controller.js';",
+    "export * as approvalRoute from './apps/api/src/features/approvals/controller.js';",
+    "export * as conversationStream from './apps/api/src/features/conversations/run-event-response.js';",
+    "export * as outbound from './apps/api/src/features/identity/outbound.js';",
+  ].join('\n'),
+  'apps/api/src/client-type.ts': 'export type App = { version: string };\n',
+  'apps/api/src/shared.ts': leaf,
+  'apps/api/src/agent/execution/contracts.ts':
+    "export type ConversationDeps = { runId: string };\nexport const runtimeState = 'running';\n",
+  'apps/api/src/agent/execution/driver/driver.ts': 'export function drive() {}\n',
+  'apps/api/src/agent/run/public.ts':
+    "export { upcomingTasks as run } from '../../features/tasks/public.js';\n",
+  'apps/api/src/agent/tools/bad-entrypoints.ts':
+    "export { value } from '../../features/notifications/service.js';\nexport type { NestedTask } from '../../features/tasks/nested/public.js';\n",
+  'apps/api/src/agent/tools/bad-storage.ts': "import '../../features/tasks/read/repository.js';\n",
+  'apps/api/src/agent/tools/evidence/run-evidence.ts':
+    'export const readRunDocumentEvidence = () => [];\n',
+  'apps/api/src/bootstrap/application.ts': "export const startApplication = () => 'started';\n",
+  'apps/api/src/features/approvals/bad.ts':
+    "import type { Row } from '../tasks/cancel-repository.js';\nexport type ImportedRow = Row;\nexport { value as privateCancel } from '../tasks/cancel.js';\n",
+  'apps/api/src/features/approvals/confirm.ts': "export { cancel } from '../tasks/public.js';\n",
+  'apps/api/src/features/approvals/controller.ts':
+    "import type { ActorResolver } from '../../http/auth.js';\nexport { run } from '../../agent/run/public.js';\nexport { readRunDocumentEvidence } from '../../agent/tools/evidence/run-evidence.js';\nexport type DocumentRouteActor = ActorResolver;\n",
+  'apps/api/src/features/approvals/create.ts': leaf,
+  'apps/api/src/features/approvals/own.ts': "export { value } from './repository.js';\n",
+  'apps/api/src/features/approvals/presentation.ts': leaf,
+  'apps/api/src/features/approvals/public.ts':
+    "export { value as createApproval } from './create.js';\nexport { value as presentApproval } from './presentation.js';\n",
+  'apps/api/src/features/approvals/repository.ts': leaf,
+  'apps/api/src/features/approvals/schema.ts': leaf,
+  'apps/api/src/features/brief/bad.ts':
+    "import type { Row } from '../tasks/read/repository.js';\nexport type ImportedRow = Row;\n",
+  'apps/api/src/features/brief/own.ts': "export { value } from './repository.js';\n",
+  'apps/api/src/features/brief/public.ts': "export { upcomingTasks } from '../tasks/public.js';\n",
+  'apps/api/src/features/brief/repository.ts': leaf,
+  'apps/api/src/features/conversations/bad.ts':
+    "import type { Row } from '../tasks/read/repository.js';\nexport type ImportedRow = Row;\n",
+  'apps/api/src/features/conversations/controller.ts':
+    "export { readRunDocumentEvidence } from '../../agent/tools/evidence/run-evidence.js';\nexport { runtimeState } from '../../agent/execution/contracts.js';\nexport { startApplication } from '../../bootstrap/application.js';\n",
+  'apps/api/src/features/conversations/own.ts': "export { value } from './repository.js';\n",
+  'apps/api/src/features/conversations/public.ts':
+    "export { toolGateway } from '../tools/public.js';\nexport { bindRunModel } from '../model-providers/public.js';\n",
+  'apps/api/src/features/conversations/repository.ts': leaf,
+  'apps/api/src/features/conversations/run-event-response.ts':
+    "import type { ConversationDeps } from '../../agent/execution/contracts.js';\nexport { run } from '../../agent/run/public.js';\nexport type { ConversationDeps };\n",
+  'apps/api/src/features/conversations/history/release-waiting.ts':
+    'export const listReleaseWaitingRuns = () => [];\n',
+  'apps/api/src/features/conversations/run/ownership.ts':
+    'export const assertOwnedRun = () => true;\n',
+  'apps/api/src/features/future-module/bad.ts':
+    "import type { Row } from '../tasks/read/repository.js';\nexport type ImportedRow = Row;\n",
+  'apps/api/src/features/future-module/own.ts':
+    "export { value as own } from './schema.js';\nexport { upcomingTasks } from '../tasks/public.js';\n",
+  'apps/api/src/features/future-module/public.ts':
+    "export { value } from '../tasks/future-public-service.js';\nexport type { NestedTask } from '../tasks/nested/public.js';\nexport { value as helper } from '../tasks/repository-helper.js';\n",
+  'apps/api/src/features/future-module/schema.ts': leaf,
+  'apps/api/src/features/identity/bad-agent.ts':
+    "import '../../agent/execution/driver/driver.js';\n",
+  'apps/api/src/features/identity/bad-elysia.ts':
+    "import { Elysia } from 'elysia';\nexport const businessApp = new Elysia();\n",
+  'apps/api/src/features/identity/bad-http.ts':
+    "import type { ActorResolver } from '../../http/auth.js';\nexport type BusinessActor = ActorResolver;\n",
+  'apps/api/src/features/identity/bad-native-route.ts':
+    "import { route } from './session/controller.js';\nexport const businessRoute = route;\n",
+  'apps/api/src/features/identity/bad-nested-route.ts':
+    "import { accountRoute } from './account/controller.js';\nexport const useRoute = accountRoute;\n",
+  'apps/api/src/features/identity/bad-route.ts':
+    "import type { RouteActor } from './controller.js';\nexport type BusinessActor = RouteActor;\n",
+  'apps/api/src/features/identity/bad.ts':
+    "import type { Row } from '../tasks/read/repository.js';\nexport type ImportedRow = Row;\n",
+  'apps/api/src/features/identity/controller.ts':
+    "import { Elysia } from 'elysia';\nimport type { ActorResolver } from '../../http/auth.js';\nexport { drive } from '../../agent/execution/driver/driver.js';\nexport const route = new Elysia();\nexport type RouteActor = ActorResolver;\n",
+  'apps/api/src/features/identity/outbound.ts':
+    "import { request } from 'node:http';\nexport const outboundRequest = request;\n",
+  'apps/api/src/features/identity/own.ts': "export { value } from './repository.js';\n",
+  'apps/api/src/features/identity/repository.ts': leaf,
+  'apps/api/src/features/identity/account/controller.ts':
+    "import { Elysia } from 'elysia';\nimport type { ActorResolver } from '../../../http/auth.js';\nexport const accountRoute = new Elysia();\nexport type AccountRouteActor = ActorResolver;\n",
+  'apps/api/src/features/identity/session/controller.ts':
+    "import { Elysia } from 'elysia';\nexport const route = new Elysia();\n",
+  'apps/api/src/features/model-providers/public.ts':
+    "export { bindRunModel } from './runtime/run-binding.js';\n",
+  'apps/api/src/features/model-providers/runtime/bad-release-query.ts':
+    "export { listReleaseWaitingRuns } from '../../conversations/history/release-waiting.js';\n",
+  'apps/api/src/features/model-providers/runtime/run-binding.ts':
+    "export { assertOwnedRun as bindRunModel } from '../../conversations/run/ownership.js';\n",
+  'apps/api/src/features/notifications/bad.ts':
+    "import type { Row } from '../tasks/read/repository.js';\nexport type ImportedRow = Row;\n",
+  'apps/api/src/features/notifications/own.ts': "export { value } from './repository.js';\n",
+  'apps/api/src/features/notifications/policy.ts':
+    "export { value as contract } from '../../../../../packages/contracts/src/index.js';\n",
+  'apps/api/src/features/notifications/public.ts':
+    "export { value as taskNotices } from './service.js';\n",
+  'apps/api/src/features/notifications/repository.ts': leaf,
+  'apps/api/src/features/notifications/service.ts':
+    "import { taskNotificationSource } from '../tasks/notification-source.js';\nexport const value = taskNotificationSource;\nexport type Row = number;\n",
+  'apps/api/src/features/tasks/bad-http.ts':
+    "import type { ActorResolver } from '../../http/auth.js';\nexport type BusinessActor = ActorResolver;\n",
+  'apps/api/src/features/tasks/bad.ts':
+    "import type { Row } from '../approvals/schema.js';\nexport type ImportedRow = Row;\n",
+  'apps/api/src/features/tasks/cancel-repository.ts': leaf,
+  'apps/api/src/features/tasks/cancel.ts': leaf,
+  'apps/api/src/features/tasks/future-public-service.ts': leaf,
+  'apps/api/src/features/tasks/notification-source.ts':
+    "export { value as taskNotificationSource } from './read/repository.js';\n",
+  'apps/api/src/features/tasks/own.ts': [
+    "export { value } from './read/repository.js';",
+    "export { value as schema } from './schema.js';",
+    "export { value as schemas } from './schemas/index.js';",
+    "export { value as nested } from './nested/item-repository/index.js';",
+    "export { value as shared } from '../../shared.js';",
+  ].join('\n'),
+  'apps/api/src/features/tasks/public.ts':
+    "export { taskNotices } from '../notifications/public.js';\nexport { value as cancel } from './cancel.js';\nexport { value as upcomingTasks } from './future-public-service.js';\n",
+  'apps/api/src/features/tasks/repository-helper.ts': leaf,
+  'apps/api/src/features/tasks/schema.ts': leaf,
+  'apps/api/src/features/tasks/schemas.ts': leaf,
+  'apps/api/src/features/tasks/nested/item-repository.ts': leaf,
+  'apps/api/src/features/tasks/nested/item-schema.ts': leaf,
+  'apps/api/src/features/tasks/nested/item-schemas.ts': leaf,
+  'apps/api/src/features/tasks/nested/public.ts': 'export type NestedTask = { id: string };\n',
+  'apps/api/src/features/tasks/nested/item-repository/index.ts': leaf,
+  'apps/api/src/features/tasks/nested/item-schema/index.ts': leaf,
+  'apps/api/src/features/tasks/nested/item-schemas/index.ts': leaf,
+  'apps/api/src/features/tasks/read/repository.ts': leaf,
+  'apps/api/src/features/tasks/repository/index.ts': leaf,
+  'apps/api/src/features/tasks/scheduler/policy.ts':
+    "export { value as contract } from '../../../../../../packages/contracts/src/index.js';\nexport { value as time } from '../../../../../../packages/time-core/src/index.js';\n",
+  'apps/api/src/features/tasks/schema/index.ts': leaf,
+  'apps/api/src/features/tasks/schemas/index.ts': leaf,
+  'apps/api/src/features/tools/bad.ts':
+    "import type { Row } from '../tasks/read/repository.js';\nexport type ImportedRow = Row;\n",
+  'apps/api/src/features/tools/gateway.ts': leaf,
+  'apps/api/src/features/tools/own.ts': "export { value } from './repository.js';\n",
+  'apps/api/src/features/tools/public.ts':
+    "export { createApproval, presentApproval } from '../approvals/public.js';\nexport { value as toolGateway } from './gateway.js';\n",
+  'apps/api/src/features/tools/repository.ts': leaf,
+  'apps/api/src/http/auth.ts': 'export interface ActorResolver { actorId: string; }\n',
+  'apps/api/src/platform/bad-http.ts':
+    "import type { ActorResolver } from '../http/auth.js';\nexport type BusinessActor = ActorResolver;\n",
+  'apps/web/bad-client-runtime.ts': "import '../api/src/client-type.js';\n",
+  'apps/web/bad-type.ts':
+    "import type { Row } from '../api/src/shared.js';\nexport type ApiRow = Row;\n",
+  'apps/web/bad.ts': "export { value } from '../api/src/shared.js';\n",
+  'apps/web/client-type.ts':
+    "import type { App } from '../api/src/client-type.js';\nexport type ApiContract = App;\n",
+  'apps/web/client.ts': "export function getTasks() { return fetch('/api/tasks'); }\n",
+  'apps/web/tsconfig.json': JSON.stringify({
+    compilerOptions: {
+      target: 'ES2022',
+      module: 'ESNext',
+      moduleResolution: 'Bundler',
+      baseUrl: '.',
+      paths: { '@/*': ['./src/*'] },
+    },
+    include: ['src/**/*.ts'],
+  }),
+  'apps/web/src/app/page.ts': 'export type RouteParams = { id: string };\n',
+  'apps/web/src/app/unresolved.ts': "export { missing } from '@/shared/http/missing';\n",
+  'apps/web/src/features/tasks/model/bad-rootlib.ts': "export { legacy } from '@/lib/business';\n",
+  'apps/web/src/features/tasks/model/bad-route.ts':
+    "export { route } from '@/features/tasks/route/adapter';\n",
+  'apps/web/src/features/tasks/model/bad-shared-ui.ts':
+    "export { button } from '@/shared/ui/button';\n",
+  'apps/web/src/features/tasks/model/bad-shell-view.ts':
+    "export { shell } from '@/shell/view/frame';\n",
+  'apps/web/src/features/tasks/model/bad-view.ts':
+    "export type { TaskProjection } from '@/features/tasks/view/screen';\n",
+  'apps/web/src/features/tasks/model/bad-viewmodel.ts':
+    "export { readTask } from '../viewmodel/controller.js';\n",
+  'apps/web/src/features/tasks/model/task.ts':
+    "import { request } from '@/shared/http/client';\nexport type Task = { label: string };\nexport function loadTask(): Task { return { label: request() }; }\n",
+  'apps/web/src/features/tasks/route/adapter.ts': "export const route = 'tasks';\n",
+  'apps/web/src/features/tasks/view/bad-app.ts': "export type { RouteParams } from '@/app/page';\n",
+  'apps/web/src/features/tasks/view/screen.ts':
+    "import type { Task } from '@/features/tasks/model/task';\nimport { readTask } from '@/features/tasks/viewmodel/controller';\nexport type TaskProjection = Pick<Task, 'label'>;\nexport const showTask = readTask;\n",
+  'apps/web/src/features/tasks/viewmodel/bad-rootlib-relative.ts':
+    "export { legacy } from '../../../lib/business.js';\n",
+  'apps/web/src/features/tasks/viewmodel/controller.ts':
+    "import { loadTask } from '@/features/tasks/model/task';\nexport const readTask = loadTask;\n",
+  'apps/web/src/lib/business.ts': "export const legacy = 'obsolete business module';\n",
+  'apps/web/src/shared/bad-deleted-rootlib.ts':
+    "export { removed } from '@/lib/deleted-business';\n",
+  'apps/web/src/shared/bad-feature.ts':
+    "export type { Task } from '@/features/tasks/model/task';\n",
+  'apps/web/src/shared/bad-shell.ts': "export { shell } from '@/shell/view/frame';\n",
+  'apps/web/src/shared/http/client.ts': "export function request() { return 'frozen task'; }\n",
+  'apps/web/src/shared/ui/button.ts': "export const button = 'button';\n",
+  'apps/web/src/shell/view/frame.ts': "export const shell = 'workspace';\n",
+  'packages/contracts/src/bad-app.ts': "export { value } from '../../../apps/api/src/shared.js';\n",
+  'packages/contracts/src/bad-builtin.ts': "export { readFile } from 'node:fs';\n",
+  'packages/contracts/src/bad-external.ts': "export { version } from 'typescript';\n",
+  'packages/contracts/src/bad-workspace.ts':
+    "export { value } from '../../time-core/src/local.js';\n",
+  'packages/contracts/src/index.ts': "export { value } from './local.js';\n",
+  'packages/contracts/src/local.ts': leaf,
+  'packages/contracts/src/zod.ts': "export { z } from 'zod';\n",
+  'packages/stream-protocol/src/bad-app.ts':
+    "export { value } from '../../../apps/api/src/shared.js';\n",
+  'packages/stream-protocol/src/bad-builtin.ts': "export { readFile } from 'node:fs';\n",
+  'packages/stream-protocol/src/bad-external.ts': "export { version } from 'typescript';\n",
+  'packages/stream-protocol/src/bad-workspace.ts':
+    "export { value } from '../../time-core/src/local.js';\n",
+  'packages/stream-protocol/src/index.ts': "export { value } from './local.js';\n",
+  'packages/stream-protocol/src/local.ts': leaf,
+  'packages/stream-protocol/src/zod.ts': "export { z } from 'zod';\n",
+  'packages/time-core/src/bad-app.ts': "export { value } from '../../../apps/api/src/shared.js';\n",
+  'packages/time-core/src/bad-builtin.ts': "export { readFile } from 'node:fs';\n",
+  'packages/time-core/src/bad-external.ts': "export { version } from 'typescript';\n",
+  'packages/time-core/src/bad-workspace.ts':
+    "export { value } from '../../contracts/src/local.js';\n",
+  'packages/time-core/src/index.ts': "export { value } from './local.js';\n",
+  'packages/time-core/src/local.ts': leaf,
+  // 12 storage file/directory/suffix and nested type-import shapes under identity/shapes/
+  ...[
+    '../../tasks/read/repository.js',
+    '../../tasks/schema.js',
+    '../../tasks/schemas.js',
+    '../../tasks/repository/index.js',
+    '../../tasks/schema/index.js',
+    '../../tasks/schemas/index.js',
+    '../../tasks/nested/item-repository.js',
+    '../../tasks/nested/item-schema.js',
+    '../../tasks/nested/item-schemas.js',
+    '../../tasks/nested/item-repository/index.js',
+    '../../tasks/nested/item-schema/index.js',
+    '../../tasks/nested/item-schemas/index.js',
+  ].reduce<Record<string, string>>((acc, specifier, index) => {
+    acc[`apps/api/src/features/identity/shapes/bad-${index}.ts`] =
+      `import type { Row } from '${specifier}';\nexport type ImportedRow = Row;\n`;
+    return acc;
+  }, {}),
+};
+
+const policyNegativeFixtures: Record<string, string> = {
+  'notifications-bad-app': "export { value } from '../../shared.js';\n",
+  'notifications-bad-builtin': "export { readFile } from 'node:fs';\n",
+  'notifications-bad-external': "export { version } from 'typescript';\n",
+  'notifications-bad-workspace':
+    "export { value } from '../../../../../packages/time-core/src/local.js';\n",
+  'tasks-scheduler-bad-app': "export { value } from '../../../shared.js';\n",
+  'tasks-scheduler-bad-builtin': "export { readFile } from 'node:fs';\n",
+  'tasks-scheduler-bad-external': "export { version } from 'typescript';\n",
+  'tasks-scheduler-bad-workspace':
+    "export { value } from '../../../../../../packages/stream-protocol/src/local.js';\n",
+};
+
+function writeBoundaryFixtures(dir: string) {
+  for (const [relativePath, content] of Object.entries(boundaryFixtures)) {
+    const file = join(dir, relativePath);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+}
+
 let target: string;
 // Queue time counts towards Bun's per-test timeout; only this isolated file is concurrent.
 setDefaultTimeout(30_000);
@@ -51,13 +332,8 @@ let closing = false;
 
 beforeAll(() => {
   target = mkdtempSync(join(tmpdir(), 'along-boundaries-'));
-  cpSync(join(root, 'scripts', 'fixtures', 'boundaries'), target, { recursive: true });
+  writeBoundaryFixtures(target);
   mkdirSync(join(target, 'node_modules'));
-  mkdirSync(join(target, 'apps/api/src'), { recursive: true });
-  writeFileSync(
-    join(target, 'apps/api/src/client-type.ts'),
-    'export type App = { version: string };\n',
-  );
   // Resolve installed dependencies, not fake modules: the fixture runs outside the workspace.
   const contractsRequire = createRequire(join(root, 'packages', 'contracts', 'package.json'));
   const rootRequire = createRequire(join(root, 'package.json'));
@@ -374,23 +650,14 @@ describe.concurrent('D1 dependency boundaries (real depcruise)', () => {
   )(
     'rejects inlined $name policy → undeclared $kind dependency',
     async ({ name, targetPath, rule, kind }) => {
-      // Mount each checked-in negative fixture at the exact production policy path in an
+      // Mount each generated negative fixture at the exact production policy path in an
       // isolated temp copy so concurrent tests never mutate the shared green fixture.
       const isolated = mkdtempSync(join(tmpdir(), `along-policy-${name}-${kind}-`));
       try {
-        cpSync(join(root, 'scripts', 'fixtures', 'boundaries'), isolated, { recursive: true });
+        writeBoundaryFixtures(isolated);
         symlinkSync(join(target, 'node_modules'), join(isolated, 'node_modules'), 'junction');
-        const badSource = readFileSync(
-          join(
-            root,
-            'scripts',
-            'fixtures',
-            'boundaries',
-            'policy-negative',
-            `${name}-bad-${kind}.ts`,
-          ),
-          'utf8',
-        );
+        const badSource = policyNegativeFixtures[`${name}-bad-${kind}`];
+        if (!badSource) throw new Error(`Missing policy negative fixture: ${name}-bad-${kind}`);
         writeFileSync(join(isolated, targetPath), badSource);
         await expectRed(targetPath, rule, isolated);
       } finally {
@@ -402,7 +669,7 @@ describe.concurrent('D1 dependency boundaries (real depcruise)', () => {
   it('resolves bare @along/* package specifiers in inlined policies without dist and still rejects undeclared packages', async () => {
     const isolated = mkdtempSync(join(tmpdir(), 'along-policy-bare-specifier-'));
     try {
-      cpSync(join(root, 'scripts', 'fixtures', 'boundaries'), isolated, { recursive: true });
+      writeBoundaryFixtures(isolated);
       mkdirSync(join(isolated, 'node_modules', '@along'), { recursive: true });
       for (const pkg of ['contracts', 'time-core', 'stream-protocol'] as const) {
         writeFileSync(

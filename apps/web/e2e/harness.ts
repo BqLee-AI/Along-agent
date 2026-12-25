@@ -354,16 +354,71 @@ export async function signInViaLoginForm(
 
 /** Opens the E2E bot and starts a clean conversation when already inside an active thread. */
 export async function openFreshConversation(page: Page, info: E2eHostInfo): Promise<void> {
-  await page.goto(`${info.webUrl}/conversations?bot_id=${encodeURIComponent(info.botId)}`);
-  await page.locator('#task-message').waitFor({ state: 'visible' });
-  const newChatButton = page.getByRole('button', { name: '新对话', exact: true });
-  if (await newChatButton.isVisible()) {
-    const previousUrl = page.url();
-    await newChatButton.click();
-    await page.waitForURL(
-      (url) => url.href !== previousUrl && url.searchParams.has('conversation_id'),
+  const loadedConversations = new Set<string>();
+  const waiters = new Map<string, Array<() => void>>();
+  const onResponse = (response: {
+    url(): string;
+    ok(): boolean;
+    request(): { method(): string };
+  }) => {
+    if (response.request().method() !== 'GET' || !response.ok()) return;
+    const match = /^\/api\/v1\/conversations\/([^/]+)\/messages$/.exec(
+      new URL(response.url()).pathname,
     );
+    if (!match?.[1]) return;
+    const conversationId = decodeURIComponent(match[1]);
+    loadedConversations.add(conversationId);
+    const pending = waiters.get(conversationId);
+    if (pending) {
+      waiters.delete(conversationId);
+      for (const resolve of pending) resolve();
+    }
+  };
+  const waitForConversationReady = async (conversationId: string) => {
+    if (!loadedConversations.has(conversationId)) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const list = waiters.get(conversationId);
+          if (list) {
+            const index = list.indexOf(onLoaded);
+            if (index >= 0) list.splice(index, 1);
+            if (!list.length) waiters.delete(conversationId);
+          }
+          reject(new Error(`Timed out waiting for conversation ${conversationId} messages load`));
+        }, 20_000);
+        const onLoaded = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const list = waiters.get(conversationId) ?? [];
+        list.push(onLoaded);
+        waiters.set(conversationId, list);
+      });
+    }
+    // Waiting for the specific conversation's GET /messages AND enabled chat-tools proves React
+    // committed hydration, ran the mount reset effect (setInput('')), and finished initial refresh().
     await page.locator('#task-message').waitFor({ state: 'visible' });
+    await page.locator('[data-testid="chat-tools"]:not([disabled])').waitFor({ state: 'visible' });
+  };
+
+  page.on('response', onResponse);
+  try {
+    await page.goto(`${info.webUrl}/conversations?bot_id=${encodeURIComponent(info.botId)}`);
+    await page.locator('#task-message').waitFor({ state: 'visible' });
+    const initialConversationId = new URL(page.url()).searchParams.get('conversation_id');
+    if (initialConversationId) await waitForConversationReady(initialConversationId);
+    const newChatButton = page.getByRole('button', { name: '新对话', exact: true });
+    if (await newChatButton.isVisible()) {
+      const previousUrl = page.url();
+      await newChatButton.click();
+      await page.waitForURL(
+        (url) => url.href !== previousUrl && url.searchParams.has('conversation_id'),
+      );
+      const nextConversationId = new URL(page.url()).searchParams.get('conversation_id');
+      if (nextConversationId) await waitForConversationReady(nextConversationId);
+    }
+  } finally {
+    page.off('response', onResponse);
   }
 }
 

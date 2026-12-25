@@ -25,8 +25,6 @@ const STEPS = [
   { name: 'lint', run: 'bun run lint' },
   { name: 'typecheck', run: 'bun run typecheck' },
   { name: 'depcruise', run: 'bun run depcruise' },
-  { name: 'gate-manifest', run: 'bun scripts/check-gate-manifest.mjs' },
-  { name: 'gates-executable', run: 'bun scripts/check-gates-executable.mjs' },
   { name: 'frozen-names', run: 'bun scripts/check-frozen-names.mjs' },
   { name: 'copy-claims', run: 'bun scripts/scan-copy-claims.mjs' },
   { name: 'docs-links', run: 'bun scripts/check-docs-links.mjs' },

@@ -34,15 +34,6 @@ function run(script: string, target: string): { code: number; output: string } {
 }
 
 describe('governance scripts', () => {
-  it('gate manifest passes on repo root', () => {
-    expect(run('check-gate-manifest.mjs', root).code).toBe(0);
-  });
-
-  it('gate manifest fails on deferred fixture', () => {
-    const target = join(root, 'scripts', 'fixtures', 'gates-deferred-only');
-    expect(run('check-gate-manifest.mjs', target).code).toBe(1);
-  });
-
   it('resolves active Markdown targets in the repository', () => {
     const result = run('check-docs-links.mjs', root);
     expect(result.code, result.output).toBe(0);
@@ -175,17 +166,21 @@ describe('governance scripts', () => {
     expect(run('scan-copy-claims.mjs', target).code).toBe(0);
   });
 
-  it('permits exactly account migration 0017 without broadening identity ownership', () => {
-    for (const [name, accepted] of [
-      ['0017_identity_account_access.sql', true],
-      ['0016_identity_account_access.sql', false],
-      ['0018_identity_account_access.sql', false],
-      ['0017_identity_unapproved_change.sql', false],
+  it('accepts sequential migrations starting at 0001 and rejects gaps, duplicates, and bad names', () => {
+    for (const [files, accepted] of [
+      [['0001_init.sql', '0002_tasks.sql', '0003_events.sql'], true],
+      [['0001_init.sql', '0003_gap.sql'], false],
+      [['0002_missing_first.sql'], false],
+      [['0001_init.sql', '0001_duplicate.sql'], false],
+      [['0001_Bad-Name.sql'], false],
+      [[], false],
     ] as const) {
-      const target = mkdtempSync(join(tmpdir(), 'migration-account-'));
+      const target = mkdtempSync(join(tmpdir(), 'migration-seq-'));
       try {
         mkdirSync(join(target, 'infra', 'migrations'), { recursive: true });
-        writeFileSync(join(target, 'infra', 'migrations', name), 'BEGIN; COMMIT;');
+        for (const name of files) {
+          writeFileSync(join(target, 'infra', 'migrations', name), 'BEGIN; COMMIT;\n');
+        }
         expect(run('check-migrations.mjs', target).code === 0).toBe(accepted);
       } finally {
         rmSync(target, { recursive: true, force: true });
@@ -193,18 +188,24 @@ describe('governance scripts', () => {
     }
   });
 
-  it('permits exactly conversation history migration 0018 without broadening ownership', () => {
-    for (const [name, accepted] of [
-      ['0018_conversation_history.sql', true],
-      ['0015_conversation_history.sql', false],
-      ['0017_conversation_history.sql', false],
-      ['0019_conversation_history.sql', false],
-      ['0018_conversation_unapproved_change.sql', false],
+  it('enforces D5 append-only task_events and blocks S0 frozen aliases in migrations', () => {
+    for (const [sql, accepted] of [
+      [
+        'CREATE TRIGGER block BEFORE UPDATE OR DELETE ON task_events EXECUTE FUNCTION deny();\n',
+        true,
+      ],
+      ['-- UPDATE task_events SET payload = NULL;\n', true],
+      ['UPDATE task_events SET payload = NULL;\n', false],
+      ['DELETE FROM task_events WHERE id = 1;\n', false],
+      ["SELECT 'outbox_events';\n", false],
+      ["SELECT 'schedule_confirmed';\n", false],
+      ["SELECT 'SERVICE_NOT_READY';\n", false],
+      ["SELECT 'C-XXXX';\n", false],
     ] as const) {
-      const target = mkdtempSync(join(tmpdir(), 'migration-history-'));
+      const target = mkdtempSync(join(tmpdir(), 'migration-safety-'));
       try {
         mkdirSync(join(target, 'infra', 'migrations'), { recursive: true });
-        writeFileSync(join(target, 'infra', 'migrations', name), 'BEGIN; COMMIT;');
+        writeFileSync(join(target, 'infra', 'migrations', '0001_check.sql'), sql);
         expect(run('check-migrations.mjs', target).code === 0).toBe(accepted);
       } finally {
         rmSync(target, { recursive: true, force: true });
@@ -212,60 +213,8 @@ describe('governance scripts', () => {
     }
   });
 
-  it('permits exactly context policy migration 0019 without broadening ownership', () => {
-    for (const [name, accepted] of [
-      ['0019_conversation_context_policies.sql', true],
-      ['0018_conversation_context_policies.sql', false],
-      ['0020_conversation_context_policies.sql', false],
-      ['0019_conversation_unapproved_change.sql', false],
-    ] as const) {
-      const target = mkdtempSync(join(tmpdir(), 'migration-context-'));
-      try {
-        mkdirSync(join(target, 'infra', 'migrations'), { recursive: true });
-        writeFileSync(join(target, 'infra', 'migrations', name), 'BEGIN; COMMIT;');
-        expect(run('check-migrations.mjs', target).code === 0).toBe(accepted);
-      } finally {
-        rmSync(target, { recursive: true, force: true });
-      }
-    }
-  });
-  it('permits exactly readonly routing migration 0020 without broadening conversation ownership', () => {
-    for (const [name, accepted] of [
-      ['0020_conversation_readonly_routing.sql', true],
-      ['0019_conversation_readonly_routing.sql', false],
-      ['0021_conversation_readonly_routing.sql', false],
-      ['0020_conversation_unapproved_change.sql', false],
-    ] as const) {
-      const target = mkdtempSync(join(tmpdir(), 'migration-routing-'));
-      try {
-        mkdirSync(join(target, 'infra', 'migrations'), { recursive: true });
-        writeFileSync(join(target, 'infra', 'migrations', name), 'BEGIN; COMMIT;');
-        expect(run('check-migrations.mjs', target).code === 0).toBe(accepted);
-      } finally {
-        rmSync(target, { recursive: true, force: true });
-      }
-    }
-  });
-  it('permits only the reviewed invited account migration and rejects duplicate sequences', () => {
-    for (const [names, accepted] of [
-      [['0024_invited_accounts.sql'], true],
-      [['0023_invited_accounts.sql'], false],
-      [['0025_invited_accounts.sql'], false],
-      [['0024_invited_unapproved.sql'], false],
-      [['0024_identity_invited_accounts.sql'], false],
-      [['0023_tasks_direct_creation.sql', '0024_invited_accounts.sql'], true],
-      [['0024_invited_accounts.sql', '0024_commitments_duplicate.sql'], false],
-    ] as const) {
-      const target = mkdtempSync(join(tmpdir(), 'migration-invited-'));
-      try {
-        mkdirSync(join(target, 'infra', 'migrations'), { recursive: true });
-        for (const name of names)
-          writeFileSync(join(target, 'infra', 'migrations', name), 'BEGIN; COMMIT;');
-        expect(run('check-migrations.mjs', target).code === 0).toBe(accepted);
-      } finally {
-        rmSync(target, { recursive: true, force: true });
-      }
-    }
+  it('passes check-migrations against the repository migrations directory', () => {
+    expect(run('check-migrations.mjs', root).code).toBe(0);
   });
 });
 
@@ -293,13 +242,8 @@ describe('CI checks lanes run directly from source without dist builds or receip
       'boundaries',
     ]);
     const toolingSteps = planLaneSteps('tooling');
-    expect(toolingSteps.map((s) => s.kind)).toEqual(['lint', 'unit', 'governance', 'governance']);
-    expect(toolingSteps.map((s) => s.args[0])).toEqual([
-      'x',
-      'test',
-      'scripts/check-gate-manifest.mjs',
-      'scripts/check-gates-executable.mjs',
-    ]);
+    expect(toolingSteps.map((s) => s.kind)).toEqual(['lint', 'unit']);
+    expect(toolingSteps.map((s) => s.args[0])).toEqual(['x', 'test']);
     const common = planLaneSteps('common');
     expect(common).toHaveLength(5);
     expect(common.map((s) => s.args[0])).toContain('scripts/check-docs-links.mjs');

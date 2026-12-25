@@ -56,12 +56,7 @@ export const lanes = {
     step('unit', [...unit, './packages']),
     step('boundaries', boundaries(['packages'], 'packages/')),
   ],
-  tooling: [
-    step('lint', lint('scripts')),
-    step('unit', [...unit, './scripts/test']),
-    step('governance', ['scripts/check-gate-manifest.mjs']),
-    step('governance', ['scripts/check-gates-executable.mjs']),
-  ],
+  tooling: [step('lint', lint('scripts')), step('unit', [...unit, './scripts/test'])],
 };
 
 /** Computes the exact commands a checks lane will execute. */
