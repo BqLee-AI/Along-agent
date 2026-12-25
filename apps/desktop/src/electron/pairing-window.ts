@@ -22,8 +22,9 @@ export function validatePairingConfig(input: {
 }): PairingValidationResult {
   const rawUrl = typeof input.apiBaseUrl === 'string' ? input.apiBaseUrl.trim() : '';
   const rawToken = typeof input.token === 'string' ? input.token.trim() : '';
-  if (!rawUrl)
+  if (!rawUrl) {
     return { ok: false, error: '请输入 Along 服务端地址（如 https://along.example.com）。' };
+  }
   let parsedUrl: URL;
   try {
     parsedUrl = new URL(rawUrl);
@@ -94,6 +95,7 @@ export interface PairingWindowOptions {
     contextIsolation: true;
     nodeIntegration: false;
     sandbox: true;
+    preload?: string;
   };
 }
 
@@ -132,30 +134,97 @@ export function buildPairingWindowHtml(state: {
   label { display: block; margin: 10px 0 4px; font-weight: 600; }
   input { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; font-size: 13px; }
   .status { padding: 8px 10px; border-radius: 8px; background: rgba(37, 99, 235, 0.2); border: 1px solid rgba(59, 130, 246, 0.35); margin-bottom: 12px; }
-  .hint { margin-top: 12px; color: #94a3b8; font-size: 12px; }
+  .actions { display: flex; gap: 8px; margin-top: 14px; }
+  button { cursor: pointer; padding: 8px 14px; border-radius: 8px; border: none; font-size: 13px; font-weight: 600; }
+  button.primary { background: #2563eb; color: #fff; flex: 1; }
+  button.danger { background: rgba(220, 38, 38, 0.18); color: #fca5a5; border: 1px solid rgba(220, 38, 38, 0.4); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .feedback { margin-top: 10px; min-height: 18px; font-size: 12px; }
+  .feedback.err { color: #fca5a5; }
+  .feedback.ok { color: #86efac; }
+  .hint { margin-top: 10px; color: #94a3b8; font-size: 12px; line-height: 1.45; }
 </style>
 </head>
 <body>
   <h1>Along Windows 桌面伴侣</h1>
   <p class="desc">请在 Web 端「连接应用 → Windows 桌面伴侣」签发一次性配对令牌后粘贴至下方。伴侣端平时静默不录屏，仅在明确任务或 Skydive 会话期间按需唤醒。</p>
-  <div class="status">${statusLine}</div>
-  <label for="apiBaseUrl">服务端地址</label>
-  <input id="apiBaseUrl" type="url" value="${safeUrl}" placeholder="https://along.example.com" />
-  <label for="token">桌面设备配对令牌（along_dsk_…）</label>
-  <input id="token" type="password" placeholder="粘贴 Web 端签发的一次性令牌" />
+  <div class="status" id="statusLine">${statusLine}</div>
+  <form id="pairingForm">
+    <label for="apiBaseUrl">服务端地址</label>
+    <input id="apiBaseUrl" type="url" value="${safeUrl}" placeholder="http://localhost:3000 或 https://along.example.com" required />
+    <label for="token">桌面设备配对令牌（along_dsk_…）</label>
+    <input id="token" type="password" placeholder="粘贴 Web 端签发的一次性令牌" required />
+    <div class="actions">
+      <button type="submit" class="primary" id="saveBtn">保存并连接</button>
+      ${state.paired ? '<button type="button" class="danger" id="unpairBtn">解绑并清除令牌</button>' : ''}
+    </div>
+  </form>
+  <div class="feedback" id="feedback" role="status"></div>
   <p class="hint">安全边界：普通用户权限运行，不提权绕过 UAC；遇密码管理器自动停帧与拒控；物理移动鼠标或按 Ctrl+Alt+Backspace 0ms 夺权。</p>
+<script>
+const form = document.getElementById('pairingForm');
+const urlInput = document.getElementById('apiBaseUrl');
+const tokenInput = document.getElementById('token');
+const saveBtn = document.getElementById('saveBtn');
+const unpairBtn = document.getElementById('unpairBtn');
+const feedback = document.getElementById('feedback');
+const statusLine = document.getElementById('statusLine');
+function setMsg(text, isErr) {
+  if (!feedback) return;
+  feedback.textContent = text;
+  feedback.className = 'feedback ' + (isErr ? 'err' : 'ok');
+}
+if (form) {
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!window.alongPairing) { setMsg('IPC 未就绪，请重启伴侣端。', true); return; }
+    saveBtn.disabled = true;
+    setMsg('正在校验并连接…', false);
+    try {
+      const res = await window.alongPairing.save(urlInput.value, tokenInput.value);
+      if (res && res.ok) {
+        tokenInput.value = '';
+        if (statusLine) statusLine.textContent = '当前状态：已保存并正在建立出站连接…';
+        setMsg('配对已保存，可关闭此窗口，托盘将保持常驻。', false);
+      } else {
+        setMsg((res && res.error) || '配对失败，请检查地址与令牌。', true);
+      }
+    } catch (e) {
+      setMsg(String(e && e.message ? e.message : e), true);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+}
+if (unpairBtn) {
+  unpairBtn.addEventListener('click', async () => {
+    if (!window.alongPairing) return;
+    unpairBtn.disabled = true;
+    try {
+      await window.alongPairing.unpair();
+      if (statusLine) statusLine.textContent = '当前状态：未配对（静默待命）';
+      setMsg('已解绑设备并清除本地令牌。', false);
+    } finally {
+      unpairBtn.disabled = false;
+    }
+  });
+}
+</script>
 </body>
 </html>`;
 }
 
 /**
- * Sandboxed Electron window controller for viewing pairing status and guiding
- * users through desktop token pairing/re-pairing without leaking stored secrets.
+ * Sandboxed Electron window controller for viewing pairing status and saving or
+ * clearing desktop tokens via `preload-pairing.cjs` without leaking stored secrets.
  */
 export class ElectronPairingWindow {
   private win: PairingWindowLike | null = null;
 
-  constructor(private readonly WindowCtor: PairingWindowCtor) {}
+  constructor(
+    private readonly WindowCtor: PairingWindowCtor,
+    private readonly preloadPath?: string,
+  ) {}
 
   open(state: {
     paired: boolean;
@@ -171,8 +240,8 @@ export class ElectronPairingWindow {
       return;
     }
     const win = new this.WindowCtor({
-      width: 460,
-      height: 360,
+      width: 480,
+      height: 410,
       title: 'Along 桌面伴侣配对设置',
       resizable: false,
       minimizable: false,
@@ -182,6 +251,7 @@ export class ElectronPairingWindow {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        ...(this.preloadPath ? { preload: this.preloadPath } : {}),
       },
     });
     win.on?.('closed', () => {
