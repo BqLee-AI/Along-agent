@@ -335,59 +335,73 @@ export async function freezeImR3Context(
 
   // Only include prior turns whose owning Run originated from this exact IM binding
   // and authorization generation and has zero private disclosures/artifacts/tainted tools.
+  // Split the disjoint user/assistant join arms via UNION ALL over shared CTEs because
+  // PostgreSQL cannot hash-join an OR join predicate and falls back to an O(N^2) nested
+  // loop on 4096-message IM conversations.
   const historyRows = (
     await client.query<{
       message_id: string;
       role: 'user' | 'assistant';
       content: string;
     }>(
-      `SELECT m.id AS message_id, m.role, m.content
-         FROM messages m
-         JOIN agent_runs r
-           ON r.owner_id = m.owner_id
-          AND r.conversation_id = m.conversation_id
-          AND (
-            (m.role = 'user' AND r.input_message_id = m.id)
-            OR (m.role = 'assistant' AND m.reply_run_id = r.id)
-          )
-        WHERE m.owner_id = $1
-          AND m.conversation_id = $2
-          AND m.id <> $3
-          AND m.role IN ('user', 'assistant')
-          AND m.source_run_id IS NULL
-          AND r.id <> $4
-          AND r.execution = 'harness'
-          AND r.frozen_context->'channelOrigin'->>'authKind' = 'channel_im'
-          AND r.frozen_context->'channelOrigin'->>'channelKind' = $5
-          AND r.frozen_context->'channelOrigin'->>'bindingId' = $6
-          AND r.frozen_context->'channelOrigin'->>'authEnabledAt' = $7
-          AND NOT EXISTS (
-            SELECT 1 FROM message_attachments ma
-             WHERE ma.owner_id = m.owner_id AND ma.conversation_id = m.conversation_id AND ma.message_id = m.id
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM feishu_pending_disclosures p WHERE p.run_id = r.id
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM run_artifacts ra
-             WHERE ra.owner_id = r.owner_id AND ra.conversation_id = r.conversation_id AND ra.run_id = r.id
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM messages restricted
-             WHERE restricted.owner_id = r.owner_id AND restricted.conversation_id = r.conversation_id AND restricted.source_run_id = r.id
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM tool_invocations i
-             WHERE i.owner_id = r.owner_id AND i.conversation_id = r.conversation_id AND i.run_id = r.id
-               AND i.state = 'completed'
-               AND (i.tool_id = 'sandbox_run'
-                 OR (i.outcome_kind = 'success'
-                   AND (i.tool_id = 'feishu_docx_read'
-                     OR starts_with(i.tool_id, 'workspace_')
-                     OR starts_with(i.tool_id, 'mcp__')
-                     OR i.tool_id IN ('remember_memory', 'recall_memories', 'read_memory_source', 'read_brief_cards', 'read_run_observation', 'browser_use', 'browser_read_public_page', 'browser_download_public_csv', 'load_skill', 'read_attachment_slice'))))
-          )
-        ORDER BY m.created_at DESC, m.id DESC
+      `WITH safe_runs AS (
+         SELECT r.id, r.input_message_id
+           FROM agent_runs r
+          WHERE r.owner_id = $1
+            AND r.conversation_id = $2
+            AND r.id <> $4
+            AND r.execution = 'harness'
+            AND r.frozen_context->'channelOrigin'->>'authKind' = 'channel_im'
+            AND r.frozen_context->'channelOrigin'->>'channelKind' = $5
+            AND r.frozen_context->'channelOrigin'->>'bindingId' = $6
+            AND r.frozen_context->'channelOrigin'->>'authEnabledAt' = $7
+            AND NOT EXISTS (
+              SELECT 1 FROM feishu_pending_disclosures p WHERE p.run_id = r.id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM run_artifacts ra
+               WHERE ra.owner_id = r.owner_id AND ra.conversation_id = r.conversation_id AND ra.run_id = r.id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM messages restricted
+               WHERE restricted.owner_id = r.owner_id AND restricted.conversation_id = r.conversation_id AND restricted.source_run_id = r.id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM tool_invocations i
+               WHERE i.owner_id = r.owner_id AND i.conversation_id = r.conversation_id AND i.run_id = r.id
+                 AND i.state = 'completed'
+                 AND (i.tool_id = 'sandbox_run'
+                   OR (i.outcome_kind = 'success'
+                     AND (i.tool_id = 'feishu_docx_read'
+                       OR starts_with(i.tool_id, 'workspace_')
+                       OR starts_with(i.tool_id, 'mcp__')
+                       OR i.tool_id IN ('remember_memory', 'recall_memories', 'read_memory_source', 'read_brief_cards', 'read_run_observation', 'browser_use', 'browser_read_public_page', 'browser_download_public_csv', 'load_skill', 'read_attachment_slice'))))
+            )
+       ),
+       eligible_messages AS (
+         SELECT m.id AS message_id, m.role, m.content, m.created_at, m.reply_run_id
+           FROM messages m
+          WHERE m.owner_id = $1
+            AND m.conversation_id = $2
+            AND m.id <> $3
+            AND m.role IN ('user', 'assistant')
+            AND m.source_run_id IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM message_attachments ma
+               WHERE ma.owner_id = m.owner_id AND ma.conversation_id = m.conversation_id AND ma.message_id = m.id
+            )
+       )
+       SELECT matched.message_id, matched.role, matched.content
+         FROM (
+           SELECT m.message_id, m.role, m.content, m.created_at
+             FROM eligible_messages m
+             JOIN safe_runs r ON m.role = 'user' AND r.input_message_id = m.message_id
+           UNION ALL
+           SELECT m.message_id, m.role, m.content, m.created_at
+             FROM eligible_messages m
+             JOIN safe_runs r ON m.role = 'assistant' AND m.reply_run_id = r.id
+         ) matched
+        ORDER BY matched.created_at DESC, matched.message_id DESC
         LIMIT $8`,
       [
         ownerId,
