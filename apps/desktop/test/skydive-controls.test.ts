@@ -1,0 +1,225 @@
+import { describe, expect, test } from 'bun:test';
+import type { DesktopAgentMessage } from '@along/contracts';
+import { DesktopCompanionAgent } from '../src/agent-client.js';
+import type { DesktopDriver, ForegroundWindowInfo } from '../src/driver.js';
+import { FrameDiffThrottler } from '../src/frame-diff.js';
+import { AudioVadGate } from '../src/vad.js';
+import {
+  ElectronSkydiveBar,
+  SKYDIVE_AUDIO_CONSTRAINTS,
+  type SkydiveBarWindow,
+  type SkydiveBarWindowOptions,
+} from '../src/electron/skydive-bar.js';
+
+function makePcm16(amplitude: number, samples = 320): Uint8Array {
+  const buf = new ArrayBuffer(samples * 2);
+  const view = new DataView(buf);
+  for (let i = 0; i < samples; i++) {
+    view.setInt16(i * 2, Math.round(amplitude * 32767 * (i % 2 === 0 ? 1 : -1)), true);
+  }
+  return new Uint8Array(buf);
+}
+
+describe('Phase 2B Skydive companion frame-diff, VAD/AEC, floating bar & hard no-injection guard', () => {
+  test('FrameDiffThrottler drops static frames to <= 0.2 FPS and caps active frames to <= 1 FPS', () => {
+    const throttler = new FrameDiffThrottler({
+      activeMinIntervalMs: 1000,
+      staticKeepaliveMs: 5000,
+    });
+    const staticFrame = 'A'.repeat(600);
+    let sentStatic = 0;
+    for (let t = 0; t < 10_000; t += 1000) {
+      if (throttler.evaluate(staticFrame, t).send) sentStatic += 1;
+    }
+    // Over 10 seconds of static screen: t=0 (first) and t=5000 (keepalive) -> 2 frames = 0.2 FPS.
+    expect(sentStatic).toBe(2);
+
+    // Changing frame at t=5500 is throttled (< 1000ms since t=5000), passes at t=6000.
+    const changedFrame = 'Z'.repeat(600);
+    expect(throttler.evaluate(changedFrame, 5500)).toMatchObject({
+      send: false,
+      reason: 'throttled_active',
+    });
+    expect(throttler.evaluate(changedFrame, 6000)).toMatchObject({
+      send: true,
+      reason: 'active_change',
+    });
+  });
+
+  test('AudioVadGate suppresses silence and triggers bargeIn when user interrupts assistant playback', () => {
+    const vad = new AudioVadGate({ speechRmsThreshold: 0.02, bargeInFrames: 2, hangoverMs: 400 });
+    const silence = makePcm16(0.001);
+    const speech = makePcm16(0.25);
+
+    expect(vad.processPcm16(silence, 1000)).toMatchObject({
+      send: false,
+      speaking: false,
+      bargeIn: false,
+    });
+    vad.setAssistantSpeaking(true);
+    expect(vad.processPcm16(speech, 1100)).toMatchObject({
+      send: true,
+      speaking: true,
+      bargeIn: false,
+    });
+    expect(vad.processPcm16(speech, 1120)).toMatchObject({
+      send: true,
+      speaking: true,
+      bargeIn: true,
+    });
+    // Hangover keeps tail open briefly, then drops silence again.
+    expect(vad.processPcm16(silence, 1300).send).toBe(true);
+    expect(vad.processPcm16(silence, 1700).send).toBe(false);
+  });
+
+  test('companion enforces local hard action ban in skydive_guide and blocks frames on sensitive windows', async () => {
+    let fg: ForegroundWindowInfo = { process: 'WeChat.exe', title: '微信', privilege: 'standard' };
+    let frameSeq = 0;
+    const executed: string[] = [];
+    const driver: DesktopDriver = {
+      async start() {},
+      async stop() {},
+      onEvent() {},
+      async arm() {},
+      async disarm() {},
+      async getDisplays() {
+        return [
+          {
+            display_id: 'DISPLAY1',
+            primary: true,
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale: 1,
+          },
+        ];
+      },
+      async getForegroundWindow() {
+        return fg;
+      },
+      async captureDisplay() {
+        frameSeq += 1;
+        return { width: 1280, height: 720, screenshotBase64: `${frameSeq}${'B'.repeat(400)}` };
+      },
+      async move() {
+        executed.push('move');
+      },
+      async click() {
+        executed.push('click');
+      },
+      async drag() {
+        executed.push('drag');
+      },
+      async scroll() {
+        executed.push('scroll');
+      },
+      async typeText() {
+        executed.push('type');
+      },
+      async pressKey() {
+        executed.push('key');
+      },
+    };
+
+    const sent: DesktopAgentMessage[] = [];
+    let clearedPlayback = 0;
+    const agent = new DesktopCompanionAgent({
+      appVersion: '0.1.0',
+      driver,
+      skydiveHooks: {
+        onBargeInClearPlayback: () => {
+          clearedPlayback += 1;
+        },
+      },
+      send: (msg) => sent.push(msg),
+    });
+
+    await agent.start();
+    await agent.handleServerMessage({
+      type: 'session_lease',
+      session_id: 'sky-1',
+      mode: 'skydive_guide',
+      control_generation: 1,
+    });
+
+    // Local hard ban: ANY action_request in skydive_guide is rejected with zero driver calls.
+    await agent.handleServerMessage({
+      type: 'action_request',
+      request_id: 'act-1',
+      control_generation: 1,
+      action: { kind: 'click', display_id: 'DISPLAY1', x_norm: 500, y_norm: 500 },
+    });
+    expect(executed).toEqual([]);
+    expect(sent.at(-1)).toMatchObject({
+      type: 'action_result',
+      request_id: 'act-1',
+      ok: false,
+      error_code: 'DESKTOP_MODE_ACTION_FORBIDDEN',
+    });
+
+    // Safe window pushes initial frame; switching to password manager emits skydive_blocked & zero frames.
+    expect(await agent.captureAndPushSkydiveFrame(1000)).toBe(true);
+    expect(sent.at(-1)).toMatchObject({
+      type: 'skydive_video_frame',
+      foreground_app: 'WeChat.exe',
+    });
+
+    fg = { process: '1Password.exe', title: 'Vault', privilege: 'standard' };
+    expect(await agent.captureAndPushSkydiveFrame(2500)).toBe(false);
+    expect(sent.at(-1)).toMatchObject({
+      type: 'skydive_blocked',
+      error_code: 'DESKTOP_APP_BLOCKED',
+      foreground_app: '1Password.exe',
+    });
+
+    // Audio playback + user speech interruption clears playback & emits skydive_barge_in.
+    await agent.handleServerMessage({
+      type: 'skydive_audio_out',
+      session_id: 'sky-1',
+      pcm16_base64: 'AAAA',
+      sample_rate: 24000,
+    });
+    const speech = makePcm16(0.3);
+    expect(agent.pushMicrophonePcm16(speech, 16000, 3000)).toBe(true);
+    expect(agent.pushMicrophonePcm16(speech, 16000, 3020)).toBe(true);
+    expect(clearedPlayback).toBeGreaterThanOrEqual(1);
+    expect(sent.some((m) => m.type === 'skydive_barge_in')).toBe(true);
+
+    // Verify ElectronSkydiveBar uses non-focusable floating flags & Chromium AEC constraints.
+    expect(SKYDIVE_AUDIO_CONSTRAINTS.audio.echoCancellation).toBe(true);
+    let capturedOpts: SkydiveBarWindowOptions | null = null;
+    class FakeBarWin implements SkydiveBarWindow {
+      private destroyed = false;
+      readonly webContents = { executeJavaScript: () => {} };
+      constructor(opts: SkydiveBarWindowOptions) {
+        capturedOpts = opts;
+      }
+      setAlwaysOnTop() {}
+      showInactive() {}
+      hide() {}
+      close() {
+        this.destroyed = true;
+      }
+      isDestroyed() {
+        return this.destroyed;
+      }
+      loadURL() {}
+    }
+    const bar = new ElectronSkydiveBar(FakeBarWin);
+    bar.update({
+      sessionId: 'sky-1',
+      mode: 'skydive_guide',
+      state: 'live',
+      activeSec: 12,
+      maxDurationSec: 600,
+      remainingDailySec: 3588,
+      micEnabled: true,
+      screenEnabled: true,
+    });
+    expect(capturedOpts!.focusable).toBe(false);
+    expect(capturedOpts!.alwaysOnTop).toBe(true);
+    bar.dispose();
+    await agent.stop();
+  });
+});

@@ -3,15 +3,28 @@ import {
   DesktopServerMessageSchema,
   type DesktopAgentMessage,
   type DesktopServerMessage,
+  type DesktopSessionMode,
 } from '@along/contracts';
 import type { DesktopDriver } from './driver.js';
+import { FrameDiffThrottler } from './frame-diff.js';
 import { DesktopOverlayController } from './overlay.js';
 import { CaptureRegistry, evaluateWindowSafety, mapNormalizedToPhysical } from './safety.js';
+import { AudioVadGate } from './vad.js';
+
+export interface CompanionSkydiveHooks {
+  onAudioOut?: (pcm16Base64: string, sampleRate: 16000 | 24000) => void;
+  onTranscript?: (role: 'user' | 'assistant', text: string, final: boolean) => void;
+  onStatus?: (msg: Extract<DesktopServerMessage, { type: 'skydive_status' }>) => void;
+  onBargeInClearPlayback?: () => void;
+}
 
 export interface CompanionAgentOptions {
   appVersion: string;
   driver: DesktopDriver;
   overlay?: DesktopOverlayController;
+  frameDiff?: FrameDiffThrottler;
+  vad?: AudioVadGate;
+  skydiveHooks?: CompanionSkydiveHooks;
   send: (msg: DesktopAgentMessage) => void;
   onStatusChange?: (status: 'dormant' | 'active' | 'paused_by_human') => void;
 }
@@ -24,18 +37,26 @@ export interface CompanionAgentOptions {
  */
 export class DesktopCompanionAgent {
   private activeSessionId: string | null = null;
+  private activeMode: DesktopSessionMode | null = null;
   private controlGeneration = 1;
   private pausedByHuman = false;
+  private micEnabled = true;
+  private screenShareEnabled = true;
   private readonly captures = new CaptureRegistry(16);
   private readonly overlay: DesktopOverlayController;
+  private readonly frameDiff: FrameDiffThrottler;
+  private readonly vad: AudioVadGate;
 
   constructor(private readonly options: CompanionAgentOptions) {
     this.overlay = options.overlay ?? new DesktopOverlayController();
+    this.frameDiff = options.frameDiff ?? new FrameDiffThrottler();
+    this.vad = options.vad ?? new AudioVadGate();
     this.options.driver.onEvent((ev) => {
       this.pausedByHuman = true;
       this.controlGeneration = Math.max(this.controlGeneration + 1, ev.controlGeneration);
       this.captures.clear();
       this.overlay.clearAll();
+      this.options.skydiveHooks?.onBargeInClearPlayback?.();
       this.options.onStatusChange?.('paused_by_human');
       if (ev.type === 'human_takeover') {
         this.options.send({
@@ -52,21 +73,109 @@ export class DesktopCompanionAgent {
     });
   }
 
+  setMicEnabled(enabled: boolean): void {
+    this.micEnabled = enabled;
+  }
+
+  setScreenShareEnabled(enabled: boolean): void {
+    this.screenShareEnabled = enabled;
+    if (!enabled) this.frameDiff.reset();
+  }
+
+  /**
+   * Feeds a captured local microphone PCM16 frame through the VAD gate.
+   * Suppresses silent frames and immediately emits `skydive_barge_in` on interruption.
+   */
+  pushMicrophonePcm16(
+    pcm16Bytes: Uint8Array,
+    sampleRate: 16000 | 24000,
+    nowMs = Date.now(),
+  ): boolean {
+    if (!this.activeSessionId || this.activeMode !== 'skydive_guide' || !this.micEnabled) {
+      return false;
+    }
+    const verdict = this.vad.processPcm16(pcm16Bytes, nowMs);
+    if (verdict.bargeIn) {
+      this.options.skydiveHooks?.onBargeInClearPlayback?.();
+      this.options.send({ type: 'skydive_barge_in', session_id: this.activeSessionId });
+    }
+    if (!verdict.send) return false;
+    this.options.send({
+      type: 'skydive_audio_in',
+      session_id: this.activeSessionId,
+      pcm16_base64: Buffer.from(pcm16Bytes).toString('base64'),
+      sample_rate: sampleRate,
+    });
+    return true;
+  }
+
+  /**
+   * Captures a single display frame for Skydive live vision, enforcing local hard
+   * safety blacklist/UIPI guards BEFORE frame-diff throttling.
+   */
+  async captureAndPushSkydiveFrame(nowMs = Date.now(), displayId?: string): Promise<boolean> {
+    if (!this.activeSessionId || this.activeMode !== 'skydive_guide' || !this.screenShareEnabled) {
+      return false;
+    }
+    const fg = await this.options.driver.getForegroundWindow();
+    this.overlay.onForegroundChanged(fg.process, fg.title);
+    const safety = evaluateWindowSafety(fg);
+    if (!safety.allowed) {
+      this.frameDiff.reset();
+      this.options.send({
+        type: 'skydive_blocked',
+        session_id: this.activeSessionId,
+        error_code: safety.code,
+        foreground_app: fg.process,
+      });
+      return false;
+    }
+    const displays = await this.options.driver.getDisplays();
+    const target =
+      (displayId ? displays.find((d) => d.display_id === displayId) : undefined) ??
+      displays.find((d) => d.primary) ??
+      displays[0];
+    if (!target) return false;
+    const frame = await this.options.driver.captureDisplay(target.display_id, 1280);
+    const diff = this.frameDiff.evaluate(frame.screenshotBase64, nowMs);
+    if (!diff.send) return false;
+    this.options.send({
+      type: 'skydive_video_frame',
+      session_id: this.activeSessionId,
+      display_id: target.display_id,
+      width: frame.width,
+      height: frame.height,
+      foreground_app: fg.process,
+      jpeg_base64: frame.screenshotBase64,
+    });
+    return true;
+  }
+
   async start(): Promise<void> {
     await this.options.driver.start();
     this.options.send({
       type: 'hello',
       platform: 'windows',
       app_version: this.options.appVersion,
-      capabilities: ['observe', 'input', 'overlay', 'physical_takeover', 'hotkey_kill'],
+      capabilities: [
+        'observe',
+        'input',
+        'overlay',
+        'skydive_guide',
+        'physical_takeover',
+        'hotkey_kill',
+      ],
     });
     this.options.onStatusChange?.('dormant');
   }
 
   async stop(): Promise<void> {
     this.activeSessionId = null;
+    this.activeMode = null;
     this.captures.clear();
     this.overlay.clearAll();
+    this.frameDiff.reset();
+    this.vad.reset();
     await this.options.driver.disarm().catch(() => undefined);
     await this.options.driver.stop();
   }
@@ -86,9 +195,12 @@ export class DesktopCompanionAgent {
   async handleServerMessage(msg: DesktopServerMessage): Promise<void> {
     if (msg.type === 'session_lease') {
       this.activeSessionId = msg.session_id;
+      this.activeMode = msg.mode;
       this.controlGeneration = msg.control_generation;
       this.pausedByHuman = false;
       this.captures.clear();
+      this.frameDiff.reset();
+      this.vad.reset();
       await this.options.driver.arm(this.controlGeneration);
       this.options.onStatusChange?.('active');
       return;
@@ -97,11 +209,45 @@ export class DesktopCompanionAgent {
     if (msg.type === 'session_end') {
       if (this.activeSessionId === msg.session_id) {
         this.activeSessionId = null;
+        this.activeMode = null;
         this.pausedByHuman = false;
         this.captures.clear();
         this.overlay.clearAll();
+        this.frameDiff.reset();
+        this.vad.reset();
+        this.options.skydiveHooks?.onBargeInClearPlayback?.();
         await this.options.driver.disarm();
         this.options.onStatusChange?.('dormant');
+      }
+      return;
+    }
+
+    if (msg.type === 'skydive_audio_out') {
+      if (this.activeSessionId === msg.session_id) {
+        this.vad.setAssistantSpeaking(true);
+        this.options.skydiveHooks?.onAudioOut?.(msg.pcm16_base64, msg.sample_rate);
+      }
+      return;
+    }
+
+    if (msg.type === 'skydive_transcript') {
+      if (this.activeSessionId === msg.session_id) {
+        this.options.skydiveHooks?.onTranscript?.(msg.role, msg.text, msg.final);
+      }
+      return;
+    }
+
+    if (msg.type === 'skydive_status') {
+      if (this.activeSessionId === msg.session_id || msg.state === 'ended') {
+        this.options.skydiveHooks?.onStatus?.(msg);
+      }
+      return;
+    }
+
+    if (msg.type === 'skydive_barge_in_ack') {
+      if (this.activeSessionId === msg.session_id) {
+        this.vad.setAssistantSpeaking(false);
+        this.options.skydiveHooks?.onBargeInClearPlayback?.();
       }
       return;
     }
@@ -205,7 +351,18 @@ export class DesktopCompanionAgent {
       return;
     }
 
-    // action_request
+    // action_request: hard local guardrail forbids all input injection in `skydive_guide` mode.
+    if (this.activeMode === 'skydive_guide') {
+      this.options.send({
+        type: 'action_result',
+        request_id: msg.request_id,
+        ok: false,
+        error_code: 'DESKTOP_MODE_ACTION_FORBIDDEN',
+        control_generation: this.controlGeneration,
+        message: 'skydive_guide mode strictly forbids mouse/keyboard injection on this companion',
+      });
+      return;
+    }
     if (this.pausedByHuman || msg.control_generation !== this.controlGeneration) {
       this.options.send({
         type: 'action_result',

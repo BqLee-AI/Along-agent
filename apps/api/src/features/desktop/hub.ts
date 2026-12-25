@@ -37,6 +37,7 @@ export type DispatchCommandResult =
         | 'DESKTOP_DEVICE_OFFLINE'
         | 'DESKTOP_CONTROL_TAKEN_OVER'
         | 'DESKTOP_NO_ACTIVE_LEASE'
+        | 'DESKTOP_MODE_ACTION_FORBIDDEN'
         | 'TOOL_EFFECT_UNKNOWN';
     };
 
@@ -70,6 +71,16 @@ export interface DesktopAgentHub {
   releaseLease(deviceId: string, sessionId: string, reason?: string): void;
   recordHumanTakeover(deviceId: string, reason: string, reportedGeneration?: number): number | null;
   handleIncomingMessage(deviceId: string, rawText: string): DesktopAgentMessage | null;
+  onIncomingMessage(
+    listener: (deviceId: string, ownerId: string, msg: DesktopAgentMessage) => void,
+  ): () => void;
+  onDeviceDisconnect(listener: (deviceId: string) => void): () => void;
+  sendServerMessage(input: {
+    deviceId: string;
+    ownerId: string;
+    sessionId: string;
+    message: DesktopServerMessage;
+  }): boolean;
   sendOverlay(input: {
     deviceId: string;
     ownerId: string;
@@ -94,6 +105,20 @@ export interface DesktopAgentHub {
  */
 export function createDesktopAgentHub(): DesktopAgentHub {
   const devices = new Map<string, DeviceEntry>();
+  const messageListeners = new Set<
+    (deviceId: string, ownerId: string, msg: DesktopAgentMessage) => void
+  >();
+  const disconnectListeners = new Set<(deviceId: string) => void>();
+
+  function notifyDisconnect(deviceId: string) {
+    for (const listener of disconnectListeners) {
+      try {
+        listener(deviceId);
+      } catch {
+        // Isolate subscriber errors during teardown.
+      }
+    }
+  }
 
   function failAllPending(
     entry: DeviceEntry,
@@ -132,6 +157,7 @@ export function createDesktopAgentHub(): DesktopAgentHub {
       if (!entry || entry.transport !== transport) return;
       failAllPending(entry, 'TOOL_EFFECT_UNKNOWN');
       devices.delete(deviceId);
+      notifyDisconnect(deviceId);
     },
 
     disconnectDevice(deviceId, reason = 'disconnected') {
@@ -139,6 +165,7 @@ export function createDesktopAgentHub(): DesktopAgentHub {
       if (!entry) return;
       failAllPending(entry, 'TOOL_EFFECT_UNKNOWN');
       devices.delete(deviceId);
+      notifyDisconnect(deviceId);
       try {
         entry.transport.close(4001, reason);
       } catch {
@@ -241,7 +268,40 @@ export function createDesktopAgentHub(): DesktopAgentHub {
           pending.resolve({ ok: true, response: msg });
         }
       }
+      for (const listener of messageListeners) {
+        try {
+          listener(deviceId, entry.transport.ownerId, msg);
+        } catch {
+          // Isolate subscriber errors.
+        }
+      }
       return msg;
+    },
+
+    onIncomingMessage(listener) {
+      messageListeners.add(listener);
+      return () => {
+        messageListeners.delete(listener);
+      };
+    },
+
+    onDeviceDisconnect(listener) {
+      disconnectListeners.add(listener);
+      return () => {
+        disconnectListeners.delete(listener);
+      };
+    },
+
+    sendServerMessage({ deviceId, ownerId, sessionId, message }) {
+      const entry = devices.get(deviceId);
+      if (!entry || entry.transport.ownerId !== ownerId) return false;
+      if (!entry.lease || entry.lease.sessionId !== sessionId) return false;
+      try {
+        entry.transport.send(JSON.stringify(message));
+        return true;
+      } catch {
+        return false;
+      }
     },
 
     sendOverlay({ deviceId, ownerId, sessionId, primitives }) {
@@ -278,6 +338,10 @@ export function createDesktopAgentHub(): DesktopAgentHub {
       }
       if (!entry.lease || entry.lease.sessionId !== sessionId) {
         return Promise.resolve({ ok: false, code: 'DESKTOP_NO_ACTIVE_LEASE' });
+      }
+      // Hard server-side guardrail: `skydive_guide` mode strictly forbids any input injection.
+      if (entry.lease.mode === 'skydive_guide' && command.type === 'action_request') {
+        return Promise.resolve({ ok: false, code: 'DESKTOP_MODE_ACTION_FORBIDDEN' });
       }
       if (entry.controlGeneration !== expectedGeneration) {
         return Promise.resolve({ ok: false, code: 'DESKTOP_CONTROL_TAKEN_OVER' });

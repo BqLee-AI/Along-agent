@@ -7,7 +7,9 @@ import {
   DesktopDeviceListSchema,
   DesktopDeviceRevokeBodySchema,
   DesktopDeviceRevokedSchema,
+  DesktopSessionEndResponseSchema,
   DesktopSessionListSchema,
+  DesktopSkydiveSessionResponseSchema,
 } from '@along/contracts';
 import type { HttpAccess } from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
@@ -15,15 +17,29 @@ import { responses } from '../../http/model.js';
 import { ApplicationError, validationError } from '../../platform/errors.js';
 import { listDesktopActionEvents } from './audit.js';
 import { createDesktopDevice, listDesktopDevices, revokeDesktopDevice } from './devices.js';
-import type { DesktopAgentHub } from './hub.js';
+import { createDesktopAgentHub, type DesktopAgentHub } from './hub.js';
 import { decideDesktopApproval, listDesktopSessions } from './sessions.js';
+import {
+  createDesktopSkydiveRelayManager,
+  type DesktopSkydiveRelayManager,
+} from './skydive-relay.js';
 
-export const desktopWriteScopes = ['/api/v1/desktop/devices', '/api/v1/desktop/sessions'] as const;
+export const desktopWriteScopes = [
+  '/api/v1/desktop/devices',
+  '/api/v1/desktop/sessions',
+  '/api/v1/desktop/skydive',
+] as const;
 
 export function createDesktopController(
-  deps: { pool: Pool | null; desktopHub?: DesktopAgentHub },
+  deps: {
+    pool: Pool | null;
+    desktopHub?: DesktopAgentHub;
+    skydiveRelay?: DesktopSkydiveRelayManager;
+  },
   access: HttpAccess,
 ) {
+  const hub = deps.desktopHub ?? createDesktopAgentHub();
+  const skydiveRelay = deps.skydiveRelay ?? createDesktopSkydiveRelayManager(hub);
   async function requireSigned(request: Request) {
     const actor = await access.requireActor(request);
     if (!actor.sessionId) {
@@ -110,6 +126,39 @@ export function createDesktopController(
       {
         parse: access.parser(),
         response: responses(DesktopApprovalDecideResponseSchema),
+      },
+    )
+    .post(
+      '/api/v1/desktop/skydive/sessions',
+      async ({ request, body }) => {
+        const actor = await requireSigned(request);
+        return okEnvelope(
+          await skydiveRelay.startGuideSession({ pool: deps.pool, actor, body }),
+          access.requestId(request),
+        );
+      },
+      {
+        parse: access.parser(),
+        response: responses(DesktopSkydiveSessionResponseSchema),
+      },
+    )
+    .post(
+      '/api/v1/desktop/sessions/:sessionId/actions/end',
+      async ({ request, params, body }) => {
+        const actor = await requireSigned(request);
+        return okEnvelope(
+          await skydiveRelay.endSession({
+            pool: deps.pool,
+            actor,
+            sessionId: params.sessionId,
+            body,
+          }),
+          access.requestId(request),
+        );
+      },
+      {
+        parse: access.parser(),
+        response: responses(DesktopSessionEndResponseSchema),
       },
     );
 }
