@@ -37,7 +37,7 @@ S0 冻结：错误码用 design 系（`PRESENTATION_MISMATCH 409`、时间四错
 
 ## 门禁与变更边界
 
-- D1–D10 合并门槛与分域 CI 见 [CI 规则 §3–4](docs/design/13-p0-bootstrap-and-ci-rules.md)；D8 必需消费者清单见 [ci/d8-cases.json](ci/d8-cases.json)，由 [scripts/d8-contracts.mjs](scripts/d8-contracts.mjs) 直接校验当次 JUnit 报告。
+- D1–D10 合并门槛与分域 CI 见 [CI 规则 §3–4](docs/design/13-p0-bootstrap-and-ci-rules.md)。
 - **变更规模边界**：独立小修、内部重构、测试/工具清理直接提聚焦 PR，无需先建空壳 Issue；涉及跨边界可观察行为变更、新授权/迁移契约时，先走 OpenSpec 变更并按任务实现（流程见 [CONTRIBUTING.md](CONTRIBUTING.md)）。
 - 行为变更须补/改对应测试并记录真实验证；明确行为默认测试先行（Red → Green → Refactor），不以删断言、吞错或跳过检查转绿。
 

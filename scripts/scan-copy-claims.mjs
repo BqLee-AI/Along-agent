@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Copy-claim scan: user-facing copy must never promise delivery (D10 ceiling).
-// Scans shipped dirs only; scripts/fixtures intentionally contain banned claims
-// so their negative tests can assert the scanner catches them.
+// Scans shipped dirs only; negative tests materialize isolated temp fixtures.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 

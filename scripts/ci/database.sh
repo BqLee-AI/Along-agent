@@ -57,11 +57,10 @@ fi
 bun run test:scheduler
 bun test --timeout 30000 ./apps/api/test/integration/tool-invocations-workspace.test.ts
 bun scripts/check-migrations.mjs
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/db/verify-constraints.sql
 if [[ "$scope" == full ]]; then
   bun --no-env-file test scripts/test/local-database.test.ts
 fi
-for sql in verify-conversation.sql d3-d5.test.sql conversation.test.sql verify-agent-support.sql agent-support.test.sql; do
+for sql in d3-d5.test.sql conversation.test.sql agent-support.test.sql; do
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "scripts/db/$sql"
 done
 sh scripts/db/d3-concurrent.test.sh

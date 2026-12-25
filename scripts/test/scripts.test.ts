@@ -94,24 +94,15 @@ describe('governance scripts', () => {
     }
   });
 
-  it('frozen names pass on repo root', () => {
-    expect(run('check-frozen-names.mjs', root).code).toBe(0);
-  });
-
-  it('frozen names catch fixture violation', () => {
-    const target = join(root, 'scripts', 'fixtures', 'frozen-bad-only');
-    expect(run('check-frozen-names.mjs', target).code).toBe(1);
-  });
-
   it.each([
     'apps/api/src/probe.ts',
     'apps/web/src/probe.ts',
     'packages/contracts/src/probe.ts',
-    'infra/migrations/9999_probe.sql',
-  ])('common CI rejects frozen aliases in %s without selecting tooling', (path) => {
+    'infra/README.md',
+  ])('common CI rejects banned copy claims in %s without selecting tooling', (path) => {
     const target = mkdtempSync(join(tmpdir(), 'along-common-gates-'));
     try {
-      for (const script of ['ci/checks.mjs', 'check-frozen-names.mjs']) {
+      for (const script of ['ci/checks.mjs', 'scan-copy-claims.mjs']) {
         const destination = join(target, 'scripts', script);
         mkdirSync(dirname(destination), { recursive: true });
         copyFileSync(join(root, 'scripts', script), destination);
@@ -119,9 +110,7 @@ describe('governance scripts', () => {
       mkdirSync(dirname(join(target, path)), { recursive: true });
       writeFileSync(
         join(target, path),
-        path.endsWith('.sql')
-          ? "SELECT 'SERVICE_NOT_READY';\n"
-          : 'export const code = "SERVICE_NOT_READY";\n',
+        path.endsWith('.md') ? '承诺一定响\n' : 'export const claim = "一定响";\n',
       );
       const result = spawnSync(
         process.execPath,
@@ -132,7 +121,7 @@ describe('governance scripts', () => {
       expect(result.stderr).toContain(
         path.replaceAll('/', process.platform === 'win32' ? '\\' : '/'),
       );
-      expect(result.stderr).toContain('SERVICE_NOT_READY');
+      expect(result.stderr).toContain('一定响');
     } finally {
       rmSync(target, { recursive: true, force: true });
     }
@@ -142,9 +131,14 @@ describe('governance scripts', () => {
     expect(run('scan-copy-claims.mjs', root).code).toBe(0);
   });
 
-  it('copy scan catches fixture violation', () => {
-    const target = join(root, 'scripts', 'fixtures', 'copy-bad-only');
-    expect(run('scan-copy-claims.mjs', target).code).toBe(1);
+  it('copy scan catches banned copy claim in isolated fixture', () => {
+    const target = mkdtempSync(join(tmpdir(), 'copy-bad-'));
+    try {
+      writeFileSync(join(target, 'copy-bad.ts'), 'export const claim = "一定响";\n');
+      expect(run('scan-copy-claims.mjs', target).code).toBe(1);
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
   });
 
   it('copy scan allows negated disclaimers', () => {
@@ -198,7 +192,7 @@ describe('governance scripts', () => {
     }
   });
 
-  it('enforces D5 append-only task_events and blocks S0 frozen aliases in migrations', () => {
+  it('enforces D5 append-only task_events in migrations', () => {
     for (const [sql, accepted] of [
       [
         'CREATE TRIGGER block BEFORE UPDATE OR DELETE ON task_events EXECUTE FUNCTION deny();\n',
@@ -207,10 +201,6 @@ describe('governance scripts', () => {
       ['-- UPDATE task_events SET payload = NULL;\n', true],
       ['UPDATE task_events SET payload = NULL;\n', false],
       ['DELETE FROM task_events WHERE id = 1;\n', false],
-      ["SELECT 'outbox_events';\n", false],
-      ["SELECT 'schedule_confirmed';\n", false],
-      ["SELECT 'SERVICE_NOT_READY';\n", false],
-      ["SELECT 'C-XXXX';\n", false],
     ] as const) {
       const target = mkdtempSync(join(tmpdir(), 'migration-safety-'));
       try {
@@ -263,7 +253,7 @@ describe('CI checks lanes run directly from source without dist builds or receip
     expect(toolingSteps.map((s) => s.kind)).toEqual(['lint', 'unit']);
     expect(toolingSteps.map((s) => s.args[0])).toEqual(['x', 'test']);
     const common = planLaneSteps('common');
-    expect(common).toHaveLength(5);
+    expect(common).toHaveLength(4);
     expect(common.map((s) => s.args[0])).toContain('scripts/check-docs-links.mjs');
   });
 

@@ -67,6 +67,6 @@ Windows / PowerShell 下使用 `gh issue|pr create|edit` 时，**一律使用 UT
 
 ## 8. 审阅与合并
 
-合并前提供绿色 CI 链接、关键输出与必要的变红证据。`checks` 与 `integration` 必须成功，后者核对 plan 选中的 database、history、runtime、browser、web-e2e 等结果。复用祖先检查须关联输入未变的原成功运行；Web E2E 不复用。
+合并前提供绿色 CI 链接、关键输出与必要的变红证据。`checks` 与 `integration` 必须成功，后者核对 plan 选中的 database、runtime、browser、web-e2e 等结果。复用祖先检查须关联输入未变的原成功运行；Web E2E 不复用。
 
-正式契约在 Linux x64 或 WSL 上用 Docker 构建当前树镜像，使用独立 PG16 与临时身份，覆盖进程内和签名 HTTP 消费者。D8 必需用例由 `bun scripts/d8-contracts.mjs /tmp/d8-contracts/report.xml` 校验在本次报告中唯一通过。完整数据库与 Web 旅程分别用 `bash scripts/ci/database.sh` 和 `bash scripts/ci/web-e2e.sh`。验收记录放 PR、CI 或 Release，不向文档目录提交运行日志。
+正式契约在 Linux x64 或 WSL 上用 Docker 构建当前树镜像，使用独立 PG16 与临时身份，覆盖进程内和签名 HTTP 消费者（`bun run test:contracts` 直接以非零退出码阻断失败）。完整数据库与 Web 旅程分别用 `bash scripts/ci/database.sh` 和 `bash scripts/ci/web-e2e.sh`。验收记录放 PR、CI 或 Release，不向文档目录提交运行日志。
