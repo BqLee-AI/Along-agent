@@ -4,6 +4,7 @@ import {
   DesktopDeviceCreateSchema,
   DesktopNormalizedCoordSchema,
 } from '@along/contracts';
+import { buildActionPreviewOverlay } from '../src/agent/tools/desktop-use.js';
 import {
   createDesktopAgentHub,
   hashDesktopToken,
@@ -93,9 +94,54 @@ describe('desktop control plane (contracts, tokens, hub, HTTP scope)', () => {
     });
     expect(lease2).toEqual({ ok: false, code: 'DESKTOP_DEVICE_BUSY' });
 
-    // Human takeover increments control_generation and blocks stale-generation dispatch.
+    // Overlay commands succeed only for the matching owner & active lease, and stop on human takeover.
+    const preview = buildActionPreviewOverlay({
+      kind: 'click',
+      display_id: 'DISPLAY1',
+      x_norm: 420,
+      y_norm: 310,
+    });
+    expect(preview?.kind).toBe('pulse_ring');
+    expect(
+      hub.sendOverlay({
+        deviceId: 'dev-1',
+        ownerId: 'owner-1',
+        sessionId: 'sess-1',
+        primitives: [preview!],
+      }),
+    ).toBe(true);
+    expect(sent.some((raw) => raw.includes('"type":"overlay_command"'))).toBe(true);
+    expect(
+      hub.sendOverlay({
+        deviceId: 'dev-1',
+        ownerId: 'owner-2',
+        sessionId: 'sess-1',
+        primitives: [{ kind: 'clear' }],
+      }),
+    ).toBe(false);
+    expect(buildActionPreviewOverlay({ kind: 'type_text', text: 'hello' })).toBeNull();
+    expect(
+      buildActionPreviewOverlay({
+        kind: 'drag',
+        display_id: 'DISPLAY1',
+        from_x_norm: 100,
+        from_y_norm: 100,
+        to_x_norm: 400,
+        to_y_norm: 300,
+      })?.kind,
+    ).toBe('arrow');
+
+    // Human takeover increments control_generation and blocks stale-generation dispatch and overlays.
     const genAfterTakeover = hub.recordHumanTakeover('dev-1', 'human_mouse_move');
     expect(genAfterTakeover).toBe(2);
+    expect(
+      hub.sendOverlay({
+        deviceId: 'dev-1',
+        ownerId: 'owner-1',
+        sessionId: 'sess-1',
+        primitives: [{ kind: 'clear' }],
+      }),
+    ).toBe(false);
 
     const staleAttempt = await hub.dispatchCommand({
       deviceId: 'dev-1',

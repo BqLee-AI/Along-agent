@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import {
   DesktopAgentMessageSchema,
   type DesktopAgentMessage,
+  type DesktopOverlayPrimitive,
   type DesktopServerMessage,
   type DesktopSessionMode,
 } from '@along/contracts';
@@ -68,6 +70,12 @@ export interface DesktopAgentHub {
   releaseLease(deviceId: string, sessionId: string, reason?: string): void;
   recordHumanTakeover(deviceId: string, reason: string, reportedGeneration?: number): number | null;
   handleIncomingMessage(deviceId: string, rawText: string): DesktopAgentMessage | null;
+  sendOverlay(input: {
+    deviceId: string;
+    ownerId: string;
+    sessionId: string;
+    primitives: readonly DesktopOverlayPrimitive[];
+  }): boolean;
   dispatchCommand(input: {
     deviceId: string;
     ownerId: string;
@@ -234,6 +242,25 @@ export function createDesktopAgentHub(): DesktopAgentHub {
         }
       }
       return msg;
+    },
+
+    sendOverlay({ deviceId, ownerId, sessionId, primitives }) {
+      if (primitives.length === 0) return false;
+      const entry = devices.get(deviceId);
+      if (!entry || entry.transport.ownerId !== ownerId) return false;
+      if (!entry.lease || entry.lease.sessionId !== sessionId) return false;
+      if (entry.lease.pausedByHuman) return false;
+      const msg: DesktopServerMessage = {
+        type: 'overlay_command',
+        request_id: randomUUID(),
+        primitives: [...primitives],
+      };
+      try {
+        entry.transport.send(JSON.stringify(msg));
+        return true;
+      } catch {
+        return false;
+      }
     },
 
     dispatchCommand({

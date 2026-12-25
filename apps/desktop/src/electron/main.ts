@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { DESKTOP_TOKEN_PATTERN } from '@along/contracts';
 import { DesktopWsClient } from '../agent-client.js';
 import { Win32HelperDriver } from '../driver.js';
+import { DesktopOverlayController } from '../overlay.js';
+import { ElectronOverlaySurface, type ElectronOverlayWindowCtor } from './overlay-window.js';
 
 interface ElectronApp {
   getPath(name: string): string;
@@ -17,6 +19,7 @@ interface ElectronModule {
   app: ElectronApp;
   Menu: { buildFromTemplate(items: unknown[]): unknown };
   Tray: new (iconPath: string) => ElectronTray;
+  BrowserWindow?: ElectronOverlayWindowCtor;
 }
 
 export interface DesktopPairingConfig {
@@ -49,6 +52,11 @@ export async function startElectronCompanion(electron: ElectronModule): Promise<
   const helperPath = join(import.meta.dirname, '..', 'win32-helper.exe');
   const iconPath = join(import.meta.dirname, '..', 'tray-icon.png');
 
+  const overlaySurface = electron.BrowserWindow
+    ? new ElectronOverlaySurface(electron.BrowserWindow)
+    : undefined;
+  const overlay = new DesktopOverlayController(overlaySurface);
+
   const tray = new electron.Tray(iconPath);
   let client: DesktopWsClient | null = null;
   let status = 'unpaired';
@@ -62,6 +70,8 @@ export async function startElectronCompanion(electron: ElectronModule): Promise<
         {
           label: '断开并退出',
           click: () => {
+            overlay.clearAll();
+            overlaySurface?.dispose();
             void client?.stop().finally(() => electron.app.quit());
           },
         },
@@ -77,6 +87,7 @@ export async function startElectronCompanion(electron: ElectronModule): Promise<
       token: cfg.token,
       appVersion: '0.1.0',
       driver: new Win32HelperDriver(helperPath),
+      overlay,
       onStatusChange: (next) => {
         status = next;
         refreshMenu();

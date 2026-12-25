@@ -5,11 +5,13 @@ import {
   type DesktopServerMessage,
 } from '@along/contracts';
 import type { DesktopDriver } from './driver.js';
+import { DesktopOverlayController } from './overlay.js';
 import { CaptureRegistry, evaluateWindowSafety, mapNormalizedToPhysical } from './safety.js';
 
 export interface CompanionAgentOptions {
   appVersion: string;
   driver: DesktopDriver;
+  overlay?: DesktopOverlayController;
   send: (msg: DesktopAgentMessage) => void;
   onStatusChange?: (status: 'dormant' | 'active' | 'paused_by_human') => void;
 }
@@ -25,12 +27,15 @@ export class DesktopCompanionAgent {
   private controlGeneration = 1;
   private pausedByHuman = false;
   private readonly captures = new CaptureRegistry(16);
+  private readonly overlay: DesktopOverlayController;
 
   constructor(private readonly options: CompanionAgentOptions) {
+    this.overlay = options.overlay ?? new DesktopOverlayController();
     this.options.driver.onEvent((ev) => {
       this.pausedByHuman = true;
       this.controlGeneration = Math.max(this.controlGeneration + 1, ev.controlGeneration);
       this.captures.clear();
+      this.overlay.clearAll();
       this.options.onStatusChange?.('paused_by_human');
       if (ev.type === 'human_takeover') {
         this.options.send({
@@ -53,7 +58,7 @@ export class DesktopCompanionAgent {
       type: 'hello',
       platform: 'windows',
       app_version: this.options.appVersion,
-      capabilities: ['observe', 'input', 'physical_takeover', 'hotkey_kill'],
+      capabilities: ['observe', 'input', 'overlay', 'physical_takeover', 'hotkey_kill'],
     });
     this.options.onStatusChange?.('dormant');
   }
@@ -61,6 +66,7 @@ export class DesktopCompanionAgent {
   async stop(): Promise<void> {
     this.activeSessionId = null;
     this.captures.clear();
+    this.overlay.clearAll();
     await this.options.driver.disarm().catch(() => undefined);
     await this.options.driver.stop();
   }
@@ -93,6 +99,7 @@ export class DesktopCompanionAgent {
         this.activeSessionId = null;
         this.pausedByHuman = false;
         this.captures.clear();
+        this.overlay.clearAll();
         await this.options.driver.disarm();
         this.options.onStatusChange?.('dormant');
       }
@@ -100,6 +107,15 @@ export class DesktopCompanionAgent {
     }
 
     if (!this.activeSessionId) {
+      if (msg.type === 'overlay_command') {
+        this.options.send({
+          type: 'overlay_ack',
+          request_id: msg.request_id,
+          ok: false,
+          rendered_count: 0,
+        });
+        return;
+      }
       this.options.send({
         type: 'action_result',
         request_id: msg.request_id,
@@ -110,8 +126,35 @@ export class DesktopCompanionAgent {
       return;
     }
 
+    if (msg.type === 'overlay_command') {
+      if (this.pausedByHuman) {
+        this.overlay.clearAll();
+        this.options.send({
+          type: 'overlay_ack',
+          request_id: msg.request_id,
+          ok: false,
+          rendered_count: 0,
+          cleared: true,
+        });
+        return;
+      }
+      const fg = await this.options.driver.getForegroundWindow();
+      this.overlay.onForegroundChanged(fg.process, fg.title);
+      const displays = await this.options.driver.getDisplays();
+      const result = this.overlay.apply(msg.primitives, displays);
+      this.options.send({
+        type: 'overlay_ack',
+        request_id: msg.request_id,
+        ok: true,
+        rendered_count: result.renderedCount,
+        ...(result.cleared ? { cleared: true } : {}),
+      });
+      return;
+    }
+
     if (msg.type === 'observe_request') {
       const fg = await this.options.driver.getForegroundWindow();
+      this.overlay.onForegroundChanged(fg.process, fg.title);
       const verdict = evaluateWindowSafety(fg);
       if (!verdict.allowed) {
         this.options.send({
@@ -176,6 +219,7 @@ export class DesktopCompanionAgent {
     }
 
     const fg = await this.options.driver.getForegroundWindow();
+    this.overlay.onForegroundChanged(fg.process, fg.title);
     const verdict = evaluateWindowSafety(fg);
     if (!verdict.allowed) {
       this.options.send({
@@ -285,6 +329,7 @@ export interface DesktopWsClientOptions {
   token: string;
   appVersion: string;
   driver: DesktopDriver;
+  overlay?: DesktopOverlayController;
   onStatusChange?: (
     status: 'disconnected' | 'dormant' | 'active' | 'paused_by_human' | 'revoked',
   ) => void;
@@ -348,6 +393,7 @@ export class DesktopWsClient {
       const agent = new DesktopCompanionAgent({
         appVersion: this.options.appVersion,
         driver: this.options.driver,
+        overlay: this.options.overlay,
         send: (msg) => {
           if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
         },

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { DesktopAgentMessage, DesktopServerMessage } from '@along/contracts';
 import { DesktopCompanionAgent } from '../src/agent-client.js';
 import type { DesktopDriver, DriverEvent, ForegroundWindowInfo } from '../src/driver.js';
+import { DesktopOverlayController } from '../src/overlay.js';
 import type { DisplayGeometry } from '../src/safety.js';
 
 function createFakeDriver() {
@@ -78,10 +79,12 @@ describe('DesktopCompanionAgent control loop, dormancy, blacklist and human take
   test('stays dormant without active lease, arms on session_lease, blocks sensitive apps, and halts on physical takeover', async () => {
     const fake = createFakeDriver();
     const sent: DesktopAgentMessage[] = [];
+    const overlay = new DesktopOverlayController();
 
     const agent = new DesktopCompanionAgent({
       appVersion: '0.1.0',
       driver: fake.driver,
+      overlay,
       send: (msg) => sent.push(msg),
     });
 
@@ -90,7 +93,7 @@ describe('DesktopCompanionAgent control loop, dormancy, blacklist and human take
     expect(sent[0]?.type).toBe('hello');
     expect(fake.isArmed()).toBe(false);
 
-    // Observe request without an active lease must NOT capture screen.
+    // Observe and overlay requests without an active lease must be rejected while dormant.
     await agent.handleServerMessage({ type: 'observe_request', request_id: 'obs-no-lease' });
     expect(fake.executed).toEqual([]);
     expect(sent.at(-1)).toMatchObject({
@@ -99,6 +102,28 @@ describe('DesktopCompanionAgent control loop, dormancy, blacklist and human take
       ok: false,
       error_code: 'DESKTOP_ACTION_FAILED',
     });
+    await agent.handleServerMessage({
+      type: 'overlay_command',
+      request_id: 'ov-no-lease',
+      primitives: [
+        {
+          kind: 'pulse_ring',
+          display_id: 'DISPLAY1',
+          x_norm: 500,
+          y_norm: 500,
+          radius_norm: 24,
+          color: 'accent',
+          ttl_ms: 2500,
+        },
+      ],
+    });
+    expect(sent.at(-1)).toMatchObject({
+      type: 'overlay_ack',
+      request_id: 'ov-no-lease',
+      ok: false,
+      rendered_count: 0,
+    });
+    expect(overlay.activeCount()).toBe(0);
 
     // Server issues session_lease -> agent arms native driver.
     const leaseMsg: DesktopServerMessage = {
@@ -168,14 +193,39 @@ describe('DesktopCompanionAgent control loop, dormancy, blacklist and human take
       error_code: 'DESKTOP_ELEVATED_WINDOW_BLOCKED',
     });
 
-    // Physical mouse takeover bumps local generation, emits human_takeover upstream,
-    // and rejects subsequent stale-generation action immediately.
+    // Physical mouse takeover clears active overlays immediately, bumps local generation,
+    // emits human_takeover upstream, and rejects subsequent stale-generation action.
     fake.setForeground({ process: 'notepad.exe', title: 'Untitled', privilege: 'standard' });
+    await agent.handleServerMessage({
+      type: 'overlay_command',
+      request_id: 'ov-active',
+      primitives: [
+        {
+          kind: 'highlight_box',
+          display_id: 'DISPLAY1',
+          x_norm: 200,
+          y_norm: 200,
+          width_norm: 150,
+          height_norm: 80,
+          color: 'accent',
+          ttl_ms: 5000,
+        },
+      ],
+    });
+    expect(sent.at(-1)).toMatchObject({
+      type: 'overlay_ack',
+      request_id: 'ov-active',
+      ok: true,
+      rendered_count: 1,
+    });
+    expect(overlay.activeCount()).toBe(1);
+
     fake.emitDriverEvent({
       type: 'human_takeover',
       reason: 'physical_mouse_move',
       controlGeneration: 2,
     });
+    expect(overlay.activeCount()).toBe(0);
     expect(sent.at(-1)).toEqual({
       type: 'human_takeover',
       reason: 'physical_mouse_move',
