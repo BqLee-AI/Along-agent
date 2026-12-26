@@ -91,7 +91,7 @@ export function StandingTaskEditor({
   return (
     <section className={editorPanel(embedded)} aria-labelledby={`${id}-heading`}>
       <h3 id={`${id}-heading`} ref={heading} tabIndex={-1} className="type-title-md">
-        {review ? '审阅常事委托' : task ? '编辑常事' : '新建常事草稿'}
+        {review ? '确认启用常事' : task ? '编辑常事' : '新建常事'}
       </h3>
       {review ? (
         <>

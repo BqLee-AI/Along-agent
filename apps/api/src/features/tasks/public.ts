@@ -42,3 +42,10 @@ export {
   listRecurringReminders,
   advanceRecurringReminders,
 } from './recurring.js';
+export {
+  createManualReminder,
+  CreateManualTaskBodySchema,
+  readTaskCreationDefaults,
+  TaskCreationDefaultsSchema,
+} from './manual.js';
+export type { CreateManualTaskBody, TaskCreationDefaults } from './manual.js';

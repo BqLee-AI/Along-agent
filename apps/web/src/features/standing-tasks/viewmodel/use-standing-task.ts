@@ -99,14 +99,19 @@ export function initialDraft(
       ...(actionProposalPolicy ? { actionProposalPolicy } : {}),
     };
   }
+  const defaultSources =
+    prefill?.sources ??
+    (options.sources.length === 1
+      ? [{ kind: options.sources[0]!.kind, id: options.sources[0]!.id }]
+      : []);
   return {
     title: '',
-    botId: prefill?.botId ?? '',
+    botId: prefill?.botId ?? options.bots[0]?.id ?? '',
     scope: prefill?.scope ?? '',
     output: prefill?.output ?? '',
-    sources: prefill?.sources ?? [],
-    cadence: { frequency: 'daily', time: '' },
-    timezone: options.timezone ?? '',
+    sources: defaultSources,
+    cadence: { frequency: 'daily', time: '09:00' },
+    timezone: options.timezone ?? options.timezones[0] ?? '',
     fold: 'none',
     delivery: 'conversation',
     deliverOnlyOnChange: true,
@@ -122,8 +127,14 @@ export function createDefinition(
   options: StandingOptions,
 ): StandingDefinition | string {
   const { title, scope, output } = draft;
-  if (!title.trim() || !scope.trim() || !output.trim())
-    return '请填写常事名称、适用范围和期望产出。';
+  const effectiveScope =
+    scope.trim() ||
+    options.sources
+      .filter((s) => draft.sources.some((sel) => sourceKey(sel) === sourceKey(s)))
+      .map((s) => s.label)
+      .join('、') ||
+    title.trim();
+  if (!title.trim() || !output.trim()) return '请填写常事名称和期望产出。';
   if (!options.bots.some((bot) => bot.id === draft.botId)) return '请选择当前可用的负责 Bot。';
   if (draft.sources.length < 1 || draft.sources.length > 12) return '请选择 1–12 项可用来源。';
   const allowed = new Set(options.sources.map(sourceKey));
@@ -158,7 +169,7 @@ export function createDefinition(
   return {
     ...draft,
     title: title.trim(),
-    scope: scope.trim(),
+    scope: effectiveScope,
     output: output.trim(),
     destination: { provider_id, model_id, version_id },
   };

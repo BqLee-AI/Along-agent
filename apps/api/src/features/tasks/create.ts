@@ -4,8 +4,9 @@ import { stateConflict } from '../../platform/errors.js';
 import { appendTaskEvent } from './task-event-ledger.js';
 
 export type TaskCreationSource =
-  | { approvalId: string; invocationId?: never }
-  | { invocationId: string; approvalId?: never }
+  | { approvalId: string; invocationId?: never; manualRequestId?: never }
+  | { invocationId: string; approvalId?: never; manualRequestId?: never }
+  | { manualRequestId: string; approvalId?: never; invocationId?: never }
   | {
       seriesId: string;
       revision: number;
@@ -13,6 +14,7 @@ export type TaskCreationSource =
       predecessor: string | null;
       approvalId?: never;
       invocationId?: never;
+      manualRequestId?: never;
     };
 
 export interface ElapsedTimeBasis {
@@ -83,13 +85,14 @@ export async function createTaskWithinTransaction(
   await requireFutureFireTime(client, input.fireAtUtc);
   const taskId = randomUUID();
   const series = 'seriesId' in input.source ? input.source : null;
+  const manualRequestId = 'manualRequestId' in input.source ? input.source.manualRequestId : null;
   const { rows } = await client.query<{ fire_at_utc: Date }>(
     `INSERT INTO tasks (id, owner_id, kind, source_approval_id, source_invocation_id,
        fire_at_utc, wall_time, timezone_id, fold, resolved_utc_offset_seconds,
        tzdb_version, occurrence, state, state_version, original_note, time_basis, display_version,
-       series_id, series_revision, series_slot_key, recreated_from_task_id)
+       series_id, series_revision, series_slot_key, recreated_from_task_id, manual_request_id)
      VALUES ($1,$2,'notify_only',$3,$4,$5,$6,$7,$8,$9,$10,'once','saved',1,$11,$12::jsonb,$13,
-             $14,$15,$16,$17)
+             $14,$15,$16,$17,$18)
      RETURNING fire_at_utc`,
     [
       taskId,
@@ -109,6 +112,7 @@ export async function createTaskWithinTransaction(
       series?.revision ?? null,
       series?.slotKey ?? null,
       series?.predecessor ?? null,
+      manualRequestId,
     ],
   );
   const fireAtUtc = rows[0]!.fire_at_utc.toISOString();

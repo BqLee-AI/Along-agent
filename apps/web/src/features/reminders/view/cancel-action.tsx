@@ -38,27 +38,31 @@ export default function CancelAction({
   const returnTo = `/tasks/${encodeURIComponent(taskId)}`;
   return (
     <section
-      className="min-w-0 space-y-5 [overflow-wrap:anywhere]"
+      className="min-w-0 space-y-3.5 rounded-2xl border border-separator/85 bg-surface p-4 shadow-2xs [overflow-wrap:anywhere]"
       aria-labelledby="cancel-heading"
       aria-busy={Boolean(controller.busy)}
     >
-      <div>
-        <h2 id="cancel-heading" className="text-base font-semibold">
-          取消这条提醒
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="cancel-heading" className="text-sm font-semibold text-foreground">
+          {recurring ? '跳过本次提醒' : '取消这条提醒'}
         </h2>
-        <p className="mt-2 text-sm leading-[22px] text-muted-foreground">
-          {recurring ? '只跳过本次重复提醒，不停止整组。' : '只取消此提醒；'}
-          已经发生的通知不会撤回。提交取消不等于调度器已经确认取消。
-        </p>
+        <span
+          role="status"
+          className="rounded-full bg-muted/80 px-2.5 py-0.5 text-[11px] font-medium text-secondary-foreground"
+        >
+          {taskStateLabel(controller.state)}
+        </span>
       </div>
-      <p role="status" className="text-sm leading-[22px]">
-        最近获取的状态：{taskStateLabel(controller.state)}
+      <p className="text-xs leading-5 text-muted-foreground">
+        {recurring ? '仅跳过这一次，不影响后续重复计划。' : '仅取消这一次提醒。'}
+        已发出的通知无法撤回，实际取消以系统确认为准。
       </p>
       {!controller.identity.ok ? (
         <ResourceError error={controller.identity} returnTo={returnTo}>
           <Button
             variant="glass"
             color="default"
+            size="sm"
             disabled={Boolean(controller.busy)}
             onClick={() => void controller.recover('identity')}
           >
@@ -66,13 +70,12 @@ export default function CancelAction({
           </Button>
         </ResourceError>
       ) : !controller.identity.data.csrf_token ? (
-        <div className="space-y-2">
-          <p className="text-sm text-muted-foreground">
-            当前身份没有可用的 CSRF 凭据，取消不可用。
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+          <span>登录凭据尚未就绪，暂不能提交取消。</span>
           <Button
             variant="glass"
             color="default"
+            size="sm"
             disabled={Boolean(controller.busy)}
             onClick={() => void controller.recover('identity')}
           >
@@ -85,7 +88,7 @@ export default function CancelAction({
           <Alert.Content>
             <Alert.Title>取消结果待确认</Alert.Title>
             <Alert.Description>
-              请求可能已经被接受。请先读取此任务状态；不会自动补发取消。若读取后仍可取消，明确再次提交将沿用原幂等键。
+              请求可能已被处理，请先刷新状态；系统不会自动补发取消。
             </Alert.Description>
           </Alert.Content>
         </Alert>
@@ -94,37 +97,36 @@ export default function CancelAction({
         <Alert variant="glass" className="along-feedback">
           <Alert.Content>
             <Alert.Title>
-              {controller.state === 'cancelled' ? '已取得取消完成回执' : '取消请求已接受'}
+              {controller.state === 'cancelled' ? '提醒已取消' : '已提交取消申请'}
             </Alert.Title>
             <Alert.Description>
               {controller.state === 'cancelled'
-                ? '服务端已记录取消完成；既有通知记录仍然保留。'
-                : '当前为 cancel_pending，仍在等待调度器取消回执；不能视作已取消。'}
+                ? '系统已确认取消，历史通知记录仍会保留。'
+                : '取消请求正在等待系统确认，暂不能视作已取消。'}
             </Alert.Description>
           </Alert.Content>
         </Alert>
       ) : null}
       {!cancellationAllowed(controller.state) ? (
-        <p className="text-sm text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           {controller.state === 'cancel_pending'
-            ? '已提交取消，等待回执期间不能重复取消。可只读更新状态。'
-            : '当前状态不开放取消。已触发、错过或已取消的提醒保持只读。'}
+            ? '取消请求处理中，请稍后刷新查看最终结果。'
+            : '当前状态无需或不支持取消。'}
         </p>
       ) : null}
       {controller.error ? <ResourceError error={controller.error} returnTo={returnTo} /> : null}
       {confirming && controller.canCancel ? (
-        <div className="along-reveal space-y-4">
-          <p>
-            {recurring
-              ? '确定仅跳过当前详情所示的这次重复提醒？'
-              : '确定取消这条冻结时间为当前详情所示的提醒？'}
+        <div className="along-reveal space-y-3 rounded-xl border border-destructive/25 bg-destructive/5 p-3">
+          <p className="text-xs font-medium text-foreground">
+            {recurring ? '确定跳过这一次提醒？后续周期不受影响。' : '确定要取消这条提醒吗？'}
           </p>
-          <div className="flex flex-wrap gap-4">
-            <Button variant="glass" color="default" onClick={() => setConfirming(false)}>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="glass" color="default" size="sm" onClick={() => setConfirming(false)}>
               保留提醒
             </Button>
             <Button
               color="danger"
+              size="sm"
               disabled={!controller.canCancel}
               onClick={() => {
                 setConfirming(false);
@@ -136,22 +138,24 @@ export default function CancelAction({
           </div>
         </div>
       ) : (
-        <div className="flex flex-wrap gap-4">
+        <div className="flex flex-wrap gap-2 pt-0.5">
           <Button
             variant="glass"
             color="default"
+            size="sm"
             disabled={!controller.canCancel}
             onClick={() => setConfirming(true)}
           >
-            {controller.busy === 'cancel' ? '正在提交取消…' : '取消这条提醒'}
+            {controller.busy === 'cancel' ? '正在提交…' : '取消这条提醒'}
           </Button>
           <Button
             variant="clear"
             color="default"
+            size="sm"
             disabled={Boolean(controller.busy)}
             onClick={() => void controller.recover()}
           >
-            {controller.busy === 'read' ? '正在读取…' : '读取取消状态'}
+            {controller.busy === 'read' ? '刷新中…' : '读取取消状态'}
           </Button>
         </div>
       )}

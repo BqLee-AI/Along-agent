@@ -1,6 +1,5 @@
 import Link from '@/shell/view/workspace-link';
-import { Button } from '@lorelum/lumen-ui/components/button';
-import { PageHeading } from '@/shared/ui/page';
+import { ArrowLeft } from 'lucide-react';
 import type { PageQuery } from '@/shared/session/navigation';
 import { loadReminderDetail } from '../model/reminder-server';
 import { TaskContent } from './task-content';
@@ -9,36 +8,21 @@ import { TaskRecovery } from './task-recovery';
 
 export async function ReminderDetailScreen({ id, query }: { id: string; query: PageQuery }) {
   const { returnTo, detail, events, me } = await loadReminderDetail(id, query);
+  const backHref = detail.ok && detail.data.series_id ? '/tasks?tab=recurring' : '/tasks';
   return (
-    <div className="min-w-0 space-y-6">
-      <PageHeading
-        eyebrow="事项 / 提醒详情"
-        title="提醒任务"
-        description="冻结时间、通知与事件各自保留真实记录。"
-      />
-      <nav
-        aria-label="提醒详情导航"
-        className="flex flex-wrap gap-2 border-b border-separator pb-4"
-      >
-        <Button
-          variant="clear"
-          color="default"
-          role="link"
-          nativeButton={false}
-          render={<Link href="/tasks" />}
-        >
-          返回提醒
-        </Button>
-        <Button
-          variant="clear"
-          color="default"
-          role="link"
-          nativeButton={false}
-          render={<Link href={`/tasks?${new URLSearchParams({ task_id: id, tab: 'events' })}`} />}
-        >
-          在提醒弹窗查看事件
-        </Button>
-      </nav>
+    <div className="along-stagger min-w-0 space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Link
+            href={backHref}
+            className="along-control inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-separator/85 bg-surface px-3 text-xs font-medium text-secondary-foreground transition-colors hover:border-brand/40 hover:text-foreground"
+          >
+            <ArrowLeft className="size-3.5" aria-hidden="true" />
+            返回提醒
+          </Link>
+          <h1 className="type-title-md truncate text-foreground">提醒详情</h1>
+        </div>
+      </div>
       {detail.ok ? (
         <TaskContent task={detail.data} meResult={me} />
       ) : (

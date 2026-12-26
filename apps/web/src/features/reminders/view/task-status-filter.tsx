@@ -15,8 +15,8 @@ const PRIMARY_TABS: ReadonlyArray<{
   icon: typeof Layers;
 }> = [
   { value: 'all', label: '全部', icon: Layers },
-  { value: 'scheduled', label: '已调度', icon: Bell },
-  { value: 'fired', label: '已触发', icon: CheckCircle2 },
+  { value: 'scheduled', label: taskStateLabel('scheduled'), icon: Bell },
+  { value: 'fired', label: taskStateLabel('fired'), icon: CheckCircle2 },
 ];
 
 const LIFECYCLE_GROUPS: ReadonlyArray<{
@@ -39,11 +39,11 @@ const LIFECYCLE_GROUPS: ReadonlyArray<{
       },
       {
         value: 'pending_schedule',
-        label: '待调度登记',
-        hint: '正在等待调度回执确认',
+        label: '排期中',
+        hint: '正在等待系统确认排期',
         dot: 'bg-amber-500',
       },
-      { value: 'scheduled', label: '已登记调度', hint: '已登记，等待到点触发', dot: 'bg-brand' },
+      { value: 'scheduled', label: '已排期', hint: '已排入计划，等待到点提醒', dot: 'bg-brand' },
     ],
   },
   {
@@ -58,8 +58,8 @@ const LIFECYCLE_GROUPS: ReadonlyArray<{
     items: [
       {
         value: 'cancel_pending',
-        label: '取消待回执',
-        hint: '已提交撤销，等待确认',
+        label: '取消中',
+        hint: '已提交取消，等待确认',
         dot: 'bg-amber-500',
       },
       {
@@ -73,11 +73,11 @@ const LIFECYCLE_GROUPS: ReadonlyArray<{
 ];
 
 const SECONDARY_META: Partial<Record<TaskFilter, { label: string; dot: string }>> = {
-  saved: { label: '已保存', dot: 'bg-muted-foreground/60' },
-  pending_schedule: { label: '待调度', dot: 'bg-amber-500' },
-  missed: { label: '已错过', dot: 'bg-red-500' },
-  cancel_pending: { label: '取消中', dot: 'bg-amber-500' },
-  cancelled: { label: '已取消', dot: 'bg-muted-foreground/60' },
+  saved: { label: taskStateLabel('saved'), dot: 'bg-muted-foreground/60' },
+  pending_schedule: { label: taskStateLabel('pending_schedule'), dot: 'bg-amber-500' },
+  missed: { label: taskStateLabel('missed'), dot: 'bg-red-500' },
+  cancel_pending: { label: taskStateLabel('cancel_pending'), dot: 'bg-amber-500' },
+  cancelled: { label: taskStateLabel('cancelled'), dot: 'bg-muted-foreground/60' },
 };
 
 export function TaskStatusFilter({ status }: { status: TaskFilter }) {

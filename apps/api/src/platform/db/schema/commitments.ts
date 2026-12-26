@@ -1271,6 +1271,7 @@ export const tasks = pgTable(
     seriesId: uuid('series_id'),
     seriesRevision: integer('series_revision'),
     seriesSlotKey: text('series_slot_key'),
+    manualRequestId: uuid('manual_request_id'),
   },
   (table): PgTableExtraConfigValue[] => [
     unique('tasks_id_fire_at_utc_uniq').on(table.id, table.fireAtUtc),
@@ -1278,6 +1279,9 @@ export const tasks = pgTable(
     unique('tasks_recreated_from_task_id_uniq').on(table.recreatedFromTaskId),
     unique('tasks_series_slot_uniq').on(table.seriesId, table.seriesSlotKey),
     unique('tasks_source_invocation_id_uniq').on(table.sourceInvocationId),
+    uniqueIndex('tasks_owner_manual_request_id_uniq')
+      .on(table.ownerId, table.manualRequestId)
+      .where(sql`(manual_request_id IS NOT NULL)`),
     foreignKey({
       columns: [table.ownerId, table.seriesId],
       foreignColumns: [recurringReminderSeries.ownerId, recurringReminderSeries.id],
@@ -1300,7 +1304,7 @@ export const tasks = pgTable(
     ),
     check(
       'tasks_source_xor_check',
-      sql`(num_nonnulls(source_approval_id, source_invocation_id, series_id) <= 1)`,
+      sql`(num_nonnulls(source_approval_id, source_invocation_id, series_id, manual_request_id) <= 1)`,
     ),
     check(
       'tasks_state_check',

@@ -49,6 +49,7 @@ export interface TaskListItem {
   source_approval_id: string | null;
   source_invocation_id: string | null;
   schedule_receipt: string | null;
+  note?: string | null;
 }
 
 export interface TaskDetail extends TaskListItem {
@@ -76,7 +77,7 @@ function requirePool(deps: Deps): Pool {
   return deps.pool;
 }
 
-function taskListItem(row: Awaited<ReturnType<typeof listTasks>>[number]): TaskListItem {
+export function taskListItem(row: Awaited<ReturnType<typeof listTasks>>[number]): TaskListItem {
   return {
     task_id: row.id,
     state: row.state,
@@ -91,6 +92,7 @@ function taskListItem(row: Awaited<ReturnType<typeof listTasks>>[number]): TaskL
     source_approval_id: row.source_approval_id,
     source_invocation_id: row.source_invocation_id,
     schedule_receipt: row.schedule_receipt,
+    note: row.original_note,
   };
 }
 

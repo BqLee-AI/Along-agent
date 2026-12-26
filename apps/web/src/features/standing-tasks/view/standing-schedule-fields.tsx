@@ -1,13 +1,11 @@
-import Link from '@/shell/view/workspace-link';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Radio } from '@lorelum/lumen-ui/components/radio';
-import type { FoldChoice, StandingOptions } from '../model/standing-task';
+import type { FoldChoice } from '../model/standing-task';
 import type { StandingDraft } from '../viewmodel/use-standing-task';
 import {
   choiceLabel,
   controlFocus,
   Field,
-  linkClass,
   muted,
   StandingSelect,
   weekdays,
@@ -27,20 +25,17 @@ const frequencies = [
 export function StandingScheduleFields({
   id,
   draft,
-  options,
   choices,
   change,
 }: {
   id: string;
   draft: StandingDraft;
-  options: StandingOptions;
   choices: FoldChoice[];
   change: (update: Partial<StandingDraft>) => void;
 }) {
-  const unavailableZone = draft.timezone && !options.timezones.includes(draft.timezone);
   return (
     <>
-      <div className="grid min-w-0 gap-4 @lg:grid-cols-2">
+      <div className="grid min-w-0 gap-3 @lg:grid-cols-2">
         <Field label="固定节律" id={`${id}-frequency`}>
           <StandingSelect
             id={`${id}-frequency`}
@@ -57,6 +52,18 @@ export function StandingScheduleFields({
                       : { frequency: 'daily', time },
               });
             }}
+          />
+        </Field>
+        <Field label="当地时刻（24 小时）" id={`${id}-time`}>
+          <Input
+            id={`${id}-time`}
+            type="time"
+            required
+            variant="glass"
+            value={draft.cadence.time}
+            onChange={(event) =>
+              change({ cadence: { ...draft.cadence, time: event.target.value } })
+            }
           />
         </Field>
         {draft.cadence.frequency === 'weekly' ? (
@@ -89,51 +96,12 @@ export function StandingScheduleFields({
                 })
               }
             />
-            <span className={muted}>没有该日期的月份不运行，也不补跑。</span>
+            <span className={muted}>没有该日期的月份不运行。</span>
           </Field>
         ) : null}
-        <Field label="当地时刻（24 小时）" id={`${id}-time`}>
-          <Input
-            id={`${id}-time`}
-            type="time"
-            required
-            variant="glass"
-            value={draft.cadence.time}
-            onChange={(event) =>
-              change({ cadence: { ...draft.cadence, time: event.target.value } })
-            }
-          />
-        </Field>
-        <Field label="确认时区" id={`${id}-timezone`}>
-          <StandingSelect
-            id={`${id}-timezone`}
-            required
-            value={draft.timezone}
-            onChange={(timezone) => change({ timezone })}
-            items={[
-              { value: '', label: '请选择时区' },
-              ...(unavailableZone
-                ? [
-                    {
-                      value: draft.timezone,
-                      label: `${draft.timezone}（当前规则不可用）`,
-                      disabled: true,
-                    },
-                  ]
-                : []),
-              ...options.timezones.map((timezone) => ({ value: timezone, label: timezone })),
-            ]}
-          />
-          <span className={muted}>
-            确认后固定，不跟随设备时区。{' '}
-            <Link className={linkClass} href="/account?section=profile">
-              查看账户时区偏好
-            </Link>
-          </span>
-        </Field>
       </div>
       {choices.length ? (
-        <fieldset className="space-y-2">
+        <fieldset className="space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/8 p-3">
           <legend id={`${id}-fold-label`} className="type-label-md">
             当地时刻出现两次，请选择
           </legend>
