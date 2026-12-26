@@ -67,9 +67,10 @@ describe('Phase 2B Skydive companion frame-diff, VAD/AEC, floating bar & hard no
       speaking: true,
       bargeIn: true,
     });
-    // Hangover keeps tail open briefly, then drops silence again.
-    expect(vad.processPcm16(silence, 1300).send).toBe(true);
-    expect(vad.processPcm16(silence, 1700).send).toBe(false);
+    // Hangover keeps tail open briefly, then emits a one-shot streamEnded cue and drops subsequent silence.
+    expect(vad.processPcm16(silence, 1300)).toMatchObject({ send: true, streamEnded: false });
+    expect(vad.processPcm16(silence, 1700)).toMatchObject({ send: false, streamEnded: true });
+    expect(vad.processPcm16(silence, 1764)).toMatchObject({ send: false, streamEnded: false });
   });
 
   test('companion enforces local hard action ban in skydive_guide and blocks frames on sensitive windows', async () => {
@@ -215,7 +216,12 @@ describe('Phase 2B Skydive companion frame-diff, VAD/AEC, floating bar & hard no
       }
       loadURL() {}
     }
-    const bar = new ElectronSkydiveBar(FakeBarWin);
+    const bar = new ElectronSkydiveBar(FakeBarWin, undefined, undefined, () => ({
+      x: 0,
+      y: 0,
+      width: 1920,
+      height: 1040,
+    }));
     bar.update({
       sessionId: 'sky-1',
       mode: 'skydive_guide',
@@ -228,6 +234,8 @@ describe('Phase 2B Skydive companion frame-diff, VAD/AEC, floating bar & hard no
     });
     expect(capturedOpts!.focusable).toBe(false);
     expect(capturedOpts!.alwaysOnTop).toBe(true);
+    expect(capturedOpts!.x).toBe(1920 - capturedOpts!.width - 20);
+    expect(capturedOpts!.y).toBe(1040 - capturedOpts!.height - 16);
     const beforeLoad = execCalls.length;
     for (const cb of loadCallbacks) cb();
     expect(execCalls.length).toBeGreaterThan(beforeLoad);
@@ -450,12 +458,13 @@ describe('Phase 2B Skydive companion frame-diff, VAD/AEC, floating bar & hard no
     expect(clearedPlayback).toBe(1);
     expect(agent.pushMicrophonePcm16(soft, 16000, 1100)).toBe(true);
 
-    // Releasing Right-Ctrl emits 4 x 200ms zero-PCM16 silence tail frames so upstream server VAD closes the turn immediately.
+    // Releasing Right-Ctrl emits 5 x 200ms zero-PCM16 silence tail frames + skydive_audio_end so Gemini Live & OpenAI VAD close the turn immediately.
     const beforeRelease = sent.filter((m) => m.type === 'skydive_audio_in').length;
     emitDriverEvent!({ type: 'ptt_state', pressed: false });
     expect(agent.isPushToTalkActive()).toBe(false);
     const afterRelease = sent.filter((m) => m.type === 'skydive_audio_in');
-    expect(afterRelease.length - beforeRelease).toBe(4);
+    expect(afterRelease.length - beforeRelease).toBe(5);
+    expect(sent.filter((m) => m.type === 'skydive_audio_end')).toHaveLength(1);
     const lastTail = afterRelease.at(-1)!;
     if (lastTail.type === 'skydive_audio_in') {
       const tailBytes = Buffer.from(lastTail.pcm16_base64, 'base64');
@@ -463,7 +472,7 @@ describe('Phase 2B Skydive companion frame-diff, VAD/AEC, floating bar & hard no
       expect(tailBytes.every((b) => b === 0)).toBe(true);
     }
 
-    // UI button hold also opens PTT; switching back to free_mic disables watcher and restores VAD.
+    // UI button hold also opens PTT; switching back to free_mic disables watcher and restores VAD with stream-end flush.
     agent.setPushToTalkUiPressed(true);
     expect(agent.isPushToTalkActive()).toBe(true);
     expect(agent.pushMicrophonePcm16(loud, 16000, 1200)).toBe(true);
@@ -471,7 +480,100 @@ describe('Phase 2B Skydive companion frame-diff, VAD/AEC, floating bar & hard no
     expect(agent.isPushToTalkActive()).toBe(false);
     expect(pttWatchCalls.at(-1)).toBe(false);
     expect(agent.pushMicrophonePcm16(loud, 16000, 1300)).toBe(true);
+    expect(agent.pushMicrophonePcm16(makePcm16(0.001), 16000, 2500)).toBe(false);
+    expect(sent.filter((m) => m.type === 'skydive_audio_end')).toHaveLength(2);
     expect(pttHookEvents).toEqual([true, false, true, false]);
+
+    await agent.stop();
+  });
+
+  test('skydive_guide never arms mouse takeover and skydive_act arms on-demand only when executing actions', async () => {
+    const armEvents: string[] = [];
+    let emitDriverEvent: ((ev: DriverEvent) => void) | null = null;
+    const driver: DesktopDriver = {
+      async start() {},
+      async stop() {},
+      onEvent(listener) {
+        emitDriverEvent = listener;
+      },
+      async arm() {
+        armEvents.push('arm');
+      },
+      async disarm() {
+        armEvents.push('disarm');
+      },
+      async getDisplays() {
+        return [
+          {
+            display_id: 'DISPLAY1',
+            primary: true,
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale: 1,
+          },
+        ];
+      },
+      async getForegroundWindow() {
+        return { process: 'explorer.exe', title: 'Desktop', privilege: 'standard' };
+      },
+      async captureDisplay() {
+        return { width: 1280, height: 720, screenshotBase64: 'AAA' };
+      },
+      async move() {},
+      async click() {},
+      async drag() {},
+      async scroll() {},
+      async typeText() {},
+      async pressKey() {},
+    };
+
+    const sent: DesktopAgentMessage[] = [];
+    const agent = new DesktopCompanionAgent({
+      appVersion: '0.3.0',
+      driver,
+      send: (msg) => sent.push(msg),
+    });
+    await agent.start();
+
+    // skydive_guide disarms on lease and ignores mouse takeover events.
+    await agent.handleServerMessage({
+      type: 'session_lease',
+      session_id: 'sky-guide-no-arm',
+      mode: 'skydive_guide',
+      control_generation: 1,
+    });
+    expect(armEvents).toEqual(['disarm']);
+    emitDriverEvent!({
+      type: 'human_takeover',
+      reason: 'physical_mouse_move',
+      controlGeneration: 2,
+    });
+    expect(sent.filter((m) => m.type === 'human_takeover')).toHaveLength(0);
+
+    // skydive_act stays disarmed at session_lease until an actual action executes.
+    armEvents.length = 0;
+    await agent.handleServerMessage({
+      type: 'session_lease',
+      session_id: 'sky-act-lazy-arm',
+      mode: 'skydive_act',
+      control_generation: 1,
+    });
+    expect(armEvents).toEqual(['disarm']);
+
+    await agent.handleServerMessage({
+      type: 'action_request',
+      request_id: 'act-open-edge',
+      control_generation: 1,
+      action: { kind: 'press_key', key: 'r', modifiers: ['win'] },
+    });
+    expect(armEvents).toEqual(['disarm', 'arm']);
+    expect(sent.at(-1)).toMatchObject({
+      type: 'action_result',
+      request_id: 'act-open-edge',
+      ok: true,
+    });
 
     await agent.stop();
   });

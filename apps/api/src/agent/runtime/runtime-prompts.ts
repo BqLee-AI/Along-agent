@@ -109,6 +109,15 @@ export function bootstrapPrompts(
         'A successful browser_use tool receipt with a top-level result.file means the server has stored the bytes and attached the file to this Run. The original reply supplies its owner-only download link, including after reopening the conversation. For a requested attachment, name the file and tell the user to download it from this reply; no upload, extra tool, filesystem path, or invented URL is needed. A page link or download click without an accepted file receipt is not delivery.',
       );
     }
+    if (tools.has('desktop_use')) {
+      system(
+        'This Run has local Windows desktop control authority (`desktop_use`) bound to the user’s online paired desktop companion. If the user is only asking whether you can operate their computer, answer clearly YES and briefly explain what you can do without clicking unnecessarily. When executing a desktop task, optimize for speed and accuracy:\n' +
+          '1. NEVER hunt for browser/app icons on the taskbar when an OS shortcut works: use {"type":"open_url","url":"https://..."} to open websites directly (e.g. https://www.douyin.com, https://www.bilibili.com), {"type":"launch_app","app":"<Chinese or English app name>"} (works for ANY installed app via running windows, Start Menu shortcuts, and system apps — e.g. "飞书", "微信", "QQ", "edge", "notepad", "vscode"), or {"type":"focus_window","process":"msedge.exe"} / {"type":"list_windows"} to switch to an already-open window.\n' +
+          '2. Every mutating action and batch AUTOMATICALLY returns a fresh Set-of-Mark annotated screenshot plus UIA `elements[]` list and `capture_id` inside `result.observation` — do NOT waste extra turns calling `observe` or `wait` unless the page is genuinely still loading.\n' +
+          '3. Prefer {"type":"click_element","element_id":N,"capture_id":"..."} using the numbered badges on screen / `elements[]` for pixel-accurate clicks. Use `batch` (up to 6 steps, e.g. click_element + type_text + press_key Enter) whenever steps are deterministic. In IM apps like Feishu/WeChat/Slack, prefer Ctrl+K / Ctrl+F search (and try full pinyin if a Chinese contact name is not found). Fall back to 0–1000 normalized `click` or `zoom` only when a target is not in `elements[]` (such as video thumbnails/canvas items).\n' +
+          '4. High-risk actions (delete, send, payment/submit, destructive terminal input) pause for owner approval; never call release yourself. Stop immediately if DESKTOP_CONTROL_TAKEN_OVER or TOOL_EFFECT_UNKNOWN is returned; when DESKTOP_CONTROL_TAKEN_OVER occurs (the user intentionally moved the mouse or pressed the kill hotkey), finish_goal with status "partial" or "cancelled" (never "unknown").',
+      );
+    }
     if (tools.has('browser_search_public_web')) {
       system(
         'Use browser_search_public_web only when the current request needs public sources and the search terms are safe to send to an external service. ' +
@@ -216,6 +225,15 @@ export function bootstrapPrompts(
       const labels = trusted.missing_permissions.map((item) => item.label).join('、');
       system(
         `Current Bot lacks permission for requested capabilities: ${labels}. Directly inform the user which permission is missing and its purpose, tell them to click "前往 Bot 设置开启权限" in the chat UI to enable it, and never claim or pretend the action was executed.`,
+      );
+    }
+    if (trusted.desktop_unavailable_reason === 'device_offline') {
+      system(
+        'This Bot HAS local desktop control (`desktop_use`) permission enabled, but no paired Windows Desktop Companion is currently online. Do NOT claim the Bot lacks desktop/computer-use permission; directly tell the user their Windows desktop companion is offline and ask them to open/reconnect Along Desktop Companion in the system tray (or check the Windows 桌面伴侣 page).',
+      );
+    } else if (trusted.desktop_unavailable_reason === 'unsupported_modality') {
+      system(
+        'This Bot HAS local desktop control (`desktop_use`) permission enabled, but the currently bound model does not have image input enabled (`image_input != true`). Do NOT claim the Bot lacks desktop/computer-use permission; directly tell the user to switch to a vision-capable model (with 图片输入 enabled) in Bot/Model settings.',
       );
     }
   }

@@ -5,14 +5,18 @@ import {
   DesktopUsePayloadSchema,
   type DesktopActionPayload,
   type DesktopApprovalReference,
+  type DesktopUiElement,
 } from '@along/contracts';
 import {
   appendDesktopActionEvent,
   buildDesktopActionPreviewOverlay,
   claimDesktopApprovalRelease,
+  computeDesktopActionTimeoutMs,
   computeDesktopApprovalHash,
   ensureDesktopTurnSession,
   evaluateDesktopActionRisk,
+  extractDesktopStepHints,
+  JPEG_BASE64_RE,
   markDesktopSessionHumanTakeover,
   saveDesktopApprovalInTx,
   toDesktopActionPayload,
@@ -32,7 +36,6 @@ import { currentSkillAllows } from './skill-scope.js';
 
 const toolId = 'desktop_use';
 const MAX_EPHEMERAL_DESKTOP_IMAGE_BYTES = 800 * 1024;
-const JPEG_BASE64_RE = /^\/9j\/[A-Za-z0-9+/]+={0,2}$/u;
 
 export interface RawDesktopObservePayload {
   capture_id: string;
@@ -43,6 +46,7 @@ export interface RawDesktopObservePayload {
   foreground_app: string;
   foreground_title: string;
   screenshot_base64: string;
+  elements?: DesktopUiElement[];
 }
 
 export interface SanitizedDesktopObservation {
@@ -55,12 +59,13 @@ export interface SanitizedDesktopObservation {
   foreground_app: string;
   foreground_title: string;
   screenshot_captured: boolean;
+  elements?: DesktopUiElement[];
 }
 
 /**
- * Strips raw JPEG bytes from a desktop companion observe reply BEFORE any PG or
- * snapshot v4 persistence, validating size/magic bytes and returning the ephemeral
- * in-memory image handle for the 2-frame vision sliding window.
+ * Strips raw JPEG bytes from a desktop companion observe or post-action reply BEFORE
+ * any PG or snapshot v4 persistence, validating size/magic bytes and returning the
+ * ephemeral in-memory image handle for the 1-frame vision sliding window.
  */
 export function stripDesktopObservationImage(
   raw: RawDesktopObservePayload,
@@ -85,6 +90,7 @@ export function stripDesktopObservationImage(
     foreground_app: raw.foreground_app,
     foreground_title: raw.foreground_title,
     screenshot_captured: validJpeg,
+    ...(raw.elements && raw.elements.length > 0 ? { elements: raw.elements.slice(0, 60) } : {}),
   };
 
   if (!validJpeg) {
@@ -126,11 +132,14 @@ async function readLatestObservedForegroundApp(
   ctx: ToolContext,
 ): Promise<string | null> {
   const { rows } = await client.query<{ fg: string | null }>(
-    `SELECT accepted_result->'result'->'result'->>'foreground_app' AS fg
+    `SELECT COALESCE(
+              accepted_result->'result'->'result'->'observation'->>'foreground_app',
+              accepted_result->'result'->'result'->>'foreground_app'
+            ) AS fg
        FROM tool_invocations
       WHERE owner_id = $1 AND conversation_id = $2 AND run_id = $3
         AND tool_id = 'desktop_use' AND state = 'completed' AND outcome_kind = 'success'
-        AND accepted_result->'result'->'result'->>'kind' = 'observation'
+        AND accepted_result->'result'->'result'->>'kind' IN ('observation', 'action', 'released')
       ORDER BY accepted_at DESC NULLS LAST, invocation_id DESC
       LIMIT 1`,
     [ctx.ownerId, ctx.conversationId, ctx.runId],
@@ -201,9 +210,20 @@ export async function invokeDesktopUse(
     input,
     async () => {
       if (!parsed.success) {
+        const detail = parsed.error.issues
+          .slice(0, 3)
+          .map((issue) => {
+            const path = issue.path.length > 0 ? `${issue.path.join('.')}: ` : '';
+            return `${path}${issue.message}`;
+          })
+          .join('; ')
+          .slice(0, 240);
         return {
           status: 'denied',
-          error: { code: 'TOOL_INPUT_INVALID', message: '无效的桌面动作参数。' },
+          error: {
+            code: 'TOOL_INPUT_INVALID',
+            message: detail ? `无效的桌面动作参数：${detail}` : '无效的桌面动作参数。',
+          },
         };
       }
       if (ctx.modelImageInput !== true) {
@@ -223,8 +243,12 @@ export async function invokeDesktopUse(
       const hub = ctx.desktopHub;
       if (!hub || !ctx.desktopUse) return denied;
 
+      const actionWirePreview = toDesktopActionPayload(action);
+      const outerTimeoutMs = actionWirePreview
+        ? computeDesktopActionTimeoutMs(actionWirePreview) + 5_000
+        : 25_000;
       const signal = AbortSignal.any([
-        AbortSignal.timeout(25_000),
+        AbortSignal.timeout(outerTimeoutMs),
         ctx.ownership!.signal,
         ...(ctx.signal ? [ctx.signal] : []),
       ]);
@@ -277,7 +301,7 @@ export async function invokeDesktopUse(
                 control_generation: params.controlGeneration,
                 action: params.wireAction,
               },
-              timeoutMs: 20_000,
+              timeoutMs: computeDesktopActionTimeoutMs(params.wireAction),
               signal,
             }),
           };
@@ -388,13 +412,37 @@ export async function invokeDesktopUse(
           };
         }
 
+        let postObs: Omit<SanitizedDesktopObservation, 'kind'> | undefined;
+        if (res.observation) {
+          const stripped = stripDesktopObservationImage(res.observation, input.invocationId);
+          capturedImage = stripped.ephemeralImage;
+          postObs = {
+            capture_id: stripped.sanitizedResult.capture_id,
+            display_id: stripped.sanitizedResult.display_id,
+            width: stripped.sanitizedResult.width,
+            height: stripped.sanitizedResult.height,
+            scale_factor: stripped.sanitizedResult.scale_factor,
+            foreground_app: stripped.sanitizedResult.foreground_app,
+            foreground_title: stripped.sanitizedResult.foreground_title,
+            screenshot_captured: stripped.sanitizedResult.screenshot_captured,
+            ...(stripped.sanitizedResult.elements
+              ? { elements: stripped.sanitizedResult.elements }
+              : {}),
+          };
+        }
+
         auditToRecord = {
           sessionId: params.sessionId,
           kind: 'action',
-          foregroundApp: res.foreground_app ?? params.fallbackForegroundApp,
+          foregroundApp:
+            postObs?.foreground_app ?? res.foreground_app ?? params.fallbackForegroundApp,
           summary: {
             action: params.wireAction.kind,
             control_generation: params.controlGeneration,
+            ...(res.completed_steps !== undefined ? { completed_steps: res.completed_steps } : {}),
+            ...(postObs
+              ? { capture_id: postObs.capture_id, screenshot_captured: postObs.screenshot_captured }
+              : {}),
             ...(params.approvalId ? { approval_id: params.approvalId, released: true } : {}),
           },
           outcome: params.approvalId ? 'released' : 'ok',
@@ -405,11 +453,26 @@ export async function invokeDesktopUse(
             kind: toolId,
             session_id: params.sessionId,
             control_generation: params.controlGeneration,
-            result: {
-              kind: params.approvalId ? 'released' : 'action',
-              action: params.wireAction.kind,
-              ...(res.foreground_app ? { foreground_app: res.foreground_app } : {}),
-            },
+            result: params.approvalId
+              ? {
+                  kind: 'released',
+                  action: params.wireAction.kind,
+                  ...(res.foreground_app ? { foreground_app: res.foreground_app } : {}),
+                  ...(postObs ? { observation: postObs } : {}),
+                  ...(res.completed_steps !== undefined
+                    ? { completed_steps: res.completed_steps }
+                    : {}),
+                }
+              : {
+                  kind: 'action',
+                  action: params.wireAction.kind,
+                  ...(res.foreground_app ? { foreground_app: res.foreground_app } : {}),
+                  ...(postObs ? { observation: postObs } : {}),
+                  ...(res.windows ? { windows: res.windows } : {}),
+                  ...(res.completed_steps !== undefined
+                    ? { completed_steps: res.completed_steps }
+                    : {}),
+                },
             ...(params.approvalId ? { released_approval_id: params.approvalId } : {}),
           }),
         };
@@ -444,8 +507,8 @@ export async function invokeDesktopUse(
         };
       }
 
-      // Observe path: captures fresh screenshot, strips base64 into ephemeral memory channel.
-      if (action.type === 'observe') {
+      // Observe / zoom path: captures fresh screenshot (full SoM or high-res region crop), strips base64 into ephemeral memory channel.
+      if (action.type === 'observe' || action.type === 'zoom') {
         const dispatched = await withRunTransaction(pool, ctx.ownership, async (client) => {
           if (!(await authorized(client)) || signal.aborted) return null;
           return {
@@ -458,6 +521,17 @@ export async function invokeDesktopUse(
                 type: 'observe_request',
                 request_id: randomUUID(),
                 ...(action.display_id ? { display_id: action.display_id } : {}),
+                ...(action.type === 'zoom'
+                  ? {
+                      annotate: false,
+                      crop: {
+                        x_norm: action.x_norm,
+                        y_norm: action.y_norm,
+                        width_norm: action.width_norm,
+                        height_norm: action.height_norm,
+                      },
+                    }
+                  : { annotate: true }),
               },
               timeoutMs: 20_000,
               signal,
@@ -579,6 +653,7 @@ export async function invokeDesktopUse(
           ? { targetLabel: action.target_label }
           : {}),
         ...('risk_hint' in action && action.risk_hint ? { riskHint: action.risk_hint } : {}),
+        ...(action.type === 'batch' ? { stepHints: extractDesktopStepHints(action.steps) } : {}),
       });
       if (risk.requiresApproval) {
         const approvalId = randomUUID();
@@ -698,14 +773,16 @@ export async function invokeDesktopUse(
     throw error;
   });
 
-  if (
-    capturedImage &&
+  const hasCapturedScreenshot =
     outcome.status === 'ok' &&
     !outcome.replayed &&
     outcome.result.kind === toolId &&
-    outcome.result.result.kind === 'observation' &&
-    outcome.result.result.screenshot_captured === true
-  ) {
+    ((outcome.result.result.kind === 'observation' &&
+      outcome.result.result.screenshot_captured === true) ||
+      ((outcome.result.result.kind === 'action' || outcome.result.result.kind === 'released') &&
+        outcome.result.result.observation?.screenshot_captured === true));
+
+  if (capturedImage && hasCapturedScreenshot) {
     ctx.onEphemeralDesktopImage?.(capturedImage);
   }
   return outcome;

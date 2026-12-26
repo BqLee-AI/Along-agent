@@ -358,3 +358,36 @@ test('cancellation aborts the injected network operation and its active stream',
   expect(boundarySignal?.aborted).toBe(true);
   await closed.promise;
 });
+
+test('per-step idle timeout aborts stalled upstream requests and reports outbound_timeout', async () => {
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    let boundarySignal: AbortSignal | null | undefined;
+    const server = createServer(() => {
+      // Never sends response headers to simulate a stalled upstream relay.
+    });
+    const local = await listen(server);
+    const transport = createConfiguredSdkStep(
+      { ...config, idleTimeoutMs: 60 },
+      async (_url, init) => {
+        boundarySignal = init?.signal;
+        return fetch(local, init);
+      },
+    );
+    const events = await Array.fromAsync(transport(request, [], new AbortController().signal));
+    expect(boundarySignal?.aborted).toBe(true);
+    expect(events).toEqual([
+      {
+        type: 'failed',
+        error: { code: 'HARNESS_UNAVAILABLE', message: 'harness model transport unavailable' },
+        usage: null,
+      },
+    ]);
+    expect(warn.mock.calls.map((args) => JSON.parse(String(args[0])))).toContainEqual({
+      event: 'MODEL_TRANSPORT_UNAVAILABLE',
+      reason: 'outbound_timeout',
+    });
+  } finally {
+    warn.mockRestore();
+  }
+});

@@ -152,6 +152,9 @@ export const TrustedExecutionContextSchema = z
     // Present ONLY when admission detected requested capabilities missing on this Bot;
     // omitted on ordinary runs to keep serialized context and prompt budgets at +0 bytes.
     missing_permissions: z.array(MissingBotPermissionSchema).min(1).max(8).optional(),
+    // Present ONLY when Bot has `desktop_use` enabled and the user asked for local desktop
+    // control, but the companion is offline or the bound model lacks vision (`image_input`).
+    desktop_unavailable_reason: z.enum(['device_offline', 'unsupported_modality']).optional(),
   })
   .strict();
 export type GoalResult = z.infer<typeof GoalResultSchema>;

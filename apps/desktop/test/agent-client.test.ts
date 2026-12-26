@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { DesktopAgentMessage, DesktopServerMessage } from '@along/contracts';
-import { DesktopCompanionAgent } from '../src/agent-client.js';
+import { DesktopCompanionAgent, DesktopWsClient } from '../src/agent-client.js';
 import type { DesktopDriver, DriverEvent, ForegroundWindowInfo } from '../src/driver.js';
 import { DesktopOverlayController } from '../src/overlay.js';
 import type { DisplayGeometry } from '../src/safety.js';
@@ -164,6 +164,8 @@ describe('DesktopCompanionAgent control loop, dormancy, blacklist and human take
     });
 
     // Switching foreground to password manager refuses screenshot upload and action injection.
+    const capturesBeforeBlocked = fake.executed.filter((e) => e.startsWith('capture:')).length;
+    expect(capturesBeforeBlocked).toBe(2);
     fake.setForeground({ process: '1Password.exe', title: 'Vault', privilege: 'standard' });
     await agent.handleServerMessage({ type: 'observe_request', request_id: 'obs-blocked' });
     expect(sent.at(-1)).toMatchObject({
@@ -172,7 +174,9 @@ describe('DesktopCompanionAgent control loop, dormancy, blacklist and human take
       ok: false,
       error_code: 'DESKTOP_APP_BLOCKED',
     });
-    expect(fake.executed.filter((e) => e.startsWith('capture:')).length).toBe(1);
+    expect(fake.executed.filter((e) => e.startsWith('capture:')).length).toBe(
+      capturesBeforeBlocked,
+    );
 
     // Elevated admin window returns DESKTOP_ELEVATED_WINDOW_BLOCKED without injecting input.
     fake.setForeground({
@@ -245,9 +249,199 @@ describe('DesktopCompanionAgent control loop, dormancy, blacklist and human take
       error_code: 'DESKTOP_CONTROL_TAKEN_OVER',
     });
 
-    // Session end disarms driver cleanly.
+    // Session end disarms driver cleanly and clears session indicator.
     await agent.handleServerMessage({ type: 'session_end', session_id: 'sess-1', reason: 'done' });
     expect(fake.isArmed()).toBe(false);
+    expect(overlay.getSessionIndicator()).toBeNull();
     await agent.stop();
+  });
+
+  test('supports OS shortcuts, Set-of-Mark click_element, batching, auto post-action observation, and screen indicator lifecycle', async () => {
+    const fake = createFakeDriver();
+    fake.driver.openUrl = async (url) => {
+      fake.executed.push(`open_url:${url}`);
+    };
+    fake.driver.captureDisplay = async (displayId) => {
+      fake.executed.push(`capture:${displayId}`);
+      return {
+        width: 1280,
+        height: 720,
+        screenshotBase64: 'FAKE_JPEG_BASE64',
+        elements: [
+          {
+            id: 7,
+            role: 'input',
+            name: '搜索框',
+            x_norm: 500,
+            y_norm: 200,
+            width_norm: 200,
+            height_norm: 40,
+          },
+        ],
+      };
+    };
+
+    const sent: DesktopAgentMessage[] = [];
+    const overlay = new DesktopOverlayController();
+    const agent = new DesktopCompanionAgent({
+      appVersion: '0.1.0',
+      driver: fake.driver,
+      overlay,
+      send: (msg) => sent.push(msg),
+    });
+
+    await agent.start();
+    await agent.handleServerMessage({
+      type: 'session_lease',
+      session_id: 'sess-som',
+      mode: 'turn_based',
+      control_generation: 1,
+    });
+    expect(overlay.getSessionIndicator()).toMatchObject({
+      active: true,
+      mode: 'turn_based',
+      pausedByHuman: false,
+      showPill: true,
+    });
+
+    await agent.handleServerMessage({
+      type: 'action_request',
+      request_id: 'req-open',
+      control_generation: 1,
+      action: { kind: 'open_url', url: 'https://www.douyin.com' },
+    });
+    const openRes = sent.at(-1);
+    expect(openRes).toMatchObject({
+      type: 'action_result',
+      request_id: 'req-open',
+      ok: true,
+      observation: {
+        display_id: 'DISPLAY1',
+        screenshot_base64: 'FAKE_JPEG_BASE64',
+        elements: [{ id: 7, role: 'input', name: '搜索框' }],
+      },
+    });
+
+    const captureId =
+      openRes?.type === 'action_result' ? openRes.observation?.capture_id : undefined;
+    expect(typeof captureId).toBe('string');
+
+    await agent.handleServerMessage({
+      type: 'action_request',
+      request_id: 'req-batch',
+      control_generation: 1,
+      action: {
+        kind: 'batch',
+        steps: [
+          { kind: 'click_element', element_id: 7, capture_id: captureId },
+          { kind: 'type_text', text: '测试视频' },
+          { kind: 'press_key', key: 'enter', modifiers: [] },
+        ],
+      },
+    });
+    const batchRes = sent.at(-1);
+    expect(batchRes).toMatchObject({
+      type: 'action_result',
+      request_id: 'req-batch',
+      ok: true,
+      completed_steps: 3,
+      observation: { screenshot_base64: 'FAKE_JPEG_BASE64' },
+    });
+    expect(fake.executed).toContain('open_url:https://www.douyin.com');
+    expect(fake.executed).toContain('click:960,216');
+    expect(fake.executed).toContain('type:测试视频');
+    expect(fake.executed).toContain('key:+enter');
+
+    // Driver exceptions must return a structured DESKTOP_ACTION_FAILED reply immediately
+    // instead of dropping the WS response and forcing a 20s TOOL_EFFECT_UNKNOWN timeout.
+    fake.driver.pressKey = async () => {
+      throw new Error('unsupported key: badkey');
+    };
+    await agent.handleServerMessage({
+      type: 'action_request',
+      request_id: 'req-bad-key',
+      control_generation: 1,
+      action: { kind: 'press_key', key: 'badkey', modifiers: [] },
+    });
+    expect(sent.at(-1)).toMatchObject({
+      type: 'action_result',
+      request_id: 'req-bad-key',
+      ok: false,
+      error_code: 'DESKTOP_ACTION_FAILED',
+      message: 'unsupported key: badkey',
+    });
+
+    await agent.handleServerMessage({
+      type: 'session_end',
+      session_id: 'sess-som',
+      reason: 'done',
+    });
+    expect(overlay.getSessionIndicator()).toBeNull();
+    await agent.stop();
+  });
+
+  test('DesktopWsClient reconnects after error-without-close handshake failures (Electron/undici quirk)', async () => {
+    const fake = createFakeDriver();
+    const statuses: string[] = [];
+    let created = 0;
+
+    class FakeWs {
+      static readonly OPEN = 1;
+      readyState = 0;
+      private readonly listeners = new Map<string, Array<(ev: unknown) => void>>();
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      emit(type: string, ev: unknown = {}) {
+        for (const fn of this.listeners.get(type) ?? []) fn(ev);
+      }
+      send() {}
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const sockets: FakeWs[] = [];
+    const client = new DesktopWsClient({
+      apiBaseUrl: 'http://127.0.0.1:3000',
+      token: 'along_dsk_test',
+      appVersion: '0.3.0',
+      driver: fake.driver,
+      reconnectBaseDelayMs: 15,
+      connectTimeoutMs: 500,
+      onStatusChange: (s) => statuses.push(s),
+      createWebSocket: () => {
+        created += 1;
+        const ws = new FakeWs();
+        sockets.push(ws);
+        if (created === 1) {
+          // Simulate Electron 35 / undici failing handshake with error ONLY (no close event).
+          setTimeout(() => ws.emit('error', new Event('error')), 5);
+        } else {
+          setTimeout(() => {
+            ws.readyState = 1;
+            ws.emit('open');
+          }, 5);
+        }
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    client.start();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    expect(created).toBeGreaterThanOrEqual(2);
+    expect(statuses).toContain('disconnected');
+    expect(statuses).toContain('dormant');
+
+    // Abrupt close after open followed by another error-only failure still recovers cleanly.
+    sockets.at(-1)?.emit('close', { code: 1006 });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(created).toBeGreaterThanOrEqual(3);
+    expect(statuses.at(-1)).toBe('dormant');
+
+    await client.stop();
   });
 });

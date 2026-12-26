@@ -143,6 +143,34 @@ export const R3_MEMORY_SOURCE_TOOL_DEFINITION = {
   ),
 };
 
+const DESKTOP_STEP_PROPERTIES = {
+  display_id: { type: 'string', minLength: 1, maxLength: 64 },
+  element_id: { type: 'integer', minimum: 1, maximum: 200 },
+  url: { type: 'string', minLength: 8, maxLength: 2048 },
+  app: { type: 'string', minLength: 1, maxLength: 128 },
+  process: { type: 'string', minLength: 1, maxLength: 128 },
+  title: { type: 'string', minLength: 1, maxLength: 160 },
+  x_norm: { type: 'number', minimum: 0, maximum: 1000 },
+  y_norm: { type: 'number', minimum: 0, maximum: 1000 },
+  from_x_norm: { type: 'number', minimum: 0, maximum: 1000 },
+  from_y_norm: { type: 'number', minimum: 0, maximum: 1000 },
+  to_x_norm: { type: 'number', minimum: 0, maximum: 1000 },
+  to_y_norm: { type: 'number', minimum: 0, maximum: 1000 },
+  delta_x: { type: 'integer', minimum: -5000, maximum: 5000 },
+  delta_y: { type: 'integer', minimum: -5000, maximum: 5000 },
+  capture_id: { type: 'string', minLength: 1, maxLength: 128 },
+  target_label: { type: 'string', minLength: 1, maxLength: 160 },
+  risk_hint: { enum: ['normal', 'high'] },
+  text: { type: 'string', minLength: 1, maxLength: 2000 },
+  key: { type: 'string', minLength: 1, maxLength: 64 },
+  modifiers: {
+    type: 'array',
+    maxItems: 4,
+    items: { enum: ['ctrl', 'alt', 'shift', 'win'] },
+  },
+  ms: { type: 'integer', minimum: 50, maximum: 10000 },
+} as const;
+
 export const DELEGATION_TOOL_DEFINITIONS = [
   {
     ...RESTRICTED_LIST_TASKS_TOOL_DEFINITION,
@@ -692,13 +720,20 @@ export const DELEGATION_TOOL_DEFINITIONS = [
   {
     name: 'desktop_use',
     description:
-      'Operate the user paired Windows desktop exclusively for this Run. Call observe first to capture a fresh screenshot bound to capture_id and display geometry. All pointer coordinates MUST use 0–1000 normalized coordinates bound to display_id and the latest capture_id (never raw pixels). High-risk actions (delete, send, payment/submit, destructive terminal input) or out-of-scope app switches pause for owner approval; when resumed after approval, the trusted runtime dispatches the bound one-shot release automatically—never call release yourself or repeat the original action. Stop immediately if TOOL_EFFECT_UNKNOWN or human takeover occurs.',
+      'Operate the user paired Windows desktop exclusively for this Run. Prefer fast OS shortcuts first: open_url {url}, launch_app {app} (e.g. edge/chrome/notepad/calc/explorer/wt/vscode), list_windows {}, and focus_window {process?,title?}. Every mutating action and batch automatically returns a fresh Set-of-Mark annotated screenshot + UIA elements[] list with capture_id, so you do NOT need to call observe after every action! Strict per-type fields (never pass unrelated fields): click_element/double_click_element {element_id,capture_id?}; click/double_click/right_click/move {x_norm,y_norm,display_id?,capture_id?}; drag {from_x_norm,from_y_norm,to_x_norm,to_y_norm,display_id?,capture_id?}; scroll {x_norm,y_norm,delta_y,delta_x?,display_id?}; type_text {text} (do NOT include capture_id or element_id); press_key {key,modifiers?:["ctrl"|"alt"|"shift"|"win"]}; wait {ms}; zoom {x_norm,y_norm,width_norm,height_norm}; batch {steps:[...]}. Chain 2–6 deterministic sub-actions into batch (e.g. click_element + type_text + press_key Enter) to cut round-trips. High-risk actions (delete, send, payment/submit, destructive terminal input) pause for owner approval; never call release yourself. Stop immediately on DESKTOP_CONTROL_TAKEN_OVER or TOOL_EFFECT_UNKNOWN.',
     risk: 'high' as const,
     parameters: workspaceParameters(
       {
         type: {
           enum: [
             'observe',
+            'zoom',
+            'open_url',
+            'launch_app',
+            'list_windows',
+            'focus_window',
+            'click_element',
+            'double_click_element',
             'click',
             'double_click',
             'right_click',
@@ -708,29 +743,42 @@ export const DELEGATION_TOOL_DEFINITIONS = [
             'type_text',
             'press_key',
             'wait',
+            'batch',
             'release',
           ],
         },
-        display_id: { type: 'string', minLength: 1, maxLength: 64 },
-        x_norm: { type: 'number', minimum: 0, maximum: 1000 },
-        y_norm: { type: 'number', minimum: 0, maximum: 1000 },
-        from_x_norm: { type: 'number', minimum: 0, maximum: 1000 },
-        from_y_norm: { type: 'number', minimum: 0, maximum: 1000 },
-        to_x_norm: { type: 'number', minimum: 0, maximum: 1000 },
-        to_y_norm: { type: 'number', minimum: 0, maximum: 1000 },
-        delta_x: { type: 'integer', minimum: -5000, maximum: 5000 },
-        delta_y: { type: 'integer', minimum: -5000, maximum: 5000 },
-        capture_id: { type: 'string', minLength: 1, maxLength: 128 },
-        target_label: { type: 'string', minLength: 1, maxLength: 160 },
-        risk_hint: { enum: ['normal', 'high'] },
-        text: { type: 'string', minLength: 1, maxLength: 2000 },
-        key: { type: 'string', minLength: 1, maxLength: 64 },
-        modifiers: {
+        ...DESKTOP_STEP_PROPERTIES,
+        width_norm: { type: 'number', minimum: 20, maximum: 1000 },
+        height_norm: { type: 'number', minimum: 20, maximum: 1000 },
+        steps: {
           type: 'array',
-          maxItems: 4,
-          items: { enum: ['ctrl', 'alt', 'shift', 'win'] },
+          minItems: 1,
+          maxItems: 6,
+          items: workspaceParameters(
+            {
+              type: {
+                enum: [
+                  'click_element',
+                  'double_click_element',
+                  'click',
+                  'double_click',
+                  'right_click',
+                  'move',
+                  'drag',
+                  'scroll',
+                  'type_text',
+                  'press_key',
+                  'wait',
+                  'open_url',
+                  'launch_app',
+                  'focus_window',
+                ],
+              },
+              ...DESKTOP_STEP_PROPERTIES,
+            },
+            ['type'],
+          ),
         },
-        ms: { type: 'integer', minimum: 50, maximum: 10000 },
       },
       ['type'],
     ),

@@ -148,6 +148,12 @@ export async function executeAttempt(
     // runtime stopped without throwing. A committed cancellation still wins.
     if (interruption?.aborted) throw new Error('server-owned execution interrupted');
   } catch (error) {
+    console.error('[run-execute] attempt caught error', {
+      runId: context.runId,
+      name: error instanceof Error ? error.name : typeof error,
+      code: error instanceof ApplicationError ? error.errorCode : undefined,
+      message: error instanceof Error ? error.message.slice(0, 240) : String(error),
+    });
     closeBrowser = true;
     await cancellation;
     try {

@@ -27,6 +27,15 @@ contextBridge.exposeInMainWorld('alongSkydive', {
   emergencyStop(): void {
     ipcRenderer.send('along:skydive:stop');
   },
+  moveBy(dx: number, dy: number): void {
+    ipcRenderer.send('along:skydive:move-by', { dx, dy });
+  },
+  resizeTo(width: number, height: number): void {
+    ipcRenderer.send('along:skydive:resize-to', { width, height });
+  },
+  setCompact(compact: boolean): void {
+    ipcRenderer.send('along:skydive:set-compact', compact);
+  },
   onAudioOut(listener: (pcm16Base64: string, sampleRate: 16000 | 24000) => void): void {
     ipcRenderer.on('along:skydive:audio-out', (_ev: unknown, rawPayload: unknown) => {
       const payload = rawPayload as { pcm16Base64?: string; sampleRate?: 16000 | 24000 } | null;

@@ -119,8 +119,8 @@ export function createRunDriver(pool: Pool, options: RunDriverOptions = {}): Run
     password: pool.options.password,
     max,
     connectionTimeoutMillis: 3000,
-    statement_timeout: 5000,
-    query_timeout: 6000,
+    statement_timeout: 20_000,
+    query_timeout: 25_000,
     keepAlive: true,
     keepAliveInitialDelayMillis: 1000,
   });
@@ -296,7 +296,13 @@ export class RunDriver {
           );
         });
         if (shouldInterrupt) interrupted.abort();
-      } catch {
+      } catch (error) {
+        console.error('[run-driver] recheckInterrupt revoking ownership', {
+          runId: current.runId,
+          name: error instanceof Error ? error.name : typeof error,
+          code: error instanceof ApplicationError ? error.errorCode : undefined,
+          message: error instanceof Error ? error.message.slice(0, 240) : String(error),
+        });
         owner.revoke();
       } finally {
         checking = false;

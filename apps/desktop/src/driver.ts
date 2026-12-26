@@ -8,10 +8,34 @@ export interface ForegroundWindowInfo {
   privilege: WindowPrivilege;
 }
 
+export interface CapturedUiElement {
+  id: number;
+  role: string;
+  name: string;
+  x_norm: number;
+  y_norm: number;
+  width_norm: number;
+  height_norm: number;
+}
+
 export interface CapturedFrame {
   width: number;
   height: number;
   screenshotBase64: string;
+  elements?: CapturedUiElement[];
+}
+
+export interface CaptureDisplayOptions {
+  maxEdgePx?: number;
+  annotate?: boolean;
+  crop?: { x_norm: number; y_norm: number; width_norm: number; height_norm: number };
+}
+
+export interface VisibleWindowInfo {
+  process: string;
+  title: string;
+  foreground: boolean;
+  minimized: boolean;
 }
 
 export type DriverEvent =
@@ -28,7 +52,17 @@ export interface DesktopDriver {
   setPushToTalkWatch?(enabled: boolean): Promise<void>;
   getDisplays(): Promise<DisplayGeometry[]>;
   getForegroundWindow(): Promise<ForegroundWindowInfo>;
-  captureDisplay(displayId: string, maxEdgePx?: number): Promise<CapturedFrame>;
+  captureDisplay(
+    displayId: string,
+    maxEdgeOrOptions?: number | CaptureDisplayOptions,
+  ): Promise<CapturedFrame>;
+  listWindows?(): Promise<VisibleWindowInfo[]>;
+  focusWindow?(query: {
+    process?: string;
+    title?: string;
+  }): Promise<{ process: string; title: string }>;
+  openUrl?(url: string): Promise<void>;
+  launchApp?(app: string): Promise<void>;
   move(x: number, y: number): Promise<void>;
   click(x: number, y: number, kind: 'click' | 'double_click' | 'right_click'): Promise<void>;
   drag(x1: number, y1: number, x2: number, y2: number): Promise<void>;
@@ -51,7 +85,8 @@ interface PendingReply {
 export class Win32HelperDriver implements DesktopDriver {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private listener: ((event: DriverEvent) => void) | null = null;
-  private readonly pending: PendingReply[] = [];
+  private nextReqId = 1;
+  private readonly pending = new Map<number, PendingReply>();
 
   constructor(private readonly helperPath: string) {}
 
@@ -83,11 +118,11 @@ export class Win32HelperDriver implements DesktopDriver {
     });
     proc.once('exit', () => {
       this.proc = null;
-      while (this.pending.length > 0) {
-        const item = this.pending.shift()!;
+      for (const item of this.pending.values()) {
         clearTimeout(item.timer);
         item.reject(new Error('win32-helper exited'));
       }
+      this.pending.clear();
     });
     await ready;
   }
@@ -142,7 +177,18 @@ export class Win32HelperDriver implements DesktopDriver {
       });
       return;
     }
-    const waiter = this.pending.shift();
+    const reqId = typeof msg.req_id === 'number' ? msg.req_id : undefined;
+    let waiter: PendingReply | undefined;
+    if (reqId !== undefined) {
+      waiter = this.pending.get(reqId);
+      if (waiter) this.pending.delete(reqId);
+    } else {
+      const firstKey = this.pending.keys().next().value;
+      if (firstKey !== undefined) {
+        waiter = this.pending.get(firstKey);
+        this.pending.delete(firstKey);
+      }
+    }
     if (!waiter) return;
     clearTimeout(waiter.timer);
     if (msg.reply === 'error') {
@@ -157,17 +203,18 @@ export class Win32HelperDriver implements DesktopDriver {
     timeoutMs = 8000,
   ): Promise<Record<string, unknown>> {
     if (!this.proc) return Promise.reject(new Error('win32-helper not started'));
+    const reqId = this.nextReqId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`win32-helper timeout: ${String(payload.cmd)}`)),
-        timeoutMs,
-      );
-      this.pending.push({ resolve, reject, timer });
-      this.proc!.stdin.write(`${JSON.stringify(payload)}\n`);
+      const timer = setTimeout(() => {
+        this.pending.delete(reqId);
+        reject(new Error(`win32-helper timeout: ${String(payload.cmd)}`));
+      }, timeoutMs);
+      this.pending.set(reqId, { resolve, reject, timer });
+      this.proc!.stdin.write(`${JSON.stringify({ ...payload, req_id: reqId })}\n`);
     });
   }
 
-  async arm(controlGeneration = 1, thresholdPx = 24): Promise<void> {
+  async arm(controlGeneration = 1, thresholdPx = 120): Promise<void> {
     await this.call({
       cmd: 'arm',
       control_generation: controlGeneration,
@@ -207,17 +254,80 @@ export class Win32HelperDriver implements DesktopDriver {
     };
   }
 
-  async captureDisplay(displayId: string, maxEdgePx = 1280): Promise<CapturedFrame> {
-    const res = await this.call(
-      { cmd: 'capture', display_id: displayId, max_edge: maxEdgePx },
-      12_000,
-    );
+  async captureDisplay(
+    displayId: string,
+    maxEdgeOrOptions: number | CaptureDisplayOptions = 1280,
+  ): Promise<CapturedFrame> {
+    const opts: CaptureDisplayOptions =
+      typeof maxEdgeOrOptions === 'number' ? { maxEdgePx: maxEdgeOrOptions } : maxEdgeOrOptions;
+    const payload: Record<string, unknown> = {
+      cmd: 'capture',
+      display_id: displayId,
+      max_edge: opts.maxEdgePx ?? 1280,
+      ...(opts.annotate ? { annotate: true } : {}),
+      ...(opts.crop
+        ? {
+            crop_x_norm: opts.crop.x_norm,
+            crop_y_norm: opts.crop.y_norm,
+            crop_w_norm: opts.crop.width_norm,
+            crop_h_norm: opts.crop.height_norm,
+          }
+        : {}),
+    };
+    const res = await this.call(payload, 12_000);
     const data = res.data as Record<string, unknown>;
+    const rawElements = Array.isArray(data.elements)
+      ? (data.elements as Array<Record<string, unknown>>).map((el) => ({
+          id: Number(el.id),
+          role: String(el.role ?? ''),
+          name: String(el.name ?? ''),
+          x_norm: Number(el.x_norm),
+          y_norm: Number(el.y_norm),
+          width_norm: Number(el.width_norm),
+          height_norm: Number(el.height_norm),
+        }))
+      : undefined;
     return {
       width: Number(data.width),
       height: Number(data.height),
-      screenshotBase64: String(data.jpeg_base64),
+      screenshotBase64: String(data.jpeg_base64 ?? ''),
+      ...(rawElements && rawElements.length > 0 ? { elements: rawElements } : {}),
     };
+  }
+
+  async listWindows(): Promise<VisibleWindowInfo[]> {
+    const res = await this.call({ cmd: 'list_windows' });
+    const data = res.data as { windows?: Array<Record<string, unknown>> };
+    return (data.windows ?? []).map((w) => ({
+      process: String(w.process ?? ''),
+      title: String(w.title ?? ''),
+      foreground: Boolean(w.foreground),
+      minimized: Boolean(w.minimized),
+    }));
+  }
+
+  async focusWindow(query: {
+    process?: string;
+    title?: string;
+  }): Promise<{ process: string; title: string }> {
+    const res = await this.call({
+      cmd: 'focus_window',
+      ...(query.process ? { process: query.process } : {}),
+      ...(query.title ? { title: query.title } : {}),
+    });
+    const data = res.data as Record<string, unknown>;
+    return {
+      process: String(data.process ?? ''),
+      title: String(data.title ?? ''),
+    };
+  }
+
+  async openUrl(url: string): Promise<void> {
+    await this.call({ cmd: 'open_url', url });
+  }
+
+  async launchApp(app: string): Promise<void> {
+    await this.call({ cmd: 'launch_app', app });
   }
 
   async move(x: number, y: number): Promise<void> {

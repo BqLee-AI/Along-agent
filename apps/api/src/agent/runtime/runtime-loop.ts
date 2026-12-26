@@ -419,7 +419,7 @@ export async function executeRuntimeLoop(
     message(
       'user',
       directReleaseTool === 'desktop_use'
-        ? 'The user approved the frozen high-risk desktop action, and the trusted runtime has already dispatched that release once (see the accepted desktop_use released observation). Never repeat the action or call release; call observe to verify the new desktop state.'
+        ? 'The user approved the frozen high-risk desktop action, and the trusted runtime has already dispatched that release once (see the accepted desktop_use released observation and its attached post-action screenshot/elements). Never repeat the action or call release; inspect the attached observation directly to verify the outcome (only call observe if the UI was still loading).'
         : 'The user approved the original held browser request, and the trusted runtime has already dispatched that release once (see the accepted browser_use released observation). Never repeat the click, submit, or release action. Inspect the receipt and observe the page anew to confirm the actual business outcome before claiming success.',
     );
   }

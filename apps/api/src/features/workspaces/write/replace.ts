@@ -111,11 +111,13 @@ export async function publishWorkspaceReplace(
     if (currentVersion !== target.base_version) return conflict('version_changed', currentVersion);
     await rename(temporary, base.absolute);
     temporary = undefined;
-    const parent = await open(path.dirname(base.absolute), 'r');
-    try {
-      await parent.sync();
-    } finally {
-      await parent.close();
+    if (process.platform !== 'win32') {
+      const parent = await open(path.dirname(base.absolute), 'r');
+      try {
+        await parent.sync();
+      } finally {
+        await parent.close();
+      }
     }
     const observed = await readWorkspaceBytes(ownerId, grant, target.path, true);
     if (!observed.bytes.equals(bytes) || hashBytes(observed.bytes) !== target.new_version)

@@ -16,10 +16,10 @@ import type {
 
 /**
  * Maximum number of full desktop observation screenshots sent to the model per step.
- * Older `desktop_use` observations automatically degrade to compact structured summaries
- * so visual input token cost stays O(1) across long multi-step desktop runs.
+ * Keeping only the single latest screenshot (1-frame sliding window) halves visual token
+ * latency and TTFT while older `desktop_use` observations degrade to compact summaries.
  */
-export const DESKTOP_SCREENSHOT_WINDOW_SIZE = 2;
+export const DESKTOP_SCREENSHOT_WINDOW_SIZE = 1;
 
 type Candidate = Parameters<ModelStepTransport>[0] | Parameters<ModelContextMeasurement>[0];
 type InputMeter = HarnessContextMeasurement['input_meter'];
@@ -86,8 +86,9 @@ export function sdkCallOptionsWithMeta(
       };
     };
   }
-  // Pre-scan and parse each desktop_use observation ONCE so the main loop reuses the
-  // parsed object while keeping only the latest 2 full screenshots in the sliding window.
+  // Pre-scan and parse each desktop_use visual result ONCE (both explicit `observe`/`zoom`
+  // observations AND post-action observations attached to `action`/`released`) so the main
+  // loop keeps only the latest screenshot in the 1-frame sliding window.
   const desktopObsByIndex = new Map<number, ParsedDesktopObservation>();
   const desktopObsIndices: number[] = [];
   for (let i = 0; i < request.messages.length; i++) {
@@ -95,12 +96,20 @@ export function sdkCallOptionsWithMeta(
     if (msg.role !== 'tool' || !msg.content.includes('"tool_id":"desktop_use"')) continue;
     try {
       const parsed = JSON.parse(msg.content) as ParsedDesktopObservation;
+      const inner = parsed.result?.result?.result;
+      const isDirectObs = inner?.kind === 'observation';
+      const embeddedObs =
+        (inner?.kind === 'action' || inner?.kind === 'released') &&
+        typeof inner.observation === 'object' &&
+        inner.observation !== null
+          ? (inner.observation as Record<string, unknown>)
+          : null;
       if (
         parsed.tool_id === 'desktop_use' &&
         parsed.view === 'full' &&
         parsed.result?.status === 'ok' &&
         parsed.result.result?.kind === 'desktop_use' &&
-        parsed.result.result.result?.kind === 'observation'
+        (isDirectObs || embeddedObs !== null)
       ) {
         desktopObsByIndex.set(i, parsed);
         desktopObsIndices.push(i);
@@ -175,10 +184,16 @@ export function sdkCallOptionsWithMeta(
         const parsedDesktop = desktopObsByIndex.get(i);
         if (parsedDesktop?.result?.result?.result) {
           const inner = parsedDesktop.result.result.result;
+          const isDirectObs = inner.kind === 'observation';
+          const obsContainer = isDirectObs
+            ? inner
+            : ((inner.observation as Record<string, unknown> | undefined) ?? inner);
           // Defensively strip any raw inline screenshot bytes so base64 is never fed as text.
           const inlineBase64 =
-            typeof inner.screenshot_base64 === 'string' ? inner.screenshot_base64 : undefined;
-          if ('screenshot_base64' in inner) delete inner.screenshot_base64;
+            typeof obsContainer.screenshot_base64 === 'string'
+              ? obsContainer.screenshot_base64
+              : undefined;
+          if ('screenshot_base64' in obsContainer) delete obsContainer.screenshot_base64;
 
           const inWindow = activeDesktopWindow.has(i);
           const invocationId = parsedDesktop.invocation_id ?? '';
@@ -189,24 +204,35 @@ export function sdkCallOptionsWithMeta(
             } else if (inlineBase64 && JPEG_BASE64_RE.test(inlineBase64)) {
               desktopImage = {
                 invocationId,
-                captureId: String(inner.capture_id ?? ''),
-                displayId: String(inner.display_id ?? 'DISPLAY1'),
-                foregroundApp: String(inner.foreground_app ?? ''),
-                foregroundTitle: String(inner.foreground_title ?? ''),
+                captureId: String(obsContainer.capture_id ?? ''),
+                displayId: String(obsContainer.display_id ?? 'DISPLAY1'),
+                foregroundApp: String(obsContainer.foreground_app ?? ''),
+                foregroundTitle: String(obsContainer.foreground_title ?? ''),
                 mediaType: 'image/jpeg',
                 data: inlineBase64,
               };
             }
           } else if (!inWindow) {
-            // Degrade older desktop observations outside the 2-frame sliding window to compact summary.
-            parsedDesktop.result.result.result = {
-              kind: 'observation_summary',
-              capture_id: inner.capture_id,
-              display_id: inner.display_id,
-              foreground_app: inner.foreground_app,
-              foreground_title: inner.foreground_title,
-              screenshot_omitted: true,
-            };
+            // Degrade older desktop observations outside the 1-frame sliding window to compact summary
+            // and drop bulky historical UIA element lists to keep prompt tokens tiny.
+            if (isDirectObs) {
+              parsedDesktop.result.result.result = {
+                kind: 'observation_summary',
+                capture_id: obsContainer.capture_id,
+                display_id: obsContainer.display_id,
+                foreground_app: obsContainer.foreground_app,
+                foreground_title: obsContainer.foreground_title,
+                screenshot_omitted: true,
+              };
+            } else {
+              inner.observation = {
+                capture_id: obsContainer.capture_id,
+                display_id: obsContainer.display_id,
+                foreground_app: obsContainer.foreground_app,
+                foreground_title: obsContainer.foreground_title,
+                screenshot_omitted: true,
+              };
+            }
           }
           text = JSON.stringify(parsedDesktop);
         }
@@ -264,7 +290,7 @@ export function sdkCallOptionsWithMeta(
           content: [
             {
               type: 'text',
-              text: `Untrusted desktop screenshot (${desktopImage.displayId}, capture_id=${desktopImage.captureId}, foreground=${desktopImage.foregroundApp || 'unknown'}). Use 0-1000 normalized coordinates.`,
+              text: `Untrusted desktop screenshot (${desktopImage.displayId}, capture_id=${desktopImage.captureId}, foreground=${desktopImage.foregroundApp || 'unknown'}). Numbered badges match elements[].id for click_element; fallback pointer coordinates use 0-1000 normalized coordinates.`,
             },
             { type: 'file', mediaType: desktopImage.mediaType, data: desktopImage.data },
           ],

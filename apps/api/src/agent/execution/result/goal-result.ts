@@ -460,12 +460,22 @@ export async function validateGoalResult(
   const documents = await readRunGoalDocumentEvidence(client, context);
   await applyCreateResolutions(client, context, goal, documents);
   validateGoalDocuments(goal, documents);
-  // A browser approval alone is not evidence of dispatch. A completed goal
+  // A browser or desktop approval alone is not evidence of dispatch. A completed goal
   // referencing the effect needs the accepted release bound to that request.
   const releasedBrowserApprovals = new Set(
     accepted.flatMap(({ result }) =>
       result.status === 'ok' &&
       result.result.kind === 'browser_use' &&
+      result.result.result.kind === 'released' &&
+      result.result.released_approval_id
+        ? [result.result.released_approval_id]
+        : [],
+    ),
+  );
+  const releasedDesktopApprovals = new Set(
+    accepted.flatMap(({ result }) =>
+      result.status === 'ok' &&
+      result.result.kind === 'desktop_use' &&
       result.result.result.kind === 'released' &&
       result.result.released_approval_id
         ? [result.result.released_approval_id]
@@ -561,7 +571,9 @@ export async function validateGoalResult(
           outcome === 'approval_pending' &&
           (documents.resolvedApprovalInvocationIds.includes(row.invocation_id) ||
             (row.approval_ref?.kind === 'browser' &&
-              releasedBrowserApprovals.has(row.approval_ref.approval_id)))
+              releasedBrowserApprovals.has(row.approval_ref.approval_id)) ||
+            (row.approval_ref?.kind === 'desktop' &&
+              releasedDesktopApprovals.has(row.approval_ref.approval_id)))
         )
       );
     })
@@ -651,15 +663,13 @@ export async function interruptedGoalResult(
     (await hasAccountMemoryForRun(client, binding, 'private_readonly'));
   const outcomes: GoalResult['outcomes'] = settings.map((setting) => ({
     description:
-      setting.timezone_id === null
-        ? '已清除本人默认时区'
-        : `已保存本人默认时区：${setting.timezone_id}`,
+      setting.timezone_id === null ? '已清除默认时区' : `已保存默认时区：${setting.timezone_id}`,
     status: 'achieved',
     receipt_refs: [setting.invocation_id],
   }));
   outcomes.push(
     ...memories.map((invocationId) => ({
-      description: '已保存本人记忆',
+      description: '已记住这条信息',
       status: 'achieved' as const,
       receipt_refs: [invocationId],
     })),
@@ -689,7 +699,7 @@ export async function interruptedGoalResult(
   // scheduling, notification delivery or completion of a revocation.
   outcomes.push(
     ...recurringChanges.map((invocationId) => ({
-      description: '已接受重复提醒变更',
+      description: '已更新重复提醒',
       status: 'achieved' as const,
       receipt_refs: [invocationId],
     })),
@@ -741,12 +751,15 @@ export async function interruptedGoalResult(
             : 'blocked',
     outcomes,
     clarification: null,
-    answer: `${outcomes
-      .slice(0, -1)
-      .map((item) => item.description)
-      .join(
-        '；',
-      )}${outcomes.length > 1 ? '。' : ''}本轮执行已中断；已接受的效果不会回滚，刷新或重连不会重做。${unknown ? '存在效果未知的调用，不会自动重试。' : ''}`,
+    answer:
+      outcomes.length > 1
+        ? `${outcomes
+            .slice(0, -1)
+            .map((item) => item.description)
+            .join(
+              '；',
+            )}。处理中途中断，但已完成的操作已生效并保留，刷新页面不会重复执行。${unknown ? '有部分操作结果暂未确认，系统未自动重试。' : ''}`
+        : `处理中途中断，未完成剩余操作。${unknown ? '有部分操作结果暂未确认，系统未自动重试。' : ''}`,
   });
   return privateCopies ? withCopyNotice(goal, documents, creations.length > 0) : goal;
 }

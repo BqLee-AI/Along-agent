@@ -8,6 +8,7 @@ export {
 export {
   authenticateDesktopToken,
   createDesktopDevice,
+  findOnlineDesktopDeviceId,
   hashDesktopToken,
   isDesktopDeviceActive,
   isDesktopTokenFormat,
@@ -34,19 +35,25 @@ export {
 export {
   buildDesktopActionPreviewOverlay,
   claimDesktopApprovalRelease,
+  computeDesktopActionTimeoutMs,
   computeDesktopApprovalHash,
   decideDesktopApproval,
   endDesktopRunSession,
   ensureDesktopTurnSession,
   evaluateDesktopActionRisk,
+  extractDesktopStepHints,
+  JPEG_BASE64_RE,
   listDesktopSessions,
   markDesktopSessionHumanTakeover,
   readDesktopApprovalDecision,
+  reapStaleDesktopSessions,
   saveDesktopApprovalInTx,
   toDesktopActionPayload,
+  toDesktopSessionView,
   type ActiveDesktopSession,
   type ClaimedDesktopRelease,
   type DesktopRiskAssessment,
+  type DesktopSessionDbRow,
 } from './sessions.js';
 export {
   createRealtimeUpstreamAdapter,

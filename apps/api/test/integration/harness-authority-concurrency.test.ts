@@ -438,7 +438,7 @@ defineAuthoritySuite(
               [fixture.context.conversationId],
             )
           ).rows,
-        ).toEqual([{ content: '本轮执行已中断；已接受的效果不会回滚，刷新或重连不会重做。' }]);
+        ).toEqual([{ content: '处理中途中断，未完成剩余操作。' }]);
         expect(
           (
             await ctx.database.pool.query(

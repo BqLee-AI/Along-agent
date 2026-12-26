@@ -69,6 +69,10 @@ describe('Phase 2B Skydive guide relay, dual protocol adapters, reconnect & budg
       geminiInit.setup.tools[0].functionDeclarations.map((d: { name: string }) => d.name),
     ).toEqual(['draw_overlay']);
     expect(geminiInit.setup.systemInstruction.parts[0].text).toContain('如何导出 PDF');
+    expect(JSON.parse(gemini.encodeAudioStreamEnd()!)).toEqual({
+      realtimeInput: { audioStreamEnd: true },
+    });
+    expect(openai.encodeAudioStreamEnd()).toBeNull();
 
     expect(
       parseDrawOverlayArgs({
@@ -251,7 +255,10 @@ describe('Phase 2B Skydive guide relay, dual protocol adapters, reconnect & budg
     ]);
 
     const hub = createDesktopAgentHub();
-    const relay = createDesktopSkydiveRelayManager(hub, { tickIntervalMs: 60_000 });
+    const relay = createDesktopSkydiveRelayManager(hub, {
+      tickIntervalMs: 60_000,
+      deviceReconnectGraceMs: 10,
+    });
     const desktopInbox: Array<Record<string, unknown>> = [];
     let autoAckActions = true;
     const transport = {
@@ -440,6 +447,87 @@ describe('Phase 2B Skydive guide relay, dual protocol adapters, reconnect & budg
     hub.unregisterConnection('dev-act', transport);
     await new Promise((r) => setTimeout(r, 30));
     expect(desktopInbox.filter((m) => m.type === 'action_request')).toHaveLength(countBeforeDrop);
+    expect(relay.getActiveSessionIds()).toEqual([]);
+  });
+
+  test('retries transient upstream reconnect failures and resumes session after brief companion WS drop', async () => {
+    const hub = createDesktopAgentHub();
+    const inbox1: Array<Record<string, unknown>> = [];
+    const inbox2: Array<Record<string, unknown>> = [];
+    const transport1 = {
+      deviceId: 'dev-recon',
+      ownerId: 'owner-recon',
+      send: (payload: string) => inbox1.push(JSON.parse(payload) as Record<string, unknown>),
+      close: () => {},
+    };
+    const transport2 = {
+      deviceId: 'dev-recon',
+      ownerId: 'owner-recon',
+      send: (payload: string) => inbox2.push(JSON.parse(payload) as Record<string, unknown>),
+      close: () => {},
+    };
+    hub.registerConnection(transport1);
+    expect(
+      hub.acquireLease({
+        deviceId: 'dev-recon',
+        ownerId: 'owner-recon',
+        sessionId: 'sess-recon',
+        mode: 'skydive_act',
+      }).ok,
+    ).toBe(true);
+
+    const relay = createDesktopSkydiveRelayManager(hub, {
+      tickIntervalMs: 60_000,
+      reconnectBaseDelayMs: 20,
+      deviceReconnectGraceMs: 300,
+    });
+
+    const upstreams: ReturnType<typeof createFakeUpstreamWs>[] = [];
+    let connectAttempts = 0;
+    await relay.attachRelayForTest({
+      sessionId: 'sess-recon',
+      ownerId: 'owner-recon',
+      deviceId: 'dev-recon',
+      mode: 'skydive_act',
+      target: {
+        protocol: 'gemini_live_ws',
+        wsUrl: 'wss://generativelanguage.googleapis.com/ws',
+        headers: {},
+        model: 'gemini-2.5-flash',
+      },
+      maxDurationSec: 60,
+      remainingDailySec: 120,
+      connectWs: async () => {
+        connectAttempts += 1;
+        if (connectAttempts === 2) {
+          throw new Error('transient_network_blip');
+        }
+        const fake = createFakeUpstreamWs();
+        upstreams.push(fake);
+        return fake.ws;
+      },
+    });
+
+    // 1. Upstream drops and first reconnect fails transiently -> second reconnect succeeds.
+    upstreams[0]!.emitServer({ setupComplete: {} });
+    upstreams[0]!.drop(1006, 'gateway_reset');
+    await new Promise((r) => setTimeout(r, 120));
+    expect(connectAttempts).toBe(3);
+    expect(upstreams.length).toBe(2);
+    expect(relay.getActiveSessionIds()).toEqual(['sess-recon']);
+    upstreams[1]!.emitServer({ setupComplete: {} });
+
+    // 2. Companion WS briefly drops and reconnects within grace window -> lease & live status restored.
+    hub.unregisterConnection('dev-recon', transport1);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(relay.getActiveSessionIds()).toEqual(['sess-recon']);
+    hub.registerConnection(transport2);
+    expect(inbox2.some((m) => m.type === 'session_lease' && m.session_id === 'sess-recon')).toBe(
+      true,
+    );
+    expect(inbox2.some((m) => m.type === 'skydive_status' && m.state === 'live')).toBe(true);
+
+    await relay.stopRelay('sess-recon', 'test_done');
     expect(relay.getActiveSessionIds()).toEqual([]);
   });
 });

@@ -10,6 +10,7 @@ import {
 } from '@along/contracts';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
+import { findOnlineDesktopDeviceId } from '../../features/desktop/public.js';
 import { lockPersonalBot } from '../../features/bots/public.js';
 import { ensureBotOpening } from '../../features/bots/opening.js';
 import {
@@ -94,6 +95,10 @@ import {
 } from './admission/allowlist.js';
 import { resolveAdmissionContinuation } from './admission/continuation.js';
 import { resolveNaturalBrowserUse } from './admission/browser-trigger.js';
+import {
+  hasDesktopControlIntent,
+  shouldContinueDesktopConversation,
+} from './admission/desktop-trigger.js';
 import { detectMissingBotPermissions } from './admission/missing-permissions.js';
 import { requestsBrowserDownload } from '../tools/browser-download-grant.js';
 import { payloadHashOf, pgErrorOf, requestHashOf, textOf } from './admission/request-hash.js';
@@ -107,9 +112,10 @@ import { initializeRun, policyForSelectedModel } from './initialize-run.js';
 import { readWechatResultTask } from './wechat-result-request.js';
 
 export const DEFAULT_BROWSER_MAX_ITERATIONS = 40;
+export const DEFAULT_VISUAL_RUN_MAX_TOKENS = 256_000;
 
 /**
- * Resolves the step budget for `browser_use` Runs (default >= 40, overridable via
+ * Resolves the step budget for `browser_use` / `desktop_use` Runs (default >= 40, overridable via
  * `HARNESS_BROWSER_MAX_ITERATIONS`), reusing `agent_runs.budget_max_iterations` with 0 migrations.
  */
 export function resolveBrowserMaxIterations(
@@ -119,6 +125,20 @@ export function resolveBrowserMaxIterations(
   const configured = Number(environment.HARNESS_BROWSER_MAX_ITERATIONS);
   if (Number.isSafeInteger(configured) && configured >= 1) return configured;
   return Math.max(defaultMaxIterations, DEFAULT_BROWSER_MAX_ITERATIONS);
+}
+
+/**
+ * Resolves the cumulative token budget for visual `browser_use` / `desktop_use` Runs
+ * (default >= 256,000, overridable via `HARNESS_VISUAL_MAX_TOKENS`) so multi-step
+ * screenshot loops do not exhaust the 64k text-chat default after ~8–10 observations.
+ */
+export function resolveVisualRunMaxTokens(
+  defaultMaxTokens: number,
+  environment: NodeJS.ProcessEnv = process.env,
+): number {
+  const configured = Number(environment.HARNESS_VISUAL_MAX_TOKENS);
+  if (Number.isSafeInteger(configured) && configured >= 1) return configured;
+  return Math.max(defaultMaxTokens, DEFAULT_VISUAL_RUN_MAX_TOKENS);
 }
 
 export { hasExplicitPositiveReminderDirective, IM_MINIMAL_TOOL_ALLOWLIST, narrowImAllowlist };
@@ -524,6 +544,56 @@ export async function startConversationRun(
             throw forbidden('clarification source is outside IM authorization scope');
           }
         }
+        const serverOwned = !!ownership;
+        const explicitBrowserUse = input.browser_use;
+        const explicitDesktopUse = input.desktop_use;
+        const desktopTurnBaseEligible =
+          !explicitDesktopUse &&
+          !explicitBrowserUse &&
+          !isImOrigin &&
+          serverOwned &&
+          !input.files &&
+          claimedAttachments.length === 0 &&
+          !input.news_edition_id &&
+          !input.card_ref &&
+          !skill &&
+          !input.workspace_ids?.length;
+        const hasExplicitFoldChoice = Boolean(input.fold_choice && input.fold_choice !== 'none');
+        const explicitDesktopIntent =
+          desktopTurnBaseEligible &&
+          hasDesktopControlIntent(text, { allowPublicUrl: !allowedTools.has('browser_use') });
+        let continuedDesktopConversation = false;
+        if (
+          desktopTurnBaseEligible &&
+          !explicitDesktopIntent &&
+          allowedTools.has('desktop_use') &&
+          !hasExplicitFoldChoice &&
+          !input.confirmed_timezone_id &&
+          !input.confirmed_timezone &&
+          shouldContinueDesktopConversation(text)
+        ) {
+          const { rows: prevRuns } = await client.query<{ used_desktop: boolean }>(
+            `SELECT (tools_allowlist ? 'desktop_use') AS used_desktop
+               FROM agent_runs
+              WHERE owner_id = $1 AND conversation_id = $2
+              ORDER BY created_at DESC, id DESC
+              LIMIT 1`,
+            [ownerId, conversation.id],
+          );
+          continuedDesktopConversation = prevRuns[0]?.used_desktop === true;
+        }
+        const naturalDesktopRequested = explicitDesktopIntent || continuedDesktopConversation;
+        // When the user explicitly requests desktop control or continues an active desktop
+        // conversation, do not let a stale auto-attached `clarification_of_run_id` hijack the turn.
+        const desktopTopicSwitch =
+          Boolean(input.clarification_of_run_id) &&
+          naturalDesktopRequested &&
+          !hasExplicitFoldChoice &&
+          !input.confirmed_timezone_id &&
+          !input.confirmed_timezone;
+        const effectiveInput = desktopTopicSwitch
+          ? { ...input, clarification_of_run_id: undefined }
+          : input;
         const continuation = await resolveAdmissionContinuation(client, {
           ownerId,
           conversationId: conversation.id,
@@ -531,7 +601,7 @@ export async function startConversationRun(
           text,
           receivedAtUtc,
           confirmedTimezone,
-          input,
+          input: effectiveInput,
           excludeWorkspace: isImOrigin,
           allowedWorkspaces: isImOrigin ? new Set<string>() : allowedWorkspaces,
           workspaceSet,
@@ -547,7 +617,7 @@ export async function startConversationRun(
         const suppliedFeishuUrl =
           !input.files && !input.attachment_ids?.length ? suppliedFeishuDocxUrl(text) : null;
         if (
-          input.clarification_of_run_id &&
+          effectiveInput.clarification_of_run_id &&
           !targetContinuation &&
           reminderDate.source.kind !== 'clarification'
         )
@@ -557,11 +627,7 @@ export async function startConversationRun(
         confirmedTimezone = reminderDate.timezone ?? confirmedTimezone;
         const runId = candidateRunId;
         const attemptId = randomUUID();
-        const maxTokens = deps.harness.maxTokens;
-        const serverOwned = !!ownership;
-        const explicitBrowserUse = input.browser_use;
-        const desktopUse = input.desktop_use;
-        if (desktopUse && !serverOwned) throw unavailable();
+        if (explicitDesktopUse && !serverOwned) throw unavailable();
         if (explicitBrowserUse) {
           if (!serverOwned) throw unavailable();
           if (!allowedTools.has('browser_use'))
@@ -574,10 +640,10 @@ export async function startConversationRun(
         const preliminaryWechatTask =
           serverOwned &&
           !explicitBrowserUse &&
-          !desktopUse &&
+          !explicitDesktopUse &&
           !input.news_edition_id &&
           !input.card_ref &&
-          !input.clarification_of_run_id &&
+          !effectiveInput.clarification_of_run_id &&
           !targetContinuation &&
           reminderDate.source.kind !== 'clarification'
             ? readWechatResultTask(text)
@@ -585,14 +651,14 @@ export async function startConversationRun(
         const preliminaryDownloadRequested =
           serverOwned &&
           !explicitBrowserUse &&
-          !desktopUse &&
+          !explicitDesktopUse &&
           !suppliedFeishuUrl &&
           !input.files &&
           !input.attachment_ids?.length &&
           !input.workspace_ids &&
           !input.news_edition_id &&
           !input.card_ref &&
-          !input.clarification_of_run_id &&
+          !effectiveInput.clarification_of_run_id &&
           !targetContinuation &&
           reminderDate.source.kind !== 'clarification' &&
           !skill &&
@@ -600,7 +666,7 @@ export async function startConversationRun(
           requestsBrowserDownload(text);
         const browserConfigured = isImOrigin ? false : browserRunnerConfigured();
         const naturalBrowserMatch =
-          isImOrigin || desktopUse
+          isImOrigin || explicitDesktopUse
             ? null
             : resolveNaturalBrowserUse({
                 text,
@@ -609,7 +675,7 @@ export async function startConversationRun(
                 hasAttachments: claimedAttachments.length > 0,
                 hasNewsEdition: Boolean(input.news_edition_id),
                 hasCardRef: Boolean(input.card_ref),
-                hasClarification: Boolean(input.clarification_of_run_id),
+                hasClarification: Boolean(effectiveInput.clarification_of_run_id),
                 hasTargetContinuation: Boolean(targetContinuation),
                 hasWorkspaceIds: Boolean(input.workspace_ids?.length),
                 suppliedFeishuUrl,
@@ -628,6 +694,39 @@ export async function startConversationRun(
           (await interactiveBrowserQualified({ ownerId, runId }))
             ? { url: naturalBrowserMatch.url }
             : undefined);
+        // Naturally attach the owner's online Windows desktop companion when the Bot has
+        // `desktop_use` enabled, the bound model supports image input, and the user requests
+        // or continues local desktop control. When enabled on the Bot but blocked by modality
+        // or offline companion, record a structured diagnostic so the model tells the truth.
+        const desktopNaturalCandidate =
+          naturalDesktopRequested &&
+          !effectiveBrowserUse &&
+          !effectiveInput.clarification_of_run_id &&
+          !targetContinuation &&
+          !suppliedFeishuUrl &&
+          preliminaryWechatTask === null &&
+          !preliminaryDownloadRequested;
+        let naturalDesktopDeviceId: string | null = null;
+        let desktopUnavailableReason: 'device_offline' | 'unsupported_modality' | undefined;
+        if (desktopNaturalCandidate && allowedTools.has('desktop_use')) {
+          if (selected.image_input !== true) {
+            desktopUnavailableReason = 'unsupported_modality';
+          } else if (deps.desktopHub) {
+            naturalDesktopDeviceId = await findOnlineDesktopDeviceId(
+              client,
+              ownerId,
+              deps.desktopHub,
+            );
+            if (!naturalDesktopDeviceId) {
+              desktopUnavailableReason = 'device_offline';
+            }
+          } else {
+            desktopUnavailableReason = 'device_offline';
+          }
+        }
+        const desktopUse =
+          explicitDesktopUse ??
+          (naturalDesktopDeviceId ? { device_id: naturalDesktopDeviceId } : undefined);
         // Only an actual new user utterance can become learning evidence. Structured
         // inputs, binary attachments, and interactive browser runs may contain private or untrusted material.
         if (
@@ -640,7 +739,7 @@ export async function startConversationRun(
           !desktopUse &&
           !input.card_ref &&
           !input.skill &&
-          !input.clarification_of_run_id
+          !effectiveInput.clarification_of_run_id
         ) {
           await enqueueLearningMessage(client, {
             ownerId,
@@ -690,6 +789,10 @@ export async function startConversationRun(
           interactiveBrowser || desktopUse
             ? resolveBrowserMaxIterations(deps.harness.maxIterations)
             : deps.harness.maxIterations;
+        const maxTokens =
+          interactiveBrowser || desktopUse
+            ? resolveVisualRunMaxTokens(deps.harness.maxTokens)
+            : deps.harness.maxTokens;
         const wechatTask = interactiveBrowser || desktopUse ? null : preliminaryWechatTask;
         // Keep the submitted message/key intact. Only this Run's execution view
         // loses the delivery clause, and attached data remains in its envelope.
@@ -697,7 +800,7 @@ export async function startConversationRun(
           wechatTask === null ? content : encodeChatMessage(wechatTask, input.files ?? []);
         const browserAndSearch = resolveBrowserAndSearchAllowlist(allowlist, {
           text,
-          input,
+          input: effectiveInput,
           ...(browserUse ? { browserUse } : {}),
           ...(desktopUse ? { desktopUse } : {}),
           serverOwned,
@@ -726,7 +829,7 @@ export async function startConversationRun(
           hasAttachments: claimedAttachments.length > 0,
           hasNewsEdition: Boolean(input.news_edition_id),
           hasCardRef: Boolean(input.card_ref),
-          hasClarification: Boolean(input.clarification_of_run_id),
+          hasClarification: Boolean(effectiveInput.clarification_of_run_id),
           hasTargetContinuation: Boolean(targetContinuation),
           suppliedFeishuUrl,
           hasSkill: Boolean(skill),
@@ -750,7 +853,7 @@ export async function startConversationRun(
           !input.attachment_ids?.length &&
           !input.news_edition_id &&
           !input.card_ref &&
-          !input.clarification_of_run_id &&
+          !effectiveInput.clarification_of_run_id &&
           !targetContinuation &&
           !interactiveBrowser &&
           !desktopUse &&
@@ -791,7 +894,7 @@ export async function startConversationRun(
         let frozenMaxMessages: number | undefined;
         let emailWriteTargets: ActiveEmailWriteGrantOption[] | undefined;
         let calendarWriteTarget: ActiveCalendarWriteGrantOption | undefined;
-        if (!isImOrigin && !browserUse && !downloadRequested) {
+        if (!isImOrigin && !browserUse && !desktopUse && !downloadRequested) {
           const emailStanding = deps.emailConnector?.standing;
           if (emailStanding && allowedTools.has('email_search_read')) {
             const frozen = await emailStanding.freezeActiveReadScope(client, ownerId);
@@ -876,6 +979,9 @@ export async function startConversationRun(
           },
           workspaces: workspaceSet.summaries,
           ...(missingPermissions.length ? { missing_permissions: missingPermissions } : {}),
+          ...(desktopUnavailableReason
+            ? { desktop_unavailable_reason: desktopUnavailableReason }
+            : {}),
         });
         const frozenContext = {
           ...(wechatTask === null ? {} : { executionInputText }),
@@ -995,7 +1101,7 @@ export async function startConversationRun(
           !input.attachment_ids?.length &&
           !input.card_ref &&
           !input.news_edition_id &&
-          !input.clarification_of_run_id &&
+          !effectiveInput.clarification_of_run_id &&
           !targetContinuation &&
           reminderDate.source.kind === 'new' &&
           !input.workspace_ids &&

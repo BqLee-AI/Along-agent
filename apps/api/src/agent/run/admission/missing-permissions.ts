@@ -3,14 +3,9 @@ import {
   extractPublicBrowserUrl,
   hasInteractiveBrowserIntent,
   isNegatedOrQuotedUrl,
-  stripQuotedAndBlockquoted,
 } from './browser-trigger.js';
-
-const NEGATION_RE =
-  /(?:不要|不用|不必|不需要|别|切勿|千万别|勿|无需|不再|不想|不能|不准|禁止|严禁|停止|算了|免得)|(?:don't|do\s+not|never|no\s+need\s+to|forbid|avoid)\b/iu;
-const META_RE =
-  /(?:解释|说明|分析|评估|举例|引用|演示|测试|什么是|为什么|啥意思|什么意思|怎么在|如何在|原理|语法|写着|提到|原文)/u;
-const TRAILING_REFUSAL_RE = /(?:算了|不用了|不必了|免了|作罢)\s*$/u;
+import { hasDesktopControlIntent } from './desktop-trigger.js';
+import { matchesPositiveClause, splitClauses } from './text-clauses.js';
 
 // Explicit URL-less interactive website operation requests (strict to avoid Q&A false positives).
 const URLLESS_BROWSER_ZH_RE =
@@ -34,24 +29,6 @@ const WORKSPACE_ZH_RE =
   /(?:(?:读取|查看|搜索|查找|打开|整理|修改|更新|编辑|写入|新建|创建|改一下|查一下)[^\n。！？!?，,]{0,10}(?:登记资料|受管资料|受管文件|工作区(?:文件|资料|目录))|(?:在|从|去)(?:我的)?(?:登记资料|受管资料|工作区)(?:目录|文件)?(?:里|中)?(?:查找|搜索|读取|查看|修改|新建|创建|整理))/u;
 const WORKSPACE_EN_RE =
   /\b(?:read|search|edit|update|list|check)\s+(?:my\s+|the\s+)?(?:registered\s+workspace|managed\s+workspace|workspace\s+files?)\b/iu;
-
-function splitClauses(text: string): string[] {
-  return stripQuotedAndBlockquoted(text)
-    .split(/[。！？!?;；\n,，]+/u)
-    .map((part) => part.trim())
-    .filter(Boolean);
-}
-
-function matchesPositiveClause(clauses: readonly string[], pattern: RegExp): boolean {
-  return clauses.some((clause) => {
-    const match = pattern.exec(clause);
-    if (!match) return false;
-    const prefix = clause.slice(0, match.index);
-    if (NEGATION_RE.test(prefix) || META_RE.test(prefix)) return false;
-    if (TRAILING_REFUSAL_RE.test(clause)) return false;
-    return true;
-  });
-}
 
 export interface DetectMissingPermissionsInput {
   text: string;
@@ -154,6 +131,16 @@ export function detectMissingBotPermissions(
       matchesPositiveClause(clauses, WORKSPACE_EN_RE))
   ) {
     missing.push({ tool_id: 'workspace_read', label: '访问受管资料' });
+  }
+
+  if (
+    !input.hasFiles &&
+    !input.hasAttachments &&
+    !input.hasSkill &&
+    !input.allowedTools.has('desktop_use') &&
+    hasDesktopControlIntent(input.text)
+  ) {
+    missing.push({ tool_id: 'desktop_use', label: '本机桌面操控' });
   }
 
   return missing;

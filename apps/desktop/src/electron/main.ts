@@ -60,6 +60,9 @@ export interface ElectronModule {
   app: ElectronApp;
   Menu: { buildFromTemplate(items: unknown[]): unknown };
   Tray: new (iconPath: string) => ElectronTray;
+  screen?: {
+    getPrimaryDisplay(): { workArea: { x: number; y: number; width: number; height: number } };
+  };
   BrowserWindow?: ElectronOverlayWindowCtor & SkydiveBarWindowCtor & PairingWindowCtor;
   ipcMain?: ElectronIpcMain;
   session?: ElectronSession;
@@ -76,6 +79,7 @@ export type CompanionTrayStatus =
 export interface CompanionClientHandle {
   start(): void;
   stop(): Promise<void>;
+  reconnectNow?(): void;
   pushMicrophonePcm16?(pcm16Bytes: Uint8Array, sampleRate: 16000 | 24000): boolean;
   setMicEnabled?(enabled: boolean): void;
   setMicMode?(mode: SkydiveMicMode): void;
@@ -179,6 +183,7 @@ export async function startElectronCompanion(
         electron.BrowserWindow,
         existsSync(skydivePreloadPath) ? skydivePreloadPath : undefined,
         uiDir,
+        () => electron.screen?.getPrimaryDisplay().workArea,
       )
     : undefined;
   const pairingWindow = electron.BrowserWindow
@@ -199,6 +204,41 @@ export async function startElectronCompanion(
   let screenEnabled = true;
   let activeSkydiveMode: 'skydive_guide' | 'skydive_act' = 'skydive_guide';
   let lastBarSnapshot: SkydiveBarStatusSnapshot | null = null;
+  let activeTranscriptRole: 'user' | 'assistant' | null = null;
+  let activeTranscriptText = '';
+  let activeTranscriptAt = 0;
+
+  const mergeTranscriptChunk = (
+    role: 'user' | 'assistant',
+    chunk: string,
+    isFinal: boolean,
+  ): { role: 'user' | 'assistant'; text: string } => {
+    const now = Date.now();
+    const cleaned = chunk.replace(/\s+/g, ' ');
+    const sameTurn =
+      activeTranscriptRole === role &&
+      activeTranscriptText.length > 0 &&
+      now - activeTranscriptAt < 4500;
+    if (!sameTurn) {
+      activeTranscriptRole = role;
+      activeTranscriptText = cleaned.trimStart();
+    } else if (cleaned.trim().startsWith(activeTranscriptText.trim())) {
+      // Upstream sent cumulative transcript snapshot (e.g. OpenAI `.done`).
+      activeTranscriptText = cleaned.trim();
+    } else if (!isFinal || !activeTranscriptText.endsWith(cleaned.trim())) {
+      // Append incremental delta chunk (Gemini Live streams word/syllable deltas).
+      const prev = activeTranscriptText;
+      const next = cleaned;
+      const needsSpace =
+        /[A-Za-z0-9]$/u.test(prev) && /^[A-Za-z0-9]/u.test(next) && !prev.endsWith(' ');
+      activeTranscriptText = `${prev}${needsSpace ? ' ' : ''}${next}`;
+    }
+    if (activeTranscriptText.length > 220) {
+      activeTranscriptText = activeTranscriptText.slice(-220);
+    }
+    activeTranscriptAt = now;
+    return { role, text: activeTranscriptText.trim() };
+  };
 
   const openPairingDialog = () => {
     pairingWindow?.open({
@@ -273,6 +313,8 @@ export async function startElectronCompanion(
         lastBarSnapshot = null;
       } else if (next === 'paused_by_human' && lastBarSnapshot) {
         syncBar({ ...lastBarSnapshot, pausedByHuman: true, pendingConfirmation: null });
+      } else if (next === 'active' && lastBarSnapshot?.pausedByHuman) {
+        syncBar({ ...lastBarSnapshot, pausedByHuman: false });
       }
       refreshMenu();
     };
@@ -297,11 +339,30 @@ export async function startElectronCompanion(
         driver,
         overlay,
         skydiveHooks: {
-          onSessionLease: (_sessionId, mode) => {
+          onSessionLease: (sessionId, mode) => {
             if (mode === 'skydive_guide' || mode === 'skydive_act') {
               activeSkydiveMode = mode;
+              if (!lastBarSnapshot || lastBarSnapshot.sessionId !== sessionId) {
+                lastBarSnapshot = {
+                  sessionId,
+                  mode,
+                  state: 'connecting',
+                  activeSec: 0,
+                  maxDurationSec: 1800,
+                  remainingDailySec: 3600,
+                  micEnabled,
+                  micMode,
+                  pttActive: false,
+                  screenEnabled,
+                  pausedByHuman: false,
+                  pendingConfirmation: null,
+                };
+              }
             }
             pttActive = false;
+            activeTranscriptRole = null;
+            activeTranscriptText = '';
+            activeTranscriptAt = 0;
           },
           onPttActiveChange: (active) => {
             pttActive = active;
@@ -314,11 +375,20 @@ export async function startElectronCompanion(
           },
           onBargeInClearPlayback: () => {
             skydiveBar?.clearPlayback();
+            if (activeTranscriptRole === 'assistant') {
+              activeTranscriptAt = 0;
+            }
           },
           onStatus: (msg) => {
             const carriedTranscript =
               msg.state === 'ended' ? undefined : (msg.message ?? lastBarSnapshot?.lastTranscript);
-            if (msg.state === 'ended') pttActive = false;
+            const carriedRole =
+              msg.state === 'ended' || msg.message ? undefined : lastBarSnapshot?.transcriptRole;
+            if (msg.state === 'ended') {
+              pttActive = false;
+              activeTranscriptRole = null;
+              activeTranscriptText = '';
+            }
             syncBar({
               sessionId: msg.session_id,
               mode: activeSkydiveMode,
@@ -333,11 +403,18 @@ export async function startElectronCompanion(
               pausedByHuman: status === 'paused_by_human',
               pendingConfirmation: lastBarSnapshot?.pendingConfirmation ?? null,
               ...(carriedTranscript ? { lastTranscript: carriedTranscript } : {}),
+              ...(carriedRole ? { transcriptRole: carriedRole } : {}),
             });
           },
-          onTranscript: (_role, text) => {
+          onTranscript: (role, text, final) => {
             if (!lastBarSnapshot) return;
-            syncBar({ ...lastBarSnapshot, lastTranscript: text });
+            const merged = mergeTranscriptChunk(role, text, final);
+            if (!merged.text) return;
+            syncBar({
+              ...lastBarSnapshot,
+              transcriptRole: merged.role,
+              lastTranscript: merged.text,
+            });
           },
           onConfirmRequest: (req) => {
             if (!lastBarSnapshot) return;
@@ -452,6 +529,21 @@ export async function startElectronCompanion(
       skydiveBar?.clearPlayback();
       void client?.requestEmergencyStop?.();
     });
+    ipc.on('along:skydive:move-by', (_ev, payload) => {
+      const data = (payload ?? {}) as { dx?: number; dy?: number };
+      if (typeof data.dx === 'number' && typeof data.dy === 'number') {
+        skydiveBar?.moveBy(data.dx, data.dy);
+      }
+    });
+    ipc.on('along:skydive:resize-to', (_ev, payload) => {
+      const data = (payload ?? {}) as { width?: number; height?: number };
+      if (typeof data.width === 'number' && typeof data.height === 'number') {
+        skydiveBar?.resizeTo(data.width, data.height);
+      }
+    });
+    ipc.on('along:skydive:set-compact', (_ev, compact) => {
+      skydiveBar?.setCompact(Boolean(compact));
+    });
   }
 
   const dispose = async () => {
@@ -468,6 +560,16 @@ export async function startElectronCompanion(
     tray.setContextMenu(
       electron.Menu.buildFromTemplate([
         { label: `状态: ${status}`, enabled: false },
+        ...(activeConfig && status === 'disconnected'
+          ? [
+              {
+                label: '立即重连',
+                click: () => {
+                  client?.reconnectNow?.();
+                },
+              },
+            ]
+          : []),
         { type: 'separator' },
         {
           label: '配对设置…',

@@ -9,7 +9,7 @@ export function loadHarnessServices(
   // Deployment service budgets are frozen at acceptance and cumulative across
   // approval attempts. The document loop needs more than eight model rounds.
   const maxIterations = Number(environment.HARNESS_MAX_ITERATIONS ?? 24);
-  const maxTokens = Number(environment.HARNESS_MAX_TOKENS ?? 64000);
+  const maxTokens = Number(environment.HARNESS_MAX_TOKENS ?? 512000);
   const autoCompactPlanningTokens = Number(
     environment.HARNESS_AUTO_COMPACT_PLANNING_TOKENS ?? 16384,
   );

@@ -22,7 +22,8 @@ export class RunOwnership {
   private queue: Promise<void> = Promise.resolve();
   private lost = false;
   private closed = false;
-  private readonly onLoss = () => this.lose();
+  private readonly onClientError: (err: Error) => void;
+  private readonly onClientEnd: () => void;
 
   private constructor(
     private readonly client: PoolClient,
@@ -31,8 +32,16 @@ export class RunOwnership {
     private readonly ownerId: string | undefined,
   ) {
     this.signal = this.controller.signal;
-    client.on('error', this.onLoss);
-    client.on('end', this.onLoss);
+    this.onClientError = (err: Error) => {
+      console.error('[run-ownership] pg client error', { runId, message: err.message });
+      this.lose();
+    };
+    this.onClientEnd = () => {
+      if (!this.closed) console.error('[run-ownership] pg client ended unexpectedly', { runId });
+      this.lose();
+    };
+    client.on('error', this.onClientError);
+    client.on('end', this.onClientEnd);
   }
 
   static async tryAcquire(
@@ -70,22 +79,45 @@ export class RunOwnership {
   }
 
   async assert(client: PoolClient, runId: string, attemptId?: string): Promise<void> {
-    if (this.closed || this.lost || client !== this.client || runId !== this.runId)
+    if (this.closed || this.lost || client !== this.client || runId !== this.runId) {
+      console.error('[run-ownership] assert precheck failed', {
+        runId,
+        expectedRunId: this.runId,
+        closed: this.closed,
+        lost: this.lost,
+        clientMatch: client === this.client,
+      });
       throw stateConflict('Run ownership lost');
+    }
     try {
-      const result = await client.query<{ held: boolean }>(
+      const result = await client.query<{ attempt_ok: boolean; lock_ok: boolean }>(
         `SELECT ($1::uuid IS NULL OR EXISTS (
            SELECT 1 FROM run_attempts a
            WHERE a.id=$1 AND a.run_id=$2 AND a.lease_token=$3
-         )) AND EXISTS (
+         )) AS attempt_ok, EXISTS (
            SELECT 1 FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid()
              AND granted AND mode='ExclusiveLock' AND objsubid=2
              AND classid=$4::bigint::oid AND objid=$5::bigint::oid
-         ) AS held`,
+         ) AS lock_ok`,
         [attemptId ?? null, runId, this.token, this.keys[0] >>> 0, this.keys[1] >>> 0],
       );
-      if (!result.rows[0]?.held) throw stateConflict('Run ownership lost');
+      const row = result.rows[0];
+      if (!row?.attempt_ok || !row?.lock_ok) {
+        console.error('[run-ownership] assert query failed', {
+          runId,
+          attemptId: attemptId ?? null,
+          attemptOk: row?.attempt_ok ?? false,
+          lockOk: row?.lock_ok ?? false,
+        });
+        throw stateConflict('Run ownership lost');
+      }
     } catch (error) {
+      if (!(error instanceof ApplicationError)) {
+        console.error('[run-ownership] assert query error', {
+          runId,
+          message: error instanceof Error ? error.message.slice(0, 200) : String(error),
+        });
+      }
       this.lose();
       throw error;
     }
@@ -108,6 +140,10 @@ export class RunOwnership {
       try {
         await this.client.query('BEGIN');
       } catch (error) {
+        console.error('[run-ownership] BEGIN failed', {
+          runId: this.runId,
+          message: error instanceof Error ? error.message.slice(0, 200) : String(error),
+        });
         this.lose();
         options?.onOutcome?.('rolled_back');
         throw error;
@@ -121,7 +157,14 @@ export class RunOwnership {
       } catch (error) {
         // A driver/SQL error can leave the session or the COMMIT outcome
         // uncertain. Domain rejections are safe to roll back and continue.
-        if (!(error instanceof ApplicationError)) this.lose();
+        if (!(error instanceof ApplicationError)) {
+          console.error('[run-ownership] non-ApplicationError in transaction', {
+            runId: this.runId,
+            name: error instanceof Error ? error.name : typeof error,
+            message: error instanceof Error ? error.message.slice(0, 240) : String(error),
+          });
+          this.lose();
+        }
         // Logical fencing can happen while this backend is still connected.
         // Release its row locks before another session accounts for late effects.
         try {
@@ -147,6 +190,10 @@ export class RunOwnership {
         await commitTransaction(this.client);
         options?.onOutcome?.('committed');
       } catch (error) {
+        console.error('[run-ownership] COMMIT failed', {
+          runId: this.runId,
+          message: error instanceof Error ? error.message.slice(0, 200) : String(error),
+        });
         discardAfterCommit(this.client);
         this.lose();
         options?.onOutcome?.(isDefiniteCommitAbort(error) ? 'rolled_back' : 'uncertain_commit');
@@ -173,8 +220,8 @@ export class RunOwnership {
     } catch {
       this.lose();
     } finally {
-      this.client.removeListener('error', this.onLoss);
-      this.client.removeListener('end', this.onLoss);
+      this.client.removeListener('error', this.onClientError);
+      this.client.removeListener('end', this.onClientEnd);
       this.client.release(this.lost);
     }
   }
