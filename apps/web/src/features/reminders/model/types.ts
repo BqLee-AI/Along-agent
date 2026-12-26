@@ -16,6 +16,7 @@ const taskRecordShape = {
   source_approval_id: z.string().nullable(),
   source_invocation_id: z.string().uuid().nullable(),
   schedule_receipt: z.string().nullable(),
+  note: z.string().nullable().optional(),
   time_basis: ElapsedTimeBasisSchema.nullable().optional(),
   display_version: z.literal('elapsed/1').nullable().optional(),
 };

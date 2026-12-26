@@ -1,5 +1,6 @@
 import { z } from 'zod';
 export { CancelBodySchema } from './cancellation/cancel.js';
+export { CreateManualTaskBodySchema, TaskCreationDefaultsSchema } from './manual.js';
 import { ElapsedTimeBasisSchema as timeBasis } from '@along/contracts';
 export const TaskItemSchema = z.object({
   task_id: z.string(),
@@ -15,6 +16,7 @@ export const TaskItemSchema = z.object({
   source_approval_id: z.string().nullable(),
   source_invocation_id: z.string().nullable(),
   schedule_receipt: z.string().nullable(),
+  note: z.string().nullable().optional(),
 });
 export const TaskListSchema = z.object({
   items: z.array(TaskItemSchema),

@@ -2,8 +2,22 @@
 
 import { useEffect, useReducer, useRef, useState, type FormEvent } from 'react';
 import { z } from 'zod';
-import { Plus, RefreshCw } from 'lucide-react';
-import { Badge } from '@lorelum/lumen-ui/components/badge';
+import { motion } from 'motion/react';
+import {
+  AlertTriangle,
+  CalendarClock,
+  ChevronRight,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  Repeat,
+  SkipForward,
+  Square,
+} from 'lucide-react';
+import { Select } from '@lorelum/lumen-ui/components/select';
+import { Checkbox } from '@lorelum/lumen-ui/components/checkbox';
 import {
   RecurringCommandSchema,
   type RecurringCommand,
@@ -12,44 +26,86 @@ import {
 } from '@along/contracts';
 import { ApiReadError } from '@/shared/http/client';
 import { EmptyState, ErrorNotice } from '@/shared/ui/page';
+import { instant, pillSpring, useReducedContentMotion } from '@/shared/ui/content-motion';
 import Link from '@/shell/view/workspace-link';
 import { changeRecurring, listRecurring, recurringError } from '../model/recurring';
-import { taskStateLabel } from '../model/data';
+import { readTaskCreationDefaults } from '../model/manual';
+import { formatFrozenWallTime, formatUtcOffset, taskStateLabel } from '../model/data';
 
 type Action = RecurringCommand['action'];
 type Editor =
   | { action: 'create' }
   | { action: Exclude<Action, 'create'>; series: RecurringReminder };
+
 const states: Record<RecurringReminder['state'], string> = {
   active: '进行中',
   paused: '已暂停',
   completed: '已结束',
   stopped: '已停止',
-  schedule_error: '排期受阻',
+  schedule_error: '需要处理',
 };
+
+const stateBadgeClass: Record<RecurringReminder['state'], string> = {
+  active: 'bg-(--along-selection) text-brand-ink',
+  paused: 'bg-muted text-muted-foreground',
+  completed: 'bg-muted text-muted-foreground',
+  stopped: 'bg-muted text-muted-foreground',
+  schedule_error: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+};
+
 const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const fieldClass =
-  'min-w-0 w-full rounded-lg border border-separator bg-surface px-3 py-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring';
+  'min-w-0 w-full rounded-xl border border-separator bg-surface px-3 py-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring';
+const selectTriggerClass =
+  'along-control h-9.5! min-h-9.5! w-full rounded-xl! border-separator! bg-surface! px-3 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring';
+const selectContentClass = 'z-[60] border border-separator bg-popover! shadow-lg';
 const buttonBase =
-  'along-control inline-flex min-h-9 cursor-pointer items-center justify-center gap-1 rounded-full border px-3 text-xs font-medium hover:border-brand/40 focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50';
-const buttonClass = `${buttonBase} border-separator bg-surface`;
-const primaryClass = `${buttonBase} border-brand bg-brand text-primary-foreground`;
+  'along-control inline-flex min-h-8 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors hover:border-brand/40 focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50';
+const buttonClass = `${buttonBase} border-separator/90 bg-surface text-secondary-foreground hover:text-foreground`;
+const dangerButtonClass = `${buttonBase} border-separator/80 bg-surface text-muted-foreground hover:border-destructive/45 hover:bg-destructive/8 hover:text-destructive`;
+const primaryClass = `${buttonBase} min-h-9 border-brand bg-brand px-3.5 text-primary-foreground hover:opacity-95`;
+
 const actionLabels = {
-  create: '确认创建',
-  replace: '确认替换整组',
+  create: '保存提醒',
+  replace: '保存修改',
   pause: '确认暂停',
   resume: '确认恢复',
   stop: '确认停止',
   skip: '确认跳过',
-  override: '确认单次改期',
+  override: '确认改期',
 } satisfies Record<Action, string>;
-const foldLabels = { ask: '遇重复时刻等待选择', first: '采用第一次出现', second: '采用第二次出现' };
+
+const frequencyItems: Array<{ value: RecurringRule['frequency']; label: string }> = [
+  { value: 'daily', label: '每天' },
+  { value: 'weekly', label: '每周' },
+  { value: 'monthly', label: '每月' },
+];
+
+const foldItems: Array<{ value: RecurringRule['fold']; label: string }> = [
+  { value: 'ask', label: '遇夏令时重复时刻时询问我' },
+  { value: 'first', label: '默认按第一次出现执行' },
+  { value: 'second', label: '默认按第二次出现执行' },
+];
+
+const overrideFoldItems: Array<{ value: 'none' | 'first' | 'second'; label: string }> = [
+  { value: 'none', label: '请选择' },
+  { value: 'first', label: '第一次' },
+  { value: 'second', label: '第二次' },
+];
+
+const endModes = [
+  { value: 'none', label: '永不结束' },
+  { value: 'count', label: '指定次数' },
+  { value: 'until', label: '截止日期' },
+] as const;
+
 const failureLabels: Record<string, string> = {
-  AMBIGUOUS_LOCAL_TIME: '当地时刻出现两次，需要选择。',
-  NONEXISTENT_LOCAL_TIME: '当地时刻不存在，需要调整或跳过。',
-  UNKNOWN_TIMEZONE: '时区不受支持。',
-  TZDB_UNAVAILABLE: '时区规则不可用或超出覆盖范围。',
+  AMBIGUOUS_LOCAL_TIME: '这个时间遇到夏令时回拨，会出现两次，需要选择一次。',
+  NONEXISTENT_LOCAL_TIME: '这个时间在当地因夏令时跳表不存在，需要调整或跳过。',
+  UNKNOWN_TIMEZONE: '不支持该时区，请更换有效时区。',
+  TZDB_UNAVAILABLE: '时区规则暂不可用，请稍后重试。',
 };
+
 const detailSchema = z.object({
   wall_time: z.string().optional(),
   candidates: z
@@ -63,31 +119,30 @@ const detailSchema = z.object({
     .optional(),
 });
 
-function RuleSummary({ rule }: { rule: RecurringRule }) {
+function formatCadence(rule: RecurringRule): string {
   const step = rule.interval ?? 1;
-  const cadence =
-    rule.frequency === 'daily'
-      ? `每 ${step} 天`
-      : rule.frequency === 'weekly'
-        ? `每 ${step} 周 · ${rule.weekdays?.map((day) => weekdays[day - 1]).join('、')}`
-        : `每月 ${rule.day} 日（缺日不排）`;
-  return (
-    <div className="space-y-1 text-sm text-muted-foreground">
-      <p>
-        {cadence} · {rule.time} · {rule.timezone_id}
-      </p>
-      <p>
-        从 {rule.start_local_date} 起 ·{' '}
-        {rule.count
-          ? `共 ${rule.count} 次原槽`
-          : rule.until_local_date
-            ? `截至 ${rule.until_local_date}（含当日）`
-            : '无截止'}{' '}
-        · {foldLabels[rule.fold]} ·{' '}
-        {rule.skip_nonexistent ? '跳过后续不存在时刻' : '遇不存在时刻暂停排期'}
-      </p>
-    </div>
-  );
+  if (rule.frequency === 'daily') {
+    return step === 1 ? '每天' : `每 ${step} 天`;
+  }
+  if (rule.frequency === 'weekly') {
+    const days = [...(rule.weekdays ?? [])].sort((a, b) => a - b);
+    if (step === 1) {
+      if (days.length === 7) return '每天';
+      if (days.length === 5 && days.every((d, i) => d === i + 1)) return '每个工作日';
+      if (days.length === 2 && days[0] === 6 && days[1] === 7) return '每周末';
+      return `每${days.map((day) => weekdays[day - 1]).join('、')}`;
+    }
+    return `每 ${step} 周 · ${days.map((day) => weekdays[day - 1]).join('、')}`;
+  }
+  return `每月 ${rule.day} 日`;
+}
+
+function RuleSummary({ rule }: { rule: RecurringRule }) {
+  const cadence = formatCadence(rule);
+  const parts = [`${cadence} ${rule.time}`, rule.timezone_id];
+  if (rule.count) parts.push(`共 ${rule.count} 次`);
+  else if (rule.until_local_date) parts.push(`至 ${rule.until_local_date}`);
+  return <p className="mt-1 text-xs leading-5 text-muted-foreground">{parts.join(' · ')}</p>;
 }
 
 function SeriesCard({
@@ -102,132 +157,183 @@ function SeriesCard({
   const current = item.current;
   const terminal = item.state === 'completed' || item.state === 'stopped';
   const details = detailSchema.safeParse(item.error?.details);
+  const isActive = item.state === 'active';
+  const rescheduled = current && current.original_slot_wall_time !== current.wall_time;
+
   return (
-    <li className="min-w-0 space-y-3 rounded-[20px] border border-separator bg-surface px-4 py-3.5 shadow-2xs [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="type-title-sm whitespace-pre-wrap">{item.note}</h3>
-        <Badge variant="glass">{states[item.state]}</Badge>
-      </div>
-      <RuleSummary rule={item.rule} />
-      {item.error ? (
-        <div className="rounded-lg border border-separator p-3 text-sm" role="status">
-          <p className="font-medium">
-            排期受阻：{failureLabels[item.error.code] ?? item.error.code}
-          </p>
-          {details.success && details.data.wall_time ? (
-            <p>受阻当地时刻：{details.data.wall_time}</p>
-          ) : null}
-          {details.success &&
-            details.data.candidates?.map((candidate) => (
-              <p key={candidate.fold_choice}>
-                {candidate.fold_choice === 'first' ? '第一次' : '第二次'} · {candidate.fire_at_utc}{' '}
-                · 偏移 {candidate.offset_seconds} 秒
+    <li className="min-w-0">
+      <article className="along-card-interactive min-w-0 space-y-3 rounded-[20px] border border-separator/90 bg-surface p-4 shadow-2xs [overflow-wrap:anywhere]">
+        <div className="flex min-w-0 items-start gap-3">
+          <span
+            aria-hidden="true"
+            className={`mt-0.5 grid size-9 shrink-0 place-items-center rounded-xl ${
+              item.state === 'schedule_error'
+                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                : isActive
+                  ? 'bg-(--along-selection) text-brand-ink'
+                  : 'bg-muted text-muted-foreground'
+            }`}
+          >
+            {item.state === 'schedule_error' ? (
+              <AlertTriangle className="size-4" strokeWidth={1.9} />
+            ) : (
+              <Repeat className="size-4" strokeWidth={1.9} />
+            )}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="type-title-sm whitespace-pre-wrap text-foreground">{item.note}</h3>
+              <span
+                className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium ${stateBadgeClass[item.state]}`}
+              >
+                {states[item.state]}
+              </span>
+            </div>
+            <RuleSummary rule={item.rule} />
+          </div>
+        </div>
+
+        {item.error ? (
+          <div
+            className="space-y-1.5 rounded-xl border border-amber-500/35 bg-amber-500/8 px-3.5 py-2.5 text-xs text-foreground"
+            role="status"
+          >
+            <p className="font-medium text-amber-800 dark:text-amber-300">
+              {failureLabels[item.error.code] ?? item.error.code}
+            </p>
+            {details.success && details.data.wall_time ? (
+              <p className="text-muted-foreground">
+                受影响时间：{formatFrozenWallTime(details.data.wall_time)}
               </p>
-            ))}
-        </div>
-      ) : null}
-      {current ? (
-        <div className="space-y-1 rounded-lg bg-muted/30 p-3 text-sm">
-          <p className="font-medium">
-            {['saved', 'pending_schedule', 'scheduled'].includes(current.state)
-              ? '下一次安排'
-              : '当前实例'}{' '}
-            · {taskStateLabel(current.state)}
+            ) : null}
+            {details.success &&
+              details.data.candidates?.map((candidate) => (
+                <p key={candidate.fold_choice} className="text-muted-foreground">
+                  {candidate.fold_choice === 'first' ? '第一次' : '第二次'} ·{' '}
+                  {formatUtcOffset(candidate.offset_seconds)}（{candidate.fire_at_utc}）
+                </p>
+              ))}
+          </div>
+        ) : null}
+
+        {current ? (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-separator/65 bg-muted/30 px-3.5 py-2.5 text-xs">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <CalendarClock className="size-3.5 shrink-0 text-brand-ink" aria-hidden="true" />
+              <span className="text-muted-foreground">下次提醒</span>
+              {/* Frozen wall time is formatted as plain text; UTC is never used to reconstruct display. */}
+              <time
+                dateTime={current.fire_at_utc}
+                className="font-mono text-sm font-semibold tabular-nums text-foreground"
+              >
+                {formatFrozenWallTime(current.wall_time)}
+              </time>
+              <span className="rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium text-secondary-foreground ring-1 ring-separator/70">
+                {taskStateLabel(current.state)}
+              </span>
+              {rescheduled ? (
+                <span className="text-[11px] text-muted-foreground">
+                  原 {formatFrozenWallTime(current.original_slot_wall_time)}
+                </span>
+              ) : null}
+              {current.fold === 1 ? (
+                <span className="text-[11px] text-muted-foreground">夏令时第二次</span>
+              ) : null}
+            </div>
+            <Link
+              className="inline-flex items-center gap-0.5 text-xs font-medium text-brand-ink hover:underline hover:underline-offset-4"
+              href={`/tasks/${current.task_id}`}
+            >
+              查看详情
+              <ChevronRight className="size-3.5" aria-hidden="true" />
+            </Link>
+          </div>
+        ) : !item.error && !terminal ? (
+          <p className="rounded-xl bg-muted/25 px-3.5 py-2 text-xs text-muted-foreground">
+            {item.state === 'paused' ? '已暂停，恢复后将继续安排下一次提醒' : '暂无待触发提醒'}
           </p>
-          {/* Wall time, offset, and fold are separate frozen facts; UTC is never used to reconstruct display. */}
-          <p>
-            <time dateTime={current.fire_at_utc}>{current.wall_time}</time> ·{' '}
-            {item.rule.timezone_id}
-          </p>
-          <p className="text-muted-foreground">
-            偏移 {current.resolved_utc_offset_seconds} 秒 · 第 {current.fold + 1} 次出现 · 规则版本{' '}
-            {current.tzdb_version}
-          </p>
-          {current.original_slot_wall_time !== current.wall_time && (
-            <p>原槽位：{current.original_slot_wall_time}</p>
-          )}
-          <Link
-            className="font-medium text-brand-ink underline underline-offset-2"
-            href={`/tasks/${current.task_id}`}
-          >
-            查看实例详情
-          </Link>
-        </div>
-      ) : (
-        <p className="text-sm text-muted-foreground">暂无当前实例</p>
-      )}
-      {item.exceptions.length > 0 && (
-        <div className="space-y-1 text-sm">
-          <p className="font-medium">当前规则的单次例外</p>
-          <ul className="space-y-1 text-muted-foreground">
-            {item.exceptions.map((exception) => (
-              <li key={exception.original_slot_wall_time}>
-                {exception.original_slot_wall_time} ·{' '}
-                {exception.kind === 'skip'
-                  ? '跳过'
-                  : exception.kind === 'override'
-                    ? `改期至 ${exception.wall_time}`
-                    : '待按原时间重建'}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {!terminal && (
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            className={buttonClass}
-            disabled={disabled}
-            onClick={() => open('skip')}
-          >
-            跳过单次
-          </button>
-          <button
-            type="button"
-            className={buttonClass}
-            disabled={disabled}
-            onClick={() => open('override')}
-          >
-            单次改期
-          </button>
-          <button
-            type="button"
-            className={buttonClass}
-            disabled={disabled}
-            onClick={() => open('replace')}
-          >
-            编辑整组
-          </button>
-          {item.state === 'paused' ? (
+        ) : null}
+
+        {item.exceptions.length > 0 && (
+          <div className="space-y-1 rounded-xl border border-separator/60 bg-muted/20 px-3.5 py-2 text-xs">
+            <p className="font-medium text-secondary-foreground">单次调整</p>
+            <ul className="space-y-0.5 text-muted-foreground">
+              {item.exceptions.map((exception) => (
+                <li key={exception.original_slot_wall_time}>
+                  {formatFrozenWallTime(exception.original_slot_wall_time)} ·{' '}
+                  {exception.kind === 'skip'
+                    ? '已跳过'
+                    : exception.kind === 'override' && exception.wall_time
+                      ? `改至 ${formatFrozenWallTime(exception.wall_time)}`
+                      : '待按原时间恢复'}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {!terminal && (
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-separator/65 pt-3">
             <button
               type="button"
               className={buttonClass}
               disabled={disabled}
-              onClick={() => open('resume')}
+              onClick={() => open('skip')}
             >
-              恢复整组
+              <SkipForward className="size-3.5" aria-hidden="true" />
+              跳过下次
             </button>
-          ) : (
             <button
               type="button"
               className={buttonClass}
               disabled={disabled}
-              onClick={() => open('pause')}
+              onClick={() => open('override')}
             >
-              暂停整组
+              <CalendarClock className="size-3.5" aria-hidden="true" />
+              改期一次
             </button>
-          )}
-          <button
-            type="button"
-            className={buttonClass}
-            disabled={disabled}
-            onClick={() => open('stop')}
-          >
-            停止整组
-          </button>
-        </div>
-      )}
+            <button
+              type="button"
+              className={buttonClass}
+              disabled={disabled}
+              onClick={() => open('replace')}
+            >
+              <Pencil className="size-3.5" aria-hidden="true" />
+              编辑
+            </button>
+            {item.state === 'paused' ? (
+              <button
+                type="button"
+                className={buttonClass}
+                disabled={disabled}
+                onClick={() => open('resume')}
+              >
+                <Play className="size-3.5" aria-hidden="true" />
+                恢复
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={buttonClass}
+                disabled={disabled}
+                onClick={() => open('pause')}
+              >
+                <Pause className="size-3.5" aria-hidden="true" />
+                暂停
+              </button>
+            )}
+            <button
+              type="button"
+              className={`${dangerButtonClass} ml-auto`}
+              disabled={disabled}
+              onClick={() => open('stop')}
+            >
+              <Square className="size-3" aria-hidden="true" />
+              停止
+            </button>
+          </div>
+        )}
+      </article>
     </li>
   );
 }
@@ -247,22 +353,46 @@ function RecurringEditor({
   cancel: () => void;
   clearError: () => void;
 }) {
+  const reduced = useReducedContentMotion();
   const series = 'series' in editor ? editor.series : undefined;
   const initial = series?.rule;
+  const [defaultWeekday, setDefaultWeekday] = useState(1);
+  const [defaultDayOfMonth, setDefaultDayOfMonth] = useState(1);
   const [note, setNote] = useState(series?.note ?? '');
   const [rule, setRule] = useState<RecurringRule>(
     initial
       ? { ...initial, interval: initial.interval ?? 1 }
       : {
           start_local_date: '',
-          time: '',
-          timezone_id: '',
+          time: '09:00',
+          timezone_id: 'Asia/Shanghai',
           frequency: 'daily',
           interval: 1,
           fold: 'ask',
         },
   );
-  const [end, setEnd] = useState(
+  const touchedRef = useRef({
+    startDate: Boolean(initial),
+    timezone: Boolean(initial),
+  });
+  useEffect(() => {
+    if (initial) return;
+    const ac = new AbortController();
+    void readTaskCreationDefaults(ac.signal).then((loaded) => {
+      if (ac.signal.aborted || !loaded) return;
+      setDefaultWeekday(loaded.today_weekday);
+      setDefaultDayOfMonth(loaded.today_day_of_month);
+      setRule((prev) => ({
+        ...prev,
+        start_local_date: touchedRef.current.startDate
+          ? prev.start_local_date
+          : loaded.today_local_date,
+        timezone_id: touchedRef.current.timezone ? prev.timezone_id : loaded.timezone_id,
+      }));
+    });
+    return () => ac.abort();
+  }, [initial]);
+  const [end, setEnd] = useState<'none' | 'count' | 'until'>(
     initial?.count ? 'count' : initial?.until_local_date ? 'until' : 'none',
   );
   const blocked = detailSchema.safeParse(series?.error?.details);
@@ -323,7 +453,10 @@ function RecurringEditor({
       ...(rule.skip_nonexistent !== undefined ? { skip_nonexistent: rule.skip_nonexistent } : {}),
     };
     // Canonical wall strings carry no device-zone conversion. The server validates real slots and resolves UTC.
-    const wallString = (value: string) => (value.length === 16 ? `${value}:00` : value);
+    const wallString = (value: string) => {
+      const normalized = value.trim().replace(' ', 'T');
+      return normalized.length === 16 ? `${normalized}:00` : normalized;
+    };
     const target = series ? { series_id: series.series_id, revision: series.revision } : {};
     const command = RecurringCommandSchema.safeParse({
       idempotency_key: crypto.randomUUID(),
@@ -334,67 +467,66 @@ function RecurringEditor({
       ...(action === 'override' ? { wall_time: wallString(wall), ...(fold ? { fold } : {}) } : {}),
     });
     if (!command.success) {
-      setValidation('请核对提醒内容、当地日期、时刻、时区、重复规则与结束条件。');
+      setValidation('请检查提醒内容、开始日期、时间、时区与重复设置是否填写完整。');
       return;
     }
     setValidation('');
     send(command.data);
   }
+
   const title =
     action === 'create'
       ? '新建重复提醒'
       : action === 'replace'
-        ? '编辑整组'
+        ? '编辑重复提醒'
         : action === 'skip'
-          ? '跳过单次'
+          ? '跳过本次提醒'
           : action === 'override'
             ? '单次改期'
             : action === 'pause'
-              ? '暂停整组'
+              ? '暂停重复提醒'
               : action === 'resume'
-                ? '恢复整组'
-                : '停止整组';
+                ? '恢复重复提醒'
+                : '停止重复提醒';
+
   return (
     <form
       onSubmit={submit}
-      className="space-y-4 rounded-[20px] border border-brand/40 bg-surface p-4 [overflow-wrap:anywhere]"
+      className="along-reveal space-y-4 rounded-[20px] border border-brand/35 bg-surface p-4 shadow-sm [overflow-wrap:anywhere]"
       aria-label={title}
     >
       <div>
         <h3 className="type-title-sm" ref={heading} tabIndex={-1}>
           {title}
         </h3>
-        {series && (
-          <p className="text-sm text-muted-foreground">
-            {series.note} · 修订 {series.revision}
-          </p>
-        )}
+        {series && <p className="mt-0.5 text-xs text-muted-foreground">{series.note}</p>}
       </div>
-      <fieldset disabled={busy} className="min-w-0 space-y-3 text-sm">
+      <fieldset disabled={busy} className="min-w-0 space-y-3.5 text-sm">
         {editingRule && (
           <>
-            {action === 'replace' && (
-              <div className="rounded-lg border border-separator p-3 text-muted-foreground">
-                <p>替换整组将撤下原当前安排，并使以下原规则的单次例外失效。历史仍保留。</p>
-                {series?.exceptions.length ? (
-                  <ul className="mt-1 list-inside list-disc">
-                    {series.exceptions.map((e) => (
-                      <li key={e.original_slot_wall_time}>
-                        {e.original_slot_wall_time} ·{' '}
-                        {e.kind === 'skip' ? '跳过' : (e.wall_time ?? '待重建')}
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p>无单次例外。</p>
-                )}
+            {action === 'replace' && series?.exceptions.length ? (
+              <div className="rounded-xl border border-separator/80 bg-muted/25 p-3 text-xs text-muted-foreground">
+                <p>修改整组规则后，以下之前的单次调整将会失效（历史记录仍会保留）：</p>
+                <ul className="mt-1 list-inside list-disc">
+                  {series.exceptions.map((e) => (
+                    <li key={e.original_slot_wall_time}>
+                      {formatFrozenWallTime(e.original_slot_wall_time)} ·{' '}
+                      {e.kind === 'skip'
+                        ? '已跳过'
+                        : e.wall_time
+                          ? `改至 ${formatFrozenWallTime(e.wall_time)}`
+                          : '待恢复'}
+                    </li>
+                  ))}
+                </ul>
               </div>
-            )}
-            <label className="block space-y-1">
+            ) : null}
+            <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
               提醒内容
-              <textarea
+              <input
                 required
                 maxLength={2000}
+                placeholder="例如：写周报、吃药、交房租"
                 className={fieldClass}
                 value={note}
                 onChange={(e) => {
@@ -404,18 +536,47 @@ function RecurringEditor({
               />
             </label>
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="block space-y-1">
-                起算当地日期
-                <input
-                  required
-                  type="date"
-                  className={fieldClass}
-                  value={rule.start_local_date}
-                  onChange={(e) => updateRule({ start_local_date: e.target.value })}
-                />
-              </label>
-              <label className="block space-y-1">
-                当地时刻
+              <div className="block space-y-1.5">
+                <span
+                  id="recurring-frequency-label"
+                  className="block text-xs font-medium text-muted-foreground"
+                >
+                  重复频率
+                </span>
+                <Select
+                  items={frequencyItems}
+                  value={rule.frequency}
+                  disabled={busy}
+                  onValueChange={(value) => {
+                    if (value === 'daily' || value === 'weekly' || value === 'monthly') {
+                      updateRule({
+                        frequency: value,
+                        ...(value === 'weekly' && !rule.weekdays?.length
+                          ? { weekdays: [defaultWeekday] }
+                          : {}),
+                        ...(value === 'monthly' && !rule.day ? { day: defaultDayOfMonth } : {}),
+                      });
+                    }
+                  }}
+                >
+                  <Select.Trigger
+                    aria-labelledby="recurring-frequency-label"
+                    variant="glass"
+                    className={selectTriggerClass}
+                  >
+                    <Select.Value />
+                  </Select.Trigger>
+                  <Select.Content className={selectContentClass}>
+                    {frequencyItems.map((item) => (
+                      <Select.Item key={item.value} value={item.value}>
+                        {item.label}
+                      </Select.Item>
+                    ))}
+                  </Select.Content>
+                </Select>
+              </div>
+              <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+                提醒时间
                 <input
                   required
                   type="time"
@@ -424,202 +585,255 @@ function RecurringEditor({
                   onChange={(e) => updateRule({ time: e.target.value })}
                 />
               </label>
-              <label className="block space-y-1">
-                冻结时区
+            </div>
+            {rule.frequency === 'monthly' && (
+              <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+                每月日期
                 <input
+                  type="number"
+                  min={1}
+                  max={31}
                   required
                   className={fieldClass}
-                  placeholder="Asia/Shanghai"
-                  value={rule.timezone_id}
-                  onChange={(e) => updateRule({ timezone_id: e.target.value })}
+                  value={rule.day ?? ''}
+                  onChange={(e) =>
+                    updateRule({ day: e.target.value ? Number(e.target.value) : undefined })
+                  }
                 />
               </label>
-              <label className="block space-y-1">
-                重复频率
-                <select
-                  className={fieldClass}
-                  value={rule.frequency}
-                  onChange={(e) =>
-                    updateRule({ frequency: e.target.value as RecurringRule['frequency'] })
-                  }
-                >
-                  <option value="daily">每天</option>
-                  <option value="weekly">每周</option>
-                  <option value="monthly">每月</option>
-                </select>
-              </label>
-              {rule.frequency !== 'monthly' ? (
-                <label className="block space-y-1">
-                  重复间隔
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    required
-                    className={fieldClass}
-                    value={rule.interval ?? ''}
-                    onChange={(e) =>
-                      updateRule({ interval: e.target.value ? Number(e.target.value) : undefined })
-                    }
-                  />
-                </label>
-              ) : (
-                <label className="block space-y-1">
-                  每月日期
-                  <input
-                    type="number"
-                    min={1}
-                    max={31}
-                    required
-                    className={fieldClass}
-                    value={rule.day ?? ''}
-                    onChange={(e) =>
-                      updateRule({ day: e.target.value ? Number(e.target.value) : undefined })
-                    }
-                  />
-                </label>
-              )}
-            </div>
+            )}
             {rule.frequency === 'weekly' && (
-              <fieldset className="min-w-0 space-y-2 rounded-lg border border-separator p-3">
-                <legend>选择星期</legend>
-                <div className="flex flex-wrap gap-2">
+              <div className="space-y-2 rounded-xl border border-separator/80 bg-muted/15 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">选择星期</span>
                   <button
                     type="button"
-                    className={buttonClass}
+                    className="along-control cursor-pointer rounded-full border border-separator/85 bg-surface px-2.5 py-0.5 text-[11px] font-medium text-secondary-foreground hover:border-brand/40 hover:text-brand-ink"
                     onClick={() => updateRule({ weekdays: [1, 2, 3, 4, 5] })}
                   >
                     工作日
                   </button>
-                  {weekdays.map((label, i) => (
-                    <label
-                      key={label}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-separator px-2 py-1"
-                    >
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {weekdays.map((label, i) => {
+                    const dayNum = i + 1;
+                    const active = rule.weekdays?.includes(dayNum) ?? false;
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          updateRule({
+                            weekdays: active
+                              ? (rule.weekdays ?? []).filter((day) => day !== dayNum)
+                              : [...(rule.weekdays ?? []), dayNum].sort((a, b) => a - b),
+                          })
+                        }
+                        className={`along-control cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                          active
+                            ? 'border-brand/45 bg-(--along-selection) text-brand-ink shadow-2xs'
+                            : 'border-separator/85 bg-surface text-secondary-foreground hover:border-brand/35 hover:text-foreground'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            <details className="along-disclosure rounded-xl border border-separator/75 bg-muted/20 px-3.5 py-2.5 text-xs">
+              <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
+                更多设置（{rule.start_local_date || '今天'} 开始 · {rule.timezone_id || '选择时区'}
+                {end === 'count' && rule.count
+                  ? ` · 共 ${rule.count} 次`
+                  : end === 'until' && rule.until_local_date
+                    ? ` · 至 ${rule.until_local_date}`
+                    : ' · 永不结束'}
+                ）
+              </summary>
+              <div className="mt-3 space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+                    开始日期
+                    <input
+                      required
+                      type="date"
+                      className={fieldClass}
+                      value={rule.start_local_date}
+                      onChange={(e) => {
+                        touchedRef.current.startDate = true;
+                        updateRule({ start_local_date: e.target.value });
+                      }}
+                    />
+                  </label>
+                  <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+                    时区
+                    <input
+                      required
+                      className={fieldClass}
+                      placeholder="Asia/Shanghai"
+                      value={rule.timezone_id}
+                      onChange={(e) => {
+                        touchedRef.current.timezone = true;
+                        updateRule({ timezone_id: e.target.value });
+                      }}
+                    />
+                  </label>
+                  {rule.frequency !== 'monthly' ? (
+                    <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+                      间隔
                       <input
-                        type="checkbox"
-                        checked={rule.weekdays?.includes(i + 1) ?? false}
+                        type="number"
+                        min={1}
+                        step={1}
+                        required
+                        className={fieldClass}
+                        value={rule.interval ?? ''}
                         onChange={(e) =>
                           updateRule({
-                            weekdays: e.target.checked
-                              ? [...(rule.weekdays ?? []), i + 1].sort((a, b) => a - b)
-                              : (rule.weekdays ?? []).filter((day) => day !== i + 1),
+                            interval: e.target.value ? Number(e.target.value) : undefined,
                           })
                         }
                       />
-                      {label}
                     </label>
-                  ))}
+                  ) : null}
                 </div>
-              </fieldset>
-            )}
-            <p className="text-muted-foreground">
-              时区固定，不跟随设备。工作日仅为周一至周五，不含调休规则。每月缺日不计次。
-            </p>
-            <fieldset className="min-w-0 space-y-2 rounded-lg border border-separator p-3">
-              <legend>结束条件（按原槽计数）</legend>
-              <div className="flex flex-wrap gap-3">
-                {[
-                  ['none', '不设截止'],
-                  ['count', '指定次数'],
-                  ['until', '当地截止日'],
-                ].map(([value, label]) => (
-                  <label key={value} className="inline-flex items-center gap-1.5">
-                    <input
-                      type="radio"
-                      name="recurring-end"
-                      checked={end === value}
-                      onChange={() => {
-                        setEnd(value!);
-                        clearError();
+                <div className="space-y-2.5">
+                  <span className="block text-xs font-medium text-muted-foreground">结束方式</span>
+                  <div className="inline-flex rounded-full border border-separator/80 bg-surface/80 p-0.5">
+                    {endModes.map((mode) => {
+                      const active = end === mode.value;
+                      return (
+                        <button
+                          key={mode.value}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => {
+                            setEnd(mode.value);
+                            clearError();
+                          }}
+                          className={`relative cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                            active
+                              ? 'text-brand-ink'
+                              : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          {active ? (
+                            <motion.span
+                              layoutId="recurring-end-mode-pill"
+                              transition={reduced ? instant : pillSpring}
+                              className="absolute inset-0 rounded-full bg-(--along-selection)"
+                            />
+                          ) : null}
+                          <span className="relative z-10">{mode.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {end === 'count' && (
+                    <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+                      提醒次数
+                      <input
+                        required
+                        type="number"
+                        min={1}
+                        step={1}
+                        className={fieldClass}
+                        value={rule.count ?? ''}
+                        onChange={(e) =>
+                          updateRule({ count: e.target.value ? Number(e.target.value) : undefined })
+                        }
+                      />
+                    </label>
+                  )}
+                  {end === 'until' && (
+                    <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+                      截止日期
+                      <input
+                        required
+                        type="date"
+                        min={rule.start_local_date}
+                        className={fieldClass}
+                        value={rule.until_local_date ?? ''}
+                        onChange={(e) => updateRule({ until_local_date: e.target.value })}
+                      />
+                    </label>
+                  )}
+                </div>
+                <div className="space-y-2.5 border-t border-separator/60 pt-2.5">
+                  <div className="space-y-1.5">
+                    <span
+                      id="recurring-fold-label"
+                      className="block text-xs font-medium text-muted-foreground"
+                    >
+                      夏令时重复时刻处理
+                    </span>
+                    <Select
+                      items={foldItems}
+                      value={rule.fold}
+                      disabled={busy}
+                      onValueChange={(value) => {
+                        if (value === 'ask' || value === 'first' || value === 'second') {
+                          updateRule({ fold: value });
+                        }
                       }}
+                    >
+                      <Select.Trigger
+                        aria-labelledby="recurring-fold-label"
+                        variant="glass"
+                        className={selectTriggerClass}
+                      >
+                        <Select.Value />
+                      </Select.Trigger>
+                      <Select.Content className={selectContentClass}>
+                        {foldItems.map((item) => (
+                          <Select.Item key={item.value} value={item.value}>
+                            {item.label}
+                          </Select.Item>
+                        ))}
+                      </Select.Content>
+                    </Select>
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-2.5 text-muted-foreground">
+                    <Checkbox
+                      checked={rule.skip_nonexistent ?? false}
+                      onCheckedChange={(checked) =>
+                        updateRule({ skip_nonexistent: checked === true })
+                      }
                     />
-                    {label}
+                    <span>遇到夏令时跳表不存在的时刻时自动跳过</span>
                   </label>
-                ))}
+                </div>
               </div>
-              {end === 'count' && (
-                <label className="block space-y-1">
-                  原槽次数
-                  <input
-                    required
-                    type="number"
-                    min={1}
-                    step={1}
-                    className={fieldClass}
-                    value={rule.count ?? ''}
-                    onChange={(e) =>
-                      updateRule({ count: e.target.value ? Number(e.target.value) : undefined })
-                    }
-                  />
-                </label>
-              )}
-              {end === 'until' && (
-                <label className="block space-y-1">
-                  截止当地日期
-                  <input
-                    required
-                    type="date"
-                    min={rule.start_local_date}
-                    className={fieldClass}
-                    value={rule.until_local_date ?? ''}
-                    onChange={(e) => updateRule({ until_local_date: e.target.value })}
-                  />
-                </label>
-              )}
-            </fieldset>
-            <fieldset className="min-w-0 space-y-2 rounded-lg border border-separator p-3">
-              <legend>夏令时</legend>
-              <label className="block space-y-1">
-                重复当地时刻
-                <select
-                  className={fieldClass}
-                  value={rule.fold}
-                  onChange={(e) => updateRule({ fold: e.target.value as RecurringRule['fold'] })}
-                >
-                  {Object.entries(foldLabels).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex items-start gap-2">
-                <input
-                  type="checkbox"
-                  checked={rule.skip_nonexistent ?? false}
-                  onChange={(e) => updateRule({ skip_nonexistent: e.target.checked })}
-                />
-                跳过以后不存在的当地时刻（首槽仍须有效）
-              </label>
-            </fieldset>
+            </details>
           </>
         )}
         {editingSlot && (
           <>
-            <p className="text-muted-foreground">
-              仅改变指定原槽位，不改变整组。可输入尚未物化的原槽位；时区仍为{' '}
-              {series?.rule.timezone_id}。
+            <p className="text-xs text-muted-foreground">
+              仅调整这一次提醒，不影响后续周期（时区保持 {series?.rule.timezone_id}）。
             </p>
-            <label className="block space-y-1">
-              原槽位
+            <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+              原提醒时间
               <input
                 required
                 className={fieldClass}
                 value={original}
-                placeholder="2027-01-04T09:00:00"
+                placeholder="2027-01-04 09:00"
                 onChange={(e) => updateSlot(e.target.value)}
               />
             </label>
             {action === 'override' && (
               <>
-                <label className="block space-y-1">
-                  改后当地时刻
+                <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+                  改至时间
                   <input
                     required
                     className={fieldClass}
                     value={wall}
-                    placeholder="2027-01-04T10:00:00"
+                    placeholder="2027-01-04 10:00"
                     onChange={(e) => {
                       setWall(e.target.value);
                       setFold('');
@@ -627,37 +841,66 @@ function RecurringEditor({
                     }}
                   />
                 </label>
-                <label className="block space-y-1">
-                  单次重复时刻选择
-                  <select
-                    className={fieldClass}
-                    value={fold}
-                    onChange={(e) => {
-                      setFold(e.target.value as typeof fold);
-                      clearError();
-                    }}
-                  >
-                    <option value="">未选择</option>
-                    <option value="first">第一次</option>
-                    <option value="second">第二次</option>
-                  </select>
-                </label>
+                {candidates ? (
+                  <div className="space-y-1.5">
+                    <span
+                      id="recurring-override-fold-label"
+                      className="block text-xs font-medium text-muted-foreground"
+                    >
+                      夏令时重复时刻选择
+                    </span>
+                    <Select
+                      items={overrideFoldItems}
+                      value={fold || 'none'}
+                      disabled={busy}
+                      onValueChange={(value) => {
+                        setFold(value === 'first' || value === 'second' ? value : '');
+                        clearError();
+                      }}
+                    >
+                      <Select.Trigger
+                        aria-labelledby="recurring-override-fold-label"
+                        variant="glass"
+                        className={selectTriggerClass}
+                      >
+                        <Select.Value />
+                      </Select.Trigger>
+                      <Select.Content className={selectContentClass}>
+                        {overrideFoldItems.map((item) => (
+                          <Select.Item key={item.value} value={item.value}>
+                            {item.label}
+                          </Select.Item>
+                        ))}
+                      </Select.Content>
+                    </Select>
+                  </div>
+                ) : null}
               </>
             )}
           </>
         )}
-        {action === 'pause' && <p>撤下当前未触发实例，暂停后续安排。</p>}
-        {action === 'resume' && <p>仅重新安排未来有效槽位，不补跑暂停期间错过的提醒。</p>}
+        {action === 'pause' && (
+          <p className="text-xs text-muted-foreground">暂停后不再继续提醒，后续可随时恢复。</p>
+        )}
+        {action === 'resume' && (
+          <p className="text-xs text-muted-foreground">
+            恢复后将按原计划继续下一次提醒，不会补发暂停期间错过的提醒。
+          </p>
+        )}
         {action === 'stop' && (
-          <p className="font-medium">永久停止后续安排，无法恢复。已经发生的事实和历史仍保留。</p>
+          <p className="text-xs font-medium text-foreground">
+            停止后将不再提醒且无法恢复，历史记录仍会保留。
+          </p>
         )}
         {candidates && (editingRule || action === 'override') && (
-          <div className="space-y-2 rounded-lg border border-separator p-3">
-            <p>服务端返回的重复时刻候选：</p>
+          <div className="space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/8 p-3 text-xs">
+            <p className="font-medium text-amber-800 dark:text-amber-300">
+              该时刻遇到夏令时回拨，请选择具体时间：
+            </p>
             {candidates.map((c) => (
               <div key={c.fold_choice} className="flex flex-wrap items-center gap-2">
-                <span>
-                  {c.fire_at_utc} · 偏移 {c.offset_seconds} 秒
+                <span className="text-muted-foreground">
+                  {formatUtcOffset(c.offset_seconds)} · {c.fire_at_utc}
                 </span>
                 <button
                   type="button"
@@ -678,18 +921,18 @@ function RecurringEditor({
         )}
         {validation && <ErrorNotice message={validation} />}
         {error ? <ErrorNotice message={recurringError(error)} /> : null}
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2 pt-1">
           <button className={primaryClass} type="submit">
-            {busy ? '正在提交…' : actionLabels[action]}
+            {busy ? '正在保存…' : actionLabels[action]}
           </button>
           <button className={buttonClass} type="button" onClick={cancel}>
-            返回列表
+            取消
           </button>
         </div>
       </fieldset>
       {busy && (
-        <p role="status" className="text-sm text-muted-foreground">
-          正在提交…
+        <p role="status" className="text-xs text-muted-foreground">
+          正在保存…
         </p>
       )}
     </form>
@@ -752,7 +995,7 @@ export function RecurringScreen() {
           : [receipt, ...(value ?? [])],
       );
       setEditor(null);
-      setNotice('已记录变更。实例排期、撤销和接收状态以实际回执为准。');
+      setNotice('已保存更改。');
       reload();
     } catch (problem) {
       setWriteError(problem);
@@ -765,12 +1008,12 @@ export function RecurringScreen() {
     <section aria-labelledby="recurring-heading" className="along-stagger min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="recurring-heading" className="type-label-sm tracking-wide text-muted-foreground">
-          重复提醒列表
+          重复提醒
         </h2>
         <div className="flex flex-wrap gap-2">
           <button type="button" className={buttonClass} disabled={loading || busy} onClick={reload}>
             <RefreshCw className="size-3.5" aria-hidden="true" />
-            刷新重复提醒
+            刷新
           </button>
           <button
             type="button"
@@ -783,11 +1026,8 @@ export function RecurringScreen() {
           </button>
         </div>
       </div>
-      <p className="text-sm text-muted-foreground">
-        按本人确认的当地日历重复提醒，只安排下一有效实例，不运行模型，不补跑错过的期次。
-      </p>
       {notice && (
-        <p role="status" className="text-sm text-brand-ink">
+        <p role="status" className="along-toast-enter text-xs font-medium text-brand-ink">
           {notice}
         </p>
       )}
@@ -806,15 +1046,15 @@ export function RecurringScreen() {
       )}
       {error ? <ErrorNotice message={recurringError(error)} /> : null}
       {loading ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          正在读取重复提醒…
+        <p role="status" className="text-xs text-muted-foreground">
+          正在加载…
         </p>
       ) : null}
       {items?.length === 0 && (
         <EmptyState title="暂无重复提醒" description="新建每天、每周或每月的固定提醒。" />
       )}
       {items?.length ? (
-        <ul className="space-y-2.5">
+        <ul className="along-stagger space-y-2.5">
           {items.map((item) => (
             <SeriesCard
               key={item.series_id}

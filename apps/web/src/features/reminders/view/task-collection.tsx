@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Clock3,
   History,
+  Plus,
   XCircle,
   type LucideIcon,
 } from 'lucide-react';
@@ -17,7 +18,13 @@ import { Button } from '@lorelum/lumen-ui/components/button';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { WorkspaceEmpty } from '@/shared/ui/workspace-icons';
 import type { TaskListItem } from '../model/types';
-import { TaskListPageSchema, taskListRequest, taskStateLabel } from '../model/data';
+import {
+  formatFrozenWallTime,
+  TaskListPageSchema,
+  taskListRequest,
+  taskScheduleSummary,
+  taskStateLabel,
+} from '../model/data';
 import type { PageSnapshot, TaskFilter } from '../model/data';
 import { PageControls, ResourceError, TaskState } from './resource-ui';
 import { ElapsedBasis } from './elapsed-basis';
@@ -26,6 +33,7 @@ import {
   type ObservedTaskUpdate,
   type ReminderDialogTab,
 } from './reminder-detail-dialog';
+import { QuickReminderForm } from './quick-reminder-form';
 import { useReminderPages } from '../viewmodel/use-reminder-pages';
 
 const taskIdentity = (task: TaskListItem) => task.task_id;
@@ -96,9 +104,13 @@ export function TaskCollection({
   const [taskOverrides, setTaskOverrides] = useState<
     Record<string, { state: string; schedule_receipt?: string | null }>
   >({});
+  const [creating, setCreating] = useState(false);
+  const [createdItems, setCreatedItems] = useState<TaskListItem[]>([]);
+  const [notice, setNotice] = useState('');
 
   useEffect(() => {
     setTaskOverrides({});
+    setCreatedItems([]);
   }, [initial]);
 
   const handleTaskObserved = useCallback((update: ObservedTaskUpdate) => {
@@ -134,32 +146,74 @@ export function TaskCollection({
     prevInitialTaskIdRef.current = initialTaskId;
   }, [initialTaskId, initialDialogTab]);
 
-  const activePreview =
-    dialogState && page
-      ? (() => {
-          const found = page.items.find((item) => item.task_id === dialogState.taskId);
-          if (!found) return null;
-          const override = taskOverrides[found.task_id];
-          if (!override) return found;
-          return {
-            ...found,
-            state: override.state,
-            schedule_receipt:
-              override.schedule_receipt !== undefined
-                ? override.schedule_receipt
-                : found.schedule_receipt,
-          };
-        })()
-      : null;
+  const mergedItems = (() => {
+    const base = page?.items ?? [];
+    if (!createdItems.length) return base;
+    const seen = new Set(base.map((item) => item.task_id));
+    const extras = createdItems.filter((item) => !seen.has(item.task_id));
+    return [...extras, ...base];
+  })();
+
+  const activePreview = dialogState
+    ? (() => {
+        const found = mergedItems.find((item) => item.task_id === dialogState.taskId);
+        if (!found) return null;
+        const override = taskOverrides[found.task_id];
+        if (!override) return found;
+        return {
+          ...found,
+          state: override.state,
+          schedule_receipt:
+            override.schedule_receipt !== undefined
+              ? override.schedule_receipt
+              : found.schedule_receipt,
+        };
+      })()
+    : null;
 
   return (
     <div className="min-w-0 space-y-4" aria-busy={busy}>
+      {!index ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="type-label-sm tracking-wide text-muted-foreground">一次性提醒</span>
+          <button
+            type="button"
+            disabled={creating}
+            onClick={() => {
+              setCreating(true);
+              setNotice('');
+            }}
+            className="along-control inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-brand bg-brand px-3.5 text-xs font-medium text-primary-foreground hover:opacity-95 disabled:opacity-50"
+          >
+            <Plus className="size-3.5" aria-hidden="true" />
+            新建提醒
+          </button>
+        </div>
+      ) : null}
+      {notice ? (
+        <p role="status" className="along-toast-enter text-xs font-medium text-brand-ink">
+          {notice}
+        </p>
+      ) : null}
+      {creating ? (
+        <QuickReminderForm
+          onCreated={(created) => {
+            setCreatedItems((prev) => [
+              created,
+              ...prev.filter((x) => x.task_id !== created.task_id),
+            ]);
+            setCreating(false);
+            setNotice('提醒已创建。');
+          }}
+          onCancel={() => setCreating(false)}
+        />
+      ) : null}
       {index && (
         <p className="text-[13px] leading-5 text-muted-foreground">
           当前获取的提醒范围。选择一项才读取其事件，不代表全局活动。
         </p>
       )}
-      {page?.items.length === 0 ? (
+      {mergedItems.length === 0 && page ? (
         index ? (
           <WorkspaceEmpty
             icon={CalendarDays}
@@ -179,14 +233,14 @@ export function TaskCollection({
               {status === 'all' ? '暂无提醒' : '此状态暂无提醒'}
             </p>
             <p className="mt-1 text-[11px] text-muted-foreground">
-              在对话中告诉助理需要提醒的事项，创建后会显示在这里。
+              点右上角「新建提醒」手动添加，或直接在对话里告诉助手。
             </p>
           </div>
         )
       ) : null}
-      {page && page.items.length > 0 && !index ? (
+      {mergedItems.length > 0 && !index ? (
         <ul className="along-stagger space-y-2.5">
-          {page.items.map((task) => {
+          {mergedItems.map((task) => {
             const override = taskOverrides[task.task_id];
             const effectiveState = override?.state ?? task.state;
             const effectiveReceipt =
@@ -197,7 +251,10 @@ export function TaskCollection({
             const Icon = visual.icon;
             return (
               <li key={task.task_id} className="min-w-0">
-                <article className="along-card-interactive group relative rounded-[20px] border border-separator/90 bg-surface p-4 shadow-2xs">
+                <article
+                  data-task-id={task.task_id}
+                  className="along-card-interactive group relative rounded-[20px] border border-separator/90 bg-surface p-4 shadow-2xs"
+                >
                   <div className="flex min-w-0 items-start gap-3">
                     <span
                       className={`mt-0.5 grid size-9 shrink-0 place-items-center rounded-xl ${visual.ring}`}
@@ -213,8 +270,8 @@ export function TaskCollection({
                           onClick={() => setDialogState({ taskId: task.task_id, tab: 'overview' })}
                           className="cursor-pointer text-left focus-visible:outline-none after:absolute after:inset-0 after:rounded-[20px] focus-visible:after:ring-2 focus-visible:after:ring-ring"
                         >
-                          <span className="font-mono text-sm font-semibold tabular-nums text-foreground group-hover:text-brand-ink">
-                            {task.fire_at_local}
+                          <span className="text-sm font-semibold text-foreground group-hover:text-brand-ink">
+                            {task.note?.trim() || formatFrozenWallTime(task.fire_at_local)}
                           </span>
                         </button>
                         <span
@@ -225,15 +282,21 @@ export function TaskCollection({
                       </div>
 
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                        {task.note?.trim() ? (
+                          <>
+                            <span className="font-mono tabular-nums text-secondary-foreground">
+                              {formatFrozenWallTime(task.fire_at_local)}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                          </>
+                        ) : null}
                         <span>{task.timezone_id}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono text-[11px]">#{task.task_id.slice(0, 8)}</span>
                       </div>
                       <ElapsedBasis basis={task.time_basis} />
 
                       <div className="mt-3 flex items-center justify-between gap-2 border-t border-separator/65 pt-2.5">
                         <span className="text-[11px] text-muted-foreground">
-                          {effectiveReceipt ? '已登记调度回执' : '无调度回执'}
+                          {taskScheduleSummary(effectiveState, effectiveReceipt)}
                         </span>
                         <div className="relative z-10 flex items-center gap-1.5">
                           <button
@@ -242,7 +305,7 @@ export function TaskCollection({
                             className="along-control inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-separator/85 bg-surface px-2.5 text-[11px] font-medium text-secondary-foreground hover:border-brand/40 hover:bg-(--along-selection)/45 hover:text-brand-ink"
                           >
                             <History className="size-3" aria-hidden="true" />
-                            提醒事件
+                            记录
                           </button>
                           <span
                             className="inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-brand-ink"
@@ -272,7 +335,9 @@ export function TaskCollection({
                     </span>
                     <div className="min-w-0">
                       <p className="flex flex-wrap items-center gap-2 text-sm leading-5 font-semibold">
-                        <span className="font-mono tabular-nums">{task.fire_at_local}</span>
+                        <span className="font-mono tabular-nums">
+                          {formatFrozenWallTime(task.fire_at_local)}
+                        </span>
                         {selectedId === task.task_id ? (
                           <Badge variant="glass" color="primary">
                             当前任务

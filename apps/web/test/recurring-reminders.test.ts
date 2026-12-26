@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import type { RecurringCommand, RecurringReminder } from '@along/contracts';
-import { RecurringScreen } from '../src/features/reminders/view/recurring-screen';
 import { clickButtonByText, setControlValue, withTestDom } from './helpers/dom';
 import { errorEnvelope, meEnvelope, okEnvelope } from './helpers/envelopes';
 
@@ -44,17 +43,16 @@ test('recurring list shows frozen wall time, state, timezone and instance link e
         ok({ items: [{ ...sample, current: { ...sample.current!, fire_at_utc: fire } }] }),
     },
     async ({ dom }) => {
+      const { RecurringScreen } = await import('../src/features/reminders/view/recurring-screen');
       const { container } = await dom.mount(createElement(RecurringScreen));
       const time = () => container.querySelector('time');
-      expect(time()?.textContent).toBe(sample.current!.wall_time);
+      expect(time()?.textContent).toBe('2027-01-04 09:00');
       expect(time()?.getAttribute('datetime')).toBe(fire);
       expect(container.textContent).toContain('America/New_York');
-      expect(container.textContent).toContain('-18000');
-      expect(container.textContent).toContain('fixture-v1');
       expect(container.querySelector(`a[href="/tasks/${taskId}"]`)).not.toBeNull();
       fire = '2027-01-05T03:50:00Z';
-      await clickButtonByText(container, '刷新重复提醒');
-      expect(time()?.textContent).toBe(sample.current!.wall_time);
+      await clickButtonByText(container, '刷新');
+      expect(time()?.textContent).toBe('2027-01-04 09:00');
       expect(time()?.getAttribute('datetime')).toBe(fire);
     },
   );
@@ -120,6 +118,7 @@ test('explicit management commands preserve original slot, revision and idempote
       },
     },
     async ({ dom, page }) => {
+      const { RecurringScreen } = await import('../src/features/reminders/view/recurring-screen');
       const { container } = await dom.mount(createElement(RecurringScreen));
       const click = (name: string) => clickButtonByText(container, name);
       async function fill(name: string, value: string) {
@@ -130,26 +129,52 @@ test('explicit management commands preserve original slot, revision and idempote
         if (!input) throw new Error(`missing field ${name}`);
         await setControlValue(page, input as unknown as HTMLInputElement, value);
       }
+      async function selectOption(labelId: string, optionLabel: string) {
+        const flush = async () => {
+          for (let i = 0; i < 4; i++) {
+            await act(async () => {
+              await Promise.resolve();
+              await new Promise((r) => setTimeout(r, 10));
+            });
+          }
+        };
+        const trigger = container.querySelector<HTMLElement>(
+          `button[aria-labelledby="${labelId}"]`,
+        );
+        if (!trigger) throw new Error(`missing select ${labelId}`);
+        await act(async () => {
+          trigger.click();
+        });
+        await flush();
+        const option = [...page.document.querySelectorAll('[role="option"]')].find((el) =>
+          el.textContent?.includes(optionLabel),
+        ) as unknown as HTMLElement | undefined;
+        if (!option) throw new Error(`missing option ${optionLabel}`);
+        await act(async () => {
+          option.click();
+        });
+        await flush();
+      }
       await click('新建重复提醒');
       await fill('提醒内容', sample.note);
-      await fill('起算当地日期', '2027-01-04');
-      await fill('当地时刻', '09:00');
-      await fill('冻结时区', sample.rule.timezone_id);
-      await fill('重复频率', 'weekly');
+      await fill('开始日期', '2027-01-04');
+      await fill('提醒时间', '09:00');
+      await fill('时区', sample.rule.timezone_id);
+      await selectOption('recurring-frequency-label', '每周');
       await click('工作日');
-      await click('确认创建');
+      await click('保存提醒');
       expect(submissions).toHaveLength(1);
-      await click('确认创建');
+      await click('保存提醒');
       expect(submissions[1]).toEqual(submissions[0]);
       expect(submissions[1]).toMatchObject({
         action: 'create',
         note: sample.note,
         rule: sample.rule,
       });
-      await click('单次改期');
-      await fill('原槽位', '2027-01-06T09:00:00');
-      await fill('改后当地时刻', '2027-01-08T10:00:00');
-      await click('确认单次改期');
+      await click('改期一次');
+      await fill('原提醒时间', '2027-01-06T09:00:00');
+      await fill('改至时间', '2027-01-08T10:00:00');
+      await click('确认改期');
       expect(submissions[2]).toMatchObject({
         action: 'override',
         series_id: seriesId,
@@ -157,7 +182,7 @@ test('explicit management commands preserve original slot, revision and idempote
         original_slot_wall_time: '2027-01-06T09:00:00',
         wall_time: '2027-01-08T10:00:00',
       });
-      await click('跳过单次');
+      await click('跳过下次');
       await click('确认跳过');
       expect(submissions[3]).toMatchObject({
         action: 'skip',
@@ -165,16 +190,16 @@ test('explicit management commands preserve original slot, revision and idempote
         revision: 1,
         original_slot_wall_time: sample.current!.original_slot_wall_time,
       });
-      await click('暂停整组');
+      await click('暂停');
       await click('确认暂停');
-      await click('恢复整组');
+      await click('恢复');
       await click('确认恢复');
-      await click('编辑整组');
+      await click('编辑');
       expect(container.textContent).toContain('失效');
-      expect(container.textContent).toContain('2027-01-04T09:00:00');
+      expect(container.textContent).toContain('2027-01-04 09:00');
       await fill('提醒内容', '核对新账单');
-      await click('确认替换整组');
-      await click('停止整组');
+      await click('保存修改');
+      await click('停止');
       expect(submissions).toHaveLength(7);
       await click('确认停止');
       expect(submissions.map((x) => x.action)).toEqual([
@@ -191,9 +216,7 @@ test('explicit management commands preserve original slot, revision and idempote
       expect(new Set(submissions.slice(1).map((x) => x.idempotency_key)).size).toBe(7);
       expect(container.textContent).toContain('已停止');
       expect(
-        [...container.querySelectorAll('button')].some(
-          (button) => button.textContent === '恢复整组',
-        ),
+        [...container.querySelectorAll('button')].some((button) => button.textContent === '恢复'),
       ).toBe(false);
     },
   );
@@ -227,23 +250,24 @@ test('ambiguous time retains actual two candidates and retry uses explicit choic
       },
     },
     async ({ dom, page }) => {
+      const { RecurringScreen } = await import('../src/features/reminders/view/recurring-screen');
       const { container } = await dom.mount(createElement(RecurringScreen));
       const click = (label: string) => clickButtonByText(container, label);
-      await click('单次改期');
+      await click('改期一次');
       const field = [...container.querySelectorAll('label')]
-        .find((x) => x.textContent === '改后当地时刻')
+        .find((x) => x.textContent === '改至时间')
         ?.querySelector('input');
       if (!field) throw new Error('missing wall time');
       await setControlValue(page, field as unknown as HTMLInputElement, '2027-11-07T01:30:00');
-      await click('确认单次改期');
+      await click('确认改期');
       expect(container.textContent).toContain(candidates[0]!.fire_at_utc);
       expect(container.textContent).toContain(candidates[1]!.fire_at_utc);
       await click('选择第二次');
-      await click('确认单次改期');
+      await click('确认改期');
       expect(commands[1]).toMatchObject({ action: 'override', fold: 'second' });
       expect(commands[1]?.idempotency_key).not.toBe(commands[0]?.idempotency_key);
       expect(container.textContent).toContain('请重新读取记录。');
-      expect(container.querySelector('time')?.textContent).toBe(sample.current!.wall_time);
+      expect(container.querySelector('time')?.textContent).toBe('2027-01-04 09:00');
     },
   );
 });
@@ -296,18 +320,19 @@ test('a blocked sequence exposes actual candidates without a current instance an
       },
     },
     async ({ dom }) => {
+      const { RecurringScreen } = await import('../src/features/reminders/view/recurring-screen');
       const { container } = await dom.mount(createElement(RecurringScreen));
       expect(command).toBeUndefined();
-      expect(container.textContent).toContain('排期受阻');
-      expect(container.textContent).toContain(blockedWall);
+      expect(container.textContent).toContain('需要处理');
+      expect(container.textContent).toContain('2027-11-07 01:30');
       expect(container.querySelector('time')).toBeNull();
-      await clickButtonByText(container, '单次改期');
+      await clickButtonByText(container, '改期一次');
       await clickButtonByText(container, '选择第二次');
-      await clickButtonByText(container, '返回列表');
+      await clickButtonByText(container, '取消');
       expect(command).toBeUndefined();
-      await clickButtonByText(container, '单次改期');
+      await clickButtonByText(container, '改期一次');
       await clickButtonByText(container, '选择第二次');
-      await clickButtonByText(container, '确认单次改期');
+      await clickButtonByText(container, '确认改期');
       expect(command).toMatchObject({
         action: 'override',
         series_id: seriesId,
@@ -319,7 +344,7 @@ test('a blocked sequence exposes actual candidates without a current instance an
       expect(container.querySelector('time')?.getAttribute('datetime')).toBe(
         '2027-11-07T06:30:00Z',
       );
-      expect(container.textContent).not.toContain('排期受阻');
+      expect(container.textContent).not.toContain('需要处理');
     },
   );
 });

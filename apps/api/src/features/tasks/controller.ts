@@ -22,6 +22,8 @@ import {
   listTasksForOwner,
   applyRecurringReminder,
   listRecurringReminders,
+  createManualReminder,
+  readTaskCreationDefaults,
 } from './public.js';
 import * as model from './model.js';
 const recurringPath = '/api/v1/recurring-reminders';
@@ -86,6 +88,35 @@ export function createTaskController(
       async ({ actor, request, requestId }) =>
         okEnvelope(await listTasksForOwner(deps, actor.ownerId, queryOf(request)), requestId),
       { response: responses(model.TaskListSchema) },
+    )
+    .post(
+      '/api/v1/tasks',
+      async ({ actor, request, requestId }) => {
+        const transaction = viewer(actor);
+        if (!expectedOrigin || request.headers.get('origin') !== expectedOrigin)
+          throw forbidden('Origin mismatch');
+        const parsed = model.CreateManualTaskBodySchema.safeParse(await parse({ request }));
+        if (!parsed.success)
+          throw validationError(parsed.error.issues[0]?.message ?? '请检查提醒内容与时间。');
+        return okEnvelope(
+          await transaction((client) =>
+            createManualReminder(client, actor.ownerId, parsed.data, deps.timeContext),
+          ),
+          requestId,
+        );
+      },
+      { parse: 'none', response: responses(model.TaskItemSchema) },
+    )
+    .get(
+      '/api/v1/tasks/defaults',
+      async ({ actor, requestId }) =>
+        okEnvelope(
+          await viewer(actor)((client) =>
+            readTaskCreationDefaults(client, actor.ownerId, deps.timeContext),
+          ),
+          requestId,
+        ),
+      { response: responses(model.TaskCreationDefaultsSchema) },
     )
     .get(
       '/api/v1/tasks/:id',

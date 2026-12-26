@@ -246,32 +246,26 @@ describe('Web Playwright critical user journeys', () => {
       // Verify the task and its exact frozen wall time appear in /tasks list first.
       await page.goto(`${harness.info.webUrl}/tasks`);
       const workspaceBody = page.getByTestId('workspace-body');
-      const taskCard = workspaceBody
-        .locator('article')
-        .filter({ hasText: `#${taskId.slice(0, 8)}` })
-        .first();
+      const taskCard = workspaceBody.locator(`article[data-task-id="${taskId}"]`).first();
       await taskCard.waitFor({ state: 'visible' });
-      expect(await taskCard.textContent()).toContain(frozenWallTime);
+      const displayWallTime = frozenWallTime.slice(0, 16);
+      expect(await taskCard.textContent()).toContain(displayWallTime);
 
       // Open the independent reminder detail panel, inspect frozen wall time and origin, and cancel explicitly.
-      await taskCard.getByRole('button', { name: frozenWallTime }).click();
+      await taskCard.locator('button').first().click();
       const detailDialog = page.getByTestId('reminder-detail-dialog');
       await detailDialog.waitFor({ state: 'visible' });
       await detailDialog
         .getByRole('heading', { name: frozenWallTime, exact: true })
         .waitFor({ state: 'visible' });
       await detailDialog.getByText('Asia/Shanghai · 冻结提醒').waitFor({ state: 'visible' });
-      await detailDialog
-        .getByText('本人委托直接创建', { exact: true })
-        .waitFor({ state: 'visible' });
+      await detailDialog.getByText('由助手直接创建', { exact: true }).waitFor({ state: 'visible' });
 
       await detailDialog.getByRole('button', { name: '取消这条提醒', exact: true }).click();
       await detailDialog.getByRole('button', { name: '确认取消此提醒', exact: true }).click();
 
       // Verify UI reports an accepted cancellation receipt (never fabricating cancelled if pending).
-      await detailDialog
-        .getByText(/取消请求已接受|已取得取消完成回执/)
-        .waitFor({ state: 'visible' });
+      await detailDialog.getByText(/已提交取消申请|提醒已取消/).waitFor({ state: 'visible' });
 
       const persistedTask = await pollUntil(async () => {
         const task = await harness.control.readTask(taskId);

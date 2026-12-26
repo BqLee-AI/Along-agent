@@ -9,6 +9,8 @@ import {
   createTaskWithinTransaction,
   readCreatedTaskReceipt,
 } from '../../src/features/tasks/create.js';
+import { createManualReminder, readTaskCreationDefaults } from '../../src/features/tasks/manual.js';
+import { loadTimeContext } from '../../src/features/time/public.js';
 import { getTaskNotificationSource } from '../../src/features/tasks/notification-source.js';
 import { runSchedulePhase } from '../../src/features/tasks/scheduler/schedule.js';
 import { getTaskDetail, listTasksForOwner } from '../../src/features/tasks/read/queries.js';
@@ -476,5 +478,62 @@ maybe('task creation provenance', () => {
          DROP FUNCTION cross_creation_fire_time(); DROP SEQUENCE creation_clock_crossing`,
       );
     }
+  });
+
+  it('creates a manual one-time reminder idempotently via time-core and rejects mismatched replay', async () => {
+    const ownerId = randomUUID();
+    await pool.query(
+      "INSERT INTO users(id, display_name, auth_email, timezone_id) VALUES($1, 'Manual Tester', $2, 'Asia/Shanghai')",
+      [ownerId, `manual-${ownerId}@example.com`],
+    );
+    const time = loadTimeContext('fixture-v1');
+    const defaults = await withClient(pool, (client) =>
+      readTaskCreationDefaults(client, ownerId, time),
+    );
+    expect(defaults.timezone_id).toBe('Asia/Shanghai');
+    expect(defaults.today_local_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(defaults.presets.tomorrow_morning).toMatch(/^\d{4}-\d{2}-\d{2}T09:00$/);
+
+    const key = randomUUID();
+    const targetWall = `${defaults.presets.tomorrow_morning}:00`;
+    const payload = {
+      idempotency_key: key,
+      note: '下午 3 点开项目例会',
+      wall_time: targetWall,
+      timezone_id: 'Asia/Shanghai',
+    };
+    const first = await withTransaction(pool, (client) =>
+      createManualReminder(client, ownerId, payload, time),
+    );
+    expect(first).toMatchObject({
+      state: 'saved',
+      fire_at_local: targetWall,
+      timezone_id: 'Asia/Shanghai',
+      note: '下午 3 点开项目例会',
+      source_approval_id: null,
+      source_invocation_id: null,
+    });
+    expect(await ownerEffects(pool, ownerId)).toEqual({ tasks: 1, events: 1, commands: 1 });
+
+    // Exact replay returns the same task without creating a duplicate.
+    const replay = await withTransaction(pool, (client) =>
+      createManualReminder(client, ownerId, payload, time),
+    );
+    expect(replay.task_id).toBe(first.task_id);
+    expect(await ownerEffects(pool, ownerId)).toEqual({ tasks: 1, events: 1, commands: 1 });
+
+    // Reusing the same idempotency_key with different content fails closed with conflict.
+    await expect(
+      withTransaction(pool, (client) =>
+        createManualReminder(client, ownerId, { ...payload, note: '另一件事' }, time),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
+
+    const list = await listTasksForOwner({ pool }, ownerId, {});
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0]).toMatchObject({
+      task_id: first.task_id,
+      note: '下午 3 点开项目例会',
+    });
   });
 });

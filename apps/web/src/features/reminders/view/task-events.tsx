@@ -13,7 +13,7 @@ import {
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { EmptyState } from '@/shared/ui/page';
 import type { TaskEventItem } from '../model/types';
-import { TaskEventsPageSchema, taskEventsRequest } from '../model/data';
+import { formatFrozenUtc, TaskEventsPageSchema, taskEventsRequest } from '../model/data';
 import type { PageSnapshot } from '../model/data';
 import { PageControls, ResourceError } from './resource-ui';
 import { useReminderPages } from '../viewmodel/use-reminder-pages';
@@ -25,11 +25,11 @@ const EVENT_META: Record<
   { label: string; icon: LucideIcon; tone: 'ok' | 'warn' | 'danger' | 'muted' }
 > = {
   created: { label: '提醒已创建', icon: Bell, tone: 'ok' },
-  scheduled: { label: '已登记调度', icon: CheckCircle2, tone: 'ok' },
-  fired: { label: '已记录触发', icon: Clock3, tone: 'ok' },
+  scheduled: { label: '已排期', icon: CheckCircle2, tone: 'ok' },
+  fired: { label: '已触发', icon: Clock3, tone: 'ok' },
   missed: { label: '已错过', icon: AlertTriangle, tone: 'danger' },
-  cancel_requested: { label: '已请求取消', icon: AlertTriangle, tone: 'warn' },
-  cancelled: { label: '已撤销', icon: XCircle, tone: 'muted' },
+  cancel_requested: { label: '已申请取消', icon: AlertTriangle, tone: 'warn' },
+  cancelled: { label: '已取消', icon: XCircle, tone: 'muted' },
   reconciliation_run: { label: '对账记录', icon: RefreshCw, tone: 'muted' },
 };
 
@@ -67,14 +67,15 @@ export function TaskEvents({
       aria-busy={busy}
     >
       {!embedded && (
-        <div className="space-y-1.5">
-          <h2 id="events-heading" className="flex items-center gap-2 text-base font-semibold">
-            <History className="size-4.5 text-brand-ink" aria-hidden="true" />
-            提醒事件记录
+        <div className="flex items-center justify-between gap-2">
+          <h2
+            id="events-heading"
+            className="flex items-center gap-1.5 type-label-sm text-muted-foreground"
+          >
+            <History className="size-3.5 text-brand-ink" aria-hidden="true" />
+            状态记录
           </h2>
-          <p className="max-w-3xl text-xs leading-5 text-muted-foreground">
-            按服务端只追加记录展示，不代表用户已收到或看过通知。
-          </p>
+          <span className="text-[11px] text-muted-foreground">仅记录已发生的系统步骤</span>
         </div>
       )}
       {embedded && (
@@ -110,29 +111,29 @@ export function TaskEvents({
                 >
                   <Icon className="size-3.5" strokeWidth={2} />
                 </span>
-                <div className="min-w-0 flex-1 rounded-2xl border border-separator/85 bg-surface px-4 py-3 shadow-2xs">
+                <div className="min-w-0 flex-1 rounded-2xl border border-separator/85 bg-surface px-3.5 py-2.5 shadow-2xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-xs font-semibold text-foreground">{meta.label}</h3>
-                      <span className="rounded-md bg-muted/75 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                        {event.type}
-                      </span>
-                    </div>
+                    <h3 className="text-xs font-semibold text-foreground">{meta.label}</h3>
                     <time
-                      className="text-[11px] tabular-nums text-muted-foreground"
+                      className="font-mono text-[11px] tabular-nums text-muted-foreground"
                       dateTime={event.recorded_at_utc}
                     >
-                      {event.recorded_at_utc}
+                      {formatFrozenUtc(event.recorded_at_utc)}
                     </time>
                   </div>
-                  <p className="mt-1.5 whitespace-pre-wrap text-xs leading-5 text-secondary-foreground">
-                    {event.evidence_ref || '服务端记录（无外部凭据）'}
-                  </p>
-                  <details className="along-disclosure mt-2 text-xs text-muted-foreground">
-                    <summary className="cursor-pointer py-1">
-                      技术信息 · v{event.state_version}
-                    </summary>
-                    <dl className="mt-1.5 space-y-1 font-mono text-[11px]">
+                  <details className="along-disclosure mt-1.5 text-[11px] text-muted-foreground">
+                    <summary className="cursor-pointer py-0.5">技术信息</summary>
+                    <dl className="mt-1 space-y-0.5 font-mono text-[11px]">
+                      <div>
+                        <dt className="inline text-muted-foreground">type: </dt>
+                        <dd className="inline">{event.type}</dd>
+                      </div>
+                      {event.evidence_ref ? (
+                        <div>
+                          <dt className="inline text-muted-foreground">evidence: </dt>
+                          <dd className="inline select-text">{event.evidence_ref}</dd>
+                        </div>
+                      ) : null}
                       <div>
                         <dt className="inline text-muted-foreground">event_id: </dt>
                         <dd className="inline select-text">{event.event_id}</dd>

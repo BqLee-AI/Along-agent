@@ -22,6 +22,13 @@
       "when": 1798186800000,
       "tag": "0002_model_provider_realtime_protocol",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798258000000,
+      "tag": "0003_manual_one_time_reminders",
+      "breakpoints": true
     }
   ]
 }

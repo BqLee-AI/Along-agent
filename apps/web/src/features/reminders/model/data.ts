@@ -1,6 +1,11 @@
 import { EnvelopeSchema } from '@along/contracts';
 import { z } from 'zod';
 import { requireClientSession } from '@/shared/session/navigation';
+import {
+  formatFrozenUtc,
+  formatFrozenWallTime,
+  formatUtcOffset,
+} from '@/shared/time/frozen-format';
 import type { ApiResult } from '@/shared/http/result';
 import { api } from '@/shared/http/eden';
 import type { ApiClient, JsonCall, JsonResult } from '@/shared/http/eden';
@@ -20,18 +25,37 @@ export type TaskFilter = (typeof taskStates)[number];
 const stateLabels: Record<string, string> = {
   all: '全部状态',
   saved: '已保存',
-  pending_schedule: '待调度登记',
-  scheduled: '已登记调度',
+  pending_schedule: '排期中',
+  scheduled: '已排期',
   fired: '已触发',
   missed: '已错过',
-  cancel_pending: '取消待回执',
+  cancel_pending: '取消中',
   cancelled: '已取消',
 };
+
+export { formatFrozenUtc, formatFrozenWallTime, formatUtcOffset };
 export function taskFilter(value: unknown): TaskFilter {
   return taskStates.includes(value as TaskFilter) ? (value as TaskFilter) : 'all';
 }
 export function taskStateLabel(state: string): string {
   return Object.hasOwn(stateLabels, state) ? stateLabels[state]! : state;
+}
+export function taskScheduleSummary(
+  state: string,
+  scheduleReceipt: string | null | undefined,
+): string {
+  switch (state) {
+    case 'cancelled':
+      return '已取消排期';
+    case 'cancel_pending':
+      return '取消处理中';
+    case 'fired':
+      return '已触发';
+    case 'missed':
+      return '已错过触发窗口';
+    default:
+      return scheduleReceipt ? '已确认排期' : '等待确认排期';
+  }
 }
 export function cancellationAllowed(state: string): boolean {
   return state === 'saved' || state === 'pending_schedule' || state === 'scheduled';
