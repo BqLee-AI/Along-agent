@@ -103,21 +103,22 @@ export function composerBlockedReason(input: {
   eligibilityReason: string | null;
   idleBlockedReason?: string | null;
 }): string | null {
-  if (input.effectsUnknown) return '原操作效果未知，不能重新发送；请只读核对。';
+  if (input.effectsUnknown) {
+    return '上次操作状态未确认，为防止重复执行已暂停发送，请新建对话。';
+  }
   if (input.reading) return '正在读取会话…';
-  if (input.run?.status === 'paused' || input.runs.some((run) => run.status === 'paused'))
-    return '原运行已暂停，请明确继续或停止。';
-  if (
-    input.run?.status === 'suspended_approval' ||
-    input.runs.some((run) => run.status === 'suspended_approval')
-  )
-    return '请先审阅并明确继续原运行，不能另发消息绕过等待点。';
-  if (
-    input.streaming ||
-    input.run?.status === 'running' ||
-    input.runs.some((run) => run.status === 'running')
-  )
-    return null;
+  if (input.run?.status === 'paused') return null;
+  if (input.runs.some((run) => run.status === 'paused')) {
+    return '当前会话还有暂停中的任务，请先继续或停止后再发送。';
+  }
+  if (input.run?.status === 'suspended_approval') return null;
+  if (input.runs.some((run) => run.status === 'suspended_approval')) {
+    return '当前会话有待审批的操作，请先处理后再发送。';
+  }
+  if (input.streaming || input.run?.status === 'running') return null;
+  if (input.runs.some((run) => run.status === 'running')) {
+    return '当前会话还有正在运行的任务，请等待完成或停止后再发送。';
+  }
   if (input.ambiguous) return '请选择一次时刻，再明确提交。';
   return input.idleBlockedReason ?? (input.active ? input.eligibilityReason : null);
 }

@@ -32,6 +32,7 @@ export const settingsGroups = [
     items: [
       { href: '/skills', label: '技能' },
       { href: '/connectors', label: '连接应用' },
+      { href: '/mcp', label: 'MCP 服务' },
       { href: '/channels', label: '聊天工具' },
       { href: '/devices', label: '设备' },
     ],

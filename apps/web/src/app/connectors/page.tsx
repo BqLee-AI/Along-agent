@@ -13,7 +13,7 @@ export default async function ConnectorsPage({
 }) {
   const { app, open } = await searchParams;
   if (app === 'email') return <EmailConnectionScreen />;
-  if (app === 'mcp') return <McpServerScreen />;
+  if (app === 'mcp') return <McpServerScreen showBackToConnectors />;
   if (app === 'desktop') return <DesktopPairingPanel showBackToConnectors />;
   if (app === 'feishu') return <FeishuConnectionScreen />;
   if (app === 'tencent-docs') return <TencentDocsConnectionScreen />;

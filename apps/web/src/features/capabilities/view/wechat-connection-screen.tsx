@@ -4,10 +4,11 @@ import Image from 'next/image';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
-  AlertCircle,
   AlertTriangle,
   ArrowLeft,
   Ban,
+  Bell,
+  Bot,
   Check,
   CheckCircle2,
   LoaderCircle,
@@ -21,8 +22,10 @@ import {
 import { AnimatePresence, motion, useIsPresent, usePresenceData } from 'motion/react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
+import { Select } from '@lorelum/lumen-ui/components/select';
+import { Switch } from '@lorelum/lumen-ui/components/switch';
 import { ApiReadError } from '@/shared/http/client';
-import { instant, useReducedContentMotion } from '@/shared/ui/content-motion';
+import { instant, softSpring, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { ErrorNotice, PageHeading } from '@/shared/ui/page';
 import {
   listWechatBots,
@@ -95,9 +98,9 @@ const pairLabels: Record<PairStatus, string> = {
 };
 
 const testLabels: Record<WechatTestStatus, string> = {
-  accepted: '微信已受理测试消息，请在微信中查看。',
-  failed: '微信未受理测试消息。',
-  unknown: '无法确认微信是否受理，请先在微信中查看。',
+  accepted: '测试消息已发出，请在微信查看。',
+  failed: '发送失败，请稍后重试。',
+  unknown: '状态暂未确认，请先在微信查看。',
 };
 
 const failureMessage = (failure: unknown) =>
@@ -459,10 +462,8 @@ export function WechatConnectionScreen() {
           approval_notice:
             sourceKind === 'approval_notice' ? saved.enabled : (prev?.approval_notice ?? false),
         }));
-        const label = sourceKind === 'reminder' ? '提醒微信外推' : '审批待确认通知';
-        setMessage(
-          saved.enabled ? `已开启${label}（仅对后续新触发或新审批生效）。` : `已关闭${label}。`,
-        );
+        const label = sourceKind === 'reminder' ? '到点提醒' : '审批通知';
+        setMessage(saved.enabled ? `已开启${label}。` : `已关闭${label}。`);
       } catch (failure) {
         if (signal.aborted) return;
         if (
@@ -515,11 +516,7 @@ export function WechatConnectionScreen() {
         if (signal.aborted) return;
         setInbound(saved);
         if (saved.default_bot_id) setSelectedBotId(saved.default_bot_id);
-        setMessage(
-          saved.enabled
-            ? '已开启双向微信对话（仅限本人私聊，不支持回复确认审批）。'
-            : '已关闭双向微信对话。',
-        );
+        setMessage(saved.enabled ? '已开启微信聊天。' : '已关闭微信聊天。');
       } catch (failure) {
         if (signal.aborted) return;
         if (
@@ -579,35 +576,28 @@ export function WechatConnectionScreen() {
   }
 
   const subtitle = bindingId
-    ? '已绑定微信，可按需开启简报、提醒与审批通知推送'
+    ? '已绑定 · 支持提醒通知与私聊对话'
     : bindingId === null
-      ? '扫码绑定微信，在微信接收你开启的通知与简报'
+      ? '扫码绑定，接收提醒通知或私聊助手'
       : error
         ? '状态暂不可用，请重试'
-        : '正在检查微信连接状态…';
+        : '正在检查连接状态…';
 
   return (
     <div className="along-stagger w-full min-w-0 space-y-5">
-      <PageHeading title="聊天工具" description="绑定常用聊天工具，在微信接收每日简报。" />
+      <PageHeading title="聊天工具" description="绑定微信，接收提醒通知或直接私聊助手。" />
 
       <section aria-labelledby="channels-heading" className="space-y-3">
         <h2 id="channels-heading" className="type-label-sm text-muted-foreground">
-          消息通道 · 仅发送你订阅的内容
+          已接入通道
         </h2>
 
         {!dialogOpen && bindingId === undefined && error && (
-          <div
-            role="alert"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3"
-          >
-            <div className="flex min-w-0 items-center gap-2 text-destructive">
-              <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
-              <p className="type-body-sm">{error}</p>
-            </div>
+          <ErrorNotice message={error}>
             <Button type="button" variant="glass" size="sm" onClick={readStatusAgain}>
               重新读取
             </Button>
-          </div>
+          </ErrorNotice>
         )}
 
         {!dialogOpen && message && (
@@ -638,7 +628,7 @@ export function WechatConnectionScreen() {
                 onClick={openManage}
                 className={manageChipClass}
               >
-                <span className="size-1.5 rounded-full bg-(--brand)" aria-hidden="true" />
+                <span className="along-presence-dot" aria-hidden="true" />
                 管理
               </button>
             ) : bindingId === null ? (
@@ -680,95 +670,127 @@ export function WechatConnectionScreen() {
           className="max-h-[88dvh] max-w-[468px] overflow-x-hidden overflow-y-auto rounded-2xl border border-separator bg-surface p-5 shadow-xl sm:p-6"
         >
           {dialogMode === 'manage' ? (
-            <div className="space-y-5">
-              <div className="flex items-center gap-3.5 pr-6">
-                <WechatLogo />
+            <div className="along-stagger space-y-4">
+              {/* Header */}
+              <div className="flex items-center gap-3.5 pr-7">
+                <span className="along-avatar-live rounded-xl!">
+                  <WechatLogo />
+                </span>
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <Dialog.Title className="type-title-md">管理微信</Dialog.Title>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-(--along-selection) px-2 py-0.5 text-[11px] font-medium text-brand-ink">
-                      <span className="size-1.5 rounded-full bg-(--brand)" aria-hidden="true" />
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-(--along-selection) px-2 py-0.5 text-[11px] font-medium text-brand-ink">
+                      <span className="along-presence-dot" aria-hidden="true" />
                       已绑定
                     </span>
                   </div>
                   <Dialog.Description className="type-body-sm text-muted-foreground">
-                    测试每日简报推送通道，或随时解除当前微信绑定。
+                    管理微信通知与私聊对话。
                   </Dialog.Description>
                 </div>
               </div>
 
-              {error && <ErrorNotice message={error} />}
-              {message && (
+              {/* Feedback banner */}
+              {error ? (
+                <div className="along-pop-in">
+                  <ErrorNotice message={error} />
+                </div>
+              ) : null}
+              {message ? (
                 <p
+                  key={message}
                   role="status"
-                  className="along-toast-enter flex items-center gap-2 rounded-xl border border-brand/25 bg-(--along-selection)/50 px-3.5 py-2.5 text-xs font-medium text-brand-ink"
+                  className="along-toast-enter flex items-center gap-2 rounded-xl border border-brand/25 bg-(--along-selection)/55 px-3 py-2 text-xs font-medium text-brand-ink"
                 >
-                  <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                  <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
                   {message}
                 </p>
-              )}
+              ) : null}
 
-              <div className="space-y-2.5">
-                <div className="space-y-2.5 rounded-xl border border-separator bg-muted/25 p-3.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="text-sm font-medium text-foreground">提醒微信外推</p>
-                      <p className="text-xs text-muted-foreground">
-                        默认关闭；开启后仅对后续新到点提醒尝试外推，受理不声称手机实收。
-                      </p>
+              {/* Notification toggles */}
+              <div className="space-y-1.5">
+                <p className="px-1 text-[11px] font-medium text-muted-foreground">通知推送</p>
+                <div className="along-record-list divide-y divide-separator overflow-hidden rounded-2xl!">
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-3 transition-colors duration-150 hover:bg-muted/25">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span
+                        className={`grid size-8 shrink-0 place-items-center rounded-xl transition-colors duration-200 ${
+                          preferences?.reminder
+                            ? 'bg-(--along-selection) text-brand-ink'
+                            : 'bg-muted/65 text-muted-foreground'
+                        }`}
+                      >
+                        <Bell className="size-4" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-foreground">到点提醒</p>
+                        <p className="truncate text-xs text-muted-foreground">提醒到点时发到微信</p>
+                      </div>
                     </div>
-                    <Button
-                      type="button"
-                      variant={preferences?.reminder ? 'solid' : 'glass'}
-                      size="sm"
-                      aria-pressed={Boolean(preferences?.reminder)}
+                    <Switch
+                      color="success"
+                      aria-label="到点提醒"
+                      checked={Boolean(preferences?.reminder)}
                       disabled={busy || confirmUnbind || preferences === null}
-                      onClick={() => togglePreference('reminder', !preferences?.reminder)}
-                    >
-                      {preferences?.reminder ? '已开启' : '已关闭'}
-                    </Button>
+                      onCheckedChange={(checked) => togglePreference('reminder', checked)}
+                    />
                   </div>
-                  <div className="border-t border-separator/70 pt-2.5">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="text-sm font-medium text-foreground">待确认审批微信通知</p>
-                        <p className="text-xs text-muted-foreground">
-                          默认关闭；仅发送类型标题与网页详情深链，不发送敏感内容，也不支持回复确认。
+
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-3 transition-colors duration-150 hover:bg-muted/25">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span
+                        className={`grid size-8 shrink-0 place-items-center rounded-xl transition-colors duration-200 ${
+                          preferences?.approval_notice
+                            ? 'bg-(--along-selection) text-brand-ink'
+                            : 'bg-muted/65 text-muted-foreground'
+                        }`}
+                      >
+                        <ShieldCheck className="size-4" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-foreground">审批通知</p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          有待确认操作时发链接到微信
                         </p>
                       </div>
-                      <Button
-                        type="button"
-                        variant={preferences?.approval_notice ? 'solid' : 'glass'}
-                        size="sm"
-                        aria-pressed={Boolean(preferences?.approval_notice)}
-                        disabled={busy || confirmUnbind || preferences === null}
-                        onClick={() =>
-                          togglePreference('approval_notice', !preferences?.approval_notice)
-                        }
-                      >
-                        {preferences?.approval_notice ? '已开启' : '已关闭'}
-                      </Button>
                     </div>
+                    <Switch
+                      color="success"
+                      aria-label="审批通知"
+                      checked={Boolean(preferences?.approval_notice)}
+                      disabled={busy || confirmUnbind || preferences === null}
+                      onCheckedChange={(checked) => togglePreference('approval_notice', checked)}
+                    />
                   </div>
-                  <p className="text-[11px] leading-4 text-muted-foreground">
-                    关闭再重新开启不会补发旧的待发送记录；解绑或换绑后需重新开启。
-                  </p>
                 </div>
+              </div>
 
-                <div className="space-y-2.5 rounded-xl border border-separator bg-muted/25 p-3.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="text-sm font-medium text-foreground">双向微信对话</p>
-                      <p className="text-xs text-muted-foreground">
-                        默认关闭；仅限本人微信私聊发起对话与 /new、/bot、/stop
-                        指令，不支持群聊或回复确认审批。
-                      </p>
+              {/* Direct chat card */}
+              <div className="space-y-1.5">
+                <p className="px-1 text-[11px] font-medium text-muted-foreground">私聊对话</p>
+                <div className="along-settings-surface divide-y divide-separator overflow-hidden rounded-2xl!">
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-3 transition-colors duration-150 hover:bg-muted/25">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span
+                        className={`grid size-8 shrink-0 place-items-center rounded-xl transition-colors duration-200 ${
+                          inbound?.enabled
+                            ? 'bg-(--along-selection) text-brand-ink'
+                            : 'bg-muted/65 text-muted-foreground'
+                        }`}
+                      >
+                        <MessageSquareText className="size-4" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-foreground">微信聊天</p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          在微信私聊里直接和助手对话
+                        </p>
+                      </div>
                     </div>
-                    <Button
-                      type="button"
-                      variant={inbound?.enabled ? 'solid' : 'glass'}
-                      size="sm"
-                      aria-pressed={Boolean(inbound?.enabled)}
+                    <Switch
+                      color="success"
+                      aria-label="微信聊天"
+                      checked={Boolean(inbound?.enabled)}
                       disabled={
                         busy ||
                         confirmUnbind ||
@@ -776,139 +798,164 @@ export function WechatConnectionScreen() {
                         inbound.binding_status === 'needs_rebind' ||
                         (!inbound.enabled && !selectedBotId)
                       }
-                      onClick={() => updateInbound(!inbound?.enabled)}
-                    >
-                      {inbound?.enabled ? '已开启' : '已关闭'}
-                    </Button>
+                      onCheckedChange={(checked) => updateInbound(checked)}
+                    />
                   </div>
-                  {inbound?.binding_status === 'needs_rebind' && (
+
+                  {inbound?.binding_status === 'needs_rebind' ? (
                     <p
                       role="alert"
-                      className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs text-foreground"
+                      className="along-feedback bg-amber-500/10 px-3.5 py-2.5 text-xs text-foreground"
                     >
-                      当前微信会话已失效，请解除绑定后重新扫码绑定，再按需重新开启双向对话。
+                      连接已失效，请解绑后重新扫码。
                     </p>
-                  )}
-                  <div className="flex items-center justify-between gap-3 border-t border-separator/70 pt-2.5">
-                    <label
-                      htmlFor="wechat-inbound-default-bot"
-                      className="shrink-0 text-xs font-medium text-foreground"
+                  ) : null}
+
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                    <span
+                      id="wechat-inbound-default-bot-label"
+                      className="flex shrink-0 items-center gap-2 text-xs font-medium text-muted-foreground"
                     >
+                      <Bot className="size-3.5" aria-hidden="true" />
                       默认助手
-                    </label>
-                    <select
-                      id="wechat-inbound-default-bot"
-                      className="h-8 min-w-0 flex-1 rounded-control border border-border bg-surface px-2.5 text-xs text-foreground focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
-                      value={selectedBotId}
-                      disabled={
-                        busy ||
-                        confirmUnbind ||
-                        bots.length === 0 ||
-                        inbound?.binding_status === 'needs_rebind'
-                      }
-                      onChange={(event) => {
-                        const nextBotId = event.target.value;
-                        if (inbound?.enabled) {
-                          // When enabled, wait for server confirmation before moving displayed default Bot.
-                          if (nextBotId) updateInbound(true, nextBotId);
-                        } else {
-                          setSelectedBotId(nextBotId);
+                    </span>
+                    <div className="min-w-0 flex-1 max-w-52">
+                      <Select
+                        items={bots.map((bot) => ({ value: bot.id, label: bot.name }))}
+                        value={selectedBotId}
+                        disabled={
+                          busy ||
+                          confirmUnbind ||
+                          bots.length === 0 ||
+                          inbound?.binding_status === 'needs_rebind'
                         }
-                      }}
-                    >
-                      {bots.length === 0 ? (
-                        <option value="">暂无可用助手</option>
-                      ) : (
-                        bots.map((bot) => (
-                          <option key={bot.id} value={bot.id}>
-                            {bot.name}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
-                  <p className="text-[11px] leading-4 text-muted-foreground">
-                    关闭后不会投递旧待发回复；解绑或换绑不继承本授权。微信仅可使用受限基础能力与本人提醒工具，不读取工作区、飞书文档、记忆或附件。
-                  </p>
-                </div>
-
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-separator bg-muted/25 p-3.5">
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="text-sm font-medium text-foreground">通道测试</p>
-                    <p className="text-xs text-muted-foreground">
-                      向已绑定微信发送一条测试消息以确认送达链路
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="glass"
-                    size="sm"
-                    disabled={busy || confirmUnbind}
-                    onClick={sendTest}
-                  >
-                    {busy ? (
-                      <LoaderCircle className="along-spinner size-3.5" aria-hidden="true" />
-                    ) : (
-                      <Send className="size-3.5" aria-hidden="true" />
-                    )}
-                    发送测试
-                  </Button>
-                </div>
-
-                {confirmUnbind ? (
-                  <div className="space-y-3 rounded-xl border border-red-500/30 bg-red-500/6 p-4 text-xs">
-                    <div className="flex items-start gap-2.5">
-                      <AlertTriangle
-                        className="mt-0.5 size-4 shrink-0 text-red-600 dark:text-red-400"
-                        aria-hidden="true"
-                      />
-                      <div className="space-y-1">
-                        <p className="font-semibold text-foreground">确认解绑微信？</p>
-                        <p className="leading-5 text-secondary-foreground">
-                          解绑后，尚未取得发送许可的简报将不会发送到这个微信。
-                        </p>
-                      </div>
+                        onValueChange={(nextBotId) => {
+                          if (!nextBotId) return;
+                          if (inbound?.enabled) {
+                            // When enabled, wait for server confirmation before moving displayed default Bot.
+                            updateInbound(true, nextBotId);
+                          } else {
+                            setSelectedBotId(nextBotId);
+                          }
+                        }}
+                      >
+                        <Select.Trigger
+                          id="wechat-inbound-default-bot"
+                          aria-labelledby="wechat-inbound-default-bot-label"
+                          variant="glass"
+                          className="along-control h-8! min-h-8! w-full rounded-control! border-separator! bg-surface! px-2.5 text-xs font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                        >
+                          <Select.Value placeholder="暂无可用助手" />
+                        </Select.Trigger>
+                        <Select.Content className="z-[60] border border-separator bg-popover! shadow-lg">
+                          {bots.map((bot) => (
+                            <Select.Item key={bot.id} value={bot.id}>
+                              {bot.name}
+                            </Select.Item>
+                          ))}
+                        </Select.Content>
+                      </Select>
                     </div>
-                    <div className="flex flex-wrap justify-end gap-2">
+                  </div>
+                </div>
+              </div>
+
+              {/* Compact footer actions (Send test / Unbind with spring confirmation swap) */}
+              <div className="pt-1">
+                <AnimatePresence mode="wait" initial={false}>
+                  {confirmUnbind ? (
+                    <motion.div
+                      key="confirm-unbind"
+                      initial={reduced ? false : { opacity: 0, y: 6, scale: 0.985 }}
+                      animate={{
+                        opacity: 1,
+                        y: 0,
+                        scale: 1,
+                        transition: reduced ? instant : softSpring,
+                      }}
+                      exit={
+                        reduced
+                          ? { opacity: 0 }
+                          : { opacity: 0, y: 4, scale: 0.985, transition: { duration: 0.14 } }
+                      }
+                      className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-destructive/30 bg-destructive/8 px-3.5 py-3 text-xs"
+                    >
+                      <div className="flex items-center gap-2 text-foreground">
+                        <AlertTriangle
+                          className="size-4 shrink-0 text-destructive"
+                          aria-hidden="true"
+                        />
+                        <span className="font-medium">解绑后将停止推送和私聊</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="clear"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => setConfirmUnbind(false)}
+                          className="along-control h-8 rounded-control!"
+                        >
+                          取消
+                        </Button>
+                        <Button
+                          type="button"
+                          color="danger"
+                          size="sm"
+                          disabled={busy}
+                          onClick={unbind}
+                          className="along-control h-8 rounded-control!"
+                        >
+                          确认解绑
+                        </Button>
+                      </div>
+                    </motion.div>
+                  ) : (
+                    <motion.div
+                      key="footer-actions"
+                      initial={reduced ? false : { opacity: 0, y: -4 }}
+                      animate={{
+                        opacity: 1,
+                        y: 0,
+                        transition: reduced ? instant : { duration: 0.16 },
+                      }}
+                      exit={
+                        reduced ? { opacity: 0 } : { opacity: 0, transition: { duration: 0.1 } }
+                      }
+                      className="flex items-center justify-between gap-2 border-t border-separator pt-3.5"
+                    >
                       <Button
                         type="button"
                         variant="glass"
+                        color="default"
                         size="sm"
                         disabled={busy}
-                        onClick={() => setConfirmUnbind(false)}
+                        onClick={sendTest}
+                        className="along-control min-h-9 gap-1.5 rounded-control! px-3.5!"
                       >
-                        保留绑定
+                        {busy ? (
+                          <LoaderCircle className="along-spinner size-3.5" aria-hidden="true" />
+                        ) : (
+                          <Send className="size-3.5" aria-hidden="true" />
+                        )}
+                        发送测试消息
                       </Button>
+
                       <Button
                         type="button"
+                        variant="clear"
                         color="danger"
                         size="sm"
                         disabled={busy}
-                        onClick={unbind}
+                        onClick={() => setConfirmUnbind(true)}
+                        className="along-control min-h-9 gap-1.5 rounded-control! px-3! text-muted-foreground hover:text-destructive"
                       >
-                        确认解绑
+                        <Unlink2 className="size-3.5" aria-hidden="true" />
+                        解绑微信
                       </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between gap-3 rounded-xl border border-separator bg-muted/25 p-3.5">
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="text-sm font-medium text-foreground">解除微信绑定</p>
-                      <p className="text-xs text-muted-foreground">停止向此微信继续推送每日简报</p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="glass"
-                      color="danger"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => setConfirmUnbind(true)}
-                    >
-                      <Unlink2 className="size-3.5" aria-hidden="true" />
-                      解绑微信
-                    </Button>
-                  </div>
-                )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
             </div>
           ) : (

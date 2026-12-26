@@ -30,7 +30,7 @@ const avatarClass = 'size-7 sm:size-8';
 const bubbleClass = 'type-body-md min-w-0 [overflow-wrap:anywhere] sm:type-body-lg';
 // Avatars are top-aligned (items-start), so each bubble's sharper corner sits at the top edge
 // facing its avatar (top-right for user, top-left for assistant).
-const userBubbleClass = `${bubbleClass} along-user-bubble self-start! rounded-[20px]! rounded-tr-[6px]! bg-transparent! px-4! py-2.5!`;
+const userBubbleClass = `${bubbleClass} along-user-bubble self-start! rounded-[20px]! rounded-tr-[6px]! px-4! py-2.5!`;
 const assistantBubbleClass = `${bubbleClass} along-assistant-bubble rounded-[20px]! rounded-tl-[6px]! px-4.5! py-3.5!`;
 
 function formatAttachmentSize(byteSize: number): string {

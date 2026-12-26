@@ -35,6 +35,7 @@ export function DesktopApprovalPanel({
   const [loading, setLoading] = useState(true);
   const [deciding, setDeciding] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -66,7 +67,7 @@ export function DesktopApprovalPanel({
       active = false;
       controller.abort();
     };
-  }, [runId, approvalId]);
+  }, [runId, approvalId, reloadTick]);
 
   async function handleDecide(
     item: PendingDesktopApprovalItem,
@@ -91,7 +92,17 @@ export function DesktopApprovalPanel({
 
   return (
     <div className="space-y-2 border-t border-separator pt-4" data-testid="desktop-approval-panel">
-      {error ? <ErrorNotice message={error} /> : null}
+      {error ? (
+        <ErrorNotice message={error}>
+          <button
+            type="button"
+            className="mt-1 underline underline-offset-4"
+            onClick={() => setReloadTick((n) => n + 1)}
+          >
+            重试读取
+          </button>
+        </ErrorNotice>
+      ) : null}
       {loading ? (
         <p role="status" className="type-body-sm text-muted-foreground">
           正在读取桌面高风险动作审批详情…
@@ -103,9 +114,16 @@ export function DesktopApprovalPanel({
           onDecide={(item, decision) => void handleDecide(item, decision)}
         />
       ) : !error ? (
-        <p className="type-body-sm text-muted-foreground">
-          当前等待审批的桌面动作已处理或不可继续，请刷新会话状态。
-        </p>
+        <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+          <span>当前等待审批的桌面动作已处理或不可继续。</span>
+          <button
+            type="button"
+            className="underline underline-offset-4 hover:text-foreground"
+            onClick={() => setReloadTick((n) => n + 1)}
+          >
+            重新检查
+          </button>
+        </div>
       ) : null}
     </div>
   );

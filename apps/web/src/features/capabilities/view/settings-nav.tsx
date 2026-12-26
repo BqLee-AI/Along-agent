@@ -9,6 +9,7 @@ import {
   Laptop,
   MessagesSquare,
   Plug,
+  Server,
   Sparkles,
   UserRound,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ const icons: Record<string, LucideIcon> = {
   '/materials': FolderOpen,
   '/skills': Sparkles,
   '/connectors': Plug,
+  '/mcp': Server,
   '/channels': MessagesSquare,
   '/devices': Laptop,
 };

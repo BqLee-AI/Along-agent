@@ -18,6 +18,7 @@ import {
   type DesktopSkydiveSessionResponse,
   type ProviderView,
 } from '@along/contracts';
+import { formatFrozenUtc } from '@/shared/time/frozen-format';
 import { ApiReadError, postWithCsrf, readEnvelope } from '@/shared/http/client';
 
 const DEVICES_PATH = '/api/v1/desktop/devices';
@@ -184,9 +185,7 @@ export function extractPendingDesktopApprovals(
   return pending;
 }
 
-export function formatFrozenUtc(iso: string): string {
-  return `${iso.slice(0, 16).replace('T', ' ')} UTC`;
-}
+export { formatFrozenUtc };
 
 export function desktopDeviceError(error: unknown): string {
   if (error instanceof ApiReadError) return error.publicMessage;

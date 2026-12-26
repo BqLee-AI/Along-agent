@@ -340,12 +340,14 @@ describe('Web delegation/1 admission migration', () => {
       async ({ getTask, submitted }) => {
         expect(getTask().readError).toBeNull();
         expect(getTask().clarificationSourceId).toBe(runId);
-        expect(getTask().clarificationReply).toBe(false);
+        expect(getTask().clarificationReply).toBe(true);
 
-        // Independent new request stays unlinked by default.
+        // Dismissing clarification keeps an independent request unlinked.
         await act(async () => {
+          getTask().setClarificationReply(false);
           getTask().setInput('下周一上午十点北京时区提醒我开会');
         });
+        expect(getTask().clarificationReply).toBe(false);
         await act(async () => {
           await getTask().send();
         });
@@ -364,11 +366,10 @@ describe('Web delegation/1 admission migration', () => {
       async ({ getTask, submitted }) => {
         expect(getTask().readError).toBeNull();
         expect(getTask().clarificationSourceId).toBe(runId);
+        expect(getTask().clarificationReply).toBe(true);
         await act(async () => {
-          getTask().setClarificationReply(true);
           getTask().setInput('北京时间');
         });
-        expect(getTask().clarificationReply).toBe(true);
         await act(async () => {
           await getTask().send();
         });

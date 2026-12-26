@@ -1,22 +1,25 @@
 'use client';
 
-import { Fragment, useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
+import { motion } from 'motion/react';
 import { CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT } from '@along/contracts';
 import {
+  ArrowUpRight,
   Bell,
   Brain,
   ChevronRight,
   ClipboardList,
   Cpu,
-  FileText,
   FolderOpen,
   Globe,
   History,
   ListChecks,
   Monitor,
   Plus,
+  RefreshCw,
   Save,
+  Server,
   Shield,
   SlidersHorizontal,
   Sparkles,
@@ -35,9 +38,9 @@ import { readSkills } from '@/features/skills/model/skill';
 import { McpBindingChoices } from './mcp-binding-choices';
 import { useHistoryPage } from '@/shared/http/use-page';
 import { prepareAvatar } from '@/shared/media/avatar-image';
+import { instant, pillSpring, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { AvatarPicker } from '@/shared/ui/avatar-picker';
 import { ErrorNotice } from '@/shared/ui/page';
-import { ReadControls } from '@/shared/ui/read-controls';
 import { BotAvatar } from '@/shared/ui/workspace-icons';
 import Link from '@/shell/view/workspace-link';
 import {
@@ -138,7 +141,7 @@ const toolGroups = [
     Icon: Monitor,
     tools: {
       desktop_use:
-        '允许在我明确启动桌面任务后操控已配对的 Windows 本机桌面（独占工具，高危动作需本人审批）',
+        '允许在对话中操控已配对的 Windows 本机桌面（独占工具，需视觉模型且高危动作需本人审批）',
     },
   },
   {
@@ -365,6 +368,7 @@ export function PersonalBotSettings({
   onClose: () => void;
   onSaved: (bot: SavedPersonalBot) => void;
 }) {
+  const reduced = useReducedContentMotion();
   const formId = useId();
   const botId = bot?.id ?? null;
   const browserEnabled = useBrowserEnabled();
@@ -394,6 +398,7 @@ export function PersonalBotSettings({
   const [activeNav, setActiveNav] = useState<'identity' | 'brain' | 'capabilities'>(initialSection);
   const request = useRef<AbortController | null>(null);
   const createAttempt = useRef<{ draft: PersonalBotConfig; key: string } | null>(null);
+  const scrollContainerRef = useRef<HTMLFormElement | null>(null);
   const identityRef = useRef<HTMLElement | null>(null);
   const brainRef = useRef<HTMLElement | null>(null);
   const capabilitiesRef = useRef<HTMLElement | null>(null);
@@ -402,6 +407,32 @@ export function PersonalBotSettings({
   const workspaces = useHistoryPage('bot-workspace-choices', readWorkspaceChoices);
   const skills = useHistoryPage('bot-skill-choices', readSkills);
   useEffect(() => () => request.current?.abort(), []);
+
+  // Scroll ONLY the inner form container — never `scrollIntoView()`, which also
+  // mutates scrollTop on `overflow: hidden` ancestors like Dialog.Content and pushes
+  // the dialog header/footer out of place.
+  const scrollSection = useCallback(
+    (section: 'identity' | 'brain' | 'capabilities', smooth: boolean) => {
+      const container = scrollContainerRef.current;
+      const target =
+        section === 'identity'
+          ? identityRef.current
+          : section === 'brain'
+            ? brainRef.current
+            : capabilitiesRef.current;
+      if (!container || !target) return;
+      const top =
+        target.getBoundingClientRect().top -
+        container.getBoundingClientRect().top +
+        container.scrollTop -
+        16;
+      container.scrollTo?.({
+        top: Math.max(0, top),
+        behavior: smooth && !reduced ? 'smooth' : 'auto',
+      });
+    },
+    [reduced],
+  );
   // When creating a new Bot, automatically append `browser_use` once async browser-readiness
   // resolves true — unless the user has already manually modified permission checkboxes.
   useEffect(() => {
@@ -415,9 +446,8 @@ export function PersonalBotSettings({
   useEffect(() => {
     if (loading || scrolledInitialSection.current || initialSection === 'identity') return;
     scrolledInitialSection.current = true;
-    const target = initialSection === 'brain' ? brainRef.current : capabilitiesRef.current;
-    target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-  }, [initialSection, loading]);
+    scrollSection(initialSection, true);
+  }, [initialSection, loading, scrollSection]);
   const refreshModels = catalog.refresh;
   useEffect(() => {
     void refreshModels();
@@ -453,13 +483,7 @@ export function PersonalBotSettings({
 
   function jumpTo(section: 'identity' | 'brain' | 'capabilities') {
     setActiveNav(section);
-    const target =
-      section === 'identity'
-        ? identityRef.current
-        : section === 'brain'
-          ? brainRef.current
-          : capabilitiesRef.current;
-    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    scrollSection(section, true);
   }
 
   async function chooseAvatar(file: File) {
@@ -582,16 +606,24 @@ export function PersonalBotSettings({
                 role="tab"
                 aria-selected={active}
                 onClick={() => jumpTo(id)}
-                className={`along-control inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors ${
+                className={`along-control relative inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors ${
                   active
-                    ? 'bg-(--along-selection) text-brand-ink shadow-2xs'
+                    ? 'text-brand-ink'
                     : 'text-muted-foreground hover:bg-muted/75 hover:text-foreground'
                 }`}
               >
-                <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                {label}
+                {active ? (
+                  <motion.span
+                    layoutId="along-bot-settings-nav-pill"
+                    transition={reduced ? instant : pillSpring}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 rounded-full bg-(--along-selection) shadow-2xs"
+                  />
+                ) : null}
+                <Icon className="relative z-10 size-3.5 shrink-0" aria-hidden="true" />
+                <span className="relative z-10">{label}</span>
                 {count !== null && count > 0 ? (
-                  <span className="rounded-full bg-background/70 px-1.5 py-0.2 font-mono text-[10px] leading-4 tabular-nums">
+                  <span className="relative z-10 rounded-full bg-background/70 px-1.5 py-0.2 font-mono text-[10px] leading-4 tabular-nums">
                     {count}
                   </span>
                 ) : null}
@@ -621,6 +653,7 @@ export function PersonalBotSettings({
           </div>
         ) : null}
         <form
+          ref={scrollContainerRef}
           id={formId}
           className="along-thin-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-6 py-5"
           onSubmit={(event) => void submit(event)}
@@ -945,7 +978,7 @@ export function PersonalBotSettings({
 
                 <PermissionSection
                   title="远程 MCP 工具"
-                  Icon={Globe}
+                  Icon={Server}
                   count={(draft.mcp_bindings ?? []).reduce(
                     (sum, binding) => sum + binding.allowed_tools.length,
                     0,
@@ -958,28 +991,60 @@ export function PersonalBotSettings({
                 </PermissionSection>
                 <PermissionSection
                   title="技能"
-                  Icon={FileText}
+                  Icon={Sparkles}
                   count={assignedSkills.length}
                   countLabel="已分配"
                 >
-                  <p className={`${fieldDescription} px-2 py-1`}>
-                    分配后，Bot
-                    可按需加载技能，也可在对话中明确选择。技能不授予权限；非空工具声明仅限制 Bot
-                    已有工具。
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-0.5">
+                    <span className="text-xs text-muted-foreground">分配后可在对话中按需调用</span>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="clear"
+                        color="default"
+                        size="icon"
+                        disabled={skills.state.reading}
+                        onClick={() => void skills.read(true)}
+                        aria-label="刷新技能列表"
+                        title="刷新技能"
+                        className="along-control size-7 rounded-lg text-muted-foreground hover:text-foreground"
+                      >
+                        <RefreshCw
+                          className={`size-3.5 ${skills.state.reading ? 'along-spinner' : ''}`}
+                          aria-hidden="true"
+                        />
+                      </Button>
+                      <Link
+                        href="/skills"
+                        className="along-control inline-flex h-7 items-center gap-1 rounded-lg border border-separator/80 bg-surface/80 px-2.5 text-xs font-medium text-brand-ink hover:border-brand/40 hover:bg-(--along-selection)/50"
+                      >
+                        管理技能
+                        <ArrowUpRight className="size-3" aria-hidden="true" />
+                      </Link>
+                    </div>
+                  </div>
+                  {skills.state.error ? <ErrorNotice message={skills.state.error} /> : null}
+                  {!skills.state.loaded && skills.state.reading ? (
+                    <div
+                      role="status"
+                      aria-label="正在加载技能"
+                      className="along-pulse space-y-2 rounded-xl border border-separator/70 bg-muted/25 p-3"
+                    >
+                      <div className="h-3.5 w-32 rounded-md bg-muted/70" />
+                      <div className="h-3 w-48 rounded-md bg-muted/50" />
+                    </div>
+                  ) : null}
                   <ScopeChoices
                     title="分配给此 Bot 的技能"
                     options={[
                       ...skillOptions.map((item) => ({
                         id: item.id,
-                        label: `${item.name} · 版本 ${item.revision}${item.disabled_at ? '（已停用，可移除）' : ''} · ${item.description}`,
-                        description: item.allowed_tools
-                          ? `限制工具：${item.allowed_tools.join(', ')}`
-                          : '继承 Bot 工具权限',
+                        label: `${item.name}${item.disabled_at ? '（已停用）' : ''}`,
+                        description: item.description,
                       })),
                       ...missingSkills.map((id) => ({
                         id,
-                        label: `已分配技能 ${id}（列表中未显示，可移除）`,
+                        label: `已分配技能 ${id}（已下线，可移除）`,
                       })),
                     ]}
                     selected={assignedSkills}
@@ -988,12 +1053,34 @@ export function PersonalBotSettings({
                   {skills.state.loaded &&
                   !skills.state.nextCursor &&
                   !skillOptions.length &&
-                  !missingSkills.length ? (
-                    <p className="px-2 py-1 text-xs text-muted-foreground">
-                      还没有可分配的技能。请先在「设置 → 技能」创建。
-                    </p>
+                  !missingSkills.length &&
+                  !skills.state.error ? (
+                    <div className="rounded-xl border border-dashed border-separator/80 px-3.5 py-4 text-center text-xs text-muted-foreground">
+                      还没有可分配的技能，前往{' '}
+                      <Link
+                        href="/skills"
+                        className="font-medium text-brand-ink underline underline-offset-4"
+                      >
+                        技能
+                      </Link>{' '}
+                      创建后即可勾选。
+                    </div>
                   ) : null}
-                  <ReadControls state={skills.state} read={skills.read} label="技能" compact />
+                  {skills.state.nextCursor ? (
+                    <div className="flex justify-center pt-1">
+                      <Button
+                        type="button"
+                        variant="glass"
+                        color="default"
+                        size="sm"
+                        disabled={skills.state.reading}
+                        onClick={() => void skills.read(false)}
+                        className="along-control h-7 rounded-lg! px-3! text-xs"
+                      >
+                        加载更多
+                      </Button>
+                    </div>
+                  ) : null}
                 </PermissionSection>
               </div>
             </section>
@@ -1081,7 +1168,7 @@ export function PersonalBotSettings({
       <Dialog.Content
         material="panel"
         data-testid="bot-settings-panel"
-        className="along-dialog-surface along-dialog-form flex max-h-[88dvh] w-[min(44rem,calc(100vw-2rem))] max-w-2xl flex-col gap-0 overflow-hidden rounded-3xl border border-separator/90 p-0 shadow-2xl"
+        className="along-dialog-surface along-dialog-form flex max-h-[88dvh] w-[min(44rem,calc(100vw-2rem))] max-w-2xl flex-col gap-0 overflow-clip rounded-3xl border border-separator/90 p-0 shadow-2xl"
       >
         <Dialog.Header className="along-account-hero shrink-0 border-b border-separator/70 px-6 py-4.5">
           <div className="flex items-center gap-3.5 pr-7">
