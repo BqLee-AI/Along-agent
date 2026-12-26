@@ -120,15 +120,17 @@ export async function runRecurringReminderCommand(
     !/不要|不必|不用|算了|放弃|拒绝|别(?:再)?|\b(?:don't|do not|never|no thanks|forget it)\b/iu.test(
       instruction,
     ) &&
-    (matches(original) || matches(instruction)) &&
+    (matches(original) ||
+      matches(instruction) ||
+      (original.trim().length > 0 && quote.includes(original.trim()))) &&
     clearScope(unquoted(`${original}\n${instruction}`), command.action);
   if (!direct && !continued) {
     return command.action === 'create'
       ? clarify(
           'RECURRING_SOURCE_UNCLEAR',
-          '请明确委托重复提醒的事项、起算日、当地时间、时区和节律。',
+          '还缺少重复提醒的具体信息，请告诉我提醒事项、重复频率（如每周一）、具体时间和时区。',
         )
-      : clarify('TARGET_SCOPE_UNCLEAR', '请明确要变更哪一组重复提醒，以及仅这一次还是整组。');
+      : clarify('TARGET_SCOPE_UNCLEAR', '请说明要调整哪一条重复提醒，以及只改这一次还是后续全部。');
   }
   if (
     ctx.foldChoice !== 'none' &&

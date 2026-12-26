@@ -8,7 +8,7 @@ export const SIGNAL_CHANNEL = 'along_signal';
 const IDLE_DISCONNECT_MS = 1_000;
 const RECONNECT_DELAYS_MS = [200, 500, 1_000, 2_000] as const;
 
-export type WakeTopic = 'followups' | 'bot_openings';
+export type WakeTopic = 'followups' | 'bot_openings' | 'channel_deliveries' | 'channel_inbound';
 
 export type SignalMessage =
   | { k: 'run'; id: string }
@@ -98,7 +98,12 @@ function normalizeId(value: string): string {
 }
 
 function isWakeTopic(value: unknown): value is WakeTopic {
-  return value === 'followups' || value === 'bot_openings';
+  return (
+    value === 'followups' ||
+    value === 'bot_openings' ||
+    value === 'channel_deliveries' ||
+    value === 'channel_inbound'
+  );
 }
 
 function parseSignal(raw: string | undefined): SignalMessage | null {
