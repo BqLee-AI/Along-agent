@@ -67,6 +67,7 @@ export interface DesktopAgentHub {
     ownerId: string;
     sessionId: string;
     mode: DesktopSessionMode;
+    minGeneration?: number;
   }): AcquireLeaseResult;
   releaseLease(deviceId: string, sessionId: string, reason?: string): void;
   recordHumanTakeover(deviceId: string, reason: string, reportedGeneration?: number): number | null;
@@ -79,6 +80,7 @@ export interface DesktopAgentHub {
   onIncomingMessage(
     listener: (deviceId: string, ownerId: string, msg: DesktopAgentMessage) => void,
   ): () => void;
+  onDeviceConnect(listener: (deviceId: string, ownerId: string) => void): () => void;
   onDeviceDisconnect(listener: (deviceId: string) => void): () => void;
   sendServerMessage(input: {
     deviceId: string;
@@ -113,7 +115,18 @@ export function createDesktopAgentHub(): DesktopAgentHub {
   const messageListeners = new Set<
     (deviceId: string, ownerId: string, msg: DesktopAgentMessage) => void
   >();
+  const connectListeners = new Set<(deviceId: string, ownerId: string) => void>();
   const disconnectListeners = new Set<(deviceId: string) => void>();
+
+  function notifyConnect(deviceId: string, ownerId: string) {
+    for (const listener of connectListeners) {
+      try {
+        listener(deviceId, ownerId);
+      } catch {
+        // Isolate subscriber errors during connect.
+      }
+    }
+  }
 
   function notifyDisconnect(deviceId: string) {
     for (const listener of disconnectListeners) {
@@ -155,6 +168,7 @@ export function createDesktopAgentHub(): DesktopAgentHub {
         appVersion: existing?.appVersion ?? null,
         capabilities: existing?.capabilities ?? [],
       });
+      notifyConnect(transport.deviceId, transport.ownerId);
     },
 
     unregisterConnection(deviceId, transport) {
@@ -186,13 +200,22 @@ export function createDesktopAgentHub(): DesktopAgentHub {
       return devices.get(deviceId)?.controlGeneration ?? 0;
     },
 
-    acquireLease({ deviceId, ownerId, sessionId, mode }) {
+    acquireLease({ deviceId, ownerId, sessionId, mode, minGeneration }) {
       const entry = devices.get(deviceId);
       if (!entry || entry.transport.ownerId !== ownerId) {
         return { ok: false, code: 'DESKTOP_DEVICE_OFFLINE' };
       }
       if (entry.lease && entry.lease.sessionId !== sessionId) {
         return { ok: false, code: 'DESKTOP_DEVICE_BUSY' };
+      }
+      if (minGeneration && minGeneration > entry.controlGeneration) {
+        entry.controlGeneration = minGeneration;
+      }
+      // Idempotent re-acquire for the already-active session: do NOT re-send
+      // `session_lease` (which resets companion capture state) or clobber pausedByHuman.
+      if (entry.lease && entry.lease.sessionId === sessionId && entry.lease.mode === mode) {
+        entry.lease.controlGeneration = entry.controlGeneration;
+        return { ok: true, controlGeneration: entry.controlGeneration };
       }
       entry.lease = {
         sessionId,
@@ -298,6 +321,13 @@ export function createDesktopAgentHub(): DesktopAgentHub {
       messageListeners.add(listener);
       return () => {
         messageListeners.delete(listener);
+      };
+    },
+
+    onDeviceConnect(listener) {
+      connectListeners.add(listener);
+      return () => {
+        connectListeners.delete(listener);
       };
     },
 

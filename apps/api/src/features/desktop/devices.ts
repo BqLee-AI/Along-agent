@@ -146,6 +146,31 @@ export async function listDesktopDevices(
   });
 }
 
+/**
+ * Finds the most recently active online Windows desktop device owned by `ownerId`
+ * inside an existing owner-scoped transaction. Returns `null` when no device is online.
+ */
+export async function findOnlineDesktopDeviceId(
+  client: PoolClient,
+  ownerId: string,
+  hub?: DesktopAgentHub,
+): Promise<string | null> {
+  if (!hub) return null;
+  const { rows } = await client.query<{ id: string }>(
+    `SELECT id
+       FROM desktop_devices
+      WHERE owner_id = $1
+        AND revoked_at IS NULL
+      ORDER BY last_seen_at DESC NULLS LAST, created_at DESC, id DESC
+      LIMIT 10`,
+    [ownerId],
+  );
+  for (const row of rows) {
+    if (hub.isOnline(row.id)) return row.id;
+  }
+  return null;
+}
+
 export async function revokeDesktopDevice(
   pool: Pool | null,
   actor: Actor,

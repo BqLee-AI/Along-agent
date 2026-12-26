@@ -606,7 +606,7 @@ describe('harness deployment-only cumulative budgets', () => {
   test('loads the runtime deployment budget defaults', () => {
     expect(loadHarnessServices(environment)).toMatchObject({
       maxIterations: 24,
-      maxTokens: 64000,
+      maxTokens: 512000,
       autoCompactPlanningTokens: 16384,
       compactCompletionCap: 4096,
     });

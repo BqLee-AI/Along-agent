@@ -218,4 +218,63 @@ describe('Phase 2A multi-monitor transparent click-through overlay engine', () =
     expect(win.scripts.at(-1)).toContain('[]');
     surface.dispose();
   });
+
+  test('ElectronOverlaySurface renders ChatGPT-style session indicator with content protection and survives transient clearAll', () => {
+    const protectedFlags: boolean[] = [];
+    const scripts: string[] = [];
+    let hiddenCount = 0;
+
+    class IndicatorFakeWindow implements ElectronOverlayWindow {
+      private destroyed = false;
+      readonly webContents = {
+        executeJavaScript: (code: string) => {
+          scripts.push(code);
+        },
+      };
+      setIgnoreMouseEvents() {}
+      setAlwaysOnTop() {}
+      setContentProtection(protect: boolean) {
+        protectedFlags.push(protect);
+      }
+      setBounds() {}
+      showInactive() {}
+      hide() {
+        hiddenCount += 1;
+      }
+      close() {
+        this.destroyed = true;
+      }
+      isDestroyed() {
+        return this.destroyed;
+      }
+      loadURL() {}
+    }
+
+    const surface = new ElectronOverlaySurface(IndicatorFakeWindow);
+    const controller = new DesktopOverlayController(surface);
+    controller.setSessionIndicator(DISPLAYS, {
+      active: true,
+      mode: 'turn_based',
+      pausedByHuman: false,
+      statusText: '正在打开网页…',
+      showPill: true,
+    });
+
+    expect(protectedFlags).toEqual([true, true]);
+    expect(scripts.some((s) => s.includes('__alongRenderSessionIndicator'))).toBe(true);
+
+    // Clearing transient highlights must NOT hide the active session border.
+    controller.clearAll();
+    expect(hiddenCount).toBe(0);
+
+    // Switching to paused-by-human updates indicator state cleanly.
+    controller.updateSessionIndicatorStatus('已由你接管 · AI 已停手', true);
+    expect(controller.getSessionIndicator()?.pausedByHuman).toBe(true);
+
+    // Ending the session hides all indicator windows.
+    controller.clearSessionIndicator();
+    expect(controller.getSessionIndicator()).toBeNull();
+    expect(hiddenCount).toBe(2);
+    surface.dispose();
+  });
 });

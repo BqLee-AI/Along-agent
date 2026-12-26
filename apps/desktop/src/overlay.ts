@@ -53,10 +53,22 @@ export type ResolvedOverlayItem =
       color: DesktopOverlayColor;
     };
 
+export interface DesktopSessionIndicatorState {
+  active: boolean;
+  mode: 'turn_based' | 'skydive_act' | 'skydive_guide';
+  pausedByHuman: boolean;
+  statusText?: string;
+  showPill: boolean;
+}
+
 export interface OverlaySurface {
   syncDisplay(bounds: LogicalDisplayBounds, items: readonly ResolvedOverlayItem[]): void;
   clearDisplay(displayId: string): void;
   clearAll(): void;
+  syncSessionIndicator?(
+    displays: readonly LogicalDisplayBounds[],
+    state: DesktopSessionIndicatorState | null,
+  ): void;
 }
 
 export const noopOverlaySurface: OverlaySurface = {
@@ -116,10 +128,53 @@ const MAX_ACTIVE_ITEMS_PER_DISPLAY = 16;
 export class DesktopOverlayController {
   private readonly displays = new Map<string, Map<string, ActiveOverlayEntry>>();
   private readonly lastBounds = new Map<string, LogicalDisplayBounds>();
+  private sessionIndicatorDisplays: LogicalDisplayBounds[] = [];
+  private sessionIndicatorState: DesktopSessionIndicatorState | null = null;
   private lastForegroundKey: string | null = null;
   private seq = 0;
 
   constructor(private readonly surface: OverlaySurface = noopOverlaySurface) {}
+
+  setSessionIndicator(
+    displays: readonly DisplayGeometry[],
+    state: DesktopSessionIndicatorState | null,
+  ): void {
+    if (!state || !state.active) {
+      this.clearSessionIndicator();
+      return;
+    }
+    const nextBounds =
+      displays.length > 0
+        ? displays.map((d) => {
+            const b = toLogicalDisplayBounds(d);
+            this.lastBounds.set(b.display_id, b);
+            return b;
+          })
+        : this.sessionIndicatorDisplays;
+    this.sessionIndicatorDisplays = nextBounds;
+    this.sessionIndicatorState = state;
+    this.surface.syncSessionIndicator?.(nextBounds, state);
+  }
+
+  updateSessionIndicatorStatus(statusText: string, pausedByHuman?: boolean): void {
+    if (!this.sessionIndicatorState || !this.sessionIndicatorState.active) return;
+    this.sessionIndicatorState = {
+      ...this.sessionIndicatorState,
+      statusText,
+      ...(pausedByHuman !== undefined ? { pausedByHuman } : {}),
+    };
+    this.surface.syncSessionIndicator?.(this.sessionIndicatorDisplays, this.sessionIndicatorState);
+  }
+
+  clearSessionIndicator(): void {
+    this.sessionIndicatorState = null;
+    this.sessionIndicatorDisplays = [];
+    this.surface.syncSessionIndicator?.([], null);
+  }
+
+  getSessionIndicator(): DesktopSessionIndicatorState | null {
+    return this.sessionIndicatorState;
+  }
 
   apply(
     primitives: readonly DesktopOverlayPrimitive[],

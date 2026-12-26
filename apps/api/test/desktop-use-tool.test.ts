@@ -19,6 +19,11 @@ import {
 } from '../src/features/desktop/public.js';
 import { SendMessageBodySchema } from '../src/features/conversations/schemas.js';
 import { resolveBrowserAndSearchAllowlist } from '../src/agent/run/admission/allowlist.js';
+import {
+  hasDesktopControlIntent,
+  shouldContinueDesktopConversation,
+} from '../src/agent/run/admission/desktop-trigger.js';
+import { detectMissingBotPermissions } from '../src/agent/run/admission/missing-permissions.js';
 import { executeRuntimeLoop } from '../src/agent/runtime/runtime-loop.js';
 import { RuntimeState } from '../src/agent/runtime/runtime-state.js';
 import type { HarnessSessionOperations } from '../src/agent/runtime/session.js';
@@ -479,5 +484,52 @@ describe('desktop_use contracts, exclusive registration and risk guardrails', ()
       }),
     );
     expect(sessionless.status).toBe(403);
+  });
+
+  test('hasDesktopControlIntent detects desktop requests & capability checks while skipping URLs, reminders, and negations', () => {
+    expect(hasDesktopControlIntent('你能帮我操作我的电脑吗')).toBe(true);
+    expect(hasDesktopControlIntent('帮我打开 Edge 浏览器')).toBe(true);
+    expect(hasDesktopControlIntent('看看我电脑屏幕上现在打开了什么')).toBe(true);
+    expect(hasDesktopControlIntent('看看电脑屏幕为什么不能点了')).toBe(true);
+    expect(hasDesktopControlIntent('打开微信取消静音')).toBe(true);
+    expect(hasDesktopControlIntent('帮我启动记事本')).toBe(true);
+    expect(hasDesktopControlIntent('打开飞书给江涵发条消息')).toBe(true);
+    expect(hasDesktopControlIntent('去飞书里给江涵发消息')).toBe(true);
+    expect(hasDesktopControlIntent('使用computer-use')).toBe(true);
+    expect(hasDesktopControlIntent('用飞书给江涵发消息')).toBe(true);
+    expect(hasDesktopControlIntent('打开企业微信')).toBe(true);
+    expect(hasDesktopControlIntent('Can you open Edge on my desktop?')).toBe(true);
+    expect(hasDesktopControlIntent('帮我打开 https://example.com 查一下')).toBe(false);
+    expect(
+      hasDesktopControlIntent('帮我用电脑 Edge 打开 https://example.com', { allowPublicUrl: true }),
+    ).toBe(true);
+    expect(hasDesktopControlIntent('不要操作我的电脑，直接文字回答就行')).toBe(false);
+    expect(hasDesktopControlIntent('不要使用computer-use，直接回答就行')).toBe(false);
+    expect(hasDesktopControlIntent('明天早上8点提醒我开会')).toBe(false);
+
+    expect(shouldContinueDesktopConversation('给江涵发一句你好')).toBe(true);
+    expect(shouldContinueDesktopConversation('点一下搜索框')).toBe(true);
+    expect(shouldContinueDesktopConversation('不用操作电脑了，切回普通聊天')).toBe(false);
+    expect(shouldContinueDesktopConversation('明天早上8点提醒我开会')).toBe(false);
+
+    const missingDesktop = detectMissingBotPermissions({
+      text: '帮我打开飞书给江涵发条消息',
+      hasFiles: false,
+      hasAttachments: false,
+      hasNewsEdition: false,
+      hasCardRef: false,
+      hasClarification: false,
+      hasTargetContinuation: false,
+      suppliedFeishuUrl: null,
+      hasSkill: false,
+      hasWechatTask: false,
+      downloadRequested: false,
+      explicitBrowserUse: false,
+      effectiveBrowserUse: false,
+      allowedTools: new Set(['create_reminder']),
+      allowedWorkspaces: new Set(),
+      browserEnabled: false,
+    });
+    expect(missingDesktop).toEqual([{ tool_id: 'desktop_use', label: '本机桌面操控' }]);
   });
 });

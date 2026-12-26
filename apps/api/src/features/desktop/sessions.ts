@@ -13,7 +13,10 @@ import {
   type DesktopSessionList,
   type DesktopSessionMode,
   type DesktopSessionStatus,
+  type DesktopSessionView,
+  type DesktopSingleActionPayload,
   type DesktopUseAction,
+  type DesktopUseBatchStep,
 } from '@along/contracts';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { canonicalJson } from '../../platform/canonical-json.js';
@@ -29,6 +32,110 @@ import {
 import { lockViewerAccess, readViewerAccess, type Actor } from '../identity/public.js';
 import { appendDesktopActionEvent } from './audit.js';
 import type { DesktopAgentHub } from './hub.js';
+
+export const JPEG_BASE64_RE = /^\/9j\/[A-Za-z0-9+/]+={0,2}$/u;
+
+export interface DesktopSessionDbRow {
+  id: string;
+  device_id: string;
+  run_id: string | null;
+  mode: DesktopSessionMode;
+  control_generation: number;
+  status: DesktopSessionStatus;
+  started_at: Date;
+  ended_at: Date | null;
+}
+
+export function toDesktopSessionView(row: DesktopSessionDbRow): DesktopSessionView {
+  return {
+    id: row.id,
+    device_id: row.device_id,
+    run_id: row.run_id,
+    mode: row.mode,
+    control_generation: row.control_generation,
+    status: row.status,
+    started_at: new Date(row.started_at).toISOString(),
+    ended_at: row.ended_at ? new Date(row.ended_at).toISOString() : null,
+  };
+}
+
+export function extractDesktopStepHints(
+  steps: readonly DesktopUseBatchStep[],
+): Array<{ targetLabel?: string; riskHint?: 'normal' | 'high' }> {
+  return steps.map((step) => ({
+    ...('target_label' in step && step.target_label ? { targetLabel: step.target_label } : {}),
+    ...('risk_hint' in step && step.risk_hint ? { riskHint: step.risk_hint } : {}),
+  }));
+}
+
+/** Scales action dispatch timeout for multi-step batches so healthy batches never hit false TOOL_EFFECT_UNKNOWN. */
+export function computeDesktopActionTimeoutMs(action: DesktopActionPayload): number {
+  if (action.kind === 'batch') {
+    const waitMs = action.steps.reduce(
+      (sum, step) => sum + (step.kind === 'wait' ? step.ms : 0),
+      0,
+    );
+    return Math.min(45_000, 15_000 + waitMs + action.steps.length * 2_500);
+  }
+  if (action.kind === 'wait') return Math.max(15_000, action.ms + 5_000);
+  return 20_000;
+}
+
+/**
+ * Reaps orphaned active/paused desktop sessions left behind by crashed runs or server restarts:
+ * - `turn_based` sessions whose `agent_runs.status` is already terminal (`done`/`failed`/`cancelled`);
+ * - `skydive_*` sessions not present in the live in-process `liveRelaySessionIds` map (when supplied),
+ *   capping `active_sec` by `max_duration_sec` so a crashed session never wipes out daily quota.
+ */
+export async function reapStaleDesktopSessions(
+  client: PoolClient,
+  input: {
+    ownerId: string;
+    deviceId: string;
+    hub?: DesktopAgentHub;
+    liveRelaySessionIds?: ReadonlySet<string>;
+  },
+): Promise<void> {
+  const { rows } = await client.query<{
+    id: string;
+    mode: DesktopSessionMode;
+    run_status: string | null;
+  }>(
+    `SELECT s.id, s.mode, r.status AS run_status
+       FROM desktop_sessions s
+       LEFT JOIN agent_runs r
+         ON r.id = s.run_id AND r.owner_id = s.owner_id
+      WHERE s.owner_id = $1
+        AND s.device_id = $2
+        AND s.status IN ('active', 'paused_by_human')
+      FOR UPDATE OF s`,
+    [input.ownerId, input.deviceId],
+  );
+  for (const stale of rows) {
+    const isStaleTurn =
+      stale.mode === 'turn_based' &&
+      (stale.run_status === 'done' ||
+        stale.run_status === 'failed' ||
+        stale.run_status === 'cancelled');
+    const isStaleSkydive =
+      (stale.mode === 'skydive_guide' || stale.mode === 'skydive_act') &&
+      input.liveRelaySessionIds !== undefined &&
+      !input.liveRelaySessionIds.has(stale.id);
+    if (!isStaleTurn && !isStaleSkydive) continue;
+    await client.query(
+      `UPDATE desktop_sessions
+          SET status = 'ended',
+              active_sec = LEAST(
+                COALESCE(max_duration_sec, 1800),
+                GREATEST(active_sec, FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - started_at)))::integer)
+              ),
+              ended_at = COALESCE(ended_at, clock_timestamp())
+        WHERE id = $1 AND owner_id = $2`,
+      [stale.id, input.ownerId],
+    );
+    input.hub?.releaseLease(input.deviceId, stale.id, 'stale_session_reaped');
+  }
+}
 
 /**
  * Builds a short-TTL declarative preview highlight for spatial pointer/drag/scroll
@@ -73,8 +180,9 @@ export function buildDesktopActionPreviewOverlay(
   return null;
 }
 
-/** Converts a `desktop_use` tool action into the wire `DesktopActionPayload` dispatched over WS. */
-export function toDesktopActionPayload(action: DesktopUseAction): DesktopActionPayload | null {
+function toSingleDesktopActionPayload(
+  action: DesktopUseBatchStep | Extract<DesktopUseAction, { type: 'list_windows' }>,
+): DesktopSingleActionPayload {
   switch (action.type) {
     case 'click':
     case 'double_click':
@@ -85,6 +193,13 @@ export function toDesktopActionPayload(action: DesktopUseAction): DesktopActionP
         display_id: action.display_id,
         x_norm: action.x_norm,
         y_norm: action.y_norm,
+        ...(action.capture_id ? { capture_id: action.capture_id } : {}),
+      };
+    case 'click_element':
+    case 'double_click_element':
+      return {
+        kind: action.type,
+        element_id: action.element_id,
         ...(action.capture_id ? { capture_id: action.capture_id } : {}),
       };
     case 'drag':
@@ -112,9 +227,33 @@ export function toDesktopActionPayload(action: DesktopUseAction): DesktopActionP
       return { kind: 'press_key', key: action.key, modifiers: action.modifiers };
     case 'wait':
       return { kind: 'wait', ms: action.ms };
-    default:
-      return null;
+    case 'open_url':
+      return { kind: 'open_url', url: action.url };
+    case 'launch_app':
+      return { kind: 'launch_app', app: action.app };
+    case 'list_windows':
+      return { kind: 'list_windows' };
+    case 'focus_window':
+      return {
+        kind: 'focus_window',
+        ...(action.process ? { process: action.process } : {}),
+        ...(action.title ? { title: action.title } : {}),
+      };
   }
+}
+
+/** Converts a `desktop_use` tool action into the wire `DesktopActionPayload` dispatched over WS. */
+export function toDesktopActionPayload(action: DesktopUseAction): DesktopActionPayload | null {
+  if (action.type === 'observe' || action.type === 'zoom' || action.type === 'release') {
+    return null;
+  }
+  if (action.type === 'batch') {
+    return {
+      kind: 'batch',
+      steps: action.steps.map((step) => toSingleDesktopActionPayload(step)),
+    };
+  }
+  return toSingleDesktopActionPayload(action);
 }
 
 export type DesktopRiskAssessment =
@@ -157,6 +296,11 @@ function summarizeAction(action: DesktopActionPayload, targetLabel?: string): st
       return targetLabel
         ? `${action.kind} @ (${Math.round(action.x_norm)},${Math.round(action.y_norm)}) [${targetLabel}]`
         : `${action.kind} @ (${Math.round(action.x_norm)},${Math.round(action.y_norm)})`;
+    case 'click_element':
+    case 'double_click_element':
+      return targetLabel
+        ? `${action.kind} #${action.element_id} [${targetLabel}]`
+        : `${action.kind} #${action.element_id}`;
     case 'drag':
       return targetLabel
         ? `drag (${Math.round(action.from_x_norm)},${Math.round(action.from_y_norm)})->(${Math.round(action.to_x_norm)},${Math.round(action.to_y_norm)}) [${targetLabel}]`
@@ -174,6 +318,16 @@ function summarizeAction(action: DesktopActionPayload, targetLabel?: string): st
       return `type_text (${action.text.length} chars)`;
     case 'wait':
       return `wait ${action.ms}ms`;
+    case 'open_url':
+      return `open_url ${action.url.slice(0, 120)}`;
+    case 'launch_app':
+      return `launch_app ${action.app}`;
+    case 'list_windows':
+      return 'list_windows';
+    case 'focus_window':
+      return `focus_window ${action.process ?? action.title ?? ''}`.trim();
+    case 'batch':
+      return `batch (${action.steps.length} steps: ${action.steps.map((s) => s.kind).join(', ')})`;
   }
 }
 
@@ -188,14 +342,36 @@ export function evaluateDesktopActionRisk(input: {
   appScope?: readonly string[];
   targetLabel?: string;
   riskHint?: 'normal' | 'high';
+  stepHints?: ReadonlyArray<{ targetLabel?: string; riskHint?: 'normal' | 'high' }>;
 }): DesktopRiskAssessment {
-  const { action, foregroundApp, appScope = [], targetLabel, riskHint } = input;
-  if (action.kind === 'wait' || action.kind === 'move' || action.kind === 'scroll') {
+  const { action, foregroundApp, appScope = [], targetLabel, riskHint, stepHints } = input;
+  if (action.kind === 'batch') {
+    for (let i = 0; i < action.steps.length; i++) {
+      const hint = stepHints?.[i];
+      const verdict = evaluateDesktopActionRisk({
+        action: action.steps[i]!,
+        foregroundApp,
+        appScope,
+        ...(hint?.targetLabel ? { targetLabel: hint.targetLabel } : {}),
+        ...(hint?.riskHint ? { riskHint: hint.riskHint } : {}),
+      });
+      if (verdict.requiresApproval) return verdict;
+    }
+    return { requiresApproval: false };
+  }
+  if (
+    action.kind === 'wait' ||
+    action.kind === 'move' ||
+    action.kind === 'scroll' ||
+    action.kind === 'list_windows'
+  ) {
     return { requiresApproval: false };
   }
 
   const normalizedFg = normalizeProcessName(foregroundApp);
-  if (appScope.length > 0 && normalizedFg) {
+  const isNavigationShortcut =
+    action.kind === 'open_url' || action.kind === 'launch_app' || action.kind === 'focus_window';
+  if (!isNavigationShortcut && appScope.length > 0 && normalizedFg) {
     const allowed = new Set(appScope.map((entry) => normalizeProcessName(entry)).filter(Boolean));
     if (allowed.size > 0 && !allowed.has(normalizedFg)) {
       return {
@@ -223,10 +399,7 @@ export function evaluateDesktopActionRisk(input: {
     const isDelete = key === 'delete' || key === 'del';
     const isSendShortcut =
       (mods.has('ctrl') && key === 'enter') || (mods.has('alt') && key === 's');
-    const isCloseOrSystem =
-      (mods.has('alt') && key === 'f4') ||
-      (mods.has('ctrl') && key === 'w') ||
-      (mods.has('win') && key === 'r');
+    const isCloseOrSystem = (mods.has('alt') && key === 'f4') || (mods.has('ctrl') && key === 'w');
     if (isDelete || isSendShortcut || isCloseOrSystem) {
       return {
         requiresApproval: true,
@@ -237,7 +410,11 @@ export function evaluateDesktopActionRisk(input: {
   }
 
   if (
-    (action.kind === 'click' || action.kind === 'double_click' || action.kind === 'drag') &&
+    (action.kind === 'click' ||
+      action.kind === 'double_click' ||
+      action.kind === 'click_element' ||
+      action.kind === 'double_click_element' ||
+      action.kind === 'drag') &&
     targetLabel &&
     HIGH_RISK_LABEL_RE.test(targetLabel)
   ) {
@@ -354,6 +531,7 @@ export async function ensureDesktopTurnSession(
       ownerId: input.ownerId,
       sessionId: row.id,
       mode: 'turn_based',
+      minGeneration: effectiveGen,
     });
     if (!lease.ok) return { ok: false, code: lease.code };
     const nextGen = Math.max(effectiveGen, lease.controlGeneration);
@@ -380,6 +558,13 @@ export async function ensureDesktopTurnSession(
   if (!input.hub.isOnline(input.deviceId)) {
     return { ok: false, code: 'DESKTOP_DEVICE_OFFLINE' };
   }
+
+  // Clear any orphaned turn_based sessions whose runs already terminated before inserting.
+  await reapStaleDesktopSessions(client, {
+    ownerId: input.ownerId,
+    deviceId: input.deviceId,
+    hub: input.hub,
+  });
 
   const sessionId = randomUUID();
   const initialGen = Math.max(1, input.hub.getControlGeneration(input.deviceId));
@@ -870,16 +1055,7 @@ export async function listDesktopSessions(
       [actor.ownerId],
     );
     return {
-      items: rows.map((row) => ({
-        id: row.id,
-        device_id: row.device_id,
-        run_id: row.run_id,
-        mode: row.mode,
-        control_generation: row.control_generation,
-        status: row.status,
-        started_at: new Date(row.started_at).toISOString(),
-        ended_at: row.ended_at ? new Date(row.ended_at).toISOString() : null,
-      })),
+      items: rows.map((row) => toDesktopSessionView(row)),
     };
   });
 }

@@ -25,11 +25,14 @@ import {
   type UsageState,
 } from './model-stream.js';
 
+export const DEFAULT_STEP_IDLE_TIMEOUT_MS = 60_000;
+
 export interface SdkStepConfig {
   baseUrl: string;
   model: string;
   apiKey?: string;
   browserImages?: boolean;
+  idleTimeoutMs?: number;
   diagnostic?: { runId: string; attemptId: string; operation: 'compact' | 'model' };
 }
 
@@ -119,8 +122,28 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
       imageMeta.imageCount > 0 ? HARNESS_MAX_MULTIMODAL_HTTP_BYTES : HARNESS_MAX_FRAME_BYTES;
     if (Buffer.byteLength(body, 'utf8') > httpLimit) throw contextLimit();
     const state: UsageState = { usage: null, sawContent: false, callOrder: [] };
+    const idleTimeoutMs = config.idleTimeoutMs ?? DEFAULT_STEP_IDLE_TIMEOUT_MS;
     const transportAbort = new AbortController();
     const transportSignal = AbortSignal.any([signal, transportAbort.signal]);
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearIdleTimer = () => {
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+    };
+    const armIdleTimer = () => {
+      clearIdleTimer();
+      if (idleTimeoutMs <= 0 || !Number.isFinite(idleTimeoutMs)) return;
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        if (!signal.aborted && !transportAbort.signal.aborted) {
+          state.failure = new ModelUnavailableError('outbound_timeout');
+          transportAbort.abort();
+        }
+      }, idleTimeoutMs);
+      idleTimer.unref?.();
+    };
     const fetcher: SdkFetch = async (url, init) => {
       try {
         if (init?.body !== body) throw modelProtocolError('request_body_mismatch');
@@ -143,15 +166,18 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
         }
         return normalizeResponse(response, transportSignal, state);
       } catch (error) {
-        if (error instanceof ApplicationError) {
-          state.failure = error;
-        } else {
-          state.failure = outboundFailure(error) ?? new ModelUnavailableError('network_error');
+        if (!state.failure) {
+          if (error instanceof ApplicationError) {
+            state.failure = error;
+          } else {
+            state.failure = outboundFailure(error) ?? new ModelUnavailableError('network_error');
+          }
         }
         throw error;
       }
     };
     try {
+      armIdleTimer();
       const sdk = createSdkModel(baseUrl, model, apiKey, fetcher, request.parallel_tool_calls);
       const result = await sdk.doStream({
         ...sdkCallOptions(request, tools, browserImages),
@@ -168,7 +194,9 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
       const reader = result.stream.getReader();
       try {
         while (true) {
+          armIdleTimer();
           const next = await reader.read();
+          clearIdleTimer();
           if (next.done) break;
           const part = next.value;
           if (signal.aborted) throw signal.reason;
@@ -194,6 +222,7 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
           if (part.type === 'finish') finish = true;
         }
       } finally {
+        clearIdleTimer();
         // SDK transforms may be pulling the provider while native is paused.
         // Abort first: cancelling a transform otherwise waits on that read.
         transportAbort.abort();
@@ -219,6 +248,7 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
       if (state.usage) reportedModelUsage.set(complete, state.usage);
       yield complete;
     } catch (error) {
+      clearIdleTimer();
       if (signal.aborted) throw error;
       const typed =
         state.failure ??

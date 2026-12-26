@@ -20,6 +20,8 @@ mkdirSync(distDir, { recursive: true });
 const outExe = join(distDir, 'win32-helper.exe');
 const srcCs = join(root, 'native', 'win32-helper.cs');
 
+const wpfDir = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\WPF';
+
 const res = spawnSync(
   csc,
   [
@@ -29,6 +31,9 @@ const res = spawnSync(
     `/out:${outExe}`,
     '/r:System.Drawing.dll',
     '/r:System.Web.Extensions.dll',
+    `/r:${join(wpfDir, 'UIAutomationClient.dll')}`,
+    `/r:${join(wpfDir, 'UIAutomationTypes.dll')}`,
+    `/r:${join(wpfDir, 'WindowsBase.dll')}`,
     srcCs,
   ],
   { stdio: 'inherit' },

@@ -7,7 +7,6 @@ import {
   type DesktopAgentMessage,
   type DesktopApprovalReason,
   type DesktopSessionEndResponse,
-  type DesktopSessionView,
   type DesktopSkydiveSessionResponse,
 } from '@along/contracts';
 import { withOwnerTransaction } from '../../db/transaction.js';
@@ -33,8 +32,9 @@ import { appendDesktopActionEvent } from './audit.js';
 import type { DesktopAgentHub } from './hub.js';
 import {
   createRealtimeUpstreamAdapter,
-  parseDesktopActionToolArgs,
+  isSkydiveActToolName,
   parseDrawOverlayArgs,
+  parseSkydiveActToolCall,
   SKYDIVE_ACT_SYSTEM_INSTRUCTION,
   SKYDIVE_GUIDE_SYSTEM_INSTRUCTION,
   type RealtimeUpstreamAdapter,
@@ -42,13 +42,18 @@ import {
 } from './realtime-adapters.js';
 import {
   buildDesktopActionPreviewOverlay,
+  computeDesktopActionTimeoutMs,
   computeDesktopApprovalHash,
   evaluateDesktopActionRisk,
   markDesktopSessionHumanTakeover,
+  reapStaleDesktopSessions,
+  toDesktopSessionView,
+  type DesktopSessionDbRow,
 } from './sessions.js';
 
 const DEFAULT_DAILY_SKYDIVE_LIMIT_SEC = 3600;
-const MAX_UPSTREAM_RECONNECTS = 3;
+const MAX_UPSTREAM_RECONNECTS = 5;
+const DEFAULT_DEVICE_RECONNECT_GRACE_MS = 15_000;
 const MAX_TRANSCRIPT_HISTORY_ITEMS = 8;
 
 export function getSkydiveDailyLimitSec(): number {
@@ -83,30 +88,6 @@ export async function readOwnerDailySkydiveSeconds(
   return Math.max(0, Number(rows[0]?.used_sec ?? 0));
 }
 
-interface SessionRow {
-  id: string;
-  device_id: string;
-  run_id: string | null;
-  mode: 'turn_based' | 'skydive_guide' | 'skydive_act';
-  control_generation: number;
-  status: 'active' | 'paused_by_human' | 'ended' | 'revoked';
-  started_at: Date;
-  ended_at: Date | null;
-}
-
-function toSessionView(row: SessionRow): DesktopSessionView {
-  return {
-    id: row.id,
-    device_id: row.device_id,
-    run_id: row.run_id,
-    mode: row.mode,
-    control_generation: row.control_generation,
-    status: row.status,
-    started_at: row.started_at.toISOString(),
-    ended_at: row.ended_at ? row.ended_at.toISOString() : null,
-  };
-}
-
 export type RealtimeWsConnector = typeof outboundWsConnect;
 
 interface PendingSkydiveConfirmation {
@@ -139,6 +120,8 @@ interface ActiveRelay {
   ws: OutboundWsClient | null;
   tickTimer: ReturnType<typeof setInterval> | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
+  deviceReconnectTimer: ReturnType<typeof setTimeout> | null;
+  deviceDisconnected: boolean;
   closed: boolean;
   lastForegroundApp: string | null;
   pool: Pool | null;
@@ -195,10 +178,16 @@ export interface DesktopSkydiveRelayManager {
  */
 export function createDesktopSkydiveRelayManager(
   hub: DesktopAgentHub,
-  options: { tickIntervalMs?: number; reconnectBaseDelayMs?: number } = {},
+  options: {
+    tickIntervalMs?: number;
+    reconnectBaseDelayMs?: number;
+    deviceReconnectGraceMs?: number;
+  } = {},
 ): DesktopSkydiveRelayManager {
   const tickIntervalMs = options.tickIntervalMs ?? 1000;
   const reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 1500;
+  const deviceReconnectGraceMs =
+    options.deviceReconnectGraceMs ?? DEFAULT_DEVICE_RECONNECT_GRACE_MS;
   const relaysBySession = new Map<string, ActiveRelay>();
   const sessionByDevice = new Map<string, string>();
 
@@ -259,6 +248,10 @@ export function createDesktopSkydiveRelayManager(
       clearTimeout(relay.reconnectTimer);
       relay.reconnectTimer = null;
     }
+    if (relay.deviceReconnectTimer) {
+      clearTimeout(relay.deviceReconnectTimer);
+      relay.deviceReconnectTimer = null;
+    }
     if (relay.ws) {
       try {
         relay.ws.close(1000, reason);
@@ -308,6 +301,48 @@ export function createDesktopSkydiveRelayManager(
     } catch {
       // Ignore write error on closing socket.
     }
+  }
+
+  function sendUpstreamSystemNote(relay: ActiveRelay, text: string) {
+    const frame = relay.adapter.encodeSystemNote(text);
+    if (!frame || !relay.ws?.isOpen()) return;
+    try {
+      relay.ws.sendText(frame);
+    } catch {
+      // Best-effort hint to upstream live model.
+    }
+  }
+
+  function pushObservationFrame(
+    relay: ActiveRelay,
+    obs: { screenshot_base64?: string; display_id: string; foreground_app: string } | undefined,
+  ) {
+    if (!obs?.screenshot_base64 || !relay.ws?.isOpen()) return;
+    try {
+      relay.ws.sendText(
+        relay.adapter.encodeVideoFrame(obs.screenshot_base64, {
+          displayId: obs.display_id,
+          foregroundApp: obs.foreground_app,
+        }),
+      );
+    } catch {
+      // Best-effort post-action frame push so Live model sees updated screen immediately.
+    }
+  }
+
+  function compactSkydiveElements(
+    elements:
+      | ReadonlyArray<{ id: number; role: string; name: string; x_norm: number; y_norm: number }>
+      | undefined,
+  ) {
+    if (!elements || elements.length === 0) return undefined;
+    return elements.slice(0, 40).map((el) => ({
+      id: el.id,
+      role: el.role,
+      name: el.name,
+      x: Math.round(el.x_norm),
+      y: Math.round(el.y_norm),
+    }));
   }
 
   function clearPendingConfirmation(
@@ -380,7 +415,7 @@ export function createDesktopSkydiveRelayManager(
         control_generation: relay.controlGeneration,
         action,
       },
-      timeoutMs: 15_000,
+      timeoutMs: computeDesktopActionTimeoutMs(action),
     });
 
     if (!dispatched.ok) {
@@ -413,9 +448,17 @@ export function createDesktopSkydiveRelayManager(
     if (resp.type !== 'action_result') {
       return { ok: false, error: 'DESKTOP_ACTION_FAILED' };
     }
-    if (resp.foreground_app) relay.lastForegroundApp = resp.foreground_app;
+    if (resp.observation?.foreground_app) {
+      relay.lastForegroundApp = resp.observation.foreground_app;
+    } else if (resp.foreground_app) {
+      relay.lastForegroundApp = resp.foreground_app;
+    }
     if (resp.control_generation && resp.control_generation > relay.controlGeneration) {
       relay.controlGeneration = resp.control_generation;
+    }
+
+    if (resp.ok) {
+      pushObservationFrame(relay, resp.observation);
     }
 
     if (relay.pool) {
@@ -429,11 +472,15 @@ export function createDesktopSkydiveRelayManager(
               resp.error_code === 'DESKTOP_ELEVATED_WINDOW_BLOCKED')
               ? 'blocked'
               : 'action',
-          foregroundApp: resp.foreground_app ?? relay.lastForegroundApp,
+          foregroundApp:
+            resp.observation?.foreground_app ?? resp.foreground_app ?? relay.lastForegroundApp,
           summary: {
             mode: relay.mode,
             action: action.kind,
             source,
+            ...(resp.completed_steps !== undefined
+              ? { completed_steps: resp.completed_steps }
+              : {}),
             ...(resp.error_code ? { error_code: resp.error_code } : {}),
           },
           outcome: resp.ok ? 'ok' : (resp.error_code ?? 'failed'),
@@ -445,7 +492,17 @@ export function createDesktopSkydiveRelayManager(
       ? {
           ok: true,
           action: action.kind,
-          foreground_app: resp.foreground_app ?? relay.lastForegroundApp,
+          foreground_app:
+            resp.observation?.foreground_app ?? resp.foreground_app ?? relay.lastForegroundApp,
+          ...(resp.observation?.foreground_title
+            ? { foreground_title: resp.observation.foreground_title }
+            : {}),
+          ...(resp.observation?.capture_id ? { capture_id: resp.observation.capture_id } : {}),
+          ...(compactSkydiveElements(resp.observation?.elements)
+            ? { elements: compactSkydiveElements(resp.observation?.elements) }
+            : {}),
+          ...(resp.windows ? { windows: resp.windows } : {}),
+          ...(resp.completed_steps !== undefined ? { completed_steps: resp.completed_steps } : {}),
           control_generation: relay.controlGeneration,
         }
       : {
@@ -453,17 +510,23 @@ export function createDesktopSkydiveRelayManager(
           error: resp.error_code ?? 'DESKTOP_ACTION_FAILED',
           ...(resp.message ? { message: resp.message } : {}),
           ...(resp.foreground_app ? { foreground_app: resp.foreground_app } : {}),
+          ...(resp.completed_steps !== undefined ? { completed_steps: resp.completed_steps } : {}),
         };
   }
 
   async function handleSkydiveActToolCall(
     relay: ActiveRelay,
     callId: string,
+    toolName: string,
     args: unknown,
   ): Promise<void> {
-    const parsed = parseDesktopActionToolArgs(args);
+    const parsed = parseSkydiveActToolCall(toolName, args);
     if (!parsed) {
-      sendToolResultSafe(relay, callId, 'desktop_action', {
+      console.error(
+        '[skydive] rejected invalid tool args:',
+        JSON.stringify({ sessionId: relay.sessionId, toolName, args }),
+      );
+      sendToolResultSafe(relay, callId, toolName, {
         ok: false,
         error: 'INVALID_DESKTOP_ACTION',
       });
@@ -480,6 +543,7 @@ export function createDesktopSkydiveRelayManager(
           type: 'observe_request',
           request_id: randomUUID(),
           ...(parsed.displayId ? { display_id: parsed.displayId } : {}),
+          ...(parsed.crop ? { annotate: false, crop: parsed.crop } : { annotate: true }),
         },
         timeoutMs: 12_000,
       });
@@ -489,7 +553,7 @@ export function createDesktopSkydiveRelayManager(
           : dispatched.response.type === 'action_result'
             ? (dispatched.response.error_code ?? 'DESKTOP_ACTION_FAILED')
             : 'DESKTOP_ACTION_FAILED';
-        sendToolResultSafe(relay, callId, 'desktop_action', {
+        sendToolResultSafe(relay, callId, toolName, {
           ok: false,
           error: errorCode,
         });
@@ -497,30 +561,21 @@ export function createDesktopSkydiveRelayManager(
       }
       const obs = dispatched.response;
       relay.lastForegroundApp = obs.foreground_app;
-      if (relay.ws?.isOpen() && obs.screenshot_base64) {
-        try {
-          relay.ws.sendText(
-            relay.adapter.encodeVideoFrame(obs.screenshot_base64, {
-              displayId: obs.display_id,
-              foregroundApp: obs.foreground_app,
-            }),
-          );
-        } catch {
-          // Best-effort frame push.
-        }
-      }
-      sendToolResultSafe(relay, callId, 'desktop_action', {
+      pushObservationFrame(relay, obs);
+      const compactElements = compactSkydiveElements(obs.elements);
+      sendToolResultSafe(relay, callId, toolName, {
         ok: true,
         capture_id: obs.capture_id,
         display_id: obs.display_id,
         foreground_app: obs.foreground_app,
         foreground_title: obs.foreground_title,
+        ...(compactElements ? { elements: compactElements } : {}),
       });
       return;
     }
 
     if (relay.pausedByHuman) {
-      sendToolResultSafe(relay, callId, 'desktop_action', {
+      sendToolResultSafe(relay, callId, toolName, {
         ok: false,
         error: 'DESKTOP_CONTROL_TAKEN_OVER',
         control_generation: relay.controlGeneration,
@@ -534,6 +589,7 @@ export function createDesktopSkydiveRelayManager(
       appScope: relay.appScope,
       targetLabel: parsed.targetLabel,
       riskHint: parsed.riskHint,
+      ...(parsed.stepHints ? { stepHints: parsed.stepHints } : {}),
     });
 
     if (risk.requiresApproval) {
@@ -608,7 +664,7 @@ export function createDesktopSkydiveRelayManager(
         },
       });
 
-      sendToolResultSafe(relay, callId, 'desktop_action', {
+      sendToolResultSafe(relay, callId, toolName, {
         ok: false,
         status: 'awaiting_user_confirmation',
         approval_id: pending.approvalId,
@@ -619,7 +675,18 @@ export function createDesktopSkydiveRelayManager(
     }
 
     const result = await dispatchSkydiveAction(relay, parsed.payload, 'direct');
-    sendToolResultSafe(relay, callId, 'desktop_action', result);
+    console.error(
+      '[skydive] tool_call done:',
+      JSON.stringify({
+        sessionId: relay.sessionId,
+        toolName,
+        action: parsed.payload.kind,
+        ok: result.ok,
+        fg: result.foreground_app,
+        error: result.error,
+      }),
+    );
+    sendToolResultSafe(relay, callId, toolName, result);
   }
 
   async function settlePendingConfirmation(
@@ -670,7 +737,13 @@ export function createDesktopSkydiveRelayManager(
       ).catch(() => undefined);
     }
 
-    if (input.decision === 'deny') return;
+    if (input.decision === 'deny') {
+      sendUpstreamSystemNote(
+        relay,
+        `[系统提示] 用户拒绝了高危操作（${pending.actionSummary}），请不要重复执行，听候用户下一步指示。`,
+      );
+      return;
+    }
 
     if (relay.pool) {
       await withOwnerTransaction(relay.pool, relay.ownerId, (client) =>
@@ -690,7 +763,45 @@ export function createDesktopSkydiveRelayManager(
       ).catch(() => undefined);
     }
 
-    await dispatchSkydiveAction(relay, pending.action, 'confirmed');
+    const result = await dispatchSkydiveAction(relay, pending.action, 'confirmed');
+    sendUpstreamSystemNote(
+      relay,
+      result.ok
+        ? `[系统提示] 用户已确认高危操作（${pending.actionSummary}），且已执行完成。`
+        : `[系统提示] 用户已确认高危操作（${pending.actionSummary}），但执行失败：${String(result.error ?? 'unknown')}。`,
+    );
+  }
+
+  function scheduleUpstreamReconnect(relay: ActiveRelay, reason?: string): void {
+    if (relay.closed || relay.reconnectTimer) return;
+    if (relay.reconnectCount >= MAX_UPSTREAM_RECONNECTS) {
+      void finalizeSession(relay, reason ?? 'upstream_disconnected');
+      return;
+    }
+    relay.reconnectCount += 1;
+    sendStatus(
+      relay,
+      'reconnecting',
+      `上游实时连接已断开，正在自动重连（第 ${relay.reconnectCount}/${MAX_UPSTREAM_RECONNECTS} 次）`,
+    );
+    const summary = relay.transcriptWindow.join('\n');
+    const delayMs = Math.min(5000, reconnectBaseDelayMs * relay.reconnectCount);
+    relay.reconnectTimer = setTimeout(() => {
+      relay.reconnectTimer = null;
+      if (relay.closed) return;
+      void connectUpstream(relay, summary).catch(() => {
+        if (!relay.closed) {
+          scheduleUpstreamReconnect(relay, 'upstream_reconnect_failed');
+        }
+      });
+    }, delayMs);
+    if (
+      typeof relay.reconnectTimer === 'object' &&
+      'unref' in relay.reconnectTimer &&
+      typeof relay.reconnectTimer.unref === 'function'
+    ) {
+      relay.reconnectTimer.unref();
+    }
   }
 
   async function connectUpstream(relay: ActiveRelay, resumeSummary?: string): Promise<void> {
@@ -705,11 +816,15 @@ export function createDesktopSkydiveRelayManager(
     }
     relay.ws = ws;
     ws.onMessage((raw) => {
-      if (relay.closed) return;
+      if (relay.closed || relay.ws !== ws) return;
       const events = relay.adapter.parseServerFrame(raw);
       for (const ev of events) {
         if (ev.kind === 'ready') {
           relay.reconnectCount = 0;
+          console.error(
+            '[skydive] upstream ready:',
+            JSON.stringify({ sessionId: relay.sessionId, mode: relay.mode }),
+          );
           sendStatus(relay, 'live');
           continue;
         }
@@ -728,7 +843,7 @@ export function createDesktopSkydiveRelayManager(
           continue;
         }
         if (ev.kind === 'transcript') {
-          if (ev.final) recordTranscript(relay, ev.role, ev.text);
+          if (ev.final) recordTranscript(relay, ev.role, ev.text.trim());
           hub.sendServerMessage({
             deviceId: relay.deviceId,
             ownerId: relay.ownerId,
@@ -753,8 +868,12 @@ export function createDesktopSkydiveRelayManager(
           continue;
         }
         if (ev.kind === 'tool_call') {
-          if (ev.name === 'desktop_action' && relay.mode === 'skydive_act') {
-            void handleSkydiveActToolCall(relay, ev.callId, ev.args);
+          console.error(
+            '[skydive] tool_call start:',
+            JSON.stringify({ sessionId: relay.sessionId, toolName: ev.name }),
+          );
+          if (isSkydiveActToolName(ev.name) && relay.mode === 'skydive_act') {
+            void handleSkydiveActToolCall(relay, ev.callId, ev.name, ev.args);
             continue;
           }
           if (ev.name !== 'draw_overlay') {
@@ -822,28 +941,23 @@ export function createDesktopSkydiveRelayManager(
           continue;
         }
         if (ev.kind === 'error') {
+          console.error(
+            '[skydive] upstream error:',
+            JSON.stringify({ sessionId: relay.sessionId, message: ev.message.slice(0, 200) }),
+          );
           sendStatus(relay, 'reconnecting', ev.message.slice(0, 200));
         }
       }
     });
 
-    ws.onClose(() => {
-      if (relay.closed) return;
+    ws.onClose((info) => {
+      if (relay.closed || relay.ws !== ws) return;
+      console.error(
+        '[skydive] upstream closed:',
+        JSON.stringify({ sessionId: relay.sessionId, code: info.code, reason: info.reason }),
+      );
       relay.ws = null;
-      if (relay.reconnectCount >= MAX_UPSTREAM_RECONNECTS) {
-        void finalizeSession(relay, 'upstream_disconnected');
-        return;
-      }
-      relay.reconnectCount += 1;
-      sendStatus(relay, 'reconnecting', '上游实时网关已断开，正在携带对话摘要自动续接');
-      const summary = relay.transcriptWindow.join('\n');
-      const delayMs = reconnectBaseDelayMs * relay.reconnectCount;
-      relay.reconnectTimer = setTimeout(() => {
-        relay.reconnectTimer = null;
-        void connectUpstream(relay, summary).catch(() => {
-          if (!relay.closed) void finalizeSession(relay, 'upstream_reconnect_failed');
-        });
-      }, delayMs);
+      scheduleUpstreamReconnect(relay, 'upstream_disconnected');
     });
 
     const initialFrames = relay.adapter.buildInitialFrames({
@@ -919,6 +1033,10 @@ export function createDesktopSkydiveRelayManager(
       if (resumedGen !== null) {
         relay.pausedByHuman = false;
         relay.controlGeneration = resumedGen;
+        console.error(
+          '[skydive] control resumed:',
+          JSON.stringify({ sessionId: relay.sessionId, controlGeneration: resumedGen }),
+        );
         if (relay.pool) {
           void withOwnerTransaction(relay.pool, relay.ownerId, (client) =>
             client.query(
@@ -939,6 +1057,7 @@ export function createDesktopSkydiveRelayManager(
             control_generation: resumedGen,
           },
         });
+        sendUpstreamSystemNote(relay, '[系统提示] 用户已交回桌面操控权，可以继续执行用户的指令。');
       }
       return;
     }
@@ -996,6 +1115,17 @@ export function createDesktopSkydiveRelayManager(
       }
       return;
     }
+    if (msg.type === 'skydive_audio_end' && msg.session_id === relay.sessionId) {
+      const endFrame = relay.adapter.encodeAudioStreamEnd();
+      if (endFrame && relay.ws?.isOpen()) {
+        try {
+          relay.ws.sendText(endFrame);
+        } catch {
+          // Reconnect handler will recover.
+        }
+      }
+      return;
+    }
     if (msg.type === 'skydive_video_frame' && msg.session_id === relay.sessionId) {
       relay.lastForegroundApp = msg.foreground_app;
       if (relay.ws?.isOpen()) {
@@ -1018,7 +1148,48 @@ export function createDesktopSkydiveRelayManager(
     const sessionId = sessionByDevice.get(deviceId);
     if (!sessionId) return;
     const relay = relaysBySession.get(sessionId);
-    if (relay) void finalizeSession(relay, 'device_disconnected');
+    if (!relay || relay.closed) return;
+    relay.deviceDisconnected = true;
+    if (deviceReconnectGraceMs <= 0) {
+      void finalizeSession(relay, 'device_disconnected');
+      return;
+    }
+    if (relay.deviceReconnectTimer) return;
+    relay.deviceReconnectTimer = setTimeout(() => {
+      relay.deviceReconnectTimer = null;
+      if (!relay.closed && relay.deviceDisconnected) {
+        void finalizeSession(relay, 'device_disconnected');
+      }
+    }, deviceReconnectGraceMs);
+    if (
+      typeof relay.deviceReconnectTimer === 'object' &&
+      'unref' in relay.deviceReconnectTimer &&
+      typeof relay.deviceReconnectTimer.unref === 'function'
+    ) {
+      relay.deviceReconnectTimer.unref();
+    }
+  });
+  hub.onDeviceConnect((deviceId, ownerId) => {
+    const sessionId = sessionByDevice.get(deviceId);
+    if (!sessionId) return;
+    const relay = relaysBySession.get(sessionId);
+    if (!relay || relay.closed || relay.ownerId !== ownerId) return;
+    relay.deviceDisconnected = false;
+    if (relay.deviceReconnectTimer) {
+      clearTimeout(relay.deviceReconnectTimer);
+      relay.deviceReconnectTimer = null;
+    }
+    const reacquired = hub.acquireLease({
+      deviceId,
+      ownerId: relay.ownerId,
+      sessionId: relay.sessionId,
+      mode: relay.mode,
+      minGeneration: relay.controlGeneration,
+    });
+    if (reacquired.ok) {
+      relay.controlGeneration = Math.max(relay.controlGeneration, reacquired.controlGeneration);
+      sendStatus(relay, relay.ws?.isOpen() ? 'live' : 'reconnecting');
+    }
   });
 
   return {
@@ -1072,6 +1243,14 @@ export function createDesktopSkydiveRelayManager(
         if (!dev.rows[0] || dev.rows[0].revoked_at) {
           throw notFound('desktop device not found or revoked');
         }
+        // Reap stale/orphaned desktop sessions BEFORE checking daily Skydive quota
+        // so crashed sessions never inflate used seconds or block new starts with 23505.
+        await reapStaleDesktopSessions(client, {
+          ownerId: actor.ownerId,
+          deviceId,
+          hub,
+          liveRelaySessionIds: new Set(relaysBySession.keys()),
+        });
         dailyUsedSec = await readOwnerDailySkydiveSeconds(client, actor.ownerId);
         remainingDailySec = Math.max(0, dailyLimitSec - dailyUsedSec);
         if (remainingDailySec <= 0) {
@@ -1090,7 +1269,7 @@ export function createDesktopSkydiveRelayManager(
           model: providerConfig.model,
         };
         try {
-          const inserted = await client.query<SessionRow>(
+          const inserted = await client.query<DesktopSessionDbRow>(
             `INSERT INTO desktop_sessions (
                id, owner_id, device_id, run_id, mode, model_binding_json,
                app_scope_json, control_generation, max_duration_sec, active_sec, status
@@ -1159,6 +1338,8 @@ export function createDesktopSkydiveRelayManager(
         ws: null,
         tickTimer: null,
         reconnectTimer: null,
+        deviceReconnectTimer: null,
+        deviceDisconnected: false,
         closed: false,
         lastForegroundApp: null,
         pool,
@@ -1193,7 +1374,7 @@ export function createDesktopSkydiveRelayManager(
       startBudgetTick(relay);
 
       return {
-        session: toSessionView(row),
+        session: toDesktopSessionView(row),
         budget: {
           max_duration_sec: effectiveMaxSec,
           daily_limit_sec: dailyLimitSec,
@@ -1222,7 +1403,7 @@ export function createDesktopSkydiveRelayManager(
         if (!(await lockViewerAccess(client, actor.ownerId, actor.sessionId!))) {
           throw unauthorized();
         }
-        const existing = await client.query<SessionRow>(
+        const existing = await client.query<DesktopSessionDbRow>(
           `SELECT id, device_id, run_id, mode, control_generation, status, started_at, ended_at
              FROM desktop_sessions
             WHERE id = $1 AND owner_id = $2
@@ -1234,7 +1415,7 @@ export function createDesktopSkydiveRelayManager(
         if (current.status === 'ended' || current.status === 'revoked') {
           return current;
         }
-        const updated = await client.query<SessionRow>(
+        const updated = await client.query<DesktopSessionDbRow>(
           `UPDATE desktop_sessions
               SET status = 'ended',
                   active_sec = GREATEST(active_sec, FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - started_at)))::integer),
@@ -1254,7 +1435,7 @@ export function createDesktopSkydiveRelayManager(
       });
 
       hub.releaseLease(row.device_id, row.id, reason);
-      return { ended: true, session: toSessionView(row) };
+      return { ended: true, session: toDesktopSessionView(row) };
     },
 
     async notifyWebApprovalDecision({
@@ -1305,6 +1486,8 @@ export function createDesktopSkydiveRelayManager(
         ws: null,
         tickTimer: null,
         reconnectTimer: null,
+        deviceReconnectTimer: null,
+        deviceDisconnected: false,
         closed: false,
         lastForegroundApp: null,
         pool: null,

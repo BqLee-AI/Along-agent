@@ -1,15 +1,15 @@
 import { BrowserUseUrlSchema } from '@along/contracts';
 import { browserLinks } from '../../tools/browser-links.js';
+import {
+  CLAUSE_META_RE as META_RE,
+  CLAUSE_NEGATION_RE as NEGATION_RE,
+  CLAUSE_TRAILING_REFUSAL_RE as TRAILING_REFUSAL_RE,
+  clauseHasUnnegatedMatch,
+  splitClauses,
+  stripQuotedAndBlockquoted,
+} from './text-clauses.js';
 
-const QUOTED_SPAN_RE =
-  /“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|《[^》\n]*》|"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/gu;
-
-// Negation or meta-discussion occurring before an action verb disqualifies interactive intent.
-const NEGATION_RE =
-  /(?:不要|不用|不必|不需要|别|切勿|千万别|勿|无需|不再|不想|不能|不准|禁止|严禁|停止|取消|算了|免得)|(?:don't|do\s+not|never|no\s+need\s+to|stop|forbid|avoid)\b/iu;
-const META_RE =
-  /(?:解释|说明|分析|评估|举例|引用|演示|测试|什么是|为什么|啥意思|什么意思|写着|提到|原文|怎么在|如何在|原理|语法)/u;
-const TRAILING_REFUSAL_RE = /(?:算了|不用了|不必了|免了|作罢)\s*$/u;
+export { stripQuotedAndBlockquoted };
 
 // Strong page-interaction actions that clearly require stateful Chromium rather than static HTML read.
 const STRONG_INTERACTIVE_ZH_RE =
@@ -116,30 +116,6 @@ export function extractPublicBrowserUrl(text: string): string | null {
     if (trimmed !== raw && isPublicBrowserUrl(trimmed)) return trimmed;
   }
   return null;
-}
-
-export function stripQuotedAndBlockquoted(text: string): string {
-  return text
-    .split(/\r?\n/u)
-    .filter((line) => !/^\s*>/u.test(line))
-    .join('\n')
-    .replace(QUOTED_SPAN_RE, ' ');
-}
-
-function splitClauses(text: string): string[] {
-  return stripQuotedAndBlockquoted(text)
-    .split(/[。！？!?;；\n,，]+/u)
-    .map((part) => part.trim())
-    .filter(Boolean);
-}
-
-function clauseHasUnnegatedMatch(clause: string, pattern: RegExp): boolean {
-  const match = pattern.exec(clause);
-  if (!match) return false;
-  const prefix = clause.slice(0, match.index);
-  if (NEGATION_RE.test(prefix) || META_RE.test(prefix)) return false;
-  if (TRAILING_REFUSAL_RE.test(clause)) return false;
-  return true;
 }
 
 /**

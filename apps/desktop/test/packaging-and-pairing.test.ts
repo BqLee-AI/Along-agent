@@ -125,7 +125,7 @@ describe('Phase 3B Windows packaging config, tray pairing loop & auto-start', ()
       };
       constructor(opts: unknown) {
         const maybePairing = opts as Partial<PairingWindowOptions>;
-        if (maybePairing.title === 'Along 桌面伴侣配对设置') {
+        if (maybePairing.title === 'Along Desktop') {
           openedPairingOptions.push(opts as PairingWindowOptions);
         }
       }

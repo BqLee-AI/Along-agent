@@ -88,19 +88,41 @@ function sameGeometry(a: DisplayGeometry, b: DisplayGeometry): boolean {
   );
 }
 
+export interface CapturedElementRef {
+  id: number;
+  role: string;
+  name: string;
+  x_norm: number;
+  y_norm: number;
+  width_norm?: number;
+  height_norm?: number;
+}
+
+interface CaptureEntry {
+  geometry: DisplayGeometry;
+  elements: CapturedElementRef[];
+}
+
 /**
- * Bounded FIFO cache binding each `capture_id` to the exact display geometry
- * observed when the screenshot was taken. Any resolution or DPI change invalidates
- * older capture IDs so actions never click stale coordinates.
+ * Bounded FIFO cache binding each `capture_id` to the exact display geometry and
+ * Set-of-Mark UIA elements observed when the screenshot was taken. Any resolution or
+ * DPI change invalidates older capture IDs so actions never click stale coordinates.
  */
 export class CaptureRegistry {
-  private readonly entries = new Map<string, DisplayGeometry>();
+  private readonly entries = new Map<string, CaptureEntry>();
 
   constructor(private readonly maxEntries = 16) {}
 
-  record(captureId: string, geometry: DisplayGeometry): void {
+  record(
+    captureId: string,
+    geometry: DisplayGeometry,
+    elements: readonly CapturedElementRef[] = [],
+  ): void {
     this.entries.delete(captureId);
-    this.entries.set(captureId, { ...geometry });
+    this.entries.set(captureId, {
+      geometry: { ...geometry },
+      elements: elements.map((el) => ({ ...el })),
+    });
     while (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next().value;
       if (oldest === undefined) break;
@@ -111,12 +133,33 @@ export class CaptureRegistry {
   resolve(captureId: string, currentDisplays: readonly DisplayGeometry[]): DisplayGeometry | null {
     const frozen = this.entries.get(captureId);
     if (!frozen) return null;
-    const live = currentDisplays.find((d) => d.display_id === frozen.display_id);
-    if (!live || !sameGeometry(frozen, live)) {
+    const live = currentDisplays.find((d) => d.display_id === frozen.geometry.display_id);
+    if (!live || !sameGeometry(frozen.geometry, live)) {
       this.entries.delete(captureId);
       return null;
     }
-    return frozen;
+    return frozen.geometry;
+  }
+
+  resolveElement(
+    elementId: number,
+    captureId: string | undefined,
+    currentDisplays: readonly DisplayGeometry[],
+  ): { display: DisplayGeometry; element: CapturedElementRef } | null {
+    let targetId = captureId;
+    if (!targetId) {
+      let lastKey: string | undefined;
+      for (const k of this.entries.keys()) lastKey = k;
+      targetId = lastKey;
+    }
+    if (!targetId) return null;
+    const entry = this.entries.get(targetId);
+    if (!entry) return null;
+    const display = this.resolve(targetId, currentDisplays);
+    if (!display) return null;
+    const element = entry.elements.find((el) => el.id === elementId);
+    if (!element) return null;
+    return { display, element };
   }
 
   clear(): void {
