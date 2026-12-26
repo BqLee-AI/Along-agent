@@ -225,4 +225,26 @@ describe('SignalHub and transaction after-commit hooks', () => {
       await hub.close();
     }
   });
+
+  test('routes channel_deliveries and channel_inbound wake topics independently', async () => {
+    const hub = new SignalHub(fakePool(), { isolateLocalBus: true });
+    let deliveryWakes = 0;
+    let inboundWakes = 0;
+    const unsubDelivery = hub.subscribeWakeTopic('channel_deliveries', () => deliveryWakes++);
+    const unsubInbound = hub.subscribeWakeTopic('channel_inbound', () => inboundWakes++);
+    try {
+      hub.dispatch({ k: 'wake', topic: 'channel_deliveries' });
+      expect(deliveryWakes).toBe(1);
+      expect(inboundWakes).toBe(0);
+
+      hub.dispatch({ k: 'wake', topic: 'channel_inbound' });
+      expect(deliveryWakes).toBe(1);
+      expect(inboundWakes).toBe(1);
+    } finally {
+      unsubDelivery();
+      unsubInbound();
+      expect(hub.activeListenerCount).toBe(0);
+      await hub.close();
+    }
+  });
 });

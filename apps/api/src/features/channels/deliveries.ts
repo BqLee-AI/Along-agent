@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolClient } from 'pg';
+import { notifyWakeTopic } from '../../db/signal-hub.js';
 import { withOwnerRead, withOwnerTransaction, withSystemClient } from '../../db/transaction.js';
 import { ownerRankSql } from '../../platform/scheduling/fairness.js';
 import { isActiveOwner } from '../identity/public.js';
@@ -179,7 +180,10 @@ export async function enqueueChannelDelivery(
       input.expiresAt ?? null,
     ],
   );
-  if (inserted[0]) return { ...inserted[0], inserted: true };
+  if (inserted[0]) {
+    await notifyWakeTopic(client, 'channel_deliveries');
+    return { ...inserted[0], inserted: true };
+  }
 
   const { rows: existing } = await client.query<{
     id: string;

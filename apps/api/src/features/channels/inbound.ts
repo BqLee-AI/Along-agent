@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { notifyWakeTopic } from '../../db/signal-hub.js';
 import {
   withOwnerRead,
   withOwnerTransaction,
@@ -699,6 +700,9 @@ export async function commitInboundPollBatch(
         WHERE binding_id = $1 AND lease_owner = $2`,
       [claim.bindingId, claim.fencingToken, outcome.nextCursor],
     );
+    if (accepted > 0) {
+      await notifyWakeTopic(client, 'channel_inbound');
+    }
     return { accepted, dropped, sessionExpired: false, staleLease: false };
   });
 }

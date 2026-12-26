@@ -134,8 +134,9 @@ export async function commitTerminalFacts(
     [context.runId, status, goal ? JSON.stringify(goal) : null],
   );
   // Terminal Run completion can unblock a queued followup in the same conversation
-  // or require followup result reconciliation.
+  // or release a pending IM/WeChat run reply delivery without waiting for fallback polling.
   await notifyWakeTopic(client, 'followups');
+  await notifyWakeTopic(client, 'channel_deliveries');
   return event;
 }
 
@@ -200,6 +201,7 @@ export async function commitRetiredTerminal(
   );
   await notifyRunChanged(client, context.runId);
   await notifyWakeTopic(client, 'followups');
+  await notifyWakeTopic(client, 'channel_deliveries');
 }
 
 export async function commitRetiredCancellation(

@@ -63,11 +63,16 @@ export interface WorkerLoopHandle {
   workerId: string;
 }
 
+const CHANNEL_DELIVERY_BATCH_SIZE = 16;
+const INBOUND_POLL_BUSY_DELAY_MS = 50;
+const INBOUND_POLL_ACTIVE_DELAY_MS = 200;
+
 export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHandle {
   const pool = options.pool ?? null;
   const intervalMs = options.intervalMs ?? OUTBOX_POLL_INTERVAL_MS;
   const workerId = options.workerId ?? `worker-${randomUUID()}`;
   const onError = options.onError ?? (() => undefined);
+  const resolvedSignalHub = pool ? (options.signalHub ?? getSignalHub(pool)) : null;
   // pg hides explicit passwords from enumeration on Pool.options.
   // Keep a dedicated 1-connection receive pool so runSendPhase holding a task lock on
   // the main pool can never deadlock on local in-app notification intake (v0-safety-contract).
@@ -82,9 +87,8 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
   let activeTick: Promise<void> | null = null;
   let activeMailTick: Promise<void> | null = null;
   let activeNewsTick: Promise<void> | null = null;
-  let activeChannelDeliveryTick: Promise<void> | null = null;
   let activeChannelInboundPollTick: Promise<void> | null = null;
-  let activeChannelInboundConsumeTick: Promise<void> | null = null;
+  let inboundPollTimer: ReturnType<typeof setTimeout> | null = null;
   const storage = configuredStorage();
   let activeStorageTick: Promise<void> | null = null;
   let stopped = false;
@@ -143,53 +147,78 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
           activeNewsTick = null;
         });
     }
-    if (pool && !activeChannelDeliveryTick && !stopped) {
-      activeChannelDeliveryTick = runUnifiedChannelDeliveryTick(pool, {
-        standingTasks: options.standingTasks,
-        proactiveService: options.proactiveService,
-        externalActionConfig: options.externalActionConfig,
-      })
-        .then(() => undefined)
-        .catch((error: unknown) => onError('channel-deliveries', error))
-        .finally(() => {
-          activeChannelDeliveryTick = null;
-        });
-    }
   }, intervalMs);
+
+  // Event-driven outbound channel delivery poller: wakes immediately when a delivery
+  // is enqueued or a Run completes, instead of waiting for the 30s outbox fallback timer.
+  const channelDeliveryPoller: WakeablePollerHandle | undefined = pool
+    ? startWakeablePoller({
+        name: 'channel-deliveries',
+        run: async () => {
+          const res = await runUnifiedChannelDeliveryTick(pool, {
+            standingTasks: options.standingTasks,
+            proactiveService: options.proactiveService,
+            externalActionConfig: options.externalActionConfig,
+            batchSize: CHANNEL_DELIVERY_BATCH_SIZE,
+          });
+          return { hasMore: res.processed >= CHANNEL_DELIVERY_BATCH_SIZE };
+        },
+        signalHub: resolvedSignalHub,
+        topic: 'channel_deliveries',
+        fallbackMs: intervalMs,
+        onError: (error) => onError('channel-deliveries', error),
+      })
+    : undefined;
 
   // S3 latency must not delay scheduling or keep a stopped worker checking out clients.
   const inboundEnabled = Boolean(pool && options.channelInboundEnabled !== false);
-  const inboundPollTimer = inboundEnabled
-    ? setInterval(() => {
-        if (!pool || activeChannelInboundPollTick || stopped) return;
-        activeChannelInboundPollTick = runChannelInboundPollTick({
-          pool,
-          workerId,
-          onError,
+  function scheduleInboundPoll(delayMs: number): void {
+    if (!inboundEnabled || !pool || stopped) return;
+    if (inboundPollTimer !== null) clearTimeout(inboundPollTimer);
+    inboundPollTimer = setTimeout(() => {
+      inboundPollTimer = null;
+      if (!pool || activeChannelInboundPollTick || stopped) return;
+      let nextDelay = DEFAULT_INBOUND_POLL_INTERVAL_MS;
+      activeChannelInboundPollTick = runChannelInboundPollTick({
+        pool,
+        workerId,
+        onError,
+      })
+        .then((res) => {
+          if (res.accepted > 0) nextDelay = INBOUND_POLL_BUSY_DELAY_MS;
+          else if (res.polled > 0) nextDelay = INBOUND_POLL_ACTIVE_DELAY_MS;
         })
-          .then(() => undefined)
-          .catch((error: unknown) => onError('channel-inbound-poll', error))
-          .finally(() => {
-            activeChannelInboundPollTick = null;
-          });
-      }, DEFAULT_INBOUND_POLL_INTERVAL_MS)
-    : undefined;
-  const inboundConsumeTimer = inboundEnabled
-    ? setInterval(() => {
-        if (!pool || activeChannelInboundConsumeTick || stopped) return;
-        activeChannelInboundConsumeTick = runChannelInboundConsumeTick({
-          pool,
-          workerId,
-          ...(options.conversationDeps ? { conversationDeps: options.conversationDeps } : {}),
-          onError,
+        .catch((error: unknown) => onError('channel-inbound-poll', error))
+        .finally(() => {
+          activeChannelInboundPollTick = null;
+          scheduleInboundPoll(nextDelay);
+        });
+    }, delayMs);
+    inboundPollTimer.unref?.();
+  }
+  if (inboundEnabled) {
+    scheduleInboundPoll(DEFAULT_INBOUND_POLL_INTERVAL_MS);
+  }
+
+  const inboundConsumePoller: WakeablePollerHandle | undefined =
+    inboundEnabled && pool
+      ? startWakeablePoller({
+          name: 'channel-inbound-consume',
+          run: async () => {
+            const res = await runChannelInboundConsumeTick({
+              pool,
+              workerId,
+              ...(options.conversationDeps ? { conversationDeps: options.conversationDeps } : {}),
+              onError,
+            });
+            return { hasMore: res.consumed > 0 };
+          },
+          signalHub: resolvedSignalHub,
+          topic: 'channel_inbound',
+          fallbackMs: DEFAULT_INBOUND_CONSUME_INTERVAL_MS,
+          onError: (error) => onError('channel-inbound-consume', error),
         })
-          .then(() => undefined)
-          .catch((error: unknown) => onError('channel-inbound-consume', error))
-          .finally(() => {
-            activeChannelInboundConsumeTick = null;
-          });
-      }, DEFAULT_INBOUND_CONSUME_INTERVAL_MS)
-    : undefined;
+      : undefined;
   const storageTimer =
     pool && storage
       ? setInterval(() => {
@@ -212,7 +241,7 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
       ? startWakeablePoller({
           name: 'followups',
           run: () => runFollowups(reportFollowupError),
-          signalHub: options.signalHub ?? getSignalHub(pool),
+          signalHub: resolvedSignalHub,
           topic: 'followups',
           subscribeWake: options.subscribeFollowupWake ? [options.subscribeFollowupWake] : [],
           fallbackMs: options.followupFallbackMs ?? FOLLOWUP_POLL_INTERVAL_MS,
@@ -226,17 +255,19 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
         stopped = true;
         clearInterval(timer);
         clearInterval(storageTimer);
-        clearInterval(inboundPollTimer);
-        clearInterval(inboundConsumeTimer);
+        if (inboundPollTimer !== null) {
+          clearTimeout(inboundPollTimer);
+          inboundPollTimer = null;
+        }
         stopping = (async () => {
           try {
             await Promise.all([
               activeTick,
               activeMailTick,
               activeNewsTick,
-              activeChannelDeliveryTick,
+              channelDeliveryPoller?.stop(),
               activeChannelInboundPollTick,
-              activeChannelInboundConsumeTick,
+              inboundConsumePoller?.stop(),
               activeStorageTick,
               followupPoller?.stop(),
             ]);
