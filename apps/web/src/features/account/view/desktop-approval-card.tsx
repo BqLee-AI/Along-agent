@@ -17,7 +17,7 @@ export function DesktopApprovalCard({
   return (
     <div
       data-testid="desktop-approval-card"
-      className="space-y-3 rounded-2xl border border-amber-500/40 bg-amber-500/5 p-4"
+      className="along-pop-in space-y-3 rounded-2xl border border-amber-500/40 bg-amber-500/5 p-4"
     >
       <div className="flex items-start gap-2.5">
         <ShieldAlert className="mt-0.5 size-5 shrink-0 text-amber-600" aria-hidden="true" />
@@ -45,10 +45,10 @@ export function DesktopApprovalCard({
           size="sm"
           disabled={deciding}
           onClick={() => onDecide(approval, 'approve')}
-          className="along-brand-action rounded-control!"
+          className="along-brand-action along-control rounded-control!"
         >
           <ShieldCheck className="size-4" aria-hidden="true" />
-          批准执行一次
+          {deciding ? '提交中…' : '批准执行一次'}
         </Button>
         <Button
           type="button"
@@ -57,9 +57,9 @@ export function DesktopApprovalCard({
           size="sm"
           disabled={deciding}
           onClick={() => onDecide(approval, 'deny')}
-          className="rounded-control!"
+          className="along-control rounded-control!"
         >
-          拒绝并停止
+          {deciding ? '处理中…' : '拒绝'}
         </Button>
       </div>
     </div>

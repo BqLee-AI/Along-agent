@@ -294,7 +294,7 @@ export function useConversationTask({
   const [readingFiles, setReadingFiles] = useState(false);
   const fileRead = useRef<AbortController | null>(null);
   const [admitting, setAdmitting] = useState(false);
-  const [clarificationReplyTo, setClarificationReplyTo] = useState<string | null>(null);
+  const [clarificationDismissedFor, setClarificationDismissedFor] = useState<string | null>(null);
 
   useEffect(() => {
     if (!fileError) return;
@@ -707,15 +707,6 @@ export function useConversationTask({
     cursors.current.set(rid, Math.max(cursors.current.get(rid) ?? 0, event.seq));
     eventsRef.current = mergeThreadEvents(eventsRef.current, [event]);
     setEvents(eventsRef.current);
-    if (
-      (event.type === 'thread.completed' ||
-        event.type === 'thread.failed' ||
-        event.type === 'thread.cancelled') &&
-      event.payload.goal_result?.status === 'unknown'
-    ) {
-      unknownRef.current = true;
-      setEffectsUnknown(true);
-    }
     if (event.type === 'thread.failed') {
       const detail = event.payload.error;
       if (detail.code === 'TOOL_EFFECT_UNKNOWN') {
@@ -723,7 +714,17 @@ export function useConversationTask({
         setEffectsUnknown(true);
       }
       if (selectedRef.current?.runId !== rid) return;
-      setError(`${detail.code}: ${detail.message}`);
+      const friendlyMessage =
+        detail.code === 'HARNESS_CONTEXT_LIMIT'
+          ? '本轮对话或工具调用内容较多，已超出本次容量限制，请新建对话或重试。'
+          : detail.code === 'BUDGET_EXCEEDED'
+            ? '本轮执行步数或用量已达上限，请继续发送或新建对话。'
+            : detail.code === 'HARNESS_UNAVAILABLE'
+              ? '模型服务暂时没有响应，请稍后重试。'
+              : detail.code === 'TOOL_EFFECT_UNKNOWN'
+                ? '部分操作执行结果暂未确认，请先检查后再决定是否重试。'
+                : detail.message;
+      setError(friendlyMessage);
       if (text !== undefined && detail.code === 'AMBIGUOUS_LOCAL_TIME' && detail.details) {
         const parsed = AmbiguousTimeDetailsSchema.safeParse(detail.details);
         if (parsed.success) {
@@ -832,10 +833,7 @@ export function useConversationTask({
         recordWechatReceipts(cid, [current]);
         recordRunScopes(cid, [current]);
         setRun(current);
-        if (
-          current.goal_result?.status === 'unknown' ||
-          current.document_effects?.some((effect) => effect.status === 'unknown')
-        ) {
+        if (current.document_effects?.some((effect) => effect.status === 'unknown')) {
           unknownRef.current = true;
           setEffectsUnknown(true);
         }
@@ -1128,7 +1126,9 @@ export function useConversationTask({
     run,
   });
   const clarificationReply =
-    clarificationSourceId !== null && clarificationSourceId === clarificationReplyTo;
+    clarificationSourceId !== null &&
+    clarificationSourceId !== clarificationDismissedFor &&
+    !pendingNewsEditionId;
   const scopeBlockedReason = taskScopeBlockedReason({
     intent,
     reminderAllowed,
@@ -1142,7 +1142,7 @@ export function useConversationTask({
         ? '此部署或 Bot 未启用浏览器任务。'
         : !browserUrlForAdmission
           ? '请输入公开 HTTPS 地址（不含登录凭据，使用默认端口）。'
-          : hasAnyFiles || skill || pendingNewsEditionId || clarificationReply || ambiguousProposal
+          : hasAnyFiles || skill || pendingNewsEditionId || ambiguousProposal
             ? '浏览器任务不能同时附带文件、技能、简报或补充原任务。'
             : null;
   const blockedBeforeAdmission =
@@ -1387,7 +1387,7 @@ export function useConversationTask({
             clearAttachments({ keepPreviews: true, deleteUnbound: false });
             setFileError(null);
           }
-          setClarificationReplyTo(null);
+          setClarificationDismissedFor(null);
           setAdmitting(false);
           onMessageAdmittedRef.current?.();
         },
@@ -1820,7 +1820,7 @@ export function useConversationTask({
     setReading(true);
     setStreaming(false);
     setAdmitting(false);
-    setClarificationReplyTo(null);
+    setClarificationDismissedFor(null);
     setBusy(false);
     setStopping(false);
     setLiveReply(false);
@@ -2141,7 +2141,6 @@ export function useConversationTask({
       }
       if (next === 'browser') {
         setSkill(null);
-        setClarificationReplyTo(null);
       } else {
         setBrowserUrl('');
       }
@@ -2208,7 +2207,7 @@ export function useConversationTask({
     clarificationSourceId,
     clarificationReply,
     setClarificationReply: (value) => {
-      setClarificationReplyTo(value ? clarificationSourceId : null);
+      setClarificationDismissedFor(value ? null : clarificationSourceId);
     },
     ambiguousProposal,
     foldChoice,

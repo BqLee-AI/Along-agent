@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Window } from 'happy-dom';
 import { ConversationRunPageSchema, RunViewSchema, type GoalResult } from '@along/contracts';
-import { clickButtonByText, withTestDom } from './helpers/dom';
+import { withTestDom } from './helpers/dom';
 import { archivedReplyRuns } from '../src/features/conversations/model/presentation';
 import { AssistantMarkdown } from '../src/features/conversations/view/assistant-markdown';
 import {
@@ -12,7 +12,11 @@ import {
   StreamingMessage,
   WechatReceipt,
 } from '../src/features/conversations/view/conversation-messages';
-import { RunStatusPanel, TaskComposer } from '../src/features/conversations/view/task-views';
+import {
+  GoalResultPanel,
+  RunStatusPanel,
+  TaskComposer,
+} from '../src/features/conversations/view/task-views';
 import type { ConversationTask } from '../src/features/conversations/viewmodel/use-conversation-task';
 import { useConversationPresentation } from '../src/features/conversations/viewmodel/use-conversation-presentation';
 import { RunResults } from '../src/features/conversations/view/run-results';
@@ -705,12 +709,16 @@ describe('durable goal result consumer', () => {
       run: { ...chat, status: 'running' },
       readError: '事件连接中断',
     });
-    withMarkupDom(renderToStaticMarkup(createElement(RunStatusPanel, { task })), (doc) => {
-      const section = doc.querySelector('section[aria-label="此次运行事实"]')!;
-      expect(section).not.toBeNull();
-      expect(section.querySelector('[data-testid="run-facts"]')).not.toBeNull();
-      expect(section.querySelector('button')).not.toBeNull();
-    });
+    expect(renderToStaticMarkup(createElement(RunStatusPanel, { task }))).toBe('');
+    withMarkupDom(
+      renderToStaticMarkup(createElement(TaskComposer, { botName: 'Bot', task })),
+      (doc) => {
+        expect(doc.body.textContent).toContain('事件连接中断');
+        expect(
+          [...doc.querySelectorAll('button')].some((b) => b.textContent?.trim() === '重新读取会话'),
+        ).toBe(true);
+      },
+    );
     const otherTab = composerTask({
       selected,
       run: { ...chat, status: 'running', execution_lifecycle: 'request-bound' },
@@ -738,7 +746,7 @@ describe('durable goal result consumer', () => {
         purpose: 'none' as const,
       },
     };
-    const markup = renderToStaticMarkup(
+    const statusMarkup = renderToStaticMarkup(
       createElement(RunStatusPanel, {
         task: composerTask({
           selected,
@@ -752,20 +760,35 @@ describe('durable goal result consumer', () => {
         }),
       }),
     );
-    withMarkupDom(markup, (doc) => {
-      const pausePanel = doc.querySelector('section[aria-label="运行暂停控制"]')!;
-      expect(pausePanel).not.toBeNull();
-      const buttons = [...pausePanel.querySelectorAll('button')].map((b) => b.textContent?.trim());
-      expect(buttons).toContain('明确继续此运行');
-      expect(buttons).toContain('停止此运行');
-      // Keep D10 read-only safety claim verbatim.
-      expect(pausePanel.textContent).toContain('读取和刷新不会继续');
+    expect(statusMarkup).not.toContain('运行暂停控制');
+    expect(statusMarkup).not.toContain('data-testid="run-facts"');
+
+    const composerMarkup = renderToStaticMarkup(
+      createElement(TaskComposer, {
+        botName: 'Bot',
+        task: composerTask({
+          selected,
+          run: paused,
+          async continuePaused() {
+            actions++;
+          },
+          async stop() {
+            actions++;
+          },
+        }),
+      }),
+    );
+    withMarkupDom(composerMarkup, (doc) => {
+      expect(doc.querySelector('[data-testid="continue-paused-run"]')).not.toBeNull();
+      expect(doc.querySelector('[data-testid="stop-paused-run"]')).toBeNull();
+      expect(doc.querySelector('[data-testid="send-message"]')).toBeNull();
       expect(doc.querySelector('[data-testid="resume-run"]')).toBeNull();
     });
     expect(actions).toBe(0);
 
     const pending = renderToStaticMarkup(
-      createElement(RunStatusPanel, {
+      createElement(TaskComposer, {
+        botName: 'Bot',
         task: composerTask({
           selected,
           run: { ...paused, status: 'running', pause: { ...paused.pause, status: 'pending' } },
@@ -773,38 +796,17 @@ describe('durable goal result consumer', () => {
       }),
     );
     withMarkupDom(pending, (doc) => {
-      const pausePanel = doc.querySelector('section[aria-label="运行暂停控制"]')!;
-      const statusText = pausePanel.querySelector('[role="status"]')?.textContent ?? '';
-      expect(statusText).toContain('正在等待安全点');
-      expect(statusText).not.toContain('运行已暂停');
-      const buttons = [...pausePanel.querySelectorAll('button')].map((b) => b.textContent?.trim());
-      expect(buttons).not.toContain('明确继续此运行');
-      expect(buttons).toContain('停止此运行');
+      expect(doc.querySelector('[data-testid="continue-paused-run"]')).toBeNull();
+      expect(doc.querySelector('[data-testid="pause-reply"]')).not.toBeNull();
     });
   });
 
   it.each(['completed', 'partial', 'blocked', 'cancelled', 'unknown'] as const)(
     'keeps durable goal outcomes, clarification and receipts available for status %s',
     (status) => {
-      let actions = 0;
       const markup = renderToStaticMarkup(
-        createElement(RunStatusPanel, {
-          task: composerTask({
-            selected: { conversationId: cid, runId: rid },
-            run: { ...run, goal_result: { ...result, status } },
-            async send() {
-              actions++;
-            },
-            async resume() {
-              actions++;
-            },
-            async stop() {
-              actions++;
-            },
-            async refresh() {
-              actions++;
-            },
-          }),
+        createElement(GoalResultPanel, {
+          result: { ...result, status },
         }),
       );
       withMarkupDom(markup, (doc) => {
@@ -820,7 +822,6 @@ describe('durable goal result consumer', () => {
         expect(panel.textContent).toContain(result.clarification!.question);
         expect(panel.querySelector('strong')?.textContent).toBe('Accepted setting remains saved.');
       });
-      expect(actions).toBe(0);
     },
   );
 
@@ -848,9 +849,12 @@ describe('durable goal result consumer', () => {
       run,
       liveReply: true,
     });
-    const markup = renderToStaticMarkup(createElement(RunStatusPanel, { task }));
-    expect(markup).toContain('data-testid="goal-result"');
-    expect(markup).not.toContain('<strong>Accepted setting remains saved.</strong>');
+    expect(renderToStaticMarkup(createElement(RunStatusPanel, { task }))).toBe('');
+    const panelWithoutAnswer = renderToStaticMarkup(
+      createElement(GoalResultPanel, { result, showAnswer: false }),
+    );
+    expect(panelWithoutAnswer).toContain('data-testid="goal-result"');
+    expect(panelWithoutAnswer).not.toContain('<strong>Accepted setting remains saved.</strong>');
   });
 
   it('shows the separate destination question without repeating the visible answer', () => {
@@ -865,18 +869,18 @@ describe('durable goal result consumer', () => {
       liveReply: true,
     });
     const visible = renderToStaticMarkup(createElement(RunStatusPanel, { task }));
-    expect(visible).toContain('Which destination?');
-    expect(visible).not.toContain('Accepted setting remains saved.');
-    expect(visible).not.toContain('本次运行模型');
-    expect(visible).not.toContain('此运行绑定当前连接');
+    expect(visible).toBe('');
     const composer = renderToStaticMarkup(
       createElement(TaskComposer, { botName, task: { ...task, clarificationSourceId: rid } }),
     );
-    expect(composer).toContain('补充上一个问题');
+    expect(composer).not.toContain('补充上一个问题');
     const unavailable = renderToStaticMarkup(
       createElement(RunStatusPanel, { task: { ...task, liveReply: false } }),
     );
-    expect(unavailable).toContain('<strong>Accepted setting remains saved.</strong>');
+    expect(unavailable).toContain('Which destination?');
+    expect(unavailable).not.toContain('Accepted setting remains saved.');
+    expect(unavailable).not.toContain('本次运行模型');
+    expect(unavailable).not.toContain('此运行绑定当前连接');
   });
 
   it('uses one composer action: pause when supported, otherwise stop', () => {
@@ -924,14 +928,31 @@ describe('durable goal result consumer', () => {
     expect(openingTag(unavailable, 'stop-reply')).not.toMatch(/\sdisabled(?:=|[\s>])/);
     expect(composer).not.toContain('task-send-reason');
 
-    const paused = { ...task, run: { ...run, status: 'paused' as const, goal_result: undefined } };
-    withMarkupDom(renderToStaticMarkup(createElement(RunStatusPanel, { task: paused })), (doc) => {
-      const pausePanel = doc.querySelector('section[aria-label="运行暂停控制"]')!;
-      expect(pausePanel).not.toBeNull();
-      expect(pausePanel.querySelector('button')).not.toBeNull();
-    });
+    const paused = {
+      ...task,
+      run: {
+        ...run,
+        status: 'paused' as const,
+        pause: {
+          pause_id: rid,
+          reason: 'user' as const,
+          purpose: 'none' as const,
+          status: 'paused' as const,
+        },
+        goal_result: undefined,
+      },
+    };
+    expect(renderToStaticMarkup(createElement(RunStatusPanel, { task: paused }))).toBe('');
+    withMarkupDom(
+      renderToStaticMarkup(createElement(TaskComposer, { botName, task: paused })),
+      (doc) => {
+        expect(doc.querySelector('[data-testid="continue-paused-run"]')).not.toBeNull();
+        expect(doc.querySelector('[data-testid="stop-paused-run"]')).toBeNull();
+      },
+    );
     const retiredPausedMarkup = renderToStaticMarkup(
-      createElement(RunStatusPanel, {
+      createElement(TaskComposer, {
+        botName,
         task: {
           ...task,
           run: {
@@ -946,14 +967,8 @@ describe('durable goal result consumer', () => {
       }),
     );
     withMarkupDom(retiredPausedMarkup, (doc) => {
-      const pausePanel = doc.querySelector('section[aria-label="运行暂停控制"]')!;
-      const buttons = [...pausePanel.querySelectorAll('button')].map((b) => b.textContent?.trim());
-      expect(buttons).not.toContain('明确继续此运行');
-      expect(buttons).toContain('停止此运行');
-      // Keep D10 retired-protocol read-only explanation verbatim.
-      expect(pausePanel.textContent).toContain(
-        '此运行所属协议已退役，无法继续执行；可只读查看或停止此运行。',
-      );
+      expect(doc.querySelector('[data-testid="continue-paused-run"]')).toBeNull();
+      expect(doc.querySelector('[data-testid="stop-paused-run"]')).not.toBeNull();
     });
   });
 
@@ -1174,8 +1189,9 @@ describe('composer consumer states', () => {
         }),
       }),
     );
-    expect(delegatedWaiting).toContain('一次授权并继续');
-    expect(delegatedWaiting).toContain('授权不等于文件已保存');
+    expect(delegatedWaiting).toContain('data-testid="run-waiting"');
+    expect(delegatedWaiting).toContain('已确认，可继续执行');
+    expect(openingTag(delegatedWaiting, 'resume-run')).not.toMatch(/\sdisabled(?:=|[\s>])/);
     const legacyWaiting = renderToStaticMarkup(
       createElement(RunStatusPanel, {
         task: composerTask({
@@ -1184,7 +1200,8 @@ describe('composer consumer states', () => {
         }),
       }),
     );
-    expect(legacyWaiting).toContain('旧版文档批准需独立审阅并显式继续');
+    expect(legacyWaiting).toContain('data-testid="run-waiting"');
+    expect(openingTag(legacyWaiting, 'resume-run')).not.toMatch(/\sdisabled(?:=|[\s>])/);
   });
 
   it('offers compact alongside stop while streaming', () => {
@@ -1366,8 +1383,8 @@ describe('composer consumer states', () => {
       }),
     );
     expect(openingTag(markup, 'resume-run')).not.toMatch(/\sdisabled(?:=|[\s>])/);
-    expect(markup.indexOf('data-testid="resume-run"')).toBeLessThan(markup.indexOf('<details'));
-    expect(openingTag(markup, 'run-facts')).not.toContain('open=');
+    expect(markup).toContain('data-testid="run-waiting"');
+    expect(markup).not.toContain('<details');
   });
 });
 
@@ -1398,7 +1415,8 @@ describe('interactive conversation core panel callbacks', () => {
     const events: string[] = [];
     await withTestDom({ url: 'http://web.test/conversations' }, async ({ dom }) => {
       const { container } = await dom.mount(
-        createElement(RunStatusPanel, {
+        createElement(TaskComposer, {
+          botName: 'Bot',
           task: composerTask({
             selected: { conversationId: baseRun.conversation_id, runId: baseRun.run_id },
             run: baseRun,
@@ -1414,10 +1432,14 @@ describe('interactive conversation core panel callbacks', () => {
           }),
         }),
       );
-      await clickButtonByText(container, '明确继续此运行');
-      await clickButtonByText(container, '读取最新状态');
-      await clickButtonByText(container, '停止此运行');
-      expect(events).toEqual(['continue', 'refresh', 'stop']);
+      const continueBtn = container.querySelector(
+        '[data-testid="continue-paused-run"]',
+      ) as HTMLButtonElement | null;
+      expect(continueBtn).not.toBeNull();
+      expect(container.querySelector('[data-testid="stop-paused-run"]')).toBeNull();
+      continueBtn!.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(events).toEqual(['continue']);
     });
   });
 

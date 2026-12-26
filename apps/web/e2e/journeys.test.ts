@@ -648,21 +648,28 @@ describe('Web Playwright critical user journeys', () => {
     try {
       await page.goto(`${harness.info.webUrl}/connectors?app=mcp`);
       await signInViaLoginForm(page, harness.info, '/connectors');
-      await page.getByRole('heading', { name: '远程 MCP 服务' }).waitFor();
-      await page.getByRole('button', { name: '注册 MCP 服务' }).click();
-      await page.getByLabel('服务标识').fill('e2e');
-      await page.getByLabel('显示名称').fill('E2E MCP');
-      await page.getByLabel('HTTPS 端点').fill(harness.info.mcpEndpoint);
-      await page.getByLabel('认证方式').selectOption('bearer');
-      await page.getByLabel('凭据', { exact: true }).fill(fixtureCredential);
-      await page.getByRole('button', { name: '注册服务', exact: true }).click();
-      await page.getByRole('button', { name: '保存配置' }).waitFor();
-      expect(await page.getByLabel(/凭据操作/).inputValue()).toBe('keep');
-      expect(await page.locator('input[type=password]').count()).toBe(0);
+      await page.getByRole('heading', { name: 'MCP 服务' }).waitFor();
+      await page.getByRole('button', { name: '添加服务' }).click();
+      const mcpDialog = page.getByRole('dialog');
+      await mcpDialog.waitFor({ state: 'visible' });
+      await mcpDialog.getByLabel('服务标识').fill('e2e');
+      await mcpDialog.getByLabel('显示名称').fill('E2E MCP');
+      await mcpDialog.getByLabel('HTTPS 服务地址').fill(harness.info.mcpEndpoint);
+      await mcpDialog.getByRole('combobox', { name: '认证方式' }).click();
+      await page.getByRole('option', { name: 'Bearer Token' }).click();
+      await mcpDialog.getByLabel('访问凭据', { exact: true }).fill(fixtureCredential);
+      await mcpDialog.getByRole('button', { name: '添加服务', exact: true }).click();
+      await mcpDialog.getByRole('tab', { name: '服务配置' }).waitFor();
+      await mcpDialog.getByRole('tab', { name: '服务配置' }).click();
+      await mcpDialog.getByRole('button', { name: '保存修改' }).waitFor();
+      expect(await mcpDialog.getByRole('combobox', { name: '凭据操作' }).textContent()).toContain(
+        '保持现有凭据',
+      );
+      expect(await mcpDialog.locator('input[type=password]').count()).toBe(0);
 
       // Updating a display name leaves the encrypted credential in place; real sync
       // succeeds only if the isolated MCP fixture receives that credential.
-      await page.getByLabel('显示名称').fill('E2E MCP renamed');
+      await mcpDialog.getByLabel('显示名称').fill('E2E MCP renamed');
       const concurrentUpdate = await page.evaluate(async () => {
         const me = (await (await fetch('/api/v1/me')).json()) as { data: { csrf_token: string } };
         const list = (await (await fetch('/api/v1/mcp-servers')).json()) as {
@@ -682,17 +689,24 @@ describe('Web Playwright critical user journeys', () => {
         ).status;
       });
       expect(concurrentUpdate).toBe(200);
-      await page.getByRole('button', { name: '保存配置' }).click();
-      await page.getByRole('button', { name: '读取最新版本并保留草稿' }).waitFor();
-      expect(await page.getByLabel('显示名称').inputValue()).toBe('E2E MCP renamed');
-      await page.getByRole('button', { name: '读取最新版本并保留草稿' }).click();
-      await page.getByRole('heading', { name: /Concurrent change · 版本/ }).waitFor();
-      expect(await page.getByLabel('显示名称').inputValue()).toBe('E2E MCP renamed');
-      await page.getByRole('button', { name: '保存配置' }).click();
-      await page.getByRole('heading', { name: /E2E MCP renamed · 版本/ }).waitFor();
-      await page.getByRole('button', { name: '同步工具目录' }).click();
-      await page.getByText('lookup · 可选', { exact: true }).waitFor();
-      await page.getByText('mutate · 不可选', { exact: true }).waitFor();
+      await mcpDialog.getByRole('button', { name: '保存修改' }).click();
+      await mcpDialog.getByRole('button', { name: '读取最新并保留草稿' }).waitFor();
+      expect(await mcpDialog.getByLabel('显示名称').inputValue()).toBe('E2E MCP renamed');
+      await mcpDialog.getByRole('button', { name: '读取最新并保留草稿' }).click();
+      await mcpDialog.getByRole('heading', { name: 'Concurrent change' }).waitFor();
+      expect(await mcpDialog.getByLabel('显示名称').inputValue()).toBe('E2E MCP renamed');
+      await mcpDialog.getByRole('button', { name: '保存修改' }).click();
+      await mcpDialog.getByRole('heading', { name: 'E2E MCP renamed' }).waitFor();
+      await mcpDialog.getByRole('tab', { name: /工具目录/ }).click();
+      await mcpDialog.getByRole('button', { name: '同步目录' }).click();
+      await mcpDialog
+        .locator('li', { hasText: 'lookup' })
+        .getByText('可用', { exact: true })
+        .waitFor();
+      await mcpDialog
+        .locator('li', { hasText: 'mutate' })
+        .getByText('不可选', { exact: true })
+        .waitFor();
       expect(await page.locator('body').innerText()).not.toContain(fixtureCredential);
 
       await page.goto(`${harness.info.webUrl}/skills`);
@@ -818,9 +832,10 @@ describe('Web Playwright critical user journeys', () => {
       expect(await failedHistory.getByText(`已加载技能：${skillName} · 版本 1`).count()).toBe(0);
 
       await page.goto(`${harness.info.webUrl}/connectors?app=mcp`);
-      await page.getByRole('button', { name: '查看详情' }).click();
-      await page.getByRole('button', { name: '停用服务' }).click();
-      await page.getByRole('button', { name: '启用服务' }).waitFor();
+      await page.getByRole('button', { name: /E2E MCP renamed/ }).click();
+      const disableDialog = page.getByRole('dialog');
+      await disableDialog.getByRole('button', { name: '停用服务' }).click();
+      await disableDialog.getByRole('button', { name: '启用服务' }).waitFor();
       await openFreshConversation(page, harness.info);
       await page.getByRole('button', { name: '编辑 Bot', exact: true }).click();
       await editor.getByText('远程 MCP 工具', { exact: true }).click();
@@ -830,12 +845,13 @@ describe('Web Playwright critical user journeys', () => {
       await editor.waitFor({ state: 'hidden' });
 
       await page.goto(`${harness.info.webUrl}/connectors?app=mcp`);
-      await page.getByRole('button', { name: '查看详情' }).click();
-      await page.getByRole('button', { name: '启用服务' }).click();
-      await page.getByRole('button', { name: '停用服务' }).waitFor();
-      await page.getByRole('button', { name: '删除服务' }).click();
-      await page.getByRole('button', { name: '确认删除' }).click();
-      await page.getByText('暂无已登记的 MCP 服务。').waitFor();
+      await page.getByRole('button', { name: /E2E MCP renamed/ }).click();
+      const deleteDialog = page.getByRole('dialog');
+      await deleteDialog.getByRole('button', { name: '启用服务' }).click();
+      await deleteDialog.getByRole('button', { name: '停用服务' }).waitFor();
+      await deleteDialog.getByRole('button', { name: '删除服务' }).click();
+      await deleteDialog.getByRole('button', { name: '确认删除' }).click();
+      await page.getByText('暂无已接入的 MCP 服务').waitFor();
 
       await page.goto(`${harness.info.webUrl}/skills`);
       await page.getByRole('button', { name: `查看或编辑技能 ${skillName}` }).click();

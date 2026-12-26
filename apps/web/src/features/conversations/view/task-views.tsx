@@ -12,6 +12,7 @@ import {
   MessageSquare,
   Paperclip,
   Pause,
+  Play,
   Plus,
   RefreshCw,
   Square,
@@ -23,24 +24,20 @@ import { Dropdown } from '@lorelum/lumen-ui/components/dropdown';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { PromptInput } from '@lorelum/lumen-ui/pro/prompt-input';
 import { Label } from '@lorelum/lumen-ui/components/label';
-import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Alert } from '@lorelum/lumen-ui/components/alert';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { Select } from '@lorelum/lumen-ui/components/select';
 import { Radio } from '@lorelum/lumen-ui/components/radio';
 import { ErrorNotice } from '@/shared/ui/page';
 import { HintTooltip } from '@/shared/ui/hint-tooltip';
-import {
-  runStatusLabel,
-  userPauseCanContinue,
-} from '@/features/conversations/model/conversation-run';
+import { userPauseCanContinue } from '@/features/conversations/model/conversation-run';
 import {
   compactCommand,
   shouldSubmitMessage,
   taskScopeBlockedReason,
 } from '@/features/conversations/model/task';
 import type { ConversationTask } from '@/features/conversations/viewmodel/use-conversation-task';
-import { archivedReplyRuns, composerBlockedReason } from '../model/presentation';
+import { composerBlockedReason } from '../model/presentation';
 import { useComposerDisplay } from '../viewmodel/use-composer-display';
 import { chatFileAccept } from '../model/chat-files';
 import { chatBinaryAttachmentAccept } from '../model/chat-attachments';
@@ -202,35 +199,20 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
     run.status !== 'paused' &&
     (run.can_resume || (run.execution_lifecycle !== 'server-owned' && task.retryResume)),
   );
-  const paused = run?.status === 'paused' || run?.pause?.status === 'pending';
-  const hasWorkspaceScope = Boolean(run?.workspace || run?.workspaces?.length);
-  // Ordinary completed workspace runs expose their frozen permission summary inside the reply (i) popup.
-  // Keep the run-facts fallback when no reply reliably represents the selected run (e.g. ambiguous legacy replies).
-  const selectedRepresentedByReply =
-    task.liveReply ||
-    (hasWorkspaceScope &&
-      [...archivedReplyRuns(task.messages, task.transcript).values()].includes(selected.runId));
-  const showDetails =
-    waiting ||
-    resumable ||
-    paused ||
-    effectsUnknown ||
-    run?.status === 'failed' ||
-    run?.status === 'cancelled' ||
-    Boolean(task.readError || task.error) ||
-    (hasWorkspaceScope && !selectedRepresentedByReply);
-  // Non-completed goals (including when a browser report was saved before cancellation) and
-  // clarification prompts always render inline; completed ordinary replies expose outcomes,
-  // receipts, and frozen workspace permissions inside the reply info popover.
-  const showInlineGoal = Boolean(
-    goalResult &&
-    (goalResult.status !== 'completed' ||
-      Boolean(goalResult.clarification) ||
-      (!reportSaved && !answerVisible)),
+  const showInlineClarification = Boolean(
+    goalResult && !answerVisible && !reportSaved && goalResult.clarification,
+  );
+  const desktopApprovalWaiting =
+    run?.waiting !== null &&
+    run?.waiting !== undefined &&
+    'approval_kind' in run.waiting &&
+    run.waiting.approval_kind === 'desktop';
+  const showWaiting = Boolean(
+    (waiting || resumable) && !run?.browser_use && !(desktopApprovalWaiting && !run?.can_resume),
   );
   if (
-    !showDetails &&
-    !showInlineGoal &&
+    !showWaiting &&
+    !showInlineClarification &&
     !run?.document_effects?.length &&
     !run?.created_reminders?.length
   )
@@ -241,16 +223,6 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
       aria-label="此次运行事实"
       className="min-w-0 space-y-3 text-sm [overflow-wrap:anywhere]"
     >
-      {effectsUnknown ? (
-        <Alert role="alert" color="warning" variant="glass">
-          <Alert.Content>
-            <Alert.Title>可能已写入，原动作结果未知</Alert.Title>
-            <Alert.Description>
-              不能重做或另开同目标任务。请只读核对原事实，并联系本机维护者排查。
-            </Alert.Description>
-          </Alert.Content>
-        </Alert>
-      ) : null}
       {run?.document_effects?.length ? (
         <section className="space-y-3" aria-label="文件效果">
           <h3 className="font-medium">文件效果</h3>
@@ -271,130 +243,38 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
                           : '写前版本冲突，此次未写入。'
                         : effect.status === 'failed'
                           ? '创建未能发布，此次未写入。'
-                          : '文件效果未知，可能已写入；不可自动重做。'}
+                          : '文件写入状态未确认。'}
                 </p>
-                {effect.status === 'conflict' &&
-                effect.operation === 'create' &&
-                goalResult?.outcomes.some((outcome) =>
-                  outcome.create_resolution?.zero_write_invocation_ids.includes(
-                    effect.invocation_id,
-                  ),
-                ) ? (
-                  <p>此次撞名未写入；该目标的改名结果见已核对的文件及最终答复。</p>
-                ) : null}
-                <details className="along-disclosure text-xs text-secondary-foreground">
-                  <summary className="along-control min-h-8 max-lg:min-h-11 content-center hover:text-foreground">
-                    查看文件证据
-                  </summary>
-                  <p>
-                    {effect.operation === 'create' ? '创建调用' : '写入调用'}：
-                    {effect.invocation_id}
-                  </p>
-                  <p>新全文读取：{effect.read_invocation_id ?? '尚无'}</p>
-                  <p>版本：{effect.version ?? '尚无'}</p>
-                </details>
               </li>
             ))}
           </ul>
         </section>
       ) : null}
-      {goalResult ? (
-        <>
-          {showInlineGoal ? (
-            <div className="py-2 text-sm">
-              <GoalResultPanel result={goalResult} showAnswer={!answerVisible && !reportSaved} />
-            </div>
-          ) : null}
-          <ul className="space-y-3" aria-label="此次已创建的提醒">
-            {run?.created_reminders?.map((receipt) => (
-              <li key={receipt.invocation_id} className="space-y-1">
-                <Link className="underline underline-offset-4" href={`/tasks/${receipt.task_id}`}>
-                  {receipt.original_note ?? '查看提醒'} · {receipt.wall_time} {receipt.timezone_id}
-                </Link>
-                <p className="text-xs text-secondary-foreground">
-                  已保存；排期、触发和通知请查看任务的真实记录。
-                </p>
-                <details className="along-disclosure text-xs text-secondary-foreground">
-                  <summary className="along-control min-h-8 max-lg:min-h-11 content-center hover:text-foreground">
-                    查看创建回执
-                  </summary>
-                  <p className="font-mono">{receipt.invocation_id}</p>
-                </details>
-              </li>
-            ))}
-          </ul>
-        </>
+      {showInlineClarification && goalResult?.clarification ? (
+        <p className="whitespace-pre-wrap text-sm">{goalResult.clarification.question}</p>
       ) : null}
-      {run && paused ? (
-        <section className="space-y-3 border-y border-separator py-4" aria-label="运行暂停控制">
-          <p role="status" aria-live="polite" className="font-medium">
-            {run.status === 'paused' ? '运行已暂停' : '已请求暂停，正在等待安全点'}
-          </p>
-          {run.pause?.status === 'pending' ? (
-            <p className="text-secondary-foreground">
-              当前模型流和已接受的工具操作仍需完成裁决；这不是停止或批准。
-            </p>
-          ) : run.status === 'paused' ? (
-            <p className="text-secondary-foreground">
-              {run.pause?.reason === 'runtime'
-                ? '运行正在等待服务端处理压缩；读取和刷新不会继续运行。'
-                : run.can_continue === false
-                  ? '此运行所属协议已退役，无法继续执行；可只读查看或停止此运行。'
-                  : '只有明确继续才会恢复此运行；读取和刷新不会继续。'}
-            </p>
-          ) : null}
-          <div className="flex flex-wrap gap-2">
-            {userPauseCanContinue(run) ? (
-              <Button
-                disabled={
-                  task.busy ||
-                  task.pauseBusy ||
-                  task.stopping ||
-                  task.streaming ||
-                  task.reading ||
-                  Boolean(task.readError) ||
-                  effectsUnknown
-                }
-                onClick={() => void task.continuePaused()}
-              >
-                {task.busy ? '正在继续…' : '明确继续此运行'}
-              </Button>
-            ) : null}
-            {run.pause || run.status === 'paused' ? (
-              <Button
-                variant="glass"
-                color="default"
-                disabled={task.reading}
-                onClick={() => void task.refresh(true)}
-              >
-                {task.reading ? '正在读取…' : '读取最新状态'}
-              </Button>
-            ) : null}
-            {run.status === 'paused' || run.pause?.status === 'pending' ? (
-              <Button
-                variant="clear"
-                color="default"
-                disabled={task.stopping}
-                onClick={() => void task.stop()}
-              >
-                {task.stopping ? '正在停止…' : '停止此运行'}
-              </Button>
-            ) : null}
-          </div>
-        </section>
+      {run?.created_reminders?.length ? (
+        <ul className="space-y-2" aria-label="此次已创建的提醒">
+          {run.created_reminders.map((receipt) => (
+            <li key={receipt.invocation_id}>
+              <Link className="underline underline-offset-4" href={`/tasks/${receipt.task_id}`}>
+                {receipt.original_note ?? '查看提醒'} · {receipt.wall_time} {receipt.timezone_id}
+              </Link>
+            </li>
+          ))}
+        </ul>
       ) : null}
-      {(waiting || resumable) && !run?.browser_use ? (
-        <section className="space-y-4 border-y border-separator py-4" data-testid="run-waiting">
-          <p className="font-medium">
-            {run?.can_resume ? '已可继续原运行' : '此运行正在等待审阅或继续'}
-          </p>
-          <p className="text-secondary-foreground">
-            {run?.authorization_revision === 'delegation/1'
-              ? '请核对下方批准与结果。委托范围外的新增影响文件修改经精确预览后可一次授权并继续，授权不等于文件已保存；提醒按钮不会批准或执行文件修改。'
-              : '请核对下方批准与结果。提醒可就地确认并继续；旧版文档批准需独立审阅并显式继续，批准不等于文件已保存。'}
+      {showWaiting ? (
+        <section
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/60 bg-muted/35 px-4 py-2.5"
+          data-testid="run-waiting"
+        >
+          <p className="text-sm font-medium">
+            {run?.can_resume ? '已确认，可继续执行' : '等待确认后继续'}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
+              size="sm"
               disabled={
                 effectsUnknown ||
                 task.busy ||
@@ -409,116 +289,30 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
               onClick={() => void task.resume()}
               data-testid="resume-run"
             >
-              {task.busy
-                ? '正在继续…'
-                : run?.can_resume
-                  ? '继续此运行'
-                  : task.retryResume && run?.execution_lifecycle !== 'server-owned'
-                    ? '重试原继续请求（同键）'
-                    : '等待继续资格'}
+              {task.busy ? '正在继续…' : '继续'}
             </Button>
+            {!run?.can_resume ? (
+              <Button
+                size="sm"
+                variant="glass"
+                color="default"
+                disabled={task.reading || task.busy || task.stopping}
+                onClick={() => void task.refresh(true)}
+              >
+                {task.reading ? '正在读取…' : '读取最新状态'}
+              </Button>
+            ) : null}
             <Button
-              variant="glass"
-              color="default"
-              disabled={task.reading}
-              onClick={() => void task.refresh(true)}
-            >
-              {task.reading ? '正在读取…' : '读取最新状态'}
-            </Button>
-            <Button
+              size="sm"
               variant="clear"
               color="default"
               disabled={task.stopping || task.streaming}
               onClick={() => void task.stop()}
             >
-              {task.stopping ? '正在停止…' : '停止此运行'}
+              {task.stopping ? '正在停止…' : '停止'}
             </Button>
           </div>
-          {task.retryResume && run?.execution_lifecycle !== 'server-owned' ? (
-            <p className="text-secondary-foreground">
-              重试绑定原等待点与原请求键，不会创建新消息或重新批准。
-            </p>
-          ) : null}
         </section>
-      ) : null}
-      {showDetails ? (
-        <details id="run-facts" className="py-1" data-testid="run-facts">
-          <summary className="along-control min-h-8 max-lg:min-h-11 cursor-pointer content-center text-[13px] text-muted-foreground hover:text-foreground">
-            {task.streaming ? '正在回复' : run ? runStatusLabel[run.status] : '运行状态尚未确认'} ·
-            运行详情
-          </summary>
-          <div className="space-y-4 pb-3 pt-2">
-            {run ? (
-              <Badge variant="glass">
-                {run.execution === 'harness'
-                  ? run.workspace
-                    ? '资料处理'
-                    : 'Along 对话'
-                  : '提醒提议'}{' '}
-                · 第 {run.attempt_no} 次执行
-              </Badge>
-            ) : null}
-            {run?.workspace ? (
-              <div className="space-y-3">
-                <h3>冻结资料范围：{run.workspace.label}</h3>
-                <ScopePaths title="可读取" paths={run.workspace.readable_paths} />
-                <ScopePaths title="可修改" paths={run.workspace.writable_paths} />
-                <p className="text-secondary-foreground">
-                  仅操作登记的受管文件；若为副本，不直接修改未登记原件。此摘要不会重新授权或扩大原运行范围。
-                </p>
-              </div>
-            ) : null}
-            {run?.workspaces?.map((workspace) => (
-              <div className="space-y-3" key={workspace.workspace_id}>
-                <h3>
-                  冻结资料范围：{workspace.label} · {workspace.workspace_id}
-                </h3>
-                <ScopePaths title="可读取" paths={workspace.readable_paths} />
-                <ScopePaths title="可修改" paths={workspace.writable_paths} />
-                {workspace.output_directories?.length ? (
-                  <>
-                    <ScopePaths title="可创建文件的目录" paths={workspace.output_directories} />
-                    <p className="text-secondary-foreground">
-                      仅可创建新文件，不可覆盖已有名称或创建目录。
-                    </p>
-                  </>
-                ) : null}
-                <p className="text-secondary-foreground">
-                  此摘要是本次运行冻结的范围，不会重新授权或扩大权限。
-                </p>
-              </div>
-            ))}
-            <dl className="space-y-2">
-              <div>
-                <dt className="text-secondary-foreground">会话</dt>
-                <dd className="font-mono">{selected.conversationId}</dd>
-              </div>
-              <div>
-                <dt className="text-secondary-foreground">运行</dt>
-                <dd className="font-mono">{selected.runId}</dd>
-              </div>
-              {run ? (
-                <div>
-                  <dt className="text-secondary-foreground">本次执行</dt>
-                  <dd className="font-mono">{run.attempt_id}</dd>
-                </div>
-              ) : null}
-            </dl>
-            <p className="text-secondary-foreground">
-              刷新与历史链接只读取；停止不撤回已发生的效果，断开连接不是停止回执。
-            </p>
-            <div className="flex flex-wrap gap-3">
-              <Button
-                variant="glass"
-                color="default"
-                disabled={task.reading}
-                onClick={() => void task.refresh(true)}
-              >
-                读取最新状态
-              </Button>
-            </div>
-          </div>
-        </details>
       ) : null}
     </section>
   );
@@ -557,6 +351,7 @@ export function TaskComposer({
     : task.eligibility.allowed && !(task.ambiguousProposal && !task.foldChoice);
   const run = task.run;
   const isBrowserRun = Boolean(run?.browser_use);
+  const isPausedRun = !isBrowserRun && run?.status === 'paused';
   const showInterrupt = !isBrowserRun && (task.streaming || run?.status === 'running');
   const pausePending = task.pauseBusy || run?.pause?.status === 'pending';
   const usePause =
@@ -574,8 +369,7 @@ export function TaskComposer({
     run.execution_lifecycle === 'request-bound' &&
     !task.streaming &&
     !task.readError;
-  const showStopFallback =
-    usePause && run.pause?.status !== 'pending' && (task.pauseBusy || task.error);
+  const showStopFallback = usePause && (pausePending || Boolean(task.error));
   const idleScopeBlockedReason = taskScopeBlockedReason({
     intent: task.intent,
     reminderAllowed: task.reminderAllowed,
@@ -1132,18 +926,6 @@ export function TaskComposer({
               请包含日期、年份、时间与时区（或明确相对时长）。未指定时沿用已确认时区，不从浏览器猜测；本人委托内明确且具备资格的提醒会直接创建，存在缺口或重复时刻时再向你澄清。
             </p>
           ) : null}
-          {task.intent !== 'browser' && task.clarificationSourceId && !task.ambiguousProposal ? (
-            <Button
-              type="button"
-              variant="glass"
-              color="default"
-              aria-pressed={task.clarificationReply}
-              disabled={task.active}
-              onClick={() => task.setClarificationReply(!task.clarificationReply)}
-            >
-              补充上一个问题
-            </Button>
-          ) : null}
           {task.ambiguousProposal ? (
             <fieldset className="space-y-2 p-3">
               <legend className="text-sm font-medium">此时刻出现两次，请选择</legend>
@@ -1286,15 +1068,21 @@ export function TaskComposer({
             submitOnEnter={false}
             className="max-h-[var(--along-input-max,11rem)] min-h-9 min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent! px-1.5 py-1.5 text-[15px] leading-6 shadow-none! outline-none ring-0! placeholder:text-muted-foreground/80 focus-visible:ring-0"
             placeholder={
-              task.files.length || task.attachments.length
-                ? `告诉 ${botName} 怎样处理这些文件或图片`
-                : task.intent === 'document'
-                  ? '你希望如何处理这些资料？'
-                  : task.intent === 'reminder'
-                    ? '你希望什么时候提醒什么？'
-                    : task.intent === 'browser'
-                      ? '你希望浏览器完成什么任务？'
-                      : `和 ${botName} 聊天…`
+              isPausedRun
+                ? run?.pause?.purpose === 'automatic_compact'
+                  ? '正在整理上下文，稍后自动继续…'
+                  : userPauseCanContinue(run)
+                    ? '已暂停，点右侧按钮继续…'
+                    : '已暂停，点右侧按钮结束…'
+                : task.files.length || task.attachments.length
+                  ? `告诉 ${botName} 怎样处理这些文件或图片`
+                  : task.intent === 'document'
+                    ? '你希望如何处理这些资料？'
+                    : task.intent === 'reminder'
+                      ? '你希望什么时候提醒什么？'
+                      : task.intent === 'browser'
+                        ? '你希望浏览器完成什么任务？'
+                        : `和 ${botName} 聊天…`
             }
             value={task.input}
             disabled={task.sendUncertain || task.admitting}
@@ -1321,6 +1109,48 @@ export function TaskComposer({
             }}
           />
           <div className="flex shrink-0 items-center gap-1.5 pb-0.5">
+            {isPausedRun && run ? (
+              run.pause?.purpose === 'automatic_compact' ? null : userPauseCanContinue(run) ? (
+                <HintTooltip title="继续" description="从暂停处继续执行当前任务。" side="top">
+                  <Button
+                    type="button"
+                    size="icon"
+                    color="primary"
+                    className="chat-composer-send size-9 shrink-0 rounded-full bg-none! shadow-none!"
+                    disabled={
+                      task.busy ||
+                      task.pauseBusy ||
+                      task.stopping ||
+                      task.streaming ||
+                      task.reading ||
+                      Boolean(task.readError) ||
+                      task.effectsUnknown
+                    }
+                    aria-label="继续"
+                    onClick={() => void task.continuePaused()}
+                    data-testid="continue-paused-run"
+                  >
+                    <Play className="size-3.5 fill-current" aria-hidden="true" />
+                  </Button>
+                </HintTooltip>
+              ) : (
+                <HintTooltip title="停止" description="结束当前无法继续的已暂停任务。" side="top">
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="glass"
+                    color="default"
+                    className="size-9 shrink-0 rounded-full"
+                    disabled={task.stopping}
+                    aria-label="停止"
+                    onClick={() => void task.stop()}
+                    data-testid="stop-paused-run"
+                  >
+                    <Square className="along-feedback size-3 fill-current" aria-hidden="true" />
+                  </Button>
+                </HintTooltip>
+              )
+            ) : null}
             {showInterrupt ? (
               <HintTooltip
                 title={usePause ? (pausePending ? '正在暂停' : '在安全点暂停') : '停止当前回复'}
@@ -1352,7 +1182,7 @@ export function TaskComposer({
                 </Button>
               </HintTooltip>
             ) : null}
-            {!showInterrupt || command ? (
+            {(!showInterrupt && !isPausedRun) || command ? (
               <Button
                 type="submit"
                 size="icon"

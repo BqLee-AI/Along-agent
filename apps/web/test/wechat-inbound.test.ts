@@ -5,7 +5,7 @@ import {
   readWechatInbound,
   writeWechatInbound,
 } from '../src/features/news/model/news-api';
-import { clickButtonByText, setControlValue, withTestDom } from './helpers/dom';
+import { clickButtonByText, withTestDom } from './helpers/dom';
 import { errorEnvelope, meEnvelope, okEnvelope } from './helpers/envelopes';
 
 const ownerId = '11111111-1111-4111-8111-111111111111';
@@ -171,23 +171,40 @@ describe('WeChat inbound API client contracts (#401 Inc-4)', () => {
         await clickButtonByText(container, '管理');
         await flushUi();
 
-        const select = page.document.querySelector(
+        const selectBotOption = async (label: string) => {
+          const trigger = page.document.querySelector(
+            '#wechat-inbound-default-bot',
+          ) as HTMLButtonElement | null;
+          expect(trigger).not.toBeNull();
+          await act(async () => {
+            trigger!.click();
+          });
+          await flushUi();
+          const option = [...page.document.querySelectorAll('[role="option"]')].find((el) =>
+            el.textContent?.includes(label),
+          ) as HTMLElement | undefined;
+          expect(option).toBeDefined();
+          await act(async () => {
+            option!.click();
+          });
+          await flushUi();
+        };
+
+        const trigger = page.document.querySelector(
           '#wechat-inbound-default-bot',
-        ) as HTMLSelectElement | null;
-        expect(select).not.toBeNull();
-        expect(select!.value).toBe(botId);
+        ) as HTMLButtonElement | null;
+        expect(trigger).not.toBeNull();
+        expect(trigger!.textContent).toContain('助手 A');
 
         // First switch fails with 500 -> must stay on server-confirmed botId.
-        await setControlValue(page, select!, botBId);
-        await flushUi();
+        await selectBotOption('助手 B');
         expect(putCount).toBe(1);
-        expect(select!.value).toBe(botId);
+        expect(trigger!.textContent).toContain('助手 A');
 
         // Second switch returns 409 -> refreshes server state and syncs selectedBotId to botCId.
-        await setControlValue(page, select!, botBId);
-        await flushUi();
+        await selectBotOption('助手 B');
         expect(putCount).toBe(2);
-        expect(select!.value).toBe(botCId);
+        expect(trigger!.textContent).toContain('助手 C');
       },
     );
   });

@@ -353,7 +353,7 @@ export async function followRunEvents({
 export const runStatusLabel: Record<RunView['status'], string> = {
   running: '运行中（读取不会自动继续）',
   suspended_approval: '运行已挂起；请核对决议与继续资格',
-  paused: '已暂停；等待明确继续',
+  paused: '已暂停',
   done: '运行已结束（不等于目标完成）',
   failed: '运行失败',
   cancelled: '已停止；已发生的效果不会撤销',

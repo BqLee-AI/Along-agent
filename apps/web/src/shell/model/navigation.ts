@@ -18,7 +18,7 @@ export const workspaceItems = [
 ] as const;
 
 const protectedWorkspace =
-  /^\/(?:tasks|approvals|activity|document-approvals|external-action-approvals|account|billing|models|memories|materials|profile|journal|skills|connectors|channels|devices|todos|settings|news)(?:\/|$)/;
+  /^\/(?:tasks|approvals|activity|document-approvals|external-action-approvals|account|billing|models|memories|materials|profile|journal|skills|connectors|mcp|channels|devices|todos|settings|news)(?:\/|$)/;
 export function isWorkspacePath(pathname: string): boolean {
   return pathname === '/' || protectedWorkspace.test(pathname);
 }

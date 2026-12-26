@@ -1,5 +1,5 @@
-import { CapabilityScreen } from '@/features/capabilities/view/capability-screen';
+import { DesktopPairingPanel } from '@/features/account/view/desktop-pairing-panel';
 
 export default function DevicesPage() {
-  return <CapabilityScreen capability="devices" />;
+  return <DesktopPairingPanel headingTitle="设备" />;
 }
