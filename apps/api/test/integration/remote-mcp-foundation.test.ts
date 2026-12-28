@@ -649,5 +649,196 @@ suite(
         await closed;
       }
     });
+
+    test('enforces signed session/dev/Origin/CSRF/TLS HTTP guards, 422 credential rebinding, and FOR UPDATE NOWAIT sync timeout on PG16', async () => {
+      const user = await seedAdmittedSession(db.pool);
+      const validBody = {
+        slug: 'guard-docs',
+        display_name: 'Guard Docs',
+        endpoint_url: 'https://mcp.example.com/rpc',
+        auth_kind: 'none' as const,
+      };
+
+      // 1. Non-session (dev) actor denied with 403; anonymous denied with 401.
+      let mockActor: {
+        ownerId: string;
+        sessionId: string | null;
+        authKind: 'session' | 'dev';
+        displayName: string;
+        timezoneId: null;
+      } | null = {
+        ownerId: user.userId,
+        sessionId: null,
+        authKind: 'dev',
+        displayName: 'Dev',
+        timezoneId: null,
+      };
+      const guardedApp = createApp({
+        pool: db.pool,
+        apiRateLimitEnabled: false,
+        resolveActor: async () => mockActor,
+      });
+      const makeReq = (
+        path: string,
+        opts: {
+          method?: string;
+          body?: unknown;
+          origin?: string | null;
+          csrf?: string | null;
+          encrypted?: boolean;
+        } = {},
+      ) => {
+        const headers = new Headers();
+        if (opts.origin !== null) headers.set('origin', opts.origin ?? 'https://app.along.test');
+        if (opts.csrf !== null)
+          headers.set('x-csrf-token', opts.csrf ?? deriveCsrfToken(user.sessionId));
+        if (opts.body !== undefined) headers.set('content-type', 'application/json');
+        const req = new Request(`https://app.along.test${path}`, {
+          method: opts.method ?? 'GET',
+          headers,
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        });
+        attachConnection(req, {
+          localAddress: '127.0.0.1',
+          remoteAddress: '127.0.0.1',
+          encrypted: opts.encrypted ?? true,
+        });
+        return req;
+      };
+
+      expect((await guardedApp.handle(makeReq('/api/v1/mcp-servers'))).status).toBe(403);
+      expect(
+        (
+          await guardedApp.handle(
+            makeReq('/api/v1/mcp-servers', { method: 'POST', body: validBody }),
+          )
+        ).status,
+      ).toBe(403);
+      mockActor = null;
+      expect((await guardedApp.handle(makeReq('/api/v1/mcp-servers'))).status).toBe(401);
+
+      mockActor = {
+        ownerId: user.userId,
+        sessionId: user.sessionId,
+        authKind: 'session',
+        displayName: 'Owner',
+        timezoneId: null,
+      };
+      expect(
+        (
+          await guardedApp.handle(
+            makeReq('/api/v1/mcp-servers', { method: 'POST', origin: null, body: validBody }),
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await guardedApp.handle(
+            makeReq('/api/v1/mcp-servers', {
+              method: 'POST',
+              origin: 'https://evil.example',
+              body: validBody,
+            }),
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await guardedApp.handle(
+            makeReq('/api/v1/mcp-servers', { method: 'POST', csrf: null, body: validBody }),
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await guardedApp.handle(
+            makeReq('/api/v1/mcp-servers', { method: 'POST', encrypted: false, body: validBody }),
+          )
+        ).status,
+      ).toBe(403);
+
+      // 2. Endpoint/header change on a server holding a credential requires explicit credential replace (422).
+      const createdRes = await guardedApp.handle(
+        makeReq('/api/v1/mcp-servers', {
+          method: 'POST',
+          body: {
+            slug: 'rebind-check',
+            display_name: 'Rebind Check',
+            endpoint_url: 'https://mcp.example.com/v1',
+            auth_kind: 'bearer',
+            credential: 'secret-token-1',
+          },
+        }),
+      );
+      expect(createdRes.status).toBe(201);
+      const createdId = ((await createdRes.json()) as { data: { id: string } }).data.id;
+      expect(
+        (
+          await guardedApp.handle(
+            makeReq(`/api/v1/mcp-servers/${createdId}`, {
+              method: 'PATCH',
+              body: {
+                expected_revision: 1,
+                endpoint_url: 'https://mcp.example.com/v2',
+              },
+            }),
+          )
+        ).status,
+      ).toBe(422);
+
+      // 3. Sync timeout uses real PG16 FOR UPDATE NOWAIT and returns 504 without blocking on a held row lock.
+      const hangServer = http.createServer(() => {});
+      const listening = once(hangServer, 'listening');
+      hangServer.listen(0, '127.0.0.1');
+      await listening;
+      const addr = hangServer.address();
+      if (!addr || typeof addr === 'string') throw new Error('missing server address');
+      const hangOrigin = `http://127.0.0.1:${addr.port}`;
+      const hangPolicy: OutboundAddressPolicy = {
+        allowHttpOrigin: (u) => u.origin === hangOrigin,
+        allowNonPublicAddress: (u, ip) => u.origin === hangOrigin && ip === '127.0.0.1',
+      };
+      const remoteMcp = createRemoteMcpService(db.pool, {
+        outboundPolicy: hangPolicy,
+        syncDeadlineMs: 80,
+      });
+      const locker = await db.pool.connect();
+      try {
+        const target = await remoteMcp.create(
+          { ownerId: user.userId, sessionId: user.sessionId },
+          {
+            slug: 'timeout-nowait',
+            display_name: 'Timeout Nowait',
+            endpoint_url: `${hangOrigin}/mcp`,
+            auth_kind: 'none',
+          },
+        );
+        await locker.query('BEGIN');
+        await locker.query('SELECT id FROM mcp_servers WHERE id = $1 FOR UPDATE', [target.id]);
+        const started = performance.now();
+        await expect(
+          remoteMcp.sync({ ownerId: user.userId, sessionId: user.sessionId }, target.id, {}),
+        ).rejects.toMatchObject({ code: 504, errorCode: 'REMOTE_MCP_TIMEOUT' });
+        expect(performance.now() - started).toBeLessThan(1_000);
+        await locker.query('ROLLBACK');
+        const { rows } = await db.pool.query<{ last_sync_error_code: string | null }>(
+          'SELECT last_sync_error_code FROM mcp_servers WHERE id = $1',
+          [target.id],
+        );
+        expect(rows[0]!.last_sync_error_code).toBeNull();
+      } finally {
+        await locker.query('ROLLBACK').catch(() => {});
+        locker.release();
+        const closed = new Promise<void>((resolve, reject) =>
+          hangServer.close((error) =>
+            error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING'
+              ? reject(error)
+              : resolve(),
+          ),
+        );
+        hangServer.closeAllConnections();
+        await closed;
+      }
+    });
   },
 );

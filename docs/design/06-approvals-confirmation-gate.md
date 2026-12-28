@@ -100,7 +100,7 @@ confirm/reject/revise 在 owner 校验和行锁之后以 `clock_timestamp()` 检
 
 有效本人 pending 创建批准的详情可完整编辑，保存未决 body/键用于同请求重试，实际改变输入或候选时换键。失败保留输入和旧详情，成功跳到返回的后继详情，展示真实状态、完整回显和确认入口；不乐观消费旧项。
 
-`apps/api/test/integration/approvals-revise.test.ts`、`approvals-revise-http.test.ts`、`approvals-revise-migration.test.ts` 覆盖完整替代、body/owner/规则错误、预约与结果重放跨午夜/重启、并发单后继、与确认拒绝竞争、写入回滚及脏链迁移；独立确认回归见 `approvals-confirm.test.ts`。验收仍按安全规范 A2/A4、D1–D10 覆盖真实会话、CSRF、Web、HTTP、SQL 及部署恢复，不以预置 superseded 行替代完整修改链。
+`apps/api/test/integration/approvals-revise.test.ts`、`approvals-revise-http.test.ts`、`schema-invariants.test.ts` 覆盖完整替代、body/owner/规则错误、预约与结果重放跨午夜/重启、并发单后继、与确认拒绝竞争、写入回滚及数据库约束；独立确认回归见 `approvals-confirm.test.ts`。验收仍按安全规范 A2/A4、D1–D10 覆盖真实会话、CSRF、Web、HTTP、SQL 及部署恢复，不以预置 superseded 行替代完整修改链。
 
 ## 10. 已接受结果的原子边界
 
