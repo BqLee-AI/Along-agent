@@ -132,7 +132,6 @@ maybe('PostgreSQL 16 schema invariants, append-only triggers, RLS and role grant
     const harnessRunId = randomUUID();
     const attemptId = randomUUID();
     const checkpointId = randomUUID();
-    const auditId = randomUUID();
 
     await pool.query('INSERT INTO conversations(id,owner_id,bot_id) VALUES($1,$2,$3)', [
       conversationId,
@@ -177,11 +176,6 @@ maybe('PostgreSQL 16 schema invariants, append-only triggers, RLS and role grant
         }),
       ],
     );
-    await pool.query(
-      "INSERT INTO tool_calls(id,owner_id,run_id,attempt_id,tool_id,args_hash,decision) VALUES($1,$2,$3,$4,'get_user_prefs',$5,'allow')",
-      [auditId, ownerId, legacyRunId, attemptId, HASH],
-    );
-
     // agent_runs.execution & run_checkpoints append-only
     await expect(
       pool.query("UPDATE agent_runs SET execution='harness' WHERE id=$1", [legacyRunId]),
@@ -192,18 +186,6 @@ maybe('PostgreSQL 16 schema invariants, append-only triggers, RLS and role grant
     await expect(
       pool.query("UPDATE run_checkpoints SET payload='{}' WHERE id=$1", [checkpointId]),
     ).rejects.toMatchObject({ code: 'P0001' });
-
-    // tool_calls allows repeated args_hash and blocks UPDATE/DELETE
-    await pool.query(
-      "INSERT INTO tool_calls(id,owner_id,run_id,attempt_id,tool_id,args_hash,decision) VALUES($1,$2,$3,$4,'get_user_prefs',$5,'allow')",
-      [randomUUID(), ownerId, legacyRunId, attemptId, HASH],
-    );
-    await expect(
-      pool.query("UPDATE tool_calls SET decision='deny' WHERE id=$1", [auditId]),
-    ).rejects.toMatchObject({ code: 'P0001' });
-    await expect(pool.query('DELETE FROM tool_calls WHERE id=$1', [auditId])).rejects.toMatchObject(
-      { code: 'P0001' },
-    );
 
     // run_context_policies validator & hash CHECK
     expect(

@@ -357,13 +357,6 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
       kind: 'document',
       approval_id: receipt.approval_id,
     });
-    expect(
-      (
-        await database.pool.query('SELECT approval_id FROM tool_calls WHERE owner_id=$1', [
-          f.ctx.ownerId,
-        ])
-      ).rows.every((row) => row.approval_id === null),
-    ).toBe(true);
   });
 
   it('zero-write conflict requires a fresh read and uniquely approved applied/read successor before done', async () => {

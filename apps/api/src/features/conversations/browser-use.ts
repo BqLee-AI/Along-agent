@@ -309,8 +309,9 @@ export async function hasUnconfirmedBrowserRelease(
        WHERE i.run_id=$1 AND i.owner_id=$2 AND i.conversation_id=$3 AND i.tool_id='browser_use'
          AND (i.state, i.outcome_kind) IS DISTINCT FROM ('completed'::text, 'success'::text)
      ) OR EXISTS (
-       SELECT 1 FROM browser_private_releases p JOIN agent_runs r ON r.id=p.run_id
-       WHERE r.id=$1 AND r.owner_id=$2 AND r.conversation_id=$3
+       SELECT 1 FROM idempotency_keys k
+       WHERE k.owner_id=$2 AND k.scope='browser_private_release'
+         AND k.idempotency_key LIKE ($1::text || ':%')
      ) AS unconfirmed`,
     [binding.runId, binding.ownerId, binding.conversationId],
   );
@@ -542,8 +543,9 @@ export async function controlBrowser(
             : { op: 'deny', requestId, digest, human: true };
         if (command.op === 'release') {
           const claim = await client.query(
-            `INSERT INTO browser_private_releases(run_id,request_id) VALUES($1,$2) ON CONFLICT DO NOTHING`,
-            [runId, requestId],
+            `INSERT INTO idempotency_keys(owner_id,scope,idempotency_key)
+             VALUES($1,'browser_private_release',$2) ON CONFLICT DO NOTHING`,
+            [actor.ownerId, `${runId}:${requestId}`],
           );
           if (!claim.rowCount) throw stateConflict('Private browser request was already claimed');
           return { privateRelease: command };

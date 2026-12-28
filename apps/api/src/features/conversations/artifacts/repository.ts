@@ -153,11 +153,11 @@ export async function listInspectedChartArtifactIds(
   ownerId: string,
   runId: string,
 ): Promise<Set<string>> {
-  const { rows } = await client.query<{ artifact_id: string }>(
-    `SELECT artifact_id FROM run_chart_inspections WHERE owner_id=$1 AND run_id=$2`,
+  const { rows } = await client.query<{ id: string }>(
+    `SELECT id FROM run_artifacts WHERE owner_id=$1 AND run_id=$2 AND inspected_at IS NOT NULL`,
     [ownerId, runId],
   );
-  return new Set(rows.map((r) => r.artifact_id));
+  return new Set(rows.map((r) => r.id));
 }
 
 export async function recordChartInspection(
@@ -165,11 +165,9 @@ export async function recordChartInspection(
   args: { ownerId: string; runId: string; artifactId: string; invocationId: string },
 ): Promise<boolean> {
   const { rowCount } = await client.query(
-    `INSERT INTO run_chart_inspections (owner_id, run_id, artifact_id, invocation_id)
-     VALUES ($1, $2, $3, $4)
-     ON CONFLICT (owner_id, run_id, artifact_id) DO NOTHING
-     RETURNING artifact_id`,
-    [args.ownerId, args.runId, args.artifactId, args.invocationId],
+    `UPDATE run_artifacts SET inspected_at = now()
+     WHERE owner_id=$1 AND run_id=$2 AND id=$3 AND inspected_at IS NULL`,
+    [args.ownerId, args.runId, args.artifactId],
   );
   return (rowCount ?? 0) > 0;
 }

@@ -37,12 +37,7 @@ VALUES ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'conversation_run', 'idem-1', 'h
         '{"conversation_id":"20000000-0000-0000-0000-000000000001","run_id":"20000000-0000-0000-0000-000000000031","user_message_id":"20000000-0000-0000-0000-000000000011"}'::jsonb,
         now() + interval '24 hours');
 
--- GREEN: tool_calls allow row + new thread kinds + event_seq assigned.
-INSERT INTO tool_calls (id, owner_id, run_id, attempt_id, tool_id, args_hash, decision)
-VALUES ('20000000-0000-0000-0000-000000000051', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-        '20000000-0000-0000-0000-000000000031', '20000000-0000-0000-0000-000000000041',
-        'propose_task', 'args-1', 'allow');
-
+-- GREEN: new thread kinds + event_seq assigned.
 INSERT INTO run_checkpoints (id, owner_id, attempt_id, seq, kind, stream_protocol_version)
 VALUES ('20000000-0000-0000-0000-000000000061', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
         '20000000-0000-0000-0000-000000000041', 1, 'thread.started', 'v1'),
@@ -82,12 +77,7 @@ BEGIN
 END;
 $$;
 
--- GREEN: equal args are not an invocation identity; audit rows may repeat.
-INSERT INTO tool_calls (id, owner_id, run_id, attempt_id, tool_id, args_hash, decision)
-VALUES ('20000000-0000-0000-0000-000000000052', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-        '20000000-0000-0000-0000-000000000031', '20000000-0000-0000-0000-000000000041',
-        'propose_task', 'args-1', 'allow');
-
+-- GREEN: equal args are not an invocation identity.
 INSERT INTO tool_invocations (invocation_id, owner_id, conversation_id, run_id, call_key,
   first_attempt_id, first_request_id, tool_id, args_hash, args_bytes, execution_kind, frozen_context)
 VALUES ('20000000-0000-0000-0000-000000000071', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
@@ -113,21 +103,6 @@ BEGIN
 END;
 $$;
 
--- RED: illegal tool_calls decision must fail the check.
-DO $$
-BEGIN
-  BEGIN
-    INSERT INTO tool_calls (id, owner_id, run_id, tool_id, args_hash, decision)
-    VALUES ('20000000-0000-0000-0000-000000000053', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-            '20000000-0000-0000-0000-000000000031', 'propose_task', 'args-9', 'pending');
-    RAISE EXCEPTION 'D6-FAIL: illegal tool decision unexpectedly succeeded' USING ERRCODE = 'P0999';
-  EXCEPTION
-    WHEN check_violation THEN
-      RAISE NOTICE 'D6 ok: illegal tool decision rejected (%)', SQLSTATE;
-  END;
-END;
-$$;
-
 -- RED: legacy forbidden kinds ('delta', 'event') still fail.
 DO $$
 DECLARE
@@ -144,33 +119,6 @@ BEGIN
         RAISE NOTICE 'D6 ok: illegal checkpoint kind % rejected (%)', bad_kind, SQLSTATE;
     END;
   END LOOP;
-END;
-$$;
-
--- RED: UPDATE/DELETE on tool_calls must be rejected by the trigger (P0001).
-DO $$
-BEGIN
-  BEGIN
-    UPDATE tool_calls SET decision = 'deny'
-    WHERE id = '20000000-0000-0000-0000-000000000051';
-    RAISE EXCEPTION 'D6-FAIL: tool_calls UPDATE unexpectedly succeeded' USING ERRCODE = 'P0999';
-  EXCEPTION
-    WHEN OTHERS THEN
-      IF SQLSTATE = 'P0999' THEN RAISE;
-      ELSIF SQLSTATE = 'P0001' THEN RAISE NOTICE 'D6 ok: tool_calls UPDATE rejected (%)', SQLSTATE;
-      ELSE RAISE;
-      END IF;
-  END;
-  BEGIN
-    DELETE FROM tool_calls WHERE id = '20000000-0000-0000-0000-000000000051';
-    RAISE EXCEPTION 'D6-FAIL: tool_calls DELETE unexpectedly succeeded' USING ERRCODE = 'P0999';
-  EXCEPTION
-    WHEN OTHERS THEN
-      IF SQLSTATE = 'P0999' THEN RAISE;
-      ELSIF SQLSTATE = 'P0001' THEN RAISE NOTICE 'D6 ok: tool_calls DELETE rejected (%)', SQLSTATE;
-      ELSE RAISE;
-      END IF;
-  END;
 END;
 $$;
 

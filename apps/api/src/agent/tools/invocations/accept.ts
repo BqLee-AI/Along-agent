@@ -32,7 +32,6 @@ import { lockLocalEmailFolderGrant } from '../../../features/email-connectors/pu
 import { ReadRunObservationInputSchema } from '../schemas.js';
 import { readAcceptedInvocationResult } from './accepted-result.js';
 import {
-  audit,
   denied,
   invocationSchema,
   liveBotAllows,
@@ -147,7 +146,7 @@ export async function accept(
   ctx: ToolContext,
   row: Invocation,
   value: ToolResult,
-  recordKind: string,
+  _recordKind: string,
   evidenceRef: string | null = null,
   fileIdentity?: string,
 ): Promise<ToolResult> {
@@ -383,7 +382,6 @@ export async function accept(
       evidenceRef,
     ],
   );
-  await audit(client, ctx, row, recordKind, result);
   return result;
 }
 
@@ -394,9 +392,9 @@ export async function denyInvocation(
   result: ToolResult = denied,
   mode: 'audit' | 'complete-reservation' = 'audit',
 ): Promise<ToolOutcome> {
-  if (mode === 'complete-reservation' && row.state === 'reserved')
+  if (mode === 'complete-reservation' && row.state === 'reserved') {
     await accept(client, ctx, row, result, 'denied');
-  else await audit(client, ctx, row, 'denied', result);
+  }
   return { ...result, invocationId: row.invocation_id, replayed: false };
 }
 
@@ -448,7 +446,6 @@ export async function gate(
       status: 'denied',
       error: { code: 'STATE_CONFLICT', message: '调用引用的工具或内容不一致。' },
     };
-    await audit(client, ctx, row, 'denied', conflict, digest.argsHash);
     return { ...conflict, invocationId: row.invocation_id, replayed: false };
   }
   if (ctx.signal?.aborted) return denyInvocation(client, ctx, row);
@@ -518,7 +515,6 @@ export async function gate(
     const result = await readAcceptedInvocationResult(client, ctx, row);
     if (validateReplay && (!canExecute || !(await validateReplay(client, result))))
       return denyInvocation(client, ctx, row);
-    await audit(client, ctx, row, 'replayed', result);
     return { ...result, invocationId: row.invocation_id, replayed: true };
   }
   return null;

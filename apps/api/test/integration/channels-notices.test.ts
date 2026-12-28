@@ -662,8 +662,8 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
     // V8: pause background work; reminder MUST still fire and push.
     await withOwnerTransaction(pool, ownerId, (client) =>
       client.query(
-        `INSERT INTO account_background_pauses (owner_id, paused_since, paused_until, updated_at)
-         VALUES ($1, clock_timestamp(), NULL, clock_timestamp())`,
+        `UPDATE users SET background_paused_since=clock_timestamp(), background_paused_until=NULL,
+         background_resumed_at=NULL, background_pause_updated_at=clock_timestamp() WHERE id=$1`,
         [ownerId],
       ),
     );
@@ -722,12 +722,12 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
       expect(breachCalls).toBe(1);
       expect(
         (
-          await pool.query<{ type: string; evidence_ref: string }>(
-            `SELECT type, evidence_ref FROM security_events WHERE owner_id=$1 AND task_id=$2`,
+          await pool.query<{ event_type: string; evidence_ref: string }>(
+            `SELECT event_type, metadata->>'evidence_ref' AS evidence_ref FROM security_audit_events WHERE owner_id=$1 AND resource_id=$2::text AND event_type='task.cancel_breach'`,
             [ownerId, tBreach.taskId],
           )
         ).rows,
-      ).toEqual([{ type: 'cancel_breach', evidence_ref: '999' }]);
+      ).toEqual([{ event_type: 'task.cancel_breach', evidence_ref: '999' }]);
 
       // V7b: local preflight failure (transportInvoked: false) MUST NOT write cancel_breach.
       const tPreflight = await seedAndFireTask(ownerId, fireAt, '预检零出站', provider, sendNow);
@@ -753,10 +753,10 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
       });
       expect(
         (
-          await pool.query(`SELECT 1 FROM security_events WHERE owner_id=$1 AND task_id=$2`, [
-            ownerId,
-            tPreflight.taskId,
-          ])
+          await pool.query(
+            `SELECT 1 FROM security_audit_events WHERE owner_id=$1 AND resource_id=$2::text AND event_type='task.cancel_breach'`,
+            [ownerId, tPreflight.taskId],
+          )
         ).rowCount,
       ).toBe(0);
 
@@ -1058,7 +1058,7 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
         );
         // Frozen memory epoch mismatch triggers real STATE_CONFLICT inside assertAccountMemoryScopeForRun.
         await client.query(
-          `INSERT INTO account_memory_run_context (run_id, owner_id, refs) VALUES ($1, $2, $3::jsonb)`,
+          `UPDATE agent_runs SET memory_context = $3::jsonb WHERE id = $1 AND owner_id = $2`,
           [
             runId,
             ownerId,
@@ -1284,8 +1284,9 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
         metadata: { approval_kind: 'document', pref_revision: appPref.revision },
       });
       await client.query(
-        `INSERT INTO account_background_pauses (owner_id, paused_since, paused_until, updated_at)
-         VALUES ($1, clock_timestamp() - interval '1 minute', NULL, clock_timestamp())`,
+        `UPDATE users SET background_paused_since = clock_timestamp() - interval '1 minute',
+         background_paused_until = NULL, background_resumed_at = NULL,
+         background_pause_updated_at = clock_timestamp() WHERE id = $1`,
         [ownerId],
       );
     });
@@ -1310,7 +1311,11 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
     // Case B: created while running -> paused -> resumed with ZERO worker ticks during pause.
     // Revalidation via isBackgroundOpportunitySkipped(client, ownerId, row.created_at) MUST skip without sending.
     await withOwnerTransaction(pool, ownerId, (client) =>
-      client.query(`DELETE FROM account_background_pauses WHERE owner_id = $1`, [ownerId]),
+      client.query(
+        `UPDATE users SET background_paused_since=NULL, background_paused_until=NULL,
+         background_resumed_at=NULL, background_pause_updated_at=NULL WHERE id = $1`,
+        [ownerId],
+      ),
     );
     const extResumed = await withOwnerTransaction(pool, ownerId, (client) =>
       createExternalAction(client, config, ownerId, {
@@ -1324,8 +1329,9 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
     );
     await withOwnerTransaction(pool, ownerId, (client) =>
       client.query(
-        `INSERT INTO account_background_pauses (owner_id, paused_since, paused_until, resumed_at, updated_at)
-         VALUES ($1, clock_timestamp(), NULL, clock_timestamp() + interval '1 second', clock_timestamp())`,
+        `UPDATE users SET background_paused_since=clock_timestamp(), background_paused_until=NULL,
+         background_resumed_at=clock_timestamp() + interval '1 second',
+         background_pause_updated_at=clock_timestamp() WHERE id = $1`,
         [ownerId],
       ),
     );
@@ -1451,14 +1457,6 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
         await client.query(
           `INSERT INTO cloud_workspaces (id, owner_id, label, status) VALUES ($1,$2,$3,'active')`,
           [targetWsId, ownerId, label],
-        );
-        await client.query(
-          `INSERT INTO owner_storage_usage (owner_id, committed_bytes, pending_bytes, object_count)
-           VALUES ($1, $2, 0, 1)
-           ON CONFLICT (owner_id) DO UPDATE
-           SET committed_bytes = owner_storage_usage.committed_bytes + $2,
-               object_count = owner_storage_usage.object_count + 1`,
-          [ownerId, bytes],
         );
         await client.query(
           `INSERT INTO stored_objects (id, owner_id, category, storage_key, content_type, byte_size, sha256, status, bound)

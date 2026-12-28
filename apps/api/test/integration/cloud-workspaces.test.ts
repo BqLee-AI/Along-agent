@@ -767,7 +767,10 @@ integration(
       expect(
         (
           await db.pool.query(
-            'SELECT committed_bytes,pending_bytes,object_count FROM owner_storage_usage WHERE owner_id=$1',
+            `SELECT COALESCE(SUM(byte_size) FILTER (WHERE status='committed'),0)::text AS committed_bytes,
+                    COALESCE(SUM(byte_size) FILTER (WHERE status='pending'),0)::text AS pending_bytes,
+                    COUNT(*) FILTER (WHERE status='committed')::int AS object_count
+             FROM stored_objects WHERE owner_id=$1 AND status IN ('pending','committed')`,
             [owner],
           )
         ).rows,

@@ -130,13 +130,7 @@ integration(
       expect((await db.appPool.query('SELECT id FROM stored_objects')).rows).toEqual([]);
       await withOwnerRead(db.appPool, b.userId, async (client) => {
         expect((await client.query('SELECT id FROM stored_objects')).rows).toEqual([]);
-        expect((await client.query('SELECT owner_id FROM owner_storage_usage')).rows).toEqual([]);
       });
-      await expect(
-        withOwnerTransaction(db.appPool, b.userId, (client) =>
-          client.query('INSERT INTO owner_storage_usage(owner_id) VALUES($1)', [a.userId]),
-        ),
-      ).rejects.toMatchObject({ code: '42501' });
       expect((await call(download, 'GET', b)).status).toBe(404);
       expect((await call(`/objects/${id}`, 'DELETE', b)).status).toBe(404);
       const { data } = (await (await call(download)).json()) as { data: { download_url: string } };
@@ -240,7 +234,7 @@ integration(
       expect(await denied.json()).toMatchObject({
         error: { details: { quota_key: 'maxStorageBytes' } },
       });
-      expect((await f.db.pool.query('SELECT owner_id FROM owner_storage_usage')).rows).toEqual([]);
+      await f.usage(0, 0, 0);
       const race = await Promise.all([
         f.call('/uploads', 'POST', f.a, reservation),
         f.call('/uploads', 'POST', f.a, reservation),

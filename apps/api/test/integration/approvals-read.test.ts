@@ -50,7 +50,6 @@ async function historyFacts(pool: Pool, ownerId: string) {
     'agent_runs',
     'run_attempts',
     'tool_invocations',
-    'tool_calls',
     'document_approval_decisions',
   ]) {
     facts[table] = (

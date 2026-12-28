@@ -321,16 +321,14 @@ import {
     const input = await setup();
     const pause = () =>
       db.pool.query(
-        `INSERT INTO account_background_pauses(owner_id,paused_since,updated_at)
-       VALUES($1,clock_timestamp(),clock_timestamp())
-       ON CONFLICT(owner_id) DO UPDATE SET paused_since=clock_timestamp(),resumed_at=NULL,updated_at=clock_timestamp()`,
+        `UPDATE users SET background_paused_since=clock_timestamp(), background_paused_until=NULL,
+         background_resumed_at=NULL, background_pause_updated_at=clock_timestamp() WHERE id=$1`,
         [input.ownerId],
       );
     const resume = () =>
-      db.pool.query(
-        'UPDATE account_background_pauses SET resumed_at=clock_timestamp() WHERE owner_id=$1',
-        [input.ownerId],
-      );
+      db.pool.query('UPDATE users SET background_resumed_at=clock_timestamp() WHERE id=$1', [
+        input.ownerId,
+      ]);
 
     let enqueued = false;
     await expect(

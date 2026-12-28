@@ -113,14 +113,7 @@ maybe('persistent tool invocation identity and local results', () => {
 
   async function effects(ownerId: string) {
     const counts: Record<string, number> = {};
-    for (const table of [
-      'approvals',
-      'tool_calls',
-      'tasks',
-      'task_events',
-      'outbox',
-      'notifications',
-    ]) {
+    for (const table of ['approvals', 'tasks', 'task_events', 'outbox', 'notifications']) {
       counts[table] = (
         await pool.query<{ n: number }>(
           `SELECT count(*)::int AS n FROM ${table} WHERE owner_id=$1`,
@@ -171,7 +164,6 @@ maybe('persistent tool invocation identity and local results', () => {
       expect(await invokeTool(pool, ctx, input)).toEqual({ ...outcome, replayed: true });
       expect(await effects(ctx.ownerId)).toEqual({
         approvals: 0,
-        tool_calls: 2,
         tasks: 0,
         task_events: 0,
         outbox: 0,
@@ -198,12 +190,12 @@ maybe('persistent tool invocation identity and local results', () => {
     expect((await effects(ctx.ownerId)).approvals).toBe(0);
   });
 
-  for (const target of ['audit', 'result'] as const) {
+  for (const target of ['result'] as const) {
     it(`${target} persistence fault rolls back the task and can retry the same reservation`, async () => {
       const ctx = await fresh();
       const input = await reserve(ctx);
-      const table = target === 'audit' ? 'tool_calls' : 'tool_invocations';
-      const event = target === 'audit' ? 'INSERT' : 'UPDATE';
+      const table = 'tool_invocations';
+      const event = 'UPDATE';
       const fn = `fail_${target}_${ctx.ownerId.replaceAll('-', '')}`;
       await pool.query(`
         CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -215,7 +207,6 @@ maybe('persistent tool invocation identity and local results', () => {
         await expect(invokeTool(pool, ctx, input)).rejects.toMatchObject({ code: 'P0001' });
         expect(await effects(ctx.ownerId)).toEqual({
           approvals: 0,
-          tool_calls: 0,
           tasks: 0,
           task_events: 0,
           outbox: 0,
@@ -545,7 +536,7 @@ maybe('persistent tool invocation identity and local results', () => {
               !names.includes('args_hash')
             )
               stage.ledger++;
-            if (names.length === 1 && names[0] === 'refs') stage.memory++;
+            if (names.length === 1 && names[0] === 'memory_context') stage.memory++;
           }
           connection.on('commandComplete', command);
           connection.on('rowDescription', describeRows);
@@ -724,8 +715,8 @@ maybe('persistent tool invocation identity and local results', () => {
             // Dispatch and acceptance are separate audit facts. Count actual
             // acceptances by identity, not incidental coordinator transitions.
             const accepted = await pool.query(
-              `SELECT c.invocation_id FROM tool_calls c JOIN tool_invocations i USING(invocation_id)
-               WHERE c.run_id=$1 AND c.record_kind='accepted' AND i.state='completed' AND i.outcome_kind='success'`,
+              `SELECT invocation_id FROM tool_invocations
+               WHERE run_id=$1 AND state='completed' AND outcome_kind='success'`,
               [ctx.runId],
             );
             const refs = [page, create, read, task].map((receipt) => receipt.invocationId);

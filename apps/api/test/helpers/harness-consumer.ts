@@ -604,7 +604,6 @@ export class HarnessConsumer {
       'run_checkpoints',
       'idempotency_keys',
       'tool_invocations',
-      'tool_calls',
       'approvals',
       'document_approvals',
       'document_approval_decisions',

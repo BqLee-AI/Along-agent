@@ -84,6 +84,17 @@ import {
       return { owner, model, settings, botId, binding, epochs: epochs! };
     }
 
+    async function seedFreezeRun(ownerId: string, runId: string) {
+      const conversationId = await createFixtureConversation(db.pool, ownerId);
+      await withOwnerTransaction(db.pool, ownerId, (client) =>
+        client.query(
+          `INSERT INTO agent_runs(id, owner_id, conversation_id, agent_revision, mode, execution, status, budget_max_iterations, budget_max_tokens)
+           VALUES ($1, $2, $3, 'test-rev', 'chat', 'business', 'running', 4, 4096)`,
+          [runId, ownerId, conversationId],
+        ),
+      );
+    }
+
     async function waitTerminal(ownerId: string, runId: string) {
       const deadline = Date.now() + 8_000;
       while (Date.now() < deadline) {
@@ -189,22 +200,19 @@ import {
           'SELECT binding_epoch FROM account_memory_settings WHERE owner_id=$1',
           [ownerId],
         );
-        await client.query(
-          'INSERT INTO account_memory_run_context(run_id, owner_id, refs) VALUES ($1, $2, $3)',
-          [
-            runId,
-            ownerId,
-            {
-              botId,
-              binding,
-              bindingEpoch: rows[0]!.binding_epoch,
-              refs: mixed === 'primary' || mixed === 'background' ? [local, mixedRef] : [local],
-              matchedCount: mixed === 'background' ? 1 : mixed === 'primary' ? 2 : 1,
-              ...(mixed === 'catalog' ? { catalogRefs: [mixedRef] } : {}),
-              ...(disclosureScope ? { disclosureScope } : {}),
-            },
-          ],
-        );
+        await client.query('UPDATE agent_runs SET memory_context=$3 WHERE id=$1 AND owner_id=$2', [
+          runId,
+          ownerId,
+          {
+            botId,
+            binding,
+            bindingEpoch: rows[0]!.binding_epoch,
+            refs: mixed === 'primary' || mixed === 'background' ? [local, mixedRef] : [local],
+            matchedCount: mixed === 'background' ? 1 : mixed === 'primary' ? 2 : 1,
+            ...(mixed === 'catalog' ? { catalogRefs: [mixedRef] } : {}),
+            ...(disclosureScope ? { disclosureScope } : {}),
+          },
+        ]);
         return assertAccountMemoryScopeForRun(client, { ownerId, runId }, office);
       });
       expect(scope).toEqual({
@@ -268,7 +276,7 @@ import {
         // A prior verified binding must still fail closed, even before Bot locks.
         await withOwnerTransaction(db.pool, ownerId, async (client) => {
           await client.query('SAVEPOINT removed_projection');
-          await client.query('DELETE FROM account_memory_run_context WHERE run_id=$1', [runId]);
+          await client.query('UPDATE agent_runs SET memory_context=NULL WHERE id=$1', [runId]);
           await expect(
             assertAccountMemoryScopeForRun(client, {
               ownerId,
@@ -594,6 +602,7 @@ import {
       );
       expect(Number(beforeMat.rows[0]?.count)).toBe(0);
       const fallbackRunId = randomUUID();
+      await seedFreezeRun(ownerId, fallbackRunId);
       await withOwnerTransaction(db.pool, ownerId, (client) =>
         freezeAccountMemoryForRun(client, {
           ownerId,
@@ -700,23 +709,21 @@ import {
 
       // 2. Legacy pre-Phase-2A snapshot (omitting disclosureScope) must fail-closed to private_readonly
       const legacyRunId = randomUUID();
+      await seedFreezeRun(ownerId, legacyRunId);
       await withOwnerTransaction(db.pool, ownerId, async (client) => {
-        await client.query(
-          `INSERT INTO account_memory_run_context(run_id, owner_id, refs) VALUES ($1, $2, $3)`,
-          [
-            legacyRunId,
-            ownerId,
-            {
-              botId,
-              binding: {
-                provider_id: selected.provider_id,
-                model_id: selected.model_id,
-                version_id: selected.version_id,
-              },
-              refs: [{ id: wp.id, revision: wp.revision }],
+        await client.query(`UPDATE agent_runs SET memory_context=$3 WHERE id=$1 AND owner_id=$2`, [
+          legacyRunId,
+          ownerId,
+          {
+            botId,
+            binding: {
+              provider_id: selected.provider_id,
+              model_id: selected.model_id,
+              version_id: selected.version_id,
             },
-          ],
-        );
+            refs: [{ id: wp.id, revision: wp.revision }],
+          },
+        ]);
         const scope = await assertAccountMemoryScopeForRun(client, { ownerId, runId: legacyRunId });
         expect(scope).toEqual({ disclosureScope: 'private_readonly', hasOfficeEvidence: false });
       });
@@ -988,6 +995,7 @@ import {
       // MUST still freeze personal account memories even with zero lexical overlap against stored facts
       for (const personalQ of ['你认识我吗？', '你知道我什么？', '帮我梳理今天最重要的三件事']) {
         const pRunId = randomUUID();
+        await seedFreezeRun(r3Owner.userId, pRunId);
         await withOwnerTransaction(db.pool, r3Owner.userId, (client) =>
           freezeAccountMemoryForRun(client, {
             ownerId: r3Owner.userId,
@@ -1011,6 +1019,7 @@ import {
         'Spring Boot profile 的加载顺序是什么？',
       ]) {
         const techRunId = randomUUID();
+        await seedFreezeRun(ownerId, techRunId);
         await withOwnerTransaction(db.pool, ownerId, (client) =>
           freezeAccountMemoryForRun(client, {
             ownerId,
@@ -1228,6 +1237,7 @@ import {
           });
         }
         const mixRunId = randomUUID();
+        await seedFreezeRun(mixedOwner.userId, mixRunId);
         const mixOffice: RecallOffice = {
           eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
           verifyLocalEvidence: async () => true,

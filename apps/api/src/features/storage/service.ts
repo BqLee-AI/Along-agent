@@ -97,17 +97,14 @@ async function allocate(
   creditBytes: number,
 ) {
   await client.query(
-    'INSERT INTO owner_storage_usage(owner_id) VALUES ($1) ON CONFLICT DO NOTHING',
+    "SELECT pg_advisory_xact_lock(hashtextextended('along:storage:' || $1::text, 0))",
     [ownerId],
   );
-  const { rows } = await client.query<Usage>(
-    'SELECT committed_bytes,pending_bytes FROM owner_storage_usage WHERE owner_id=$1 FOR UPDATE',
-    [ownerId],
-  );
+  const usage = await readUsage(client, ownerId);
   // A CAS replacement retires the locked predecessor in the same transaction.
   // Charge both objects until the swap succeeds, but check quota on net growth.
   const growth = size - creditBytes;
-  const current = totalBytes(rows[0]!);
+  const current = totalBytes(usage);
   if (isBillingEnabled()) {
     await assertStorageBytesAllowed(
       client,
@@ -122,10 +119,6 @@ async function allocate(
     if (current + growth > limit)
       throw new ApplicationError(429, 'BUDGET', 'storage quota exceeded');
   }
-  await client.query(
-    `UPDATE owner_storage_usage SET pending_bytes=pending_bytes+$2,updated_at=now() WHERE owner_id=$1`,
-    [ownerId, size],
-  );
 }
 
 async function insertPending(
@@ -229,25 +222,29 @@ export async function downloadUrl(pool: Pool, ownerId: string, id: string) {
   };
 }
 
-async function readUsage(client: PoolClient, ownerId: string) {
+async function readUsage(client: PoolClient, ownerId: string): Promise<Usage> {
   const { rows } = await client.query<Usage>(
-    'SELECT committed_bytes,pending_bytes,object_count FROM owner_storage_usage WHERE owner_id=$1',
+    `SELECT
+       COALESCE(SUM(byte_size) FILTER (WHERE status='committed'), 0)::text AS committed_bytes,
+       COALESCE(SUM(byte_size) FILTER (WHERE status='pending'), 0)::text AS pending_bytes,
+       COUNT(*) FILTER (WHERE status='committed')::int AS object_count
+     FROM stored_objects
+     WHERE owner_id=$1 AND status IN ('pending', 'committed')`,
     [ownerId],
   );
-  return rows[0];
+  return rows[0] ?? { committed_bytes: '0', pending_bytes: '0', object_count: 0 };
 }
 
 export async function storageBytesUsed(client: PoolClient, ownerId: string) {
-  const usage = await readUsage(client, ownerId);
-  return usage ? totalBytes(usage) : 0;
+  return totalBytes(await readUsage(client, ownerId));
 }
 
 export async function storageUsage(pool: Pool, ownerId: string) {
   const usage = await withOwnerRead(pool, ownerId, (client) => readUsage(client, ownerId));
   return {
-    committed_bytes: Number(usage?.committed_bytes ?? 0),
-    pending_bytes: Number(usage?.pending_bytes ?? 0),
-    object_count: usage?.object_count ?? 0,
+    committed_bytes: Number(usage.committed_bytes),
+    pending_bytes: Number(usage.pending_bytes),
+    object_count: usage.object_count,
   };
 }
 
@@ -357,16 +354,12 @@ export async function deleteObjectsInTx(
   bound = true,
 ) {
   if (!ids.length) return;
-  const { rows } = await client.query<{ count: number }>(
-    `WITH retired AS (
-       UPDATE stored_objects SET status='deleted',deleted_at=now()
-       WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND status='committed' AND bound=$3 RETURNING byte_size
-     ), delta AS (SELECT sum(byte_size) AS bytes,count(*)::int AS count FROM retired)
-     UPDATE owner_storage_usage SET committed_bytes=committed_bytes-delta.bytes,object_count=object_count-delta.count,
-       updated_at=now() FROM delta WHERE owner_id=$1 AND delta.count>0 RETURNING delta.count`,
+  const { rowCount } = await client.query(
+    `UPDATE stored_objects SET status='deleted',deleted_at=now()
+     WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND status='committed' AND bound=$3`,
     [ownerId, ids, bound],
   );
-  if (rows[0]?.count !== ids.length) throw notFound();
+  if (rowCount !== ids.length) throw notFound();
 }
 
 const reservationPools = new WeakMap<Pool, Pool>();
@@ -424,17 +417,11 @@ export async function reserveStoredBytes(
   // retire the reservation. A lost COMMIT or failed cleanup leaves expiry to GC.
   onRollback(client, () =>
     withOwnerTransaction(client, ownerId, async (tx) => {
-      const result = await tx.query(
+      await tx.query(
         `UPDATE stored_objects SET status='deleted',deleted_at=now()
          WHERE owner_id=$1 AND id=$2 AND status='pending'`,
         [ownerId, id],
       );
-      if (result.rowCount)
-        await tx.query(
-          `UPDATE owner_storage_usage SET pending_bytes=pending_bytes-$2,updated_at=now()
-           WHERE owner_id=$1`,
-          [ownerId, byteSize],
-        );
     }),
   );
   await storage.put(key, bytes, contentType, sha256);
@@ -491,28 +478,10 @@ export async function releasePendingObjects(
   if (!uniqueSorted.length) return;
   await withOwnerTransaction(reservationPool(pool), ownerId, async (tx) => {
     await tx.query(
-      `SELECT id FROM stored_objects
-       WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND status='pending'
-       ORDER BY id FOR UPDATE`,
+      `UPDATE stored_objects SET status='deleted',deleted_at=now()
+       WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND status='pending'`,
       [ownerId, uniqueSorted],
     );
-    const { rows } = await tx.query<{ bytes: string | null }>(
-      `WITH retired AS (
-         UPDATE stored_objects SET status='deleted',deleted_at=now()
-         WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND status='pending'
-         RETURNING byte_size
-       )
-       SELECT sum(byte_size)::text AS bytes FROM retired`,
-      [ownerId, uniqueSorted],
-    );
-    const bytes = rows[0]?.bytes;
-    if (bytes && BigInt(bytes) > 0n) {
-      await tx.query(
-        `UPDATE owner_storage_usage SET pending_bytes=pending_bytes-$2,updated_at=now()
-         WHERE owner_id=$1`,
-        [ownerId, bytes],
-      );
-    }
   });
 }
 
@@ -544,13 +513,6 @@ async function commitPending(
     throw stateConflict(
       bound ? 'internal storage reservation expired' : 'upload expired or already committed',
     );
-  // As with upload commit/deletion, lock object rows before the usage aggregate.
-  const size = rows.reduce((sum, row) => sum + Number(row.byte_size), 0);
-  await client.query(
-    `UPDATE owner_storage_usage SET pending_bytes=pending_bytes-$2,committed_bytes=committed_bytes+$2,
-     object_count=object_count+$3,updated_at=now() WHERE owner_id=$1`,
-    [ownerId, size, sortedIds.length],
-  );
 }
 
 /** Finalize only inside the transaction that publishes the owning feature reference. */
@@ -628,20 +590,13 @@ export async function runStorageGcTick(
   // Release expired reservations before S3 IO: an outage must not block the
   // owner's next allocation. All workers lock usage rows in the same order.
   await withSystemTransaction(pool, async (client) => {
-    const { rows } = await client.query<{ owner_id: string; bytes: string }>(`
+    await client.query(`
       WITH due AS (
         SELECT id FROM stored_objects WHERE status='pending' AND expires_at<=now()
         ORDER BY expires_at,id LIMIT 50 FOR UPDATE SKIP LOCKED
-      ), expired AS (
-        UPDATE stored_objects SET status='deleted',deleted_at=now()
-        FROM due WHERE stored_objects.id=due.id RETURNING owner_id,byte_size
       )
-      SELECT owner_id,sum(byte_size) AS bytes FROM expired GROUP BY owner_id ORDER BY owner_id`);
-    for (const row of rows)
-      await client.query(
-        `UPDATE owner_storage_usage SET pending_bytes=pending_bytes-$2,updated_at=now() WHERE owner_id=$1`,
-        [row.owner_id, row.bytes],
-      );
+      UPDATE stored_objects SET status='deleted',deleted_at=now()
+      FROM due WHERE stored_objects.id=due.id`);
   });
   // Only acknowledge successful deletions. An earlier signed PUT can still
   // recreate the same bytes after early deletion, so purge again at expiry.

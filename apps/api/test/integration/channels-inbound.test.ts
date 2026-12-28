@@ -658,8 +658,9 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
     const convDeps = makeConvDeps(workerPool);
     try {
       await db.pool.query(
-        `INSERT INTO account_background_pauses (owner_id, paused_since, paused_until, updated_at)
-         VALUES ($1, clock_timestamp(), clock_timestamp() + interval '1 hour', clock_timestamp())`,
+        `UPDATE users SET background_paused_since=clock_timestamp(),
+         background_paused_until=clock_timestamp() + interval '1 hour',
+         background_resumed_at=NULL, background_pause_updated_at=clock_timestamp() WHERE id=$1`,
         [ownerId],
       );
       const baseTs = new Date(auth.enabled_at!).getTime() + 50;

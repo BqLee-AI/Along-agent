@@ -116,10 +116,6 @@ const blockedWrites = [
       VALUES(gen_random_uuid(),$1,$2,'memo.txt',$3,$4,$5)`,
           [workspace_id, ownerId, file, hash, privateText.length],
         );
-        await pool.query(
-          `INSERT INTO owner_storage_usage(owner_id,committed_bytes,object_count) VALUES($1,$2,1)`,
-          [ownerId, privateText.length],
-        );
         await configureTestModel(pool, ownerId, 'a2-fixture');
         const conversationId = await createFixtureConversation(pool, ownerId);
         await pool.query(

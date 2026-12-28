@@ -1193,7 +1193,7 @@ describe('direct reminder accepted facts', () => {
     expect(
       (
         await db.pool.query(
-          "SELECT count(*)::int n FROM tool_calls WHERE invocation_id=$1 AND record_kind='accepted'",
+          "SELECT count(*)::int n FROM tool_invocations WHERE invocation_id=$1 AND state='completed'",
           [binding.invocationId],
         )
       ).rows[0].n,
@@ -1368,7 +1368,7 @@ describe('direct reminder accepted facts', () => {
         .timezone_id,
     ).toBe('Asia/Shanghai');
   });
-  for (const stage of ['acceptance', 'audit']) {
+  for (const stage of ['acceptance']) {
     it(`rolls back all creation facts when ${stage} fails and retries the original reservation`, async () => {
       const ctx = await fresh();
       const binding = await reserveToolInvocation(db.pool, ctx, {
@@ -1380,9 +1380,7 @@ describe('direct reminder accepted facts', () => {
         .query(`CREATE FUNCTION fail_direct_${stage}() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN RAISE EXCEPTION 'direct creation acceptance fault'; END $$`);
       await db.pool.query(
-        stage === 'acceptance'
-          ? `CREATE TRIGGER fail_direct_acceptance BEFORE UPDATE OF accepted_result ON tool_invocations FOR EACH ROW EXECUTE FUNCTION fail_direct_acceptance()`
-          : `CREATE TRIGGER fail_direct_audit BEFORE INSERT ON tool_calls FOR EACH ROW WHEN (NEW.record_kind='accepted') EXECUTE FUNCTION fail_direct_audit()`,
+        `CREATE TRIGGER fail_direct_acceptance BEFORE UPDATE OF accepted_result ON tool_invocations FOR EACH ROW EXECUTE FUNCTION fail_direct_acceptance()`,
       );
       try {
         await expect(
@@ -1398,9 +1396,7 @@ describe('direct reminder accepted facts', () => {
           ).rows[0],
         ).toEqual({ state: 'reserved', accepted_result: null });
       } finally {
-        await db.pool.query(
-          `DROP TRIGGER fail_direct_${stage} ON ${stage === 'acceptance' ? 'tool_invocations' : 'tool_calls'}`,
-        );
+        await db.pool.query(`DROP TRIGGER fail_direct_${stage} ON tool_invocations`);
         await db.pool.query(`DROP FUNCTION fail_direct_${stage}()`);
       }
       expect(

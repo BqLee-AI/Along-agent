@@ -398,7 +398,7 @@ test('pause prevents confirmation while rejection remains an owner decision; con
   await withOwnerTransaction(db.pool, ownerId, async (client) => {
     await lockOwner(client, ownerId);
     await client.query(
-      'INSERT INTO account_background_pauses(owner_id,paused_since,updated_at) VALUES($1,clock_timestamp(),clock_timestamp())',
+      'UPDATE users SET background_paused_since=clock_timestamp(), background_paused_until=NULL, background_resumed_at=NULL, background_pause_updated_at=clock_timestamp() WHERE id=$1',
       [ownerId],
     );
   });
@@ -416,10 +416,9 @@ test('pause prevents confirmation while rejection remains an owner decision; con
   await expect(
     decideExternalAction(deps, viewer, ref.approval_id, { action: 'reject', body: exact }),
   ).resolves.toMatchObject({ status: 'rejected' });
-  await db.pool.query(
-    'UPDATE account_background_pauses SET resumed_at=clock_timestamp() WHERE owner_id=$1',
-    [ownerId],
-  );
+  await db.pool.query('UPDATE users SET background_resumed_at=clock_timestamp() WHERE id=$1', [
+    ownerId,
+  ]);
   const next = await seedExternalActionSource(db.pool, {
     ...fixture,
     delegation: randomUUID(),

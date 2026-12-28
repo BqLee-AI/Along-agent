@@ -131,8 +131,8 @@ defineAuthoritySuite(
       await ctx.database.pool
         .query(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN PERFORM pg_advisory_xact_lock(46,${key}); RETURN NEW; END $$;
-      CREATE TRIGGER ${name} BEFORE INSERT ON tool_calls FOR EACH ROW
-      WHEN (NEW.owner_id='${fixture.actor.userId}'::uuid AND NEW.record_kind='accepted') EXECUTE FUNCTION ${name}()`);
+      CREATE TRIGGER ${name} BEFORE UPDATE OF accepted_result ON tool_invocations FOR EACH ROW
+      WHEN (NEW.owner_id='${fixture.actor.userId}'::uuid AND NEW.state='completed') EXECUTE FUNCTION ${name}()`);
       const releaseResponse = Promise.withResolvers<void>();
       const invokeTool = gateway.invokeTool;
       // The real tool commits first; its caller must not receive the response
@@ -193,7 +193,7 @@ defineAuthoritySuite(
         invocation.mockRestore();
         blocker.release();
         await ctx.database.pool.query(
-          `DROP TRIGGER ${name} ON tool_calls; DROP FUNCTION ${name}()`,
+          `DROP TRIGGER ${name} ON tool_invocations; DROP FUNCTION ${name}()`,
         );
       }
     });

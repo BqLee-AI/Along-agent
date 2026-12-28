@@ -1,6 +1,5 @@
 import { workspaceGrantSchema } from '@along/contracts';
 import { MAX_PARALLEL_READ_CALLS } from '../../../platform/harness-contracts';
-import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { botScopeAllows, lockRunBotScope } from '../../../features/bots/public.js';
@@ -17,7 +16,6 @@ import { hasRunBoundAttachment } from '../../../features/conversations/public.js
 import { canonicalJson } from './args.js';
 import { ApplicationError, forbidden, notFound } from '../../../platform/errors.js';
 import type { InvocationInput, ToolContext, ToolResult } from '../contracts.js';
-import { resultKind } from '../result-schema.js';
 import { assertSkillLoadDisclosure, readRunSkillScope } from '../skill-scope.js';
 
 export const frozenSchema = z
@@ -388,41 +386,4 @@ export async function loadInvocation(
   );
   if (!result.rows[0]) throw notFound('tool invocation not found');
   return { row: invocationSchema.parse(result.rows[0]), ...binding };
-}
-
-export async function audit(
-  client: PoolClient,
-  ctx: ToolContext,
-  row: Invocation,
-  kind: string,
-  result: ToolResult,
-  hash = row.args_hash,
-): Promise<void> {
-  const approvalId =
-    result.status === 'ok' && result.result.kind === 'approval'
-      ? result.result.approval.approvalId
-      : null;
-  await client.query(
-    `INSERT INTO tool_calls (id,owner_id,run_id,attempt_id,tool_id,args_hash,decision,approval_id,error_code,invocation_id,request_id,record_kind,outcome_kind)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-    [
-      randomUUID(),
-      ctx.ownerId,
-      ctx.runId,
-      ctx.attemptId,
-      row.tool_id,
-      hash,
-      result.status === 'denied' ? 'deny' : 'allow',
-      approvalId,
-      result.status === 'ok'
-        ? result.result.kind === 'time_error'
-          ? result.result.error.code
-          : null
-        : result.error.code,
-      row.invocation_id,
-      ctx.requestId,
-      kind,
-      resultKind(result),
-    ],
-  );
 }

@@ -1,6 +1,7 @@
 // Scheduler repository: raw SQL for the worker role. All phase entry points
 // run inside caller-owned transactions; this module owns no BEGIN/COMMIT.
 import type { PoolClient } from 'pg';
+import { recordSecurityAuditEvent } from '../../../platform/audit/security-audit.js';
 import { ownerRankSql } from '../../../platform/scheduling/fairness.js';
 import { appendTaskEvent } from '../task-event-ledger.js';
 
@@ -537,9 +538,12 @@ export async function recordCancelBreach(
   client: PoolClient,
   args: { ownerId: string; taskId: string; evidenceRef: string },
 ): Promise<void> {
-  await client.query(
-    `INSERT INTO security_events (id, owner_id, task_id, type, evidence_ref)
-     VALUES (gen_random_uuid(), $1, $2, 'cancel_breach', $3)`,
-    [args.ownerId, args.taskId, args.evidenceRef],
-  );
+  await recordSecurityAuditEvent(client, {
+    ownerId: args.ownerId,
+    eventType: 'task.cancel_breach',
+    outcome: 'denied',
+    resourceType: 'task',
+    resourceId: args.taskId,
+    metadata: { evidence_ref: args.evidenceRef },
+  });
 }

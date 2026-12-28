@@ -298,16 +298,14 @@ run(
       ).toEqual(boundary.connections.slice(0, 2));
       const pause = () =>
         pool.query(
-          `INSERT INTO account_background_pauses(owner_id,paused_since,updated_at)
-           VALUES($1,clock_timestamp(),clock_timestamp())
-           ON CONFLICT(owner_id) DO UPDATE SET paused_since=clock_timestamp(),updated_at=clock_timestamp(),resumed_at=NULL`,
+          `UPDATE users SET background_paused_since=clock_timestamp(), background_paused_until=NULL,
+           background_resumed_at=NULL, background_pause_updated_at=clock_timestamp() WHERE id=$1`,
           [owner.userId],
         );
       const resume = () =>
-        pool.query(
-          'UPDATE account_background_pauses SET resumed_at=clock_timestamp() WHERE owner_id=$1',
-          [owner.userId],
-        );
+        pool.query('UPDATE users SET background_resumed_at=clock_timestamp() WHERE id=$1', [
+          owner.userId,
+        ]);
       const otherViewer = { ownerId: other.userId, sessionId: other.sessionId };
       expect(
         (await app.handle(request(await authorize(other), other))).headers.get('location'),

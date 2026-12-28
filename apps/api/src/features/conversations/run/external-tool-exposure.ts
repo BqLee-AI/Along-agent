@@ -11,7 +11,7 @@ export async function hasRunExternalToolExposure(
   binding: RunIdentity,
 ): Promise<boolean> {
   const { rowCount } = await client.query(
-    'SELECT 1 FROM run_external_tool_exposures WHERE run_id = $1 AND owner_id = $2',
+    'SELECT 1 FROM agent_runs WHERE id = $1 AND owner_id = $2 AND external_tool_exposed_at IS NOT NULL',
     [binding.runId, binding.ownerId],
   );
   return Boolean(rowCount);
@@ -26,9 +26,9 @@ export async function recordRunExternalToolExposure(
   binding: RunIdentity,
 ): Promise<void> {
   await client.query(
-    `INSERT INTO run_external_tool_exposures (run_id, owner_id)
-     VALUES ($1, $2)
-     ON CONFLICT (run_id) DO NOTHING`,
+    `UPDATE agent_runs
+        SET external_tool_exposed_at = COALESCE(external_tool_exposed_at, now())
+      WHERE id = $1 AND owner_id = $2 AND external_tool_exposed_at IS NULL`,
     [binding.runId, binding.ownerId],
   );
 }

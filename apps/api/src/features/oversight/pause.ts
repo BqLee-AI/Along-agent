@@ -59,8 +59,9 @@ export function updateBackgroundPause(
     if (action === 'resume') {
       await client.query(
         `WITH at AS MATERIALIZED (SELECT clock_timestamp() AS now)
-         UPDATE account_background_pauses SET resumed_at=at.now, updated_at=at.now FROM at
-         WHERE owner_id=$1 AND resumed_at IS NULL AND (paused_until IS NULL OR paused_until > at.now)`,
+         UPDATE users SET background_resumed_at=at.now, background_pause_updated_at=at.now FROM at
+         WHERE id=$1 AND background_paused_since IS NOT NULL AND background_resumed_at IS NULL
+           AND (background_paused_until IS NULL OR background_paused_until > at.now)`,
         [ownerId],
       );
     } else {
@@ -75,12 +76,15 @@ export function updateBackgroundPause(
             ? new Date(now.getTime() + 7_200_000)
             : await tomorrowMorning(client, ownerId, now, time);
       await client.query(
-        `INSERT INTO account_background_pauses(owner_id, paused_since, paused_until, updated_at)
-         VALUES ($1,$3,$2,$3) ON CONFLICT(owner_id) DO UPDATE SET
-           paused_since=CASE WHEN account_background_pauses.resumed_at IS NULL
-             AND (account_background_pauses.paused_until IS NULL OR account_background_pauses.paused_until > EXCLUDED.updated_at)
-             THEN account_background_pauses.paused_since ELSE EXCLUDED.paused_since END,
-           paused_until=EXCLUDED.paused_until, resumed_at=NULL, updated_at=EXCLUDED.updated_at`,
+        `UPDATE users SET
+           background_paused_since = CASE
+             WHEN background_paused_since IS NOT NULL AND background_resumed_at IS NULL
+               AND (background_paused_until IS NULL OR background_paused_until > $3)
+             THEN background_paused_since ELSE $3 END,
+           background_paused_until = $2,
+           background_resumed_at = NULL,
+           background_pause_updated_at = $3
+         WHERE id = $1`,
         [ownerId, until, now],
       );
     }

@@ -118,17 +118,18 @@ export async function freezeAccountMemoryForRun(
     ...(scopeFilter ? { disclosureScope: scopeFilter } : {}),
   };
   await client.query(
-    `INSERT INTO account_memory_run_context(run_id,owner_id,refs) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,
+    `UPDATE agent_runs SET memory_context = $3
+      WHERE id = $1 AND owner_id = $2 AND memory_context IS NULL`,
     [input.runId, input.ownerId, frozen],
   );
 }
 
 async function readFrozen(client: PoolClient, { ownerId, runId }: RunAddress) {
-  const { rows } = await client.query<{ refs: FrozenMemory }>(
-    'SELECT refs FROM account_memory_run_context WHERE run_id=$1 AND owner_id=$2',
+  const { rows } = await client.query<{ memory_context: FrozenMemory | null }>(
+    'SELECT memory_context FROM agent_runs WHERE id=$1 AND owner_id=$2',
     [runId, ownerId],
   );
-  return rows[0]?.refs ?? null;
+  return rows[0]?.memory_context ?? null;
 }
 
 export async function hasAccountMemoryForRun(
@@ -137,8 +138,8 @@ export async function hasAccountMemoryForRun(
   scope?: AccountMemoryDisclosureScope,
 ) {
   const { rowCount } = await client.query(
-    `SELECT 1 FROM account_memory_run_context WHERE run_id=$1 AND owner_id=$2
-     AND ($3::text IS NULL OR COALESCE(refs->>'disclosureScope','private_readonly')=$3)`,
+    `SELECT 1 FROM agent_runs WHERE id=$1 AND owner_id=$2 AND memory_context IS NOT NULL
+     AND ($3::text IS NULL OR COALESCE(memory_context->>'disclosureScope','private_readonly')=$3)`,
     [runId, ownerId, scope ?? null],
   );
   return rowCount === 1;

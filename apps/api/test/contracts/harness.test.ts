@@ -682,22 +682,6 @@ async function toolDenied(mode: ConsumerMode) {
     status: 'denied',
     error: { code: 'TOOL_FORBIDDEN', message: 'tool invocation rejected' },
   });
-  expect(
-    (
-      await fixture.database.pool.query(
-        'SELECT invocation_id,record_kind,decision,error_code,outcome_kind FROM tool_calls WHERE run_id=$1',
-        [run.run_id],
-      )
-    ).rows,
-  ).toEqual([
-    {
-      invocation_id: invocations.rows[0]!.invocation_id,
-      record_kind: 'accepted',
-      decision: 'deny',
-      error_code: 'TOOL_FORBIDDEN',
-      outcome_kind: 'denied',
-    },
-  ]);
   const facts = await fixture.facts(actor.ownerId);
   expect(facts.approvals).toEqual([]);
   expect(facts.tasks).toEqual([]);
