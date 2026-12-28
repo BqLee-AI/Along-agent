@@ -1,38 +1,27 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { and, eq, sql } from 'drizzle-orm';
 import type { Pool, PoolClient } from 'pg';
+import type { BillingStatus } from '@along/contracts';
+import { drizzleClient, toPgDate, toPgIso } from '../../db/drizzle.js';
 import {
   setTransactionOwner,
   withOwnerRead,
   withOwnerTransaction,
   withSystemTransaction,
 } from '../../db/transaction.js';
+import { users } from '../../platform/db/schema/identity.js';
+import {
+  accountSubscriptions,
+  billingCheckoutSessions,
+  billingSubscriptionEvents,
+  billingWebhookEvents,
+} from '../../platform/db/schema/platform.js';
 import { isBillingEnabled } from '../entitlements/public.js';
 import { ApplicationError, notFound } from '../../platform/errors.js';
 import { recordSecurityAuditEvent } from '../../platform/audit/security-audit.js';
-import type { BillingStatus } from '@along/contracts';
 import type { BillingInterval, BillingProvider } from './provider.js';
 
 const GRACE_MS = 7 * 24 * 60 * 60 * 1000;
-
-interface SubscriptionRow {
-  plan_code: 'free' | 'pro';
-  billing_status: BillingStatus;
-  provider: string | null;
-  provider_customer_id: string | null;
-  provider_subscription_id: string | null;
-  current_period_start: Date | null;
-  current_period_end: Date | null;
-  cancel_at_period_end: boolean;
-  grace_until: Date | null;
-  last_provider_event_at: Date | null;
-}
-interface PendingCheckout {
-  id: string;
-  interval: BillingInterval;
-  idempotency_key: string;
-  checkout_url: string | null;
-  expires_at: Date;
-}
 
 interface RequestMeta {
   requestId?: string;
@@ -49,13 +38,22 @@ async function lockBilling(client: PoolClient, ownerId: string) {
 }
 
 async function readSubscription(client: PoolClient, ownerId: string) {
-  const { rows } = await client.query<SubscriptionRow>(
-    `SELECT plan_code, billing_status, provider, provider_customer_id, provider_subscription_id,
-            current_period_start, current_period_end, cancel_at_period_end, grace_until, last_provider_event_at
-       FROM account_subscriptions WHERE owner_id = $1`,
-    [ownerId],
-  );
-  return rows[0];
+  const [row] = await drizzleClient(client)
+    .select({
+      planCode: accountSubscriptions.planCode,
+      billingStatus: accountSubscriptions.billingStatus,
+      provider: accountSubscriptions.provider,
+      providerCustomerId: accountSubscriptions.providerCustomerId,
+      providerSubscriptionId: accountSubscriptions.providerSubscriptionId,
+      currentPeriodStart: accountSubscriptions.currentPeriodStart,
+      currentPeriodEnd: accountSubscriptions.currentPeriodEnd,
+      cancelAtPeriodEnd: accountSubscriptions.cancelAtPeriodEnd,
+      graceUntil: accountSubscriptions.graceUntil,
+      lastProviderEventAt: accountSubscriptions.lastProviderEventAt,
+    })
+    .from(accountSubscriptions)
+    .where(eq(accountSubscriptions.ownerId, ownerId));
+  return row;
 }
 
 export async function getBillingSubscription(pool: Pool, ownerId: string) {
@@ -65,14 +63,16 @@ export async function getBillingSubscription(pool: Pool, ownerId: string) {
     : undefined;
   return {
     billing_enabled: enabled,
-    plan_code: enabled ? (row?.plan_code ?? 'free') : 'self_hosted_unlimited',
-    billing_status: row?.billing_status ?? 'active',
+    plan_code: enabled
+      ? ((row?.planCode as 'free' | 'pro' | undefined) ?? 'free')
+      : 'self_hosted_unlimited',
+    billing_status: (row?.billingStatus as BillingStatus | undefined) ?? 'active',
     provider: row?.provider ?? null,
-    current_period_start: row?.current_period_start?.toISOString() ?? null,
-    current_period_end: row?.current_period_end?.toISOString() ?? null,
-    cancel_at_period_end: row?.cancel_at_period_end ?? false,
-    grace_until: row?.grace_until?.toISOString() ?? null,
-    portal_available: !!row?.provider_customer_id,
+    current_period_start: toPgIso(row?.currentPeriodStart),
+    current_period_end: toPgIso(row?.currentPeriodEnd),
+    cancel_at_period_end: row?.cancelAtPeriodEnd ?? false,
+    grace_until: toPgIso(row?.graceUntil),
+    portal_available: !!row?.providerCustomerId,
   } as const;
 }
 
@@ -80,28 +80,32 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
   function requireEnabled() {
     if (!isBillingEnabled()) throw notFound('billing disabled');
   }
-  function createSession(ownerId: string, customerId: string | null, reservation: PendingCheckout) {
+  function createSession(
+    ownerId: string,
+    customerId: string | null,
+    reservation: { interval: string; idempotencyKey: string; expiresAt: string },
+  ) {
     return provider.createCheckoutSession({
       ownerId,
       customerId,
-      interval: reservation.interval,
-      idempotencyKey: reservation.idempotency_key,
-      expiresAt: reservation.expires_at,
+      interval: reservation.interval as BillingInterval,
+      idempotencyKey: reservation.idempotencyKey,
+      expiresAt: toPgDate(reservation.expiresAt)!,
     });
   }
   async function checkoutCustomer(client: PoolClient, ownerId: string) {
     await lockBilling(client, ownerId);
     const row = await readSubscription(client, ownerId);
     if (
-      row?.provider_subscription_id &&
-      ['active', 'trialing', 'past_due'].includes(row.billing_status)
+      row?.providerSubscriptionId &&
+      ['active', 'trialing', 'past_due'].includes(row.billingStatus)
     )
       throw new ApplicationError(
         409,
         'STATE_CONFLICT',
         'manage the existing subscription in the billing portal',
       );
-    return row?.provider === provider.id ? row.provider_customer_id : null;
+    return row?.provider === provider.id ? row.providerCustomerId : null;
   }
 
   return {
@@ -110,19 +114,35 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
       // Commit the key *before* contacting Stripe. A lost response or a failed
       // second COMMIT must retry the same request, including its expiry.
       const reservation = await withOwnerTransaction(pool, ownerId, async (client) => {
+        const db = drizzleClient(client);
         await checkoutCustomer(client, ownerId);
-        await client.query(
-          `UPDATE billing_checkout_sessions SET status='expired', updated_at=now()
-           WHERE owner_id=$1 AND provider=$2 AND status='pending' AND expires_at <= clock_timestamp()`,
-          [ownerId, provider.id],
-        );
-        const {
-          rows: [pending],
-        } = await client.query<PendingCheckout>(
-          `SELECT id, interval, idempotency_key, checkout_url, expires_at
-           FROM billing_checkout_sessions WHERE owner_id=$1 AND provider=$2 AND status='pending'`,
-          [ownerId, provider.id],
-        );
+        await db
+          .update(billingCheckoutSessions)
+          .set({ status: 'expired', updatedAt: sql`now()` })
+          .where(
+            and(
+              eq(billingCheckoutSessions.ownerId, ownerId),
+              eq(billingCheckoutSessions.provider, provider.id),
+              eq(billingCheckoutSessions.status, 'pending'),
+              sql`${billingCheckoutSessions.expiresAt} <= clock_timestamp()`,
+            ),
+          );
+        const [pending] = await db
+          .select({
+            id: billingCheckoutSessions.id,
+            interval: billingCheckoutSessions.interval,
+            idempotencyKey: billingCheckoutSessions.idempotencyKey,
+            checkoutUrl: billingCheckoutSessions.checkoutUrl,
+            expiresAt: billingCheckoutSessions.expiresAt,
+          })
+          .from(billingCheckoutSessions)
+          .where(
+            and(
+              eq(billingCheckoutSessions.ownerId, ownerId),
+              eq(billingCheckoutSessions.provider, provider.id),
+              eq(billingCheckoutSessions.status, 'pending'),
+            ),
+          );
         if (pending) {
           if (pending.interval !== interval)
             throw new ApplicationError(
@@ -132,81 +152,103 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
             );
           return pending;
         }
-        const { rows } = await client.query<PendingCheckout>(
-          `INSERT INTO billing_checkout_sessions
-           (id, owner_id, provider, interval, idempotency_key, status, expires_at)
-           VALUES ($1,$2,$3,$4,$5,'pending',date_trunc('second', clock_timestamp()) + interval '1 hour')
-           RETURNING id, interval, idempotency_key, checkout_url, expires_at`,
-          [randomUUID(), ownerId, provider.id, interval, randomUUID()],
-        );
-        return rows[0]!;
+        const [created] = await db
+          .insert(billingCheckoutSessions)
+          .values({
+            id: randomUUID(),
+            ownerId,
+            provider: provider.id,
+            interval,
+            idempotencyKey: randomUUID(),
+            status: 'pending',
+            expiresAt: sql`date_trunc('second', clock_timestamp()) + interval '1 hour'`,
+          })
+          .returning({
+            id: billingCheckoutSessions.id,
+            interval: billingCheckoutSessions.interval,
+            idempotencyKey: billingCheckoutSessions.idempotencyKey,
+            checkoutUrl: billingCheckoutSessions.checkoutUrl,
+            expiresAt: billingCheckoutSessions.expiresAt,
+          });
+        return created!;
       });
-      if (reservation.checkout_url) return { url: reservation.checkout_url };
+      if (reservation.checkoutUrl) return { url: reservation.checkoutUrl };
       return withOwnerTransaction(pool, ownerId, async (client) => {
+        const db = drizzleClient(client);
         // Another request may have filled the reservation, or a webhook may
         // have activated a subscription, between the two transactions.
         const customerId = await checkoutCustomer(client, ownerId);
-        const {
-          rows: [current],
-        } = await client.query<{ checkout_url: string | null }>(
-          `SELECT checkout_url FROM billing_checkout_sessions
-           WHERE id=$1 AND status='pending' AND expires_at > clock_timestamp()`,
-          [reservation.id],
-        );
+        const [current] = await db
+          .select({ checkoutUrl: billingCheckoutSessions.checkoutUrl })
+          .from(billingCheckoutSessions)
+          .where(
+            and(
+              eq(billingCheckoutSessions.id, reservation.id),
+              eq(billingCheckoutSessions.status, 'pending'),
+              sql`${billingCheckoutSessions.expiresAt} > clock_timestamp()`,
+            ),
+          );
         if (!current)
           throw new ApplicationError(409, 'STATE_CONFLICT', 'checkout no longer pending');
-        if (current.checkout_url) return { url: current.checkout_url };
+        if (current.checkoutUrl) return { url: current.checkoutUrl };
         const session = await createSession(ownerId, customerId, reservation);
-        await client.query(
-          `UPDATE billing_checkout_sessions SET provider_session_id=$2, checkout_url=$3, updated_at=now()
-           WHERE id=$1`,
-          [reservation.id, session.id, session.url],
-        );
+        await db
+          .update(billingCheckoutSessions)
+          .set({
+            providerSessionId: session.id,
+            checkoutUrl: session.url,
+            updatedAt: sql`now()`,
+          })
+          .where(eq(billingCheckoutSessions.id, reservation.id));
         return { url: session.url };
       });
     },
     async cancelCheckout(ownerId: string) {
       requireEnabled();
       return withOwnerTransaction(pool, ownerId, async (client) => {
+        const db = drizzleClient(client);
         await lockBilling(client, ownerId);
-        const {
-          rows: [pending],
-        } = await client.query<
-          PendingCheckout & {
-            provider_session_id: string | null;
-            live: boolean;
-          }
-        >(
-          `SELECT id, interval, idempotency_key, provider_session_id, expires_at,
-                  expires_at > clock_timestamp() AS live
-           FROM billing_checkout_sessions
-           WHERE owner_id=$1 AND provider=$2 AND status='pending' FOR UPDATE`,
-          [ownerId, provider.id],
-        );
+        const [pending] = await db
+          .select({
+            id: billingCheckoutSessions.id,
+            interval: billingCheckoutSessions.interval,
+            idempotencyKey: billingCheckoutSessions.idempotencyKey,
+            providerSessionId: billingCheckoutSessions.providerSessionId,
+            expiresAt: billingCheckoutSessions.expiresAt,
+            live: sql<boolean>`${billingCheckoutSessions.expiresAt} > clock_timestamp()`,
+          })
+          .from(billingCheckoutSessions)
+          .where(
+            and(
+              eq(billingCheckoutSessions.ownerId, ownerId),
+              eq(billingCheckoutSessions.provider, provider.id),
+              eq(billingCheckoutSessions.status, 'pending'),
+            ),
+          )
+          .for('update');
         if (!pending) return { canceled: false };
-        let sessionId = pending.provider_session_id;
+        let sessionId = pending.providerSessionId;
         if (!sessionId && pending.live) {
           // A lost create response can leave a payable session without a saved ID.
           // Replay the durable key under the same lock before expiring it.
           const row = await readSubscription(client, ownerId);
-          const customerId = row?.provider === provider.id ? row.provider_customer_id : null;
+          const customerId = row?.provider === provider.id ? row.providerCustomerId : null;
           sessionId = (await createSession(ownerId, customerId, pending)).id;
         }
         if (sessionId) await provider.expireCheckoutSession(sessionId);
-        await client.query(
-          `UPDATE billing_checkout_sessions SET status='canceled', provider_session_id=$2, updated_at=now()
-           WHERE id=$1`,
-          [pending.id, sessionId],
-        );
+        await db
+          .update(billingCheckoutSessions)
+          .set({ status: 'canceled', providerSessionId: sessionId, updatedAt: sql`now()` })
+          .where(eq(billingCheckoutSessions.id, pending.id));
         return { canceled: true };
       });
     },
     async openBillingPortal(ownerId: string) {
       requireEnabled();
       const row = await withOwnerRead(pool, ownerId, (client) => readSubscription(client, ownerId));
-      if (row?.provider !== provider.id || !row.provider_customer_id)
+      if (row?.provider !== provider.id || !row.providerCustomerId)
         throw notFound('billing customer not found');
-      return provider.createPortalSession(row.provider_customer_id);
+      return provider.createPortalSession(row.providerCustomerId);
     },
     async processWebhook(
       rawBody: Uint8Array,
@@ -219,22 +261,33 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
       // The event reservation and all effects are in the same transaction. Transient
       // failures roll the reservation back so Stripe may safely retry delivery.
       return withSystemTransaction(pool, async (client) => {
-        const inserted = await client.query(
-          `INSERT INTO billing_webhook_events
-           (provider, provider_event_id, event_type, provider_created_at, payload_sha256, status)
-           VALUES ($1, $2, $3, $4, $5, 'processing') ON CONFLICT DO NOTHING`,
-          [provider.id, event.id, event.type, event.providerCreatedAt, payloadHash],
-        );
-        if (!inserted.rowCount) return { status: 'duplicate' as const };
+        const db = drizzleClient(client);
+        const inserted = await db
+          .insert(billingWebhookEvents)
+          .values({
+            provider: provider.id,
+            providerEventId: event.id,
+            eventType: event.type,
+            providerCreatedAt: event.providerCreatedAt.toISOString(),
+            payloadSha256: payloadHash,
+            status: 'processing',
+          })
+          .onConflictDoNothing()
+          .returning({ providerEventId: billingWebhookEvents.providerEventId });
+        if (!inserted.length) return { status: 'duplicate' as const };
         async function finish(
           status: 'processed' | 'ignored' | 'failed',
           reason: string | null = null,
         ) {
-          await client.query(
-            `UPDATE billing_webhook_events SET status = $3, processed_at = now(), error_code = $4
-              WHERE provider = $1 AND provider_event_id = $2`,
-            [provider.id, event.id, status, reason],
-          );
+          await db
+            .update(billingWebhookEvents)
+            .set({ status, processedAt: sql`now()`, errorCode: reason })
+            .where(
+              and(
+                eq(billingWebhookEvents.provider, provider.id),
+                eq(billingWebhookEvents.providerEventId, event.id),
+              ),
+            );
           return { status };
         }
         if (!event.subscription) return finish('ignored', 'UNHANDLED_EVENT');
@@ -246,10 +299,10 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
         const ownerId = state.ownerId;
         await setTransactionOwner(client, ownerId);
         await lockBilling(client, ownerId);
-        const owner = await client.query('SELECT id FROM users WHERE id = $1', [ownerId]);
-        if (!owner.rowCount) return finish('ignored', 'UNKNOWN_OWNER');
+        const [owner] = await db.select({ id: users.id }).from(users).where(eq(users.id, ownerId));
+        if (!owner) return finish('ignored', 'UNKNOWN_OWNER');
         const previous = await readSubscription(client, ownerId);
-        const previousTime = previous?.last_provider_event_at?.getTime();
+        const previousTime = toPgDate(previous?.lastProviderEventAt)?.getTime();
         const eventTime = event.providerCreatedAt.getTime();
         if (previousTime !== undefined && previousTime > eventTime)
           return finish('ignored', 'STALE_EVENT');
@@ -264,13 +317,13 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
           state = current;
         }
         const sameSubscription =
-          previous?.provider === provider.id && previous.provider_subscription_id === state.id;
-        if (sameSubscription && previous.provider_customer_id !== state.customerId)
+          previous?.provider === provider.id && previous.providerSubscriptionId === state.id;
+        if (sameSubscription && previous.providerCustomerId !== state.customerId)
           return finish('ignored', 'CUSTOMER_MISMATCH');
         if (
           !sameSubscription &&
-          previous?.provider_subscription_id &&
-          ['active', 'trialing'].includes(previous.billing_status)
+          previous?.providerSubscriptionId &&
+          ['active', 'trialing'].includes(previous.billingStatus)
         ) {
           const reason = 'CONFLICTING_ACTIVE_SUBSCRIPTION';
           await recordSecurityAuditEvent(client, {
@@ -285,7 +338,7 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
               provider: provider.id,
               event_id: event.id,
               reason,
-              existing_subscription_id: previous.provider_subscription_id,
+              existing_subscription_id: previous.providerSubscriptionId,
             },
           });
           return finish('failed', reason);
@@ -293,14 +346,14 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
         if (
           !sameSubscription &&
           (!state.hasProPrice ||
-            (previous?.provider_subscription_id && !['active', 'trialing'].includes(state.status)))
+            (previous?.providerSubscriptionId && !['active', 'trialing'].includes(state.status)))
         )
           return finish('ignored', 'UNRELATED_SUBSCRIPTION');
         // A canceled Stripe subscription cannot become active again. A fresh
         // checkout must use a different subscription ID.
         if (
           sameSubscription &&
-          previous.billing_status === 'canceled' &&
+          previous.billingStatus === 'canceled' &&
           state.status !== 'canceled'
         )
           return finish('ignored', 'CANCELED_SUBSCRIPTION');
@@ -315,60 +368,53 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
         const graceUntil =
           status === 'past_due'
             ? (sameSubscription &&
-                previous.billing_status === 'past_due' &&
-                previous.grace_until) ||
+                previous.billingStatus === 'past_due' &&
+                toPgDate(previous.graceUntil)) ||
               new Date(event.providerCreatedAt.getTime() + GRACE_MS)
             : null;
-        await client.query(
-          `INSERT INTO account_subscriptions
-           (owner_id, plan_code, billing_status, current_period_start, current_period_end, cancel_at_period_end,
-            grace_until, provider, provider_customer_id, provider_subscription_id, last_provider_event_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-           ON CONFLICT (owner_id) DO UPDATE SET
-             plan_code = EXCLUDED.plan_code, billing_status = EXCLUDED.billing_status,
-             current_period_start = EXCLUDED.current_period_start, current_period_end = EXCLUDED.current_period_end,
-             cancel_at_period_end = EXCLUDED.cancel_at_period_end, grace_until = EXCLUDED.grace_until,
-             provider = EXCLUDED.provider, provider_customer_id = EXCLUDED.provider_customer_id,
-             provider_subscription_id = EXCLUDED.provider_subscription_id, last_provider_event_at = EXCLUDED.last_provider_event_at,
-             updated_at = now()`,
-          [
-            ownerId,
-            plan,
-            status,
-            state.currentPeriodStart,
-            state.currentPeriodEnd,
-            state.cancelAtPeriodEnd,
-            graceUntil,
-            provider.id,
-            state.customerId,
-            state.id,
-            event.providerCreatedAt,
-          ],
-        );
+        const nextValues = {
+          planCode: plan,
+          billingStatus: status,
+          currentPeriodStart: state.currentPeriodStart?.toISOString() ?? null,
+          currentPeriodEnd: state.currentPeriodEnd?.toISOString() ?? null,
+          cancelAtPeriodEnd: state.cancelAtPeriodEnd,
+          graceUntil: graceUntil?.toISOString() ?? null,
+          provider: provider.id,
+          providerCustomerId: state.customerId,
+          providerSubscriptionId: state.id,
+          lastProviderEventAt: event.providerCreatedAt.toISOString(),
+        };
+        await db
+          .insert(accountSubscriptions)
+          .values({ ownerId, ...nextValues })
+          .onConflictDoUpdate({
+            target: accountSubscriptions.ownerId,
+            set: { ...nextValues, updatedAt: sql`now()` },
+          });
         if (status === 'active' || status === 'trialing') {
-          await client.query(
-            `UPDATE billing_checkout_sessions SET status='completed', updated_at=now()
-             WHERE owner_id=$1 AND provider=$2 AND status='pending'`,
-            [ownerId, provider.id],
-          );
+          await db
+            .update(billingCheckoutSessions)
+            .set({ status: 'completed', updatedAt: sql`now()` })
+            .where(
+              and(
+                eq(billingCheckoutSessions.ownerId, ownerId),
+                eq(billingCheckoutSessions.provider, provider.id),
+                eq(billingCheckoutSessions.status, 'pending'),
+              ),
+            );
         }
         const reason = state.hasProPrice ? event.type : 'unsupported_price';
-        await client.query(
-          `INSERT INTO billing_subscription_events
-            (id, owner_id, provider, provider_event_id, previous_plan_code, new_plan_code, previous_status, new_status, reason)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-          [
-            randomUUID(),
-            ownerId,
-            provider.id,
-            event.id,
-            previous?.plan_code ?? null,
-            plan,
-            previous?.billing_status ?? null,
-            status,
-            reason,
-          ],
-        );
+        await db.insert(billingSubscriptionEvents).values({
+          id: randomUUID(),
+          ownerId,
+          provider: provider.id,
+          providerEventId: event.id,
+          previousPlanCode: previous?.planCode ?? null,
+          newPlanCode: plan,
+          previousStatus: previous?.billingStatus ?? null,
+          newStatus: status,
+          reason,
+        });
         await recordSecurityAuditEvent(client, {
           ownerId,
           eventType: 'billing.subscription_change',
@@ -380,9 +426,9 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
           metadata: {
             provider: provider.id,
             event_id: event.id,
-            previous_plan_code: previous?.plan_code ?? null,
+            previous_plan_code: previous?.planCode ?? null,
             new_plan_code: plan,
-            previous_status: previous?.billing_status ?? null,
+            previous_status: previous?.billingStatus ?? null,
             new_status: status,
             reason,
           },

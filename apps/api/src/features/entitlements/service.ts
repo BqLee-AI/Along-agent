@@ -4,7 +4,10 @@ import {
   type BillingStatus,
   type EffectiveEntitlements,
 } from '@along/contracts';
+import { and, eq, or } from 'drizzle-orm';
 import type { PoolClient } from 'pg';
+import { drizzleClient } from '../../db/drizzle.js';
+import { accountQuotaUsage } from '../../platform/db/schema/platform.js';
 import { ApplicationError } from '../../platform/errors.js';
 
 export function isBillingEnabled(): boolean {
@@ -179,11 +182,17 @@ async function consumeMeteredQuota(
     );
     if (result.rowCount) return;
   }
-  const { rows } = await client.query<{ used_count: number }>(
-    `SELECT used_count FROM account_quota_usage WHERE owner_id=$1 AND quota_key=$2 AND period_key=$3`,
-    [ownerId, quotaKey, periodKey],
-  );
-  throw exceeded(quotaKey, limit!, rows[0]?.used_count ?? 0);
+  const [row] = await drizzleClient(client)
+    .select({ usedCount: accountQuotaUsage.usedCount })
+    .from(accountQuotaUsage)
+    .where(
+      and(
+        eq(accountQuotaUsage.ownerId, ownerId),
+        eq(accountQuotaUsage.quotaKey, quotaKey),
+        eq(accountQuotaUsage.periodKey, periodKey),
+      ),
+    );
+  throw exceeded(quotaKey, limit!, row?.usedCount ?? 0);
 }
 
 function periodKey(meter: Meter, now: Date) {
@@ -246,14 +255,30 @@ export function ownerRunLimitSql(owner: string) {
 }
 
 export async function readMeteredUsage(client: PoolClient, ownerId: string, now: Date) {
-  const { rows } = await client.query<{ quota_key: Meter; used_count: number }>(
-    `SELECT quota_key,used_count FROM account_quota_usage WHERE owner_id=$1 AND
-      ((quota_key='web_search_daily' AND period_key=$2) OR (quota_key='browser_sessions_monthly' AND period_key=$3))`,
-    [ownerId, periodKey('web_search_daily', now), periodKey('browser_sessions_monthly', now)],
-  );
+  const rows = await drizzleClient(client)
+    .select({
+      quotaKey: accountQuotaUsage.quotaKey,
+      usedCount: accountQuotaUsage.usedCount,
+    })
+    .from(accountQuotaUsage)
+    .where(
+      and(
+        eq(accountQuotaUsage.ownerId, ownerId),
+        or(
+          and(
+            eq(accountQuotaUsage.quotaKey, 'web_search_daily'),
+            eq(accountQuotaUsage.periodKey, periodKey('web_search_daily', now)),
+          ),
+          and(
+            eq(accountQuotaUsage.quotaKey, 'browser_sessions_monthly'),
+            eq(accountQuotaUsage.periodKey, periodKey('browser_sessions_monthly', now)),
+          ),
+        ),
+      ),
+    );
   return {
     browserSessionsThisMonth:
-      rows.find((row) => row.quota_key === 'browser_sessions_monthly')?.used_count ?? 0,
-    webSearchesToday: rows.find((row) => row.quota_key === 'web_search_daily')?.used_count ?? 0,
+      rows.find((row) => row.quotaKey === 'browser_sessions_monthly')?.usedCount ?? 0,
+    webSearchesToday: rows.find((row) => row.quotaKey === 'web_search_daily')?.usedCount ?? 0,
   };
 }
