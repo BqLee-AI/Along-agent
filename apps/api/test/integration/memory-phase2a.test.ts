@@ -84,6 +84,17 @@ import {
       return { owner, model, settings, botId, binding, epochs: epochs! };
     }
 
+    async function seedFreezeRun(ownerId: string, runId: string) {
+      const conversationId = await createFixtureConversation(db.pool, ownerId);
+      await withOwnerTransaction(db.pool, ownerId, (client) =>
+        client.query(
+          `INSERT INTO agent_runs(id, owner_id, conversation_id, agent_revision, mode, execution, status, budget_max_iterations, budget_max_tokens)
+           VALUES ($1, $2, $3, 'test-rev', 'chat', 'business', 'running', 4, 4096)`,
+          [runId, ownerId, conversationId],
+        ),
+      );
+    }
+
     async function waitTerminal(ownerId: string, runId: string) {
       const deadline = Date.now() + 8_000;
       while (Date.now() < deadline) {
@@ -591,6 +602,7 @@ import {
       );
       expect(Number(beforeMat.rows[0]?.count)).toBe(0);
       const fallbackRunId = randomUUID();
+      await seedFreezeRun(ownerId, fallbackRunId);
       await withOwnerTransaction(db.pool, ownerId, (client) =>
         freezeAccountMemoryForRun(client, {
           ownerId,
@@ -982,6 +994,7 @@ import {
       // MUST still freeze personal account memories even with zero lexical overlap against stored facts
       for (const personalQ of ['你认识我吗？', '你知道我什么？', '帮我梳理今天最重要的三件事']) {
         const pRunId = randomUUID();
+        await seedFreezeRun(r3Owner.userId, pRunId);
         await withOwnerTransaction(db.pool, r3Owner.userId, (client) =>
           freezeAccountMemoryForRun(client, {
             ownerId: r3Owner.userId,
@@ -1005,6 +1018,7 @@ import {
         'Spring Boot profile 的加载顺序是什么？',
       ]) {
         const techRunId = randomUUID();
+        await seedFreezeRun(ownerId, techRunId);
         await withOwnerTransaction(db.pool, ownerId, (client) =>
           freezeAccountMemoryForRun(client, {
             ownerId,
@@ -1222,6 +1236,7 @@ import {
           });
         }
         const mixRunId = randomUUID();
+        await seedFreezeRun(mixedOwner.userId, mixRunId);
         const mixOffice: RecallOffice = {
           eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
           verifyLocalEvidence: async () => true,

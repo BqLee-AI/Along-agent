@@ -497,7 +497,6 @@ async function facts(who: Actor) {
     'run_checkpoints',
     'idempotency_keys',
     'tool_invocations',
-    'tool_calls',
     'approvals',
     'tasks',
     'task_events',

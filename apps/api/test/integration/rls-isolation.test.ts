@@ -152,8 +152,8 @@ async function expectMigrationCoverage(pool: Pool, schema: string): Promise<void
 async function expectCheckoutIsolation(pool: Pool, alice: string, bob: string): Promise<void> {
   const reserve = (client: PoolClient, owner: string, interval = 'monthly') =>
     client.query(
-      `INSERT INTO account_subscriptions(owner_id, pending_checkout)
-       VALUES ($1, jsonb_build_object('id', gen_random_uuid(), 'provider', 'stripe', 'interval', $2))
+      `INSERT INTO account_subscriptions(owner_id, plan_code, billing_status, pending_checkout)
+       VALUES ($1, 'free', 'active', jsonb_build_object('id', gen_random_uuid(), 'provider', 'stripe', 'interval', $2))
        ON CONFLICT (owner_id) DO UPDATE SET pending_checkout = EXCLUDED.pending_checkout`,
       [owner, interval],
     );

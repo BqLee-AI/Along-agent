@@ -50,8 +50,8 @@ async function savePendingCheckout(
   pending: PendingCheckout | null,
 ) {
   await client.query(
-    `INSERT INTO account_subscriptions (owner_id, pending_checkout)
-     VALUES ($1, $2)
+    `INSERT INTO account_subscriptions (owner_id, plan_code, billing_status, pending_checkout)
+     VALUES ($1, 'free', 'active', $2)
      ON CONFLICT (owner_id) DO UPDATE SET pending_checkout = EXCLUDED.pending_checkout, updated_at = now()`,
     [ownerId, pending ? JSON.stringify(pending) : null],
   );

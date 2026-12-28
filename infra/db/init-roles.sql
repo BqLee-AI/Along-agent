@@ -35,10 +35,6 @@ BEGIN
     EXECUTE format('REVOKE ALL ON TABLE %I.mcp_server_tool_snapshots FROM along_app, along_worker', target_schema);
     EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.mcp_server_tool_snapshots TO along_app, along_worker', target_schema);
   END IF;
-  IF to_regclass(format('%I.run_external_tool_exposures', target_schema)) IS NOT NULL THEN
-    EXECUTE format('REVOKE ALL ON TABLE %I.run_external_tool_exposures FROM along_app, along_worker', target_schema);
-    EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.run_external_tool_exposures TO along_app, along_worker', target_schema);
-  END IF;
   IF to_regclass(format('%I.message_attachments', target_schema)) IS NOT NULL THEN
     EXECUTE format('REVOKE ALL ON TABLE %I.message_attachments FROM along_app, along_worker', target_schema);
     EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.message_attachments TO along_app', target_schema);
@@ -82,11 +78,12 @@ BEGIN
     EXECUTE format('REVOKE ALL ON TABLE %I.run_artifacts FROM along_app, along_worker', target_schema);
     EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.run_artifacts TO along_app', target_schema);
     EXECUTE format('GRANT SELECT ON TABLE %I.run_artifacts TO along_worker', target_schema);
-  END IF;
-  IF to_regclass(format('%I.run_chart_inspections', target_schema)) IS NOT NULL THEN
-    EXECUTE format('REVOKE ALL ON TABLE %I.run_chart_inspections FROM along_app, along_worker', target_schema);
-    EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.run_chart_inspections TO along_app', target_schema);
-    EXECUTE format('GRANT SELECT ON TABLE %I.run_chart_inspections TO along_worker', target_schema);
+    IF EXISTS (
+      SELECT FROM information_schema.columns
+      WHERE table_schema=target_schema AND table_name='run_artifacts' AND column_name='inspected_at'
+    ) THEN
+      EXECUTE format('GRANT UPDATE (inspected_at) ON TABLE %I.run_artifacts TO along_app, along_worker', target_schema);
+    END IF;
   END IF;
   IF to_regclass(format('%I.external_action_approvals', target_schema)) IS NOT NULL THEN
     EXECUTE format('REVOKE ALL ON TABLE %I.external_action_approvals, %I.external_action_decisions FROM along_app, along_worker', target_schema, target_schema);

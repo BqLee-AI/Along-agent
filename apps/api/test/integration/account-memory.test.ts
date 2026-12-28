@@ -387,16 +387,22 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
       office: false,
       model,
     });
+    const runConvId = await createFixtureConversation(db.pool, ownerId);
     const run = { ownerId, runId: randomUUID() };
     const old = { ownerId, runId: randomUUID() };
-    await withTransaction(db.pool, (client) =>
-      freezeAccountMemoryForRun(client, {
+    await withTransaction(db.pool, async (client) => {
+      await client.query(
+        `INSERT INTO agent_runs(id, owner_id, conversation_id, agent_revision, mode, execution, status, budget_max_iterations, budget_max_tokens)
+         VALUES ($1, $2, $3, 'test-rev', 'chat', 'business', 'running', 4, 4096)`,
+        [run.runId, ownerId, runConvId],
+      );
+      await freezeAccountMemoryForRun(client, {
         ...run,
         botId,
         query: '客户演示',
         binding: grant.binding,
-      }),
-    );
+      });
+    });
     expect((await readAccountMemoryForRun(db.pool, run))?.text).toContain(preference.summary);
     expect(await readAccountMemoryForRun(db.pool, old)).toBeNull();
     const next = { ...preference, summary: '客户演示时先讲客户遇到的问题。' };
@@ -421,14 +427,19 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
       ).entries,
     ).toMatchObject([{ revision: 2, summary: next.summary }]);
     const revokedRun = { ownerId, runId: randomUUID() };
-    await withTransaction(db.pool, (client) =>
-      freezeAccountMemoryForRun(client, {
+    await withTransaction(db.pool, async (client) => {
+      await client.query(
+        `INSERT INTO agent_runs(id, owner_id, conversation_id, agent_revision, mode, execution, status, budget_max_iterations, budget_max_tokens)
+         VALUES ($1, $2, $3, 'test-rev', 'chat', 'business', 'running', 4, 4096)`,
+        [revokedRun.runId, ownerId, runConvId],
+      );
+      await freezeAccountMemoryForRun(client, {
         ...revokedRun,
         botId,
         query: '客户演示',
         binding: grant.binding,
-      }),
-    );
+      });
+    });
     const revoked = await memory.account.saveSettings(ownerId, {
       expectedRevision: grant.revision,
       chat: false,
