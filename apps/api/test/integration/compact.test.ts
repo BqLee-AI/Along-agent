@@ -12,6 +12,7 @@ import { loadTimeContext } from '../../src/features/time/public.js';
 import type { ModelTransportFactory } from '../../src/features/model-providers/public.js';
 import { createRlsTestDatabase } from '../helpers/pg.js';
 import { databaseUrl, seedAdmittedSession } from './setup.js';
+import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { configureTestModel } from '../helpers/model-selection.js';
 
 const integration = databaseUrl ? describe : describe.skip;
@@ -44,16 +45,12 @@ integration('simplified single-table conversation compaction on PG16', () => {
     const db = await dbPromise;
     const session = await seedAdmittedSession(db.pool);
     await configureTestModel(db.pool, session.userId, 'compact-test-model');
-    const conversationId = randomUUID();
+    const conversationId = await createFixtureConversation(db.pool, session.userId, 'Compact Test');
     const m1 = randomUUID();
     const m2 = randomUUID();
     const m3 = randomUUID();
 
     await withOwnerTransaction(db.pool, session.userId, async (client) => {
-      await client.query(
-        `INSERT INTO conversations(id, owner_id, title, status) VALUES ($1, $2, 'Compact Test', 'open')`,
-        [conversationId, session.userId],
-      );
       await client.query(
         `INSERT INTO messages(id, owner_id, conversation_id, role, content)
          VALUES ($1, $2, $3, 'user', 'First question'),
@@ -129,14 +126,10 @@ integration('simplified single-table conversation compaction on PG16', () => {
     const ownerA = await seedAdmittedSession(db.pool);
     const ownerB = await seedAdmittedSession(db.pool);
     await configureTestModel(db.pool, ownerA.userId, 'compact-test-model');
-    const conversationId = randomUUID();
+    const conversationId = await createFixtureConversation(db.pool, ownerA.userId, 'Active');
     const runId = randomUUID();
 
     await withOwnerTransaction(db.pool, ownerA.userId, async (client) => {
-      await client.query(
-        `INSERT INTO conversations(id, owner_id, title, status) VALUES ($1, $2, 'Active', 'open')`,
-        [conversationId, ownerA.userId],
-      );
       await client.query(
         `INSERT INTO messages(id, owner_id, conversation_id, role, content)
          VALUES ($1, $2, $3, 'user', 'Hello')`,

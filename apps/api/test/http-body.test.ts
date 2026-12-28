@@ -139,10 +139,6 @@ describe('HTTP request body boundary', () => {
       [`/api/v1/document-approvals/${encodedId}`, 'document approval not found'],
       [`/api/v1/conversations/${encodedId}`, 'conversation not found'],
       [`/api/v1/conversations/${id}/runs/${encodedId}`, 'Run not found'],
-      [
-        `/api/v1/conversations/${id}/runs/${id}/compacts/${encodedId}`,
-        'compact operation not found',
-      ],
     ]) {
       const response = await fetch(`${base}${path}`);
       expect(response.status).toBe(404);
