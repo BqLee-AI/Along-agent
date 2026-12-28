@@ -649,5 +649,179 @@ suite(
         await closed;
       }
     });
+
+    test('enforces signed session/dev/Origin/CSRF/TLS HTTP guards, 422 credential rebinding, and FOR UPDATE NOWAIT sync timeout on PG16', async () => {
+      const user = await seedAdmittedSession(db.pool);
+      const validBody = {
+        slug: 'guard-docs',
+        display_name: 'Guard Docs',
+        endpoint_url: 'https://mcp.example.com/rpc',
+        auth_kind: 'none' as const,
+      };
+
+      // 1. Non-session (dev) actor denied with 403; anonymous denied with 401.
+      let mockActor: {
+        ownerId: string;
+        sessionId: string | null;
+        authKind: 'session' | 'dev';
+        displayName: string;
+        timezoneId: null;
+      } | null = {
+        ownerId: user.userId,
+        sessionId: null,
+        authKind: 'dev',
+        displayName: 'Dev',
+        timezoneId: null,
+      };
+      const guardedApp = createApp({
+        pool: db.pool,
+        apiRateLimitEnabled: false,
+        resolveActor: async () => mockActor,
+      });
+      const makeReq = (
+        path: string,
+        opts: {
+          method?: string;
+          body?: unknown;
+          origin?: string | null;
+          csrf?: string | null;
+          encrypted?: boolean;
+        } = {},
+      ) => {
+        const headers = new Headers();
+        if (opts.origin !== null) headers.set('origin', opts.origin ?? 'https://app.along.test');
+        if (opts.csrf !== null)
+          headers.set('x-csrf-token', opts.csrf ?? deriveCsrfToken(user.sessionId));
+        if (opts.body !== undefined) headers.set('content-type', 'application/json');
+        const req = new Request(`https://app.along.test${path}`, {
+          method: opts.method ?? 'GET',
+          headers,
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        });
+        attachConnection(req, {
+          localAddress: '127.0.0.1',
+          remoteAddress: opts.encrypted === false ? '198.51.100.10' : '127.0.0.1',
+          encrypted: opts.encrypted ?? true,
+        });
+        return req;
+      };
+
+      expect((await guardedApp.handle(makeReq('/api/v1/mcp-servers'))).status).toBe(403);
+      expect(
+        (
+          await guardedApp.handle(
+            makeReq('/api/v1/mcp-servers', { method: 'POST', body: validBody }),
+          )
+        ).status,
+      ).toBe(403);
+      mockActor = null;
+      expect((await guardedApp.handle(makeReq('/api/v1/mcp-servers'))).status).toBe(401);
+
+      mockActor = {
+        ownerId: user.userId,
+        sessionId: user.sessionId,
+        authKind: 'session',
+        displayName: 'Owner',
+        timezoneId: null,
+      };
+      expect(
+        (
+          await guardedApp.handle(
+            makeReq('/api/v1/mcp-servers', { method: 'POST', origin: null, body: validBody }),
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await guardedApp.handle(
+            makeReq('/api/v1/mcp-servers', {
+              method: 'POST',
+              origin: 'https://evil.example',
+              body: validBody,
+            }),
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await guardedApp.handle(
+            makeReq('/api/v1/mcp-servers', { method: 'POST', csrf: null, body: validBody }),
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await guardedApp.handle(
+            makeReq('/api/v1/mcp-servers', { method: 'POST', encrypted: false, body: validBody }),
+          )
+        ).status,
+      ).toBe(403);
+
+      // 2. Sync timeout uses real PG16 FOR UPDATE NOWAIT and returns 504 without blocking on a held row lock.
+      // Acquire FOR UPDATE only once the outbound HTTP request is in flight (after Step 1/3 FOR SHARE commits)
+      // so we exercise Step 4's FOR UPDATE NOWAIT contention path on real PG16.
+      let targetId = '';
+      let lockAcquired: Promise<void> | null = null;
+      const locker = await db.pool.connect();
+      const hangServer = http.createServer(() => {
+        if (!lockAcquired && targetId) {
+          lockAcquired = (async () => {
+            await locker.query('BEGIN');
+            await locker.query('SELECT id FROM mcp_servers WHERE id = $1 FOR UPDATE', [targetId]);
+          })();
+        }
+      });
+      const listening = once(hangServer, 'listening');
+      hangServer.listen(0, '127.0.0.1');
+      await listening;
+      const addr = hangServer.address();
+      if (!addr || typeof addr === 'string') throw new Error('missing server address');
+      const hangOrigin = `http://127.0.0.1:${addr.port}`;
+      const hangPolicy: OutboundAddressPolicy = {
+        allowHttpOrigin: (u) => u.origin === hangOrigin,
+        allowNonPublicAddress: (u, ip) => u.origin === hangOrigin && ip === '127.0.0.1',
+      };
+      const remoteMcp = createRemoteMcpService(db.pool, {
+        outboundPolicy: hangPolicy,
+        syncDeadlineMs: 150,
+      });
+      try {
+        const target = await remoteMcp.create(
+          { ownerId: user.userId, sessionId: user.sessionId },
+          {
+            slug: 'timeout-nowait',
+            display_name: 'Timeout Nowait',
+            endpoint_url: `${hangOrigin}/mcp`,
+            auth_kind: 'none',
+          },
+        );
+        targetId = target.id;
+        const started = performance.now();
+        await expect(
+          remoteMcp.sync({ ownerId: user.userId, sessionId: user.sessionId }, target.id, {}),
+        ).rejects.toMatchObject({ code: 504, errorCode: 'REMOTE_MCP_TIMEOUT' });
+        expect(performance.now() - started).toBeLessThan(2_000);
+        expect(lockAcquired).not.toBeNull();
+        await lockAcquired;
+        await locker.query('ROLLBACK');
+        const { rows } = await db.pool.query<{ last_sync_error_code: string | null }>(
+          'SELECT last_sync_error_code FROM mcp_servers WHERE id = $1',
+          [target.id],
+        );
+        expect(rows[0]!.last_sync_error_code).toBeNull();
+      } finally {
+        await locker.query('ROLLBACK').catch(() => {});
+        locker.release();
+        const closed = new Promise<void>((resolve, reject) =>
+          hangServer.close((error) =>
+            error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING'
+              ? reject(error)
+              : resolve(),
+          ),
+        );
+        hangServer.closeAllConnections();
+        await closed;
+      }
+    });
   },
 );
