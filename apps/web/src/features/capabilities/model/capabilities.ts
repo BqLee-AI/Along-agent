@@ -4,11 +4,6 @@ export const capabilities = {
     boundary: '暂不能保存日记。',
     related: [],
   },
-  devices: {
-    title: '设备',
-    boundary: '暂无该功能。',
-    related: [],
-  },
   todos: {
     title: '待办',
     boundary: '需要定时提醒？请前往「提醒」。',
@@ -34,7 +29,6 @@ export const settingsGroups = [
       { href: '/connectors', label: '连接应用' },
       { href: '/mcp', label: 'MCP 服务' },
       { href: '/channels', label: '聊天工具' },
-      { href: '/devices', label: '设备' },
     ],
   },
 ] as const;

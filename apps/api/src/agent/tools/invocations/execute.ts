@@ -454,8 +454,7 @@ export async function executeNonTransactionalInvocation(
     (result.status === 'ok' &&
       (result.result.kind === 'approval' ||
         result.result.kind === 'document_approval' ||
-        result.result.kind === 'browser_approval' ||
-        result.result.kind === 'desktop_approval'))
+        result.result.kind === 'browser_approval'))
   )
     throw stateConflict('invalid external effect evidence');
   if (

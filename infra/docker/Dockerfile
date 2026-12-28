@@ -3,7 +3,6 @@ FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a904
 WORKDIR /app
 COPY package.json bun.lock ./
 COPY apps/api/package.json apps/api/
-COPY apps/desktop/package.json apps/desktop/
 COPY apps/web/package.json apps/web/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/stream-protocol/package.json packages/stream-protocol/

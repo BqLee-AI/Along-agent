@@ -160,11 +160,6 @@ export interface ConversationTask {
     checkpointId: string,
     requestId: string,
   ) => Promise<void>;
-  resumeDesktop: (
-    target: ConversationIdentity,
-    checkpointId: string,
-    approvalId: string,
-  ) => Promise<void>;
   controlBrowser: (
     target: ConversationIdentity,
     action: BrowserCommand,

@@ -166,14 +166,7 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
   const showInlineClarification = Boolean(
     goalResult && !answerVisible && !reportSaved && goalResult.clarification,
   );
-  const desktopApprovalWaiting =
-    run?.waiting !== null &&
-    run?.waiting !== undefined &&
-    'approval_kind' in run.waiting &&
-    run.waiting.approval_kind === 'desktop';
-  const showWaiting = Boolean(
-    (waiting || resumable) && !run?.browser_use && !(desktopApprovalWaiting && !run?.can_resume),
-  );
+  const showWaiting = Boolean((waiting || resumable) && !run?.browser_use);
   if (
     !showWaiting &&
     !showInlineClarification &&

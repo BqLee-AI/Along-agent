@@ -274,7 +274,7 @@ export interface ResolvedRealtimeProviderConfig {
 
 /**
  * Resolves an owner's enabled realtime model provider configuration (decrypting the
- * stored credential server-side only; plaintext keys are never sent to desktop or web clients).
+ * stored credential server-side only; plaintext keys are never sent to web clients).
  */
 export async function resolveRealtimeProviderConfig(
   pool: Pool,

@@ -1,6 +1,5 @@
-import { SandboxRunInputSchema, type DesktopActionPayload } from '@along/contracts';
+import { SandboxRunInputSchema } from '@along/contracts';
 import { MAX_PARALLEL_READ_CALLS } from '../../../platform/harness-contracts';
-import { DesktopUseActionSchema } from '../../../platform/desktop-tool-contracts';
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -36,7 +35,6 @@ import {
   WorkspaceCreateInputSchema,
   WorkspaceReplaceInputSchema,
 } from '../schemas.js';
-import { toDesktopActionPayload } from '../../../features/desktop/public.js';
 import {
   freezeContext,
   invocationSchema,
@@ -299,13 +297,6 @@ async function insertReservation(
       >
     | undefined;
   let sandboxInputSources: Array<'private_local' | 'external_untrusted'> | undefined;
-  let desktopAction: DesktopActionPayload | undefined;
-  if (input.toolId === 'desktop_use') {
-    const parsedDesktop = DesktopUseActionSchema.safeParse(input.args);
-    if (parsedDesktop.success) {
-      desktopAction = toDesktopActionPayload(parsedDesktop.data) ?? undefined;
-    }
-  }
   if (input.toolId === 'sandbox_run') {
     if (ctx.authorizationRevision !== 'delegation/1' || input.executionKind !== 'non_transactional')
       throw forbidden();
@@ -506,7 +497,6 @@ async function insertReservation(
         ...(documentApprovalId === undefined ? {} : { documentApprovalId }),
         ...(sandboxMounts !== undefined ? { sandboxMounts } : {}),
         ...(sandboxInputSources !== undefined ? { sandboxInputSources } : {}),
-        ...(desktopAction !== undefined ? { desktopAction } : {}),
       }),
     ],
   );

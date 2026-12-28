@@ -461,22 +461,12 @@ export async function validateGoalResult(
   const documents = await readRunGoalDocumentEvidence(client, context);
   await applyCreateResolutions(client, context, goal, documents);
   validateGoalDocuments(goal, documents);
-  // A browser or desktop approval alone is not evidence of dispatch. A completed goal
+  // A browser approval alone is not evidence of dispatch. A completed goal
   // referencing the effect needs the accepted release bound to that request.
   const releasedBrowserApprovals = new Set(
     accepted.flatMap(({ result }) =>
       result.status === 'ok' &&
       result.result.kind === 'browser_use' &&
-      result.result.result.kind === 'released' &&
-      result.result.released_approval_id
-        ? [result.result.released_approval_id]
-        : [],
-    ),
-  );
-  const releasedDesktopApprovals = new Set(
-    accepted.flatMap(({ result }) =>
-      result.status === 'ok' &&
-      result.result.kind === 'desktop_use' &&
       result.result.result.kind === 'released' &&
       result.result.released_approval_id
         ? [result.result.released_approval_id]
@@ -572,9 +562,7 @@ export async function validateGoalResult(
           outcome === 'approval_pending' &&
           (documents.resolvedApprovalInvocationIds.includes(row.invocation_id) ||
             (row.approval_ref?.kind === 'browser' &&
-              releasedBrowserApprovals.has(row.approval_ref.approval_id)) ||
-            (row.approval_ref?.kind === 'desktop' &&
-              releasedDesktopApprovals.has(row.approval_ref.approval_id)))
+              releasedBrowserApprovals.has(row.approval_ref.approval_id)))
         )
       );
     })

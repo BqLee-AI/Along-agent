@@ -173,12 +173,7 @@ export function classifyChanges(changes, runtimeTests = []) {
       webE2e = true;
     } else if (/^infra\/(?:docker|compose)\//.test(path) || path === '.dockerignore')
       runtime = true;
-    else if (
-      path.startsWith('scripts/local/') ||
-      path.startsWith('scripts/test/local') ||
-      path.startsWith('scripts/test/fixtures/') ||
-      path === 'scripts/check-migrations.mjs'
-    ) {
+    else if (path.startsWith('scripts/test/fixtures/') || path === 'scripts/check-migrations.mjs') {
       checks.add('tooling');
       database('full');
     } else if (path.startsWith('scripts/db/')) database('full');

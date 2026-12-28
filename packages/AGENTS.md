@@ -15,7 +15,7 @@
 
 - 共享包之间不得随意交叉导入或反向依赖 `apps/*`；违反纯度边界会触发 `.dependency-cruiser.cjs` D1 门禁失败。
 - 源码与 `exports` 统一使用 `.ts` 直出，配合根 `tsconfig.base.json` 的 `moduleResolution: "bundler"`；禁止重新引入相对 `.js` 导入后缀或 `dist/` 构建产物。
-- 修改共享契约必填字段或错误码时，先全仓检索同步 `apps/api`、`apps/web`、`apps/desktop` 及其测试夹具，再跑全仓 `typecheck` 与相关单测。
+- 修改共享契约必填字段或错误码时，先全仓检索同步 `apps/api`、`apps/web` 及其测试夹具，再跑全仓 `typecheck` 与相关单测。
 
 ## 常用验证
 

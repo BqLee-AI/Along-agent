@@ -121,7 +121,6 @@ export async function prepareAdmissionPreflight(options: {
     ...(input.news_edition_id ? { newsEditionId: input.news_edition_id } : {}),
     ...(input.skill ? { skill: input.skill } : {}),
     ...(input.browser_use ? { browserUse: input.browser_use } : {}),
-    ...(input.desktop_use ? { desktopUse: input.desktop_use } : {}),
     ...(input.clarification_of_run_id
       ? { clarificationOfRunId: input.clarification_of_run_id }
       : {}),
@@ -137,7 +136,6 @@ export async function prepareAdmissionPreflight(options: {
     (input.files ||
       input.workspace_ids ||
       input.browser_use ||
-      input.desktop_use ||
       input.skill ||
       input.news_edition_id)
   ) {

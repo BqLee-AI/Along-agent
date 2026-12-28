@@ -9,7 +9,6 @@ import {
   PrivateDisclosureUnavailable,
   requirePool,
 } from '../../features/conversations/public.js';
-import { endDesktopRunSession } from '../../features/desktop/public.js';
 import { ApplicationError } from '../../platform/errors.js';
 import { executeRuntimeLoop, isDirectAnswerEligible } from './runtime-loop.js';
 import { RuntimeState } from './runtime-state.js';
@@ -191,13 +190,6 @@ export async function executeAttempt(
         await callBrowserRunner(context, { op: 'close' }, AbortSignal.timeout(2_000)).catch(
           () => undefined,
         );
-      if (context.allowlist.includes('desktop_use') && (closeBrowser || controller.signal.aborted))
-        await endDesktopRunSession(pool, {
-          ownerId: context.ownerId,
-          runId: context.runId,
-          reason: controller.signal.aborted ? 'cancelled' : 'completed',
-          hub: deps.desktopHub,
-        }).catch(() => undefined);
       await closeSession?.();
       signal?.removeEventListener('abort', disconnected);
       context.ownership?.signal.removeEventListener('abort', ownershipLost);

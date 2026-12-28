@@ -6,20 +6,19 @@ TypeScript + Next.js（App Router）+ PostgreSQL 16 云端个人助理；Bun 1.5
 
 改动落在对应目录前，先读该目录的 `AGENTS.md`：
 
-| 范围            | 指南                                                                                   |
-| --------------- | -------------------------------------------------------------------------------------- |
-| `apps/api/`     | [apps/api/AGENTS.md](apps/api/AGENTS.md) — 功能边界、边界校验一次、PG/迁移/锁序规则    |
-| `apps/web/`     | [apps/web/AGENTS.md](apps/web/AGENTS.md) — App Router、D2 冻结展示、同源 BFF、类型导入 |
-| `apps/desktop/` | [apps/desktop/AGENTS.md](apps/desktop/AGENTS.md) — Electron 伴侣端范围、构建与安全边界 |
-| `packages/`     | [packages/AGENTS.md](packages/AGENTS.md) — 共享包纯度、`time-core` D1、源码直出        |
-| `docs/`         | [docs/AGENTS.md](docs/AGENTS.md) — 文档归属、原地更新与断链检查                        |
+| 范围        | 指南                                                                                   |
+| ----------- | -------------------------------------------------------------------------------------- |
+| `apps/api/` | [apps/api/AGENTS.md](apps/api/AGENTS.md) — 功能边界、边界校验一次、PG/迁移/锁序规则    |
+| `apps/web/` | [apps/web/AGENTS.md](apps/web/AGENTS.md) — App Router、D2 冻结展示、同源 BFF、类型导入 |
+| `packages/` | [packages/AGENTS.md](packages/AGENTS.md) — 共享包纯度、`time-core` D1、源码直出        |
+| `docs/`     | [docs/AGENTS.md](docs/AGENTS.md) — 文档归属、原地更新与断链检查                        |
 
 ## 常用命令
 
 以根 [package.json](package.json) 为准，禁止自创：
 
 - 安装：`bun install --frozen-lockfile`
-- 构建：`bun run build`（仅构建 `@along/web` 与 `@along/desktop`；共享包与 `apps/api` 从源码直接运行和类型检查，无 `build:api` / `build:packages` 与 `dist/` 链）
+- 构建：`bun run build`（仅构建 `@along/web`；共享包与 `apps/api` 从源码直接运行和类型检查，无 `build:api` / `build:packages` 与 `dist/` 链）
 - 本地启动：`bun run dev`（`apps/api` 3000 `ROLE=all`、`apps/web` 3100；需 `DATABASE_URL`、`TZDB_VERSION`）
 - 静态检查：`bun run lint`、`bun run typecheck`、`bun run depcruise`、`bun run format:check`（修复用 `bun run format`）
 - 测试：`bun run test:unit`、`bun run test:contracts`、`bun run test:integration`、`bun run test:scheduler`、`bun run test:e2e`

@@ -919,8 +919,6 @@ export function useConversationTask({
     resume: actions.resume,
     resumeBrowser: (target, checkpointId, approvalId) =>
       actions.resume({ kind: 'browser', target, checkpointId, approvalId }),
-    resumeDesktop: (target, checkpointId, approvalId) =>
-      actions.resume({ kind: 'desktop', target, checkpointId, approvalId }),
     controlBrowser: actions.controlBrowser,
     pause: actions.pause,
     continuePaused: actions.continuePaused,

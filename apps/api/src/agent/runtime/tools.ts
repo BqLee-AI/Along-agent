@@ -31,7 +31,6 @@ export function createToolHandlers(
 ) {
   const {
     pool,
-    deps,
     context,
     initial,
     state: attemptState,
@@ -44,22 +43,10 @@ export function createToolHandlers(
     run_id: context.runId,
   });
   async function approvalEvents(
-    payload: Extract<
-      ToolPayload,
-      { kind: 'approval' | 'document_approval' | 'browser_approval' | 'desktop_approval' }
-    >,
+    payload: Extract<ToolPayload, { kind: 'approval' | 'document_approval' | 'browser_approval' }>,
   ): Promise<void> {
-    if (
-      payload.kind === 'document_approval' ||
-      payload.kind === 'browser_approval' ||
-      payload.kind === 'desktop_approval'
-    ) {
-      const prefix =
-        payload.kind === 'browser_approval'
-          ? 'browser'
-          : payload.kind === 'desktop_approval'
-            ? 'desktop'
-            : 'document';
+    if (payload.kind === 'document_approval' || payload.kind === 'browser_approval') {
+      const prefix = payload.kind === 'browser_approval' ? 'browser' : 'document';
       const event = await guarded((client) =>
         appendEvent(client, context, 'approval_required', {
           ...eventPayload(context),
@@ -215,19 +202,6 @@ export function createToolHandlers(
         ...context,
         signal: batchSignal ? AbortSignal.any([sessionSignal, batchSignal]) : sessionSignal,
         ...(initial.approval?.kind === 'browser' ? { browserApproval: initial.approval } : {}),
-        ...(initial.approval?.kind === 'desktop' ? { desktopApproval: initial.approval } : {}),
-        ...(request.tool_id === 'desktop_use'
-          ? {
-              desktopHub: deps.desktopHub,
-              desktopUse: context.desktopUse,
-              modelImageInput: context.modelImageInput,
-              onEphemeralDesktopImage: (image) => {
-                const current = attemptState.ephemeralDesktopImages ?? [];
-                // Maintain at most 2 latest screenshots in memory (never written to PG/snapshot).
-                attemptState.ephemeralDesktopImages = [...current, image].slice(-2);
-              },
-            }
-          : {}),
         ...(request.tool_id === 'browser_use'
           ? {
               onEphemeralBrowserImage: (image) => {
@@ -251,8 +225,7 @@ export function createToolHandlers(
       outcome.status === 'ok' &&
       (outcome.result.kind === 'approval' ||
         outcome.result.kind === 'document_approval' ||
-        outcome.result.kind === 'browser_approval' ||
-        outcome.result.kind === 'desktop_approval')
+        outcome.result.kind === 'browser_approval')
     )
       await approvalEvents(outcome.result);
     else if (

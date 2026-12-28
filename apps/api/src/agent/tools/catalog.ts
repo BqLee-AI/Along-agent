@@ -261,16 +261,6 @@ export const DELEGATION_TOOL_DEFINITIONS = [
     }),
   },
   {
-    name: 'desktop_use',
-    description:
-      'Operate the user paired Windows desktop exclusively for this Run. Prefer fast OS shortcuts first: open_url {url}, launch_app {app} (e.g. edge/chrome/notepad/calc/explorer/wt/vscode), list_windows {}, and focus_window {process?,title?}. Every mutating action and batch automatically returns a fresh Set-of-Mark annotated screenshot + UIA elements[] list with capture_id, so you do NOT need to call observe after every action! Strict per-type fields (never pass unrelated fields): click_element/double_click_element {element_id,capture_id?}; click/double_click/right_click/move {x_norm,y_norm,display_id?,capture_id?}; drag {from_x_norm,from_y_norm,to_x_norm,to_y_norm,display_id?,capture_id?}; scroll {x_norm,y_norm,delta_y,delta_x?,display_id?}; type_text {text} (do NOT include capture_id or element_id); press_key {key,modifiers?:["ctrl"|"alt"|"shift"|"win"]}; wait {ms}; zoom {x_norm,y_norm,width_norm,height_norm}; batch {steps:[...]}. Chain 2–6 deterministic sub-actions into batch (e.g. click_element + type_text + press_key Enter) to cut round-trips. High-risk actions (delete, send, payment/submit, destructive terminal input) pause for owner approval; never call release yourself. Stop immediately on DESKTOP_CONTROL_TAKEN_OVER or TOOL_EFFECT_UNKNOWN.',
-    risk: 'high' as const,
-    parameters: zodToJsonSchema(TOOL_INPUT_SCHEMAS.desktop_use, {
-      flattenUnion: true,
-      flattenNestedArrayUnions: true,
-    }),
-  },
-  {
     name: 'browser_search_public_web',
     description:
       '需要公开资料且主题可安全外发时，本轮最多搜索一次；先查公开资料，再读私有资料。搜索后可继续用户明确委托且仍获准的本地步骤。' +

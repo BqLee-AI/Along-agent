@@ -4,7 +4,6 @@ import {
   hasInteractiveBrowserIntent,
   isNegatedOrQuotedUrl,
 } from './browser-trigger.js';
-import { hasDesktopControlIntent } from './desktop-trigger.js';
 import { matchesPositiveClause, splitClauses } from './text-clauses.js';
 
 // Explicit URL-less interactive website operation requests (strict to avoid Q&A false positives).
@@ -131,16 +130,6 @@ export function detectMissingBotPermissions(
       matchesPositiveClause(clauses, WORKSPACE_EN_RE))
   ) {
     missing.push({ tool_id: 'workspace_read', label: '访问受管资料' });
-  }
-
-  if (
-    !input.hasFiles &&
-    !input.hasAttachments &&
-    !input.hasSkill &&
-    !input.allowedTools.has('desktop_use') &&
-    hasDesktopControlIntent(input.text)
-  ) {
-    missing.push({ tool_id: 'desktop_use', label: '本机桌面操控' });
   }
 
   return missing;

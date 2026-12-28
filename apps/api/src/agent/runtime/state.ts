@@ -5,10 +5,7 @@ import type {
 } from '../../platform/harness-contracts';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import type { LockedRun } from '../../features/conversations/public.js';
-import type {
-  InMemoryBrowserImagePart,
-  InMemoryDesktopImagePart,
-} from '../../features/model-providers/public.js';
+import type { InMemoryBrowserImagePart } from '../../features/model-providers/public.js';
 import type { ModelDeltaBatcher } from './delta-batch.js';
 import type { LoadedAttempt } from './load.js';
 import { stateConflict } from '../../platform/errors.js';
@@ -69,8 +66,6 @@ export interface AttemptState {
   measuredForCompact: boolean;
   /** Single-turn redacted browser screenshot kept strictly in memory (never written to PG/snapshot v4). */
   ephemeralBrowserImage?: InMemoryBrowserImagePart | null;
-  /** Latest-2 in-memory desktop observation screenshots (never persisted to PG or snapshot v4). */
-  ephemeralDesktopImages?: InMemoryDesktopImagePart[];
   modelStream: {
     ref: string;
     batcher: ModelDeltaBatcher;

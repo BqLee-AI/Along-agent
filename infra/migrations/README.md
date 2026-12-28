@@ -15,5 +15,4 @@
 ## 应用与校验
 
 - 首次初始化空开发库：显式指定 `DATABASE_URL`，执行 `sh scripts/db/apply.sh` 按序事务性应用 `infra/migrations/*.sql` 并写入 `schema_migrations(version, sha256, applied_at)`。
-- 受管本机生命周期：[database.mjs](../../scripts/local/database.mjs) 基于 advisory lock 与 `schema_migrations(version, sha256, applied_at)` 逐文件事务执行迁移，校验版本前缀连续性与 SHA-256 摘要，拒绝篡改摘要、伪造账本或非空无账本数据库；生命周期验证见 [local-database.test.ts](../../scripts/test/local-database.test.ts)。
 - 隔离集成测试：`apps/api/test/helpers/pg.ts` 在独立 `integration_<uuid>` schema 中通过 template DB 克隆应用全部迁移。

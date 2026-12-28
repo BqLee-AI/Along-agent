@@ -6,7 +6,6 @@ import {
   Cpu,
   CreditCard,
   FolderOpen,
-  Laptop,
   MessagesSquare,
   Plug,
   Server,
@@ -28,7 +27,6 @@ const icons: Record<string, LucideIcon> = {
   '/connectors': Plug,
   '/mcp': Server,
   '/channels': MessagesSquare,
-  '/devices': Laptop,
 };
 
 const settingsOptions = settingsGroups.flatMap(({ items }) =>

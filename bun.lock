@@ -47,17 +47,6 @@
         "typescript": "catalog:",
       },
     },
-    "apps/desktop": {
-      "name": "@along/desktop",
-      "version": "0.3.0",
-      "dependencies": {
-        "@along/contracts": "workspace:*",
-      },
-      "devDependencies": {
-        "@types/node": "catalog:",
-        "typescript": "catalog:",
-      },
-    },
     "apps/web": {
       "name": "@along/web",
       "version": "0.0.0",
@@ -152,8 +141,6 @@
     "@along/api": ["@along/api@workspace:apps/api"],
 
     "@along/contracts": ["@along/contracts@workspace:packages/contracts"],
-
-    "@along/desktop": ["@along/desktop@workspace:apps/desktop"],
 
     "@along/office-materials": ["@along/office-materials@workspace:packages/office-materials"],
 

@@ -15,7 +15,6 @@ export type SignalMessage =
   | { k: 'cancel'; id: string }
   | { k: 'bot_changed'; owner: string; bot: string }
   | { k: 'owner_disabled'; owner: string }
-  | { k: 'desktop_revoke'; owner: string; device: string }
   | { k: 'wake'; topic: WakeTopic }
   | {
       k: 'revoke';
@@ -121,17 +120,6 @@ function parseSignal(raw: string | undefined): SignalMessage | null {
     if (msg.k === 'owner_disabled' && typeof msg.owner === 'string') {
       return { k: 'owner_disabled', owner: normalizeId(msg.owner) };
     }
-    if (
-      msg.k === 'desktop_revoke' &&
-      typeof msg.owner === 'string' &&
-      typeof msg.device === 'string'
-    ) {
-      return {
-        k: 'desktop_revoke',
-        owner: normalizeId(msg.owner),
-        device: normalizeId(msg.device),
-      };
-    }
     if (msg.k === 'wake' && isWakeTopic(msg.topic)) {
       return { k: 'wake', topic: msg.topic };
     }
@@ -164,13 +152,6 @@ function normalizeMessage(message: SignalMessage): SignalMessage {
   }
   if (message.k === 'owner_disabled') {
     return { k: 'owner_disabled', owner: normalizeId(message.owner) };
-  }
-  if (message.k === 'desktop_revoke') {
-    return {
-      k: 'desktop_revoke',
-      owner: normalizeId(message.owner),
-      device: normalizeId(message.device),
-    };
   }
   if (message.k === 'wake') {
     return message;
@@ -215,7 +196,6 @@ export class SignalHub {
   private readonly cancelListeners = new Map<string, Set<() => void>>();
   private readonly botChangedListeners = new Map<string, Set<() => void>>();
   private readonly ownerDisabledListeners = new Map<string, Set<() => void>>();
-  private readonly desktopRevokeListeners = new Map<string, Set<() => void>>();
   private readonly wakeListeners = new Map<WakeTopic, Set<() => void>>();
   private readonly revokeListeners = new Map<string, Set<RevokeListener>>();
   private readonly isolateLocalBus: boolean;
@@ -260,7 +240,6 @@ export class SignalHub {
     for (const set of this.cancelListeners.values()) total += set.size;
     for (const set of this.botChangedListeners.values()) total += set.size;
     for (const set of this.ownerDisabledListeners.values()) total += set.size;
-    for (const set of this.desktopRevokeListeners.values()) total += set.size;
     for (const set of this.wakeListeners.values()) total += set.size;
     for (const set of this.revokeListeners.values()) total += set.size;
     return total;
@@ -465,34 +444,6 @@ export class SignalHub {
     };
   }
 
-  /**
-   * Subscribe to revocation signals for a specific desktop companion device.
-   * Listeners must re-verify durable PostgreSQL state on wakeup (reconnects
-   * also trigger `wakeAllSubscribers()`).
-   */
-  subscribeDesktopDeviceRevocation(
-    ownerId: string,
-    deviceId: string,
-    onRevoke: () => void,
-  ): () => void {
-    const key = `${normalizeId(ownerId)}:${normalizeId(deviceId)}`;
-    let set = this.desktopRevokeListeners.get(key);
-    if (!set) {
-      set = new Set();
-      this.desktopRevokeListeners.set(key, set);
-    }
-    set.add(onRevoke);
-    this.onListenerAdded();
-    return () => {
-      const bucket = this.desktopRevokeListeners.get(key);
-      if (bucket) {
-        bucket.delete(onRevoke);
-        if (bucket.size === 0) this.desktopRevokeListeners.delete(key);
-      }
-      this.onListenerRemoved();
-    };
-  }
-
   subscribeWakeTopic(topic: WakeTopic, onWake: () => void): () => void {
     let set = this.wakeListeners.get(topic);
     if (!set) {
@@ -563,11 +514,6 @@ export class SignalHub {
       if (listeners) for (const fn of [...listeners]) fn();
       return;
     }
-    if (message.k === 'desktop_revoke') {
-      const listeners = this.desktopRevokeListeners.get(`${message.owner}:${message.device}`);
-      if (listeners) for (const fn of [...listeners]) fn();
-      return;
-    }
     if (message.k === 'wake') {
       const listeners = this.wakeListeners.get(message.topic);
       if (listeners) for (const fn of [...listeners]) fn();
@@ -599,9 +545,6 @@ export class SignalHub {
       for (const fn of [...listeners]) fn();
     }
     for (const listeners of this.ownerDisabledListeners.values()) {
-      for (const fn of [...listeners]) fn();
-    }
-    for (const listeners of this.desktopRevokeListeners.values()) {
       for (const fn of [...listeners]) fn();
     }
     for (const listeners of this.wakeListeners.values()) {
@@ -840,19 +783,6 @@ export function notifyBotChanged(
 /** Notify local and remote execution drivers that an owner account was deactivated. */
 export function notifyOwnerDisabled(client: PoolClient, ownerId: string): Promise<void> {
   return emitTransactionalSignal(client, { k: 'owner_disabled', owner: ownerId });
-}
-
-/** Notify local and remote API replicas that a desktop companion device was revoked. */
-export function notifyDesktopDeviceRevoked(
-  client: PoolClient,
-  ownerId: string,
-  deviceId: string,
-): Promise<void> {
-  return emitTransactionalSignal(client, {
-    k: 'desktop_revoke',
-    owner: ownerId,
-    device: deviceId,
-  });
 }
 
 /** Notify local and remote WakeablePollers that durable work for a topic changed. */
