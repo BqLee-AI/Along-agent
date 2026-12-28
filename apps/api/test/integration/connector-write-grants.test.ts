@@ -530,23 +530,16 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
         `CREATE ROLE ${workerLogin} LOGIN PASSWORD '${tmpPass}' IN ROLE along_worker`,
       );
       await admin.query(`CREATE ROLE ${appLogin} LOGIN PASSWORD '${tmpPass}' IN ROLE along_app`);
-      const schemaName = new URL(db.connectionString).searchParams.get('options') ?? '';
-      const targetUrl = new URL(databaseUrl!);
+      const targetUrl = new URL(db.connectionString);
       targetUrl.username = workerLogin;
       targetUrl.password = tmpPass;
-      workerClient = new pg.Client({
-        connectionString: targetUrl.toString(),
-        options: schemaName.replace(/^-c\s+/, ''),
-      });
+      workerClient = new pg.Client({ connectionString: targetUrl.toString() });
       await workerClient.connect();
 
-      const appUrl = new URL(databaseUrl!);
+      const appUrl = new URL(db.connectionString);
       appUrl.username = appLogin;
       appUrl.password = tmpPass;
-      appClient = new pg.Client({
-        connectionString: appUrl.toString(),
-        options: schemaName.replace(/^-c\s+/, ''),
-      });
+      appClient = new pg.Client({ connectionString: appUrl.toString() });
       await appClient.connect();
 
       // Confirm workerClient (scoped to s1 AND via SET ROLE along_worker) sees the real row.

@@ -122,7 +122,13 @@ function webhook(
       db = await createIntegrationDatabase();
       // Use migration grants, not table-owner privileges, whenever the runtime role is provisioned.
       const url = new URL(db.connectionString);
-      if ((await db.pool.query("SELECT 1 FROM pg_roles WHERE rolname='along_app'")).rowCount) {
+      if (
+        (
+          await db.pool.query(
+            "SELECT 1 FROM pg_roles WHERE rolname='along_app' AND has_table_privilege('along_app', 'users', 'SELECT')",
+          )
+        ).rowCount
+      ) {
         url.searchParams.set('options', `${url.searchParams.get('options')} -crole=along_app`);
       }
       runtime = new Pool({ connectionString: url.href, max: 8 });

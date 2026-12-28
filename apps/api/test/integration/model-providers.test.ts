@@ -6,11 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { Pool } from 'pg';
 import { seedPersonalBot } from '../helpers/bot-conversation.js';
-import {
-  createIsolatedSchemaDatabase,
-  setupProviderSchema,
-  type IsolatedSchemaDatabase,
-} from '../helpers/pg.js';
+import { createIsolatedSchemaDatabase, type IsolatedSchemaDatabase } from '../helpers/pg.js';
 import { ProviderViewSchema } from '@along/contracts';
 import { handleRequest } from '../helpers/http-app.js';
 import { csrfTokenFor } from '../../src/http/auth.js';
@@ -46,9 +42,9 @@ suite('provider settings', () => {
     isolated = await createIsolatedSchemaDatabase(url!, {
       prefix: 'provider_test',
       includePgCatalog: false,
+      applyMigrations: true,
     });
     pool = isolated.pool;
-    await setupProviderSchema(pool);
     const legacyProvider = randomUUID();
     const legacyVersion = randomUUID();
     const legacyRun = randomUUID();

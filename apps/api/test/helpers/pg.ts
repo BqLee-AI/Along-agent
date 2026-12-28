@@ -1,24 +1,187 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
-import { Pool } from 'pg';
+import { Client, Pool, type PoolClient } from 'pg';
 
 const MIGRATIONS_DIR = new URL('../../../../infra/migrations/', import.meta.url);
+const TEMPLATE_LOCK_KEY = 'along_test_template_db';
 
-async function applyMigrations(pool: Pool): Promise<void> {
-  const files = (await readdir(MIGRATIONS_DIR)).filter((name) => name.endsWith('.sql')).sort();
-  const client = await pool.connect();
-  try {
-    for (const filename of files) {
-      await client.query(await readFile(new URL(filename, MIGRATIONS_DIR), 'utf8'));
-    }
-  } finally {
-    client.release();
-  }
+interface LoadedMigrations {
+  digest: string;
+  sqls: readonly string[];
 }
 
-/** Apply the full Drizzle baseline schema for isolated provider tests. */
-export async function setupProviderSchema(pool: Pool) {
-  await applyMigrations(pool);
+let cachedMigrations: Promise<LoadedMigrations> | undefined;
+
+function loadMigrations(): Promise<LoadedMigrations> {
+  return (cachedMigrations ??= (async () => {
+    const files = (await readdir(MIGRATIONS_DIR)).filter((name) => name.endsWith('.sql')).sort();
+    const sqls = await Promise.all(
+      files.map((filename) => readFile(new URL(filename, MIGRATIONS_DIR), 'utf8')),
+    );
+    const hash = createHash('sha256');
+    for (let i = 0; i < files.length; i++) {
+      hash.update(files[i]!);
+      hash.update('\0');
+      hash.update(sqls[i]!);
+      hash.update('\0');
+    }
+    return { digest: hash.digest('hex').slice(0, 8), sqls };
+  })());
+}
+
+/** Apply all SQL migrations in sorted order on one connection. */
+export async function applyMigrations(target: Pool | PoolClient | Client): Promise<void> {
+  const { sqls } = await loadMigrations();
+  if (target instanceof Pool) {
+    const client = await target.connect();
+    try {
+      for (const sql of sqls) await client.query(sql);
+    } finally {
+      client.release();
+    }
+    return;
+  }
+  for (const sql of sqls) await target.query(sql);
+}
+
+function withSearchPath(databaseUrl: string, searchPath: string, extraOptions?: string): string {
+  const url = new URL(databaseUrl);
+  const inherited = url.searchParams.getAll('options').join(' ');
+  const parts = [inherited, extraOptions, `-csearch_path=${searchPath}`].filter(Boolean);
+  url.searchParams.set('options', parts.join(' '));
+  return url.toString();
+}
+
+export interface ClonedTestDatabase {
+  dbName: string;
+  connectionString: string;
+  close(): Promise<void>;
+}
+
+/**
+ * Clones an isolated PostgreSQL database from a lazily migrated template DB keyed by
+ * `(migrationsDigest, hasAlongAppRole)`. Returns `null` when the connected role lacks
+ * `CREATEDB`, allowing callers to fall back transparently to schema isolation.
+ */
+export async function createClonedTestDatabase(
+  databaseUrl: string,
+  prefix = 'along_it',
+): Promise<ClonedTestDatabase | null> {
+  const { digest } = await loadMigrations();
+  const management = new Pool({ connectionString: databaseUrl, max: 1 });
+  const dbName = `${prefix}_${randomUUID().replaceAll('-', '').slice(0, 20)}`;
+  let dbCreated = false;
+  let closed = false;
+
+  async function close(): Promise<void> {
+    if (closed) return;
+    closed = true;
+    let firstError: unknown;
+    if (dbCreated) {
+      try {
+        await management.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+      } catch (error) {
+        firstError = error;
+      }
+    }
+    try {
+      await management.end();
+    } catch (error) {
+      if (firstError === undefined) firstError = error;
+    }
+    if (firstError !== undefined) throw firstError;
+  }
+
+  try {
+    let canCreate = false;
+    const client = await management.connect();
+    try {
+      const {
+        rows: [priv],
+      } = await client.query<{ can_create: boolean }>(
+        'SELECT rolsuper OR rolcreatedb AS can_create FROM pg_roles WHERE rolname = CURRENT_USER',
+      );
+      canCreate = Boolean(priv?.can_create);
+      if (canCreate) {
+        // Serialize template initialization and WAL_LOG cloning so parallel Bun workers
+        // never race on template creation or hit PG 55006 on the source template DB.
+        await client.query('SELECT pg_advisory_lock(hashtext($1))', [TEMPLATE_LOCK_KEY]);
+        try {
+          const {
+            rows: [roleState],
+          } = await client.query<{ has_roles: boolean }>(
+            "SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'along_app') AS has_roles",
+          );
+          const templateDb = `along_tpl_${digest}_${roleState?.has_roles ? 'r1' : 'r0'}`;
+          const existing = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [
+            templateDb,
+          ]);
+          if (existing.rowCount === 0) {
+            await client.query(`CREATE DATABASE "${templateDb}"`);
+            try {
+              const tplUrl = new URL(databaseUrl);
+              tplUrl.pathname = `/${templateDb}`;
+              const migClient = new Client({
+                connectionString: withSearchPath(tplUrl.toString(), 'public,pg_catalog'),
+              });
+              await migClient.connect();
+              try {
+                await applyMigrations(migClient);
+              } finally {
+                await migClient.end();
+              }
+              await client.query(
+                `ALTER DATABASE "${templateDb}" WITH is_template = true ALLOW_CONNECTIONS = false`,
+              );
+            } catch (error) {
+              await client
+                .query(`DROP DATABASE IF EXISTS "${templateDb}" WITH (FORCE)`)
+                .catch(() => {});
+              throw error;
+            }
+          }
+
+          // Retry briefly on SQLSTATE 55006 in case an autovacuum backend momentarily
+          // touches the template database between template creation and clone.
+          for (let attempt = 0; ; attempt++) {
+            try {
+              await client.query(`CREATE DATABASE "${dbName}" TEMPLATE "${templateDb}"`);
+              dbCreated = true;
+              break;
+            } catch (error) {
+              const code =
+                typeof error === 'object' && error !== null && 'code' in error
+                  ? String((error as { code?: unknown }).code)
+                  : '';
+              if (code !== '55006' || attempt >= 4) throw error;
+              await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+            }
+          }
+        } finally {
+          await client
+            .query('SELECT pg_advisory_unlock(hashtext($1))', [TEMPLATE_LOCK_KEY])
+            .catch(() => {});
+        }
+      }
+    } finally {
+      client.release();
+    }
+    if (!canCreate) {
+      await close();
+      return null;
+    }
+
+    const clonedUrl = new URL(databaseUrl);
+    clonedUrl.pathname = `/${dbName}`;
+    return {
+      dbName,
+      connectionString: withSearchPath(clonedUrl.toString(), 'public,pg_catalog'),
+      close,
+    };
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
+  }
 }
 
 export interface IsolatedSchemaDatabase {
@@ -51,12 +214,8 @@ export async function createIsolatedSchemaDatabase(
 ): Promise<IsolatedSchemaDatabase> {
   const schema = `${options.prefix ?? 'integration'}_${randomUUID().replaceAll('-', '')}`;
   const management = new Pool({ connectionString: databaseUrl, max: 1 });
-  const url = new URL(databaseUrl);
-  const inherited = url.searchParams.getAll('options').join(' ');
   const searchPath = options.includePgCatalog === false ? schema : `${schema},pg_catalog`;
-  const parts = [inherited, options.extraOptions, `-csearch_path=${searchPath}`].filter(Boolean);
-  url.searchParams.set('options', parts.join(' '));
-  const connectionString = url.toString();
+  const connectionString = withSearchPath(databaseUrl, searchPath, options.extraOptions);
   const pool = new Pool({ connectionString, max: options.max ?? 3 });
 
   let closed = false;

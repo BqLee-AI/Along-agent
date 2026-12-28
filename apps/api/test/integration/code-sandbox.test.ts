@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
-import { readFile, readdir, unlink } from 'node:fs/promises';
+import { readFile, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
@@ -38,6 +38,7 @@ import type { ObjectStorage } from '../../src/platform/object-storage/index.js';
 import { RunOwnership } from '../../src/agent/execution/driver/ownership.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import { SANDBOX_MAX_CALLS_PER_RUN } from '@along/contracts';
+import { createIntegrationDatabase, type IntegrationDatabase } from './setup.js';
 
 const connectionString = process.env.DATABASE_URL;
 const dbTests = connectionString ? describe : describe.skip;
@@ -136,12 +137,12 @@ dbTests(
   () => {
     const admin = new pg.Pool({ connectionString, max: 4 });
     const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
-    const dbName = `along_sandbox_int_${suffix}`;
     // P0-1: Create disposable login roles inheriting along_app/along_worker; never ALTER shared cluster roles.
     const appRole = `along_app_sb_${suffix}`;
     const workerRole = `along_worker_sb_${suffix}`;
     const appPw = randomBytes(18).toString('hex');
     const workerPw = randomBytes(18).toString('hex');
+    let fixtureDb: IntegrationDatabase;
     let pool: pg.Pool;
     let appPool: pg.Pool;
     let workerPool: pg.Pool;
@@ -149,46 +150,30 @@ dbTests(
     const prevEnv: Record<string, string | undefined> = {};
 
     beforeAll(async () => {
-      await admin.query(`CREATE DATABASE "${dbName}"`);
-      const url = new URL(connectionString!);
-      url.pathname = `/${dbName}`;
-      url.search = '';
-      const testUrl = url.toString();
+      fixtureDb = await createIntegrationDatabase();
+      pool = fixtureDb.pool;
+      await pool.query(
+        await readFile(new URL('../../../../infra/db/init-roles.sql', import.meta.url), 'utf8'),
+      );
+      await pool.query(
+        `CREATE ROLE "${appRole}" NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS LOGIN PASSWORD '${appPw}' IN ROLE along_app`,
+      );
+      await pool.query(
+        `CREATE ROLE "${workerRole}" NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS LOGIN PASSWORD '${workerPw}' IN ROLE along_worker`,
+      );
 
-      const migrator = new pg.Client({ connectionString: testUrl });
-      await migrator.connect();
-      try {
-        const migrationsDir = new URL('../../../../infra/migrations/', import.meta.url);
-        const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
-        for (const file of files) {
-          await migrator.query(await readFile(new URL(file, migrationsDir), 'utf8'));
-        }
-        await migrator.query(
-          await readFile(new URL('../../../../infra/db/init-roles.sql', import.meta.url), 'utf8'),
-        );
-        await migrator.query(
-          `CREATE ROLE "${appRole}" NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS LOGIN PASSWORD '${appPw}' IN ROLE along_app`,
-        );
-        await migrator.query(
-          `CREATE ROLE "${workerRole}" NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS LOGIN PASSWORD '${workerPw}' IN ROLE along_worker`,
-        );
-      } finally {
-        await migrator.end();
-      }
-
-      const app = new URL(testUrl);
+      const app = new URL(fixtureDb.connectionString);
       app.username = appRole;
       app.password = appPw;
-      const worker = new URL(testUrl);
+      const worker = new URL(fixtureDb.connectionString);
       worker.username = workerRole;
       worker.password = workerPw;
 
-      pool = new pg.Pool({ connectionString: testUrl, max: 8 });
       appPool = new pg.Pool({ connectionString: app.toString(), max: 8 });
       workerPool = new pg.Pool({ connectionString: worker.toString(), max: 4 });
       // Suppress expected FATAL termination errors when teardown runs DROP DATABASE WITH (FORCE)
       // while a half-closed socket from pool.end() is still draining in PostgreSQL.
-      for (const p of [pool, appPool, workerPool]) {
+      for (const p of [appPool, workerPool]) {
         p.on('error', () => {});
         p.on('connect', (c) => c.on('error', () => {}));
       }
@@ -213,10 +198,9 @@ dbTests(
       }
       await closeSignalHub(pool);
       await closeSignalHub(appPool);
-      await pool?.end();
       await appPool?.end();
       await workerPool?.end();
-      await admin.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+      await fixtureDb?.close();
       await admin.query(`DROP ROLE IF EXISTS "${appRole}"`);
       await admin.query(`DROP ROLE IF EXISTS "${workerRole}"`);
       await admin.end();
