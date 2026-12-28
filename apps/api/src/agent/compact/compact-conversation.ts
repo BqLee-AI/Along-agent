@@ -73,9 +73,9 @@ export async function compactConversation(
         credential_ciphertext: string | null;
       }>(
         `SELECT base_url, credential_ciphertext
-           FROM model_providers
-          WHERE owner_id = $1 AND id = $2`,
-        [ownerId, selection.provider_id],
+           FROM model_provider_versions
+          WHERE owner_id = $1 AND id = $2 AND provider_id = $3 AND revoked_at IS NULL`,
+        [ownerId, selection.version_id, selection.provider_id],
       )
     ).rows[0];
     if (!providerRow) throw new ApplicationError(503, 'HARNESS_UNAVAILABLE', '模型配置不可用。');
