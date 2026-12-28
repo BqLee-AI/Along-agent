@@ -88,8 +88,8 @@ integration('simplified single-table conversation compaction on PG16', () => {
         [m3, session.userId, conversationId],
       );
       await client.query(
-        `INSERT INTO agent_runs(id, owner_id, conversation_id, input_message_id, mode, execution, status)
-         VALUES ($1, $2, $3, $4, 'chat', 'harness', 'running')`,
+        `INSERT INTO agent_runs(id, owner_id, conversation_id, agent_revision, input_message_id, mode, execution, status, budget_max_iterations, budget_max_tokens)
+         VALUES ($1, $2, $3, 'test-rev', $4, 'chat', 'business', 'running', 4, 4096)`,
         [runId, session.userId, conversationId, m3],
       );
       const frozen = await freezeR3Context(client, {
@@ -140,8 +140,8 @@ integration('simplified single-table conversation compaction on PG16', () => {
         [randomUUID(), ownerA.userId, conversationId],
       );
       await client.query(
-        `INSERT INTO agent_runs(id, owner_id, conversation_id, mode, execution, status)
-         VALUES ($1, $2, $3, 'chat', 'harness', 'running')`,
+        `INSERT INTO agent_runs(id, owner_id, conversation_id, agent_revision, mode, execution, status, budget_max_iterations, budget_max_tokens)
+         VALUES ($1, $2, $3, 'test-rev', 'chat', 'business', 'running', 4, 4096)`,
         [runId, ownerA.userId, conversationId],
       );
     });
