@@ -88,7 +88,6 @@ async function claimDay(
      ON CONFLICT (owner_id,local_date) DO UPDATE SET claim_id=$8,
        lease_until=clock_timestamp()+interval '5 minutes'
      WHERE news_editions.lease_until<=clock_timestamp()
-       AND NOT EXISTS (SELECT FROM news_deliveries WHERE edition_id=news_editions.id)
        AND NOT EXISTS (
          SELECT FROM channel_deliveries
           WHERE owner_id=$1 AND channel_kind='wechat_ilink'

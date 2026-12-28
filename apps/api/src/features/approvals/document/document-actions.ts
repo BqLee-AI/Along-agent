@@ -1,6 +1,5 @@
 import type { PoolClient } from 'pg';
 import type { DocumentApprovalActionResult } from '@along/contracts';
-import { assertWritableHistory } from '../../../db/legacy-history.js';
 import { presentationMismatch, stateConflict } from '../../../platform/errors.js';
 import { assertCurrentWorkspaceGrant } from '../../workspaces/public.js';
 import { getDocumentApproval } from './document-query.js';
@@ -17,7 +16,7 @@ export async function decideDocumentApprovalWithinTransaction(
   ownerId: string,
   approvalId: string,
   action: 'confirm' | 'reject',
-  authority: { canAuthorize: boolean; readOnly: boolean },
+  authority: { canAuthorize: boolean },
   body: {
     idempotency_key: string;
     presentation_hash?: string;
@@ -83,9 +82,6 @@ export async function decideDocumentApprovalWithinTransaction(
   if (row.state !== 'pending' && row.state !== decision)
     throw stateConflict('document approval decision is final');
   const duplicate = row.state === decision;
-  if (authority.readOnly && duplicate)
-    return outcome({ approval_id: approvalId, status: decision, duplicate: true });
-  assertWritableHistory(authority.readOnly);
   // Replays may return historical authorization, but terminal/cancelled Runs
   // must never grant a new one. Rejection also follows the live authority gate.
   if (!duplicate) {

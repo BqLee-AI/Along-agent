@@ -454,8 +454,8 @@ suite('R3 compact persistence', () => {
     ).toBe(0);
   });
 
-  test('rejects old profile and messages inserted after Run admission', async () => {
-    const old = await fixture('pause-memory/1');
+  test('rejects unknown profile and messages inserted after Run admission', async () => {
+    const old = await fixture('unknown/1');
     await expect(
       tx((client) =>
         freezeCompact(

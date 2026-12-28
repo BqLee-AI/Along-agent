@@ -2,7 +2,6 @@ import {
   AvatarDataUrlSchema,
   ModelSelectionSchema,
   PersonalBotMcpBindingsSchema,
-  ReadOnlyHistorySchema,
   workspaceSummarySchema,
 } from '@along/contracts';
 import { z } from 'zod';
@@ -50,7 +49,6 @@ export const PersonalBotSchema = z
     id: z.string().uuid(),
     revision,
     config: PersonalBotConfigSchema,
-    read_only: ReadOnlyHistorySchema,
   })
   .strict();
 

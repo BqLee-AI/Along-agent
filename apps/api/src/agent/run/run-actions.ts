@@ -4,7 +4,6 @@ import { ZodError } from 'zod';
 import type { PoolClient } from 'pg';
 import { withSessionClient } from '../../db/transaction.js';
 import { runWithoutDbOwner } from '../../db/rls-context.js';
-import { assertWritableHistory } from '../../db/legacy-history.js';
 import { notifyRunCancelled } from '../../db/signal-hub.js';
 import {
   ApplicationError,
@@ -21,8 +20,6 @@ import type { ConversationDeps, StartResult } from '../execution/contracts.js';
 import {
   callBrowserRunner,
   CancelRunBodySchema,
-  commitRetiredCancellation,
-  isActiveV2Run,
   isActiveExecutionProfile,
   ResumeRunBodySchema,
   insertAttempt,
@@ -313,10 +310,6 @@ export async function cancelConversationRun(
           return viewOf(client, locked, !!deps.modelTransport, sessionId);
         }
       }
-      // The archived replay must stop before cancellation touches pauses or Run state.
-      if (previous && locked.readOnly)
-        return viewOf(client, locked, !!deps.modelTransport, sessionId);
-      assertWritableHistory(locked.readOnly);
       if (!previous)
         await client.query(
           'INSERT INTO harness_cancellations(owner_id,idempotency_key,run_id,reason) VALUES($1,$2,$3,$4)',
@@ -359,28 +352,18 @@ export async function cancelConversationRun(
               'Browser cancellation not confirmed; the Run is not marked cancelled',
             );
         }
-        if (isActiveV2Run(locked.run.frozen_context)) {
-          const terminal = await commitTerminal(
-            client,
-            { ownerId, conversationId, runId, attemptId: locked.attempt.id, requestId },
-            'cancelled',
-            {
-              conversation_id: conversationId,
-              run_id: runId,
-              reason,
-            },
-          );
-          if (terminal.type === 'thread.cancelled')
-            locked.run.goal_result = terminal.payload.goal_result;
-        } else {
-          // Stop retired non-v2 historical Runs atomically without fabricating a v2 goal_result.
-          await commitRetiredCancellation(
-            client,
-            { ownerId, conversationId, runId, attemptId: locked.attempt.id, requestId },
+        const terminal = await commitTerminal(
+          client,
+          { ownerId, conversationId, runId, attemptId: locked.attempt.id, requestId },
+          'cancelled',
+          {
+            conversation_id: conversationId,
+            run_id: runId,
             reason,
-          );
-          locked.run.goal_result = null;
-        }
+          },
+        );
+        if (terminal.type === 'thread.cancelled')
+          locked.run.goal_result = terminal.payload.goal_result;
         await notifyRunCancelled(client, runId);
         locked.run.status = 'cancelled';
         locked.run.waiting_checkpoint_id = null;

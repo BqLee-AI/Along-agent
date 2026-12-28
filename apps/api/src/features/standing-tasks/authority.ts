@@ -191,7 +191,7 @@ export function createStandingAuthority(
 ): StandingAuthority {
   async function requireBot(client: PoolClient, ownerId: string, botId: string) {
     const bot = isUuid(botId) ? await lockPersonalBot(client, ownerId, botId) : null;
-    if (!bot || bot.read_only) access('所选 Bot 不再可用。');
+    if (!bot) access('所选 Bot 不再可用。');
     return bot;
   }
 

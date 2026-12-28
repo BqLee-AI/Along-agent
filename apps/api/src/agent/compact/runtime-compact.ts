@@ -7,7 +7,6 @@ import {
   HarnessContextMeasurementSchema,
   HarnessR3SnapshotSchema,
 } from '../../platform/harness-contracts';
-import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import {
   ApplicationError,
@@ -118,7 +117,6 @@ export async function requestRuntimeCompactPause(
     };
     const replay = await readReplay();
     if (replay) return replay;
-    assertWritableHistory(locked.readOnly);
     // Scheduled followups freeze only a single isolated user message with empty history
     // (manifest.message_ids: []); reject manual compact cleanly with zero DB side effects.
     if (locked.run.frozen_context?.followup)
@@ -244,7 +242,6 @@ export async function continueRuntimeCompact(
     conversationId,
     runId,
     async (client, locked) => {
-      assertWritableHistory(locked.readOnly);
       if (
         !isActiveExecutionProfile(locked.run.frozen_context?.execution_profile) ||
         locked.run.status !== 'paused'

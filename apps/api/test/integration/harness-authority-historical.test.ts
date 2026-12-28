@@ -631,17 +631,11 @@ defineAuthoritySuite(
       ).toBeNull();
     });
 
-    it('explicitly stops only the selected incompatible historical wait and preserves its approval', async () => {
-      const selected = await legacyWaiting(undefined, [
-        ...DELEGATION_TOOL_IDS,
-        'historical_unknown_tool',
-      ]);
-      const untouched = await legacyWaiting(undefined, [
-        ...DELEGATION_TOOL_IDS,
-        'historical_unknown_tool',
-      ]);
+    it('explicitly stops only the selected waiting Run and preserves its approval', async () => {
+      const selected = await waiting();
+      const untouched = await waiting();
       const key = randomUUID();
-      const waiting = {
+      const target = {
         checkpoint: selected.checkpointId,
         invocation: selected.snapshot.waiting!.invocation_id,
         approval: selected.approvalId,
@@ -650,7 +644,7 @@ defineAuthoritySuite(
         stopReleaseWaiting(ctx.deps, {
           runId: selected.context.runId,
           idempotencyKey: randomUUID(),
-          waiting: { ...waiting, approval: randomUUID() },
+          waiting: { ...target, approval: randomUUID() },
         }),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
       expect(
@@ -664,7 +658,7 @@ defineAuthoritySuite(
         await stopReleaseWaiting(ctx.deps, {
           runId: selected.context.runId,
           idempotencyKey: key,
-          waiting,
+          waiting: target,
         }),
       ).toEqual({ runId: selected.context.runId, status: 'cancelled', idempotencyKey: key });
       const runs = await ctx.database.pool.query(
@@ -678,21 +672,20 @@ defineAuthoritySuite(
         ]),
       );
       const approvals = await ctx.database.pool.query(
-        'SELECT id,state,consumed_task_id FROM approvals WHERE id=ANY($1::uuid[])',
+        'SELECT id,state FROM document_approvals WHERE id=ANY($1::uuid[])',
         [[selected.approvalId, untouched.approvalId]],
       );
       expect(approvals.rows).toHaveLength(2);
+      expect(approvals.rows.every((row) => row.state === 'pending')).toBe(true);
       expect(
-        approvals.rows.every((row) => row.state === 'pending' && row.consumed_task_id === null),
-      ).toBe(true);
-      // Retired non-v2 Runs stopped explicitly must not fabricate v2 events or goal_result.
-      expect(
-        await listRunEvents(ctx.database.pool, selected.actor.userId, selected.context.runId),
-      ).toEqual([]);
+        (await listRunEvents(ctx.database.pool, selected.actor.userId, selected.context.runId)).at(
+          -1,
+        )?.type,
+      ).toBe('thread.cancelled');
       expect(
         (
           await ctx.database.pool.query(
-            `SELECT status, waiting_checkpoint_id, waiting_invocation_id, waiting_approval_id, goal_result
+            `SELECT status, waiting_checkpoint_id, waiting_invocation_id, waiting_approval_id
              FROM agent_runs WHERE id=$1`,
             [selected.context.runId],
           )
@@ -702,23 +695,7 @@ defineAuthoritySuite(
         waiting_checkpoint_id: null,
         waiting_invocation_id: null,
         waiting_approval_id: null,
-        goal_result: null,
       });
-      expect(
-        (
-          await ctx.database.pool.query(
-            `SELECT c.kind, c.stream_protocol_version
-             FROM run_checkpoints c
-             JOIN run_attempts a ON a.id = c.attempt_id
-            WHERE a.run_id = $1
-            ORDER BY c.event_seq ASC`,
-            [selected.context.runId],
-          )
-        ).rows,
-      ).toEqual([
-        { kind: 'harness_snapshot', stream_protocol_version: 'harness/v2' },
-        { kind: 'thread.cancelled', stream_protocol_version: 'retired' },
-      ]);
       expect(
         (
           await ctx.database.pool.query(
@@ -731,7 +708,7 @@ defineAuthoritySuite(
         stopReleaseWaiting(ctx.deps, {
           runId: selected.context.runId,
           idempotencyKey: randomUUID(),
-          waiting,
+          waiting: target,
         }),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
     });

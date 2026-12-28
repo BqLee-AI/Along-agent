@@ -99,11 +99,8 @@ async function reconcileTerminalRuns(client: PoolClient): Promise<number> {
          JOIN agent_followups f ON f.owner_id=e.owner_id AND f.conversation_id=e.conversation_id
            AND e.source_key=f.id::text AND e.payload_hash=f.payload_hash
          JOIN agent_runs r ON r.id=e.run_id
-         JOIN conversations c ON c.id=e.conversation_id AND c.owner_id=e.owner_id
-         LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
          LEFT JOIN agent_followup_results x ON x.run_id=r.id
         WHERE e.source='followup' AND r.status IN ('done','failed','cancelled') AND x.run_id IS NULL
-          AND h.bot_id IS NULL
      ), terminal AS (
        SELECT ranked.id,ranked.run_id,ranked.status FROM ranked
        JOIN agent_event_inbox e ON e.id=ranked.event_id
@@ -125,17 +122,11 @@ async function deliverPending(pool: Pool): Promise<number> {
     client.query(
       `UPDATE agent_followup_results x SET delivery_status='accepted'
       FROM agent_followup_notices n
-      JOIN agent_followups f ON f.id=n.followup_id
-      JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
-      LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
-      WHERE n.followup_id=x.followup_id AND x.delivery_status IN ('pending','unknown')
-        AND h.bot_id IS NULL`,
+      WHERE n.followup_id=x.followup_id AND x.delivery_status IN ('pending','unknown')`,
     ),
   );
   const pending = `FROM agent_followup_results x JOIN agent_followups f ON f.id=x.followup_id
-       JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
-       LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
-      WHERE x.delivery_status='pending' AND h.bot_id IS NULL`;
+      WHERE x.delivery_status='pending'`;
   const { rows } = await withSystemClient(pool, (client) =>
     client.query<{ id: string; ownerId: string }>(
       `SELECT x.followup_id AS id,f.owner_id AS "ownerId" ${pending} AND ${backgroundRunningSql('f.owner_id')}

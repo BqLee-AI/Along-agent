@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { ReadOnlyHistorySchema } from '@along/contracts';
 import { ThreadEventSchema } from '@along/stream-protocol';
 export {
   ConversationListPageSchema,
@@ -25,7 +24,6 @@ export const CancelFollowupBodySchema = z.object({}).strict();
 export const ConversationDetailSchema = z.object({
   conversation_id: z.string(),
   status: z.string(),
-  read_only: ReadOnlyHistorySchema,
   confirmed_timezone_id: z.string().nullable(),
   anchor_received_at_utc: z.string().nullable(),
   events: z.array(ThreadEventSchema),

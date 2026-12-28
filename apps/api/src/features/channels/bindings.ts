@@ -354,7 +354,7 @@ export function createChannelBindings(pool: Pool, deps: ChannelBindingsDeps = {}
       }
       await withOwnerTransaction(pool, ownerId, async (client) => {
         await lockChannelBindingOwner(client, ownerId);
-        // Pairings live solely in channel_pairings (no ongoing dual-write to news_wechat_pairings).
+        // Pairings live solely in channel_pairings.
         await client.query(
           `INSERT INTO channel_pairings (owner_id, channel_kind, id, secret_ciphertext, expires_at)
            VALUES ($1, $2, $3, $4, clock_timestamp() + $5 * interval '1 millisecond')

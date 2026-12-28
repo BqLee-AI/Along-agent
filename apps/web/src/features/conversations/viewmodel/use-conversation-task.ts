@@ -234,7 +234,6 @@ export function useConversationTask({
   runId = null,
   initialIntent = 'chat',
   newsEditionId,
-  readOnly = false,
   toolIds,
   workspaceIds,
   skillIds,
@@ -246,7 +245,6 @@ export function useConversationTask({
   runId?: string | null;
   initialIntent?: TaskIntent | null;
   newsEditionId?: string;
-  readOnly?: boolean;
   toolIds: readonly string[];
   workspaceIds: readonly string[];
   skillIds?: readonly string[];
@@ -278,8 +276,8 @@ export function useConversationTask({
   const reminderAllowed = canUseReminderShortcut(toolIds);
   const documentAllowed =
     workspaceIds.length > 0 && toolIds.some((tool) => tool.startsWith('workspace_'));
-  const browserAllowed = useBrowserEnabled(!readOnly && toolIds.includes(browserToolId));
-  const { storageEnabled, modelImageInput } = useMultimodalCapabilities(modelSelection, !readOnly);
+  const browserAllowed = useBrowserEnabled(toolIds.includes(browserToolId));
+  const { storageEnabled, modelImageInput } = useMultimodalCapabilities(modelSelection, true);
   const [browserUrl, setBrowserUrl] = useState('');
   const [files, setFiles] = useState<ChatFile[]>([]);
   const [attachments, setAttachments] = useState<StagedChatAttachment[]>([]);
@@ -920,7 +918,7 @@ export function useConversationTask({
   const [pendingOpening, setPendingOpening] = useState<string | null>(null);
   const emptyHistory = historyReady && !messages.length && !runs.length;
   useEffect(() => {
-    if (readOnly || !emptyHistory || !botId) return;
+    if (!emptyHistory || !botId) return;
     const request = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let checking = false;
@@ -966,7 +964,7 @@ export function useConversationTask({
       clearTimeout(timer);
       window.removeEventListener('focus', refreshOpeningOnFocus);
     };
-  }, [botId, conversationId, emptyHistory, readOnly]);
+  }, [botId, conversationId, emptyHistory]);
 
   async function stream(
     url: string,
@@ -1753,7 +1751,7 @@ export function useConversationTask({
 
   useEffect(() => {
     mounted.current = true;
-    if (!readOnly) restorePendingSend(conversationId);
+    restorePendingSend(conversationId);
     void refresh();
     return () => {
       mounted.current = false;
@@ -1837,11 +1835,11 @@ export function useConversationTask({
     setAmbiguousProposal(null);
     setFoldChoice('');
     setLeaving(false);
-    if (!readOnly) restorePendingSend(conversationId);
+    restorePendingSend(conversationId);
     void refresh();
     // Refs distinguish an accepted new-send URL update from an explicit selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationId, runId, initialIntent, readOnly]);
+  }, [conversationId, runId, initialIntent]);
 
   useEffect(() => {
     compactController.current?.abort();
@@ -1849,7 +1847,6 @@ export function useConversationTask({
     compactLock.current = false;
     compactRequest.current = null;
     setCompactStatus(null);
-    if (readOnly) return;
     const stored = sessionStorage.getItem(`conversation-compact:${conversationId}`);
     if (!stored) return;
     try {
@@ -1877,7 +1874,7 @@ export function useConversationTask({
     return () => {
       compactController.current?.abort();
     };
-  }, [conversationId, runId, readOnly]);
+  }, [conversationId, runId]);
 
   useEffect(() => {
     const request = compactRequest.current;
@@ -1936,8 +1933,7 @@ export function useConversationTask({
   ]);
 
   useConversationFollow({
-    // Historical runs retain their recorded status but have no live execution to follow.
-    selected: readOnly ? null : selected,
+    selected,
     run,
     streaming,
     generation: followGeneration,
@@ -2009,7 +2005,6 @@ export function useConversationTask({
 
   useEffect(() => {
     if (
-      readOnly ||
       !selected ||
       run?.run_id !== selected.runId ||
       (run.pause?.status !== 'pending' &&
@@ -2070,7 +2065,6 @@ export function useConversationTask({
       controller.abort();
     };
   }, [
-    readOnly,
     selected?.conversationId,
     selected?.runId,
     run?.run_id,
@@ -2232,7 +2226,6 @@ export function useConversationTask({
       signal.throwIfAborted();
       if (
         !mounted.current ||
-        readOnly ||
         version !== selectionVersion.current ||
         target.conversationId !== selectedRef.current?.conversationId ||
         target.runId !== selectedRef.current?.runId ||

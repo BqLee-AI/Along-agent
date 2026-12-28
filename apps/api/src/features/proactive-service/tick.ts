@@ -189,7 +189,7 @@ async function assess(
   );
   progress.stage = 'collect';
   const { items } = await listPersonalBots(pool, owner);
-  const bots = items.filter((item) => !item.read_only).slice(0, 20);
+  const bots = items.slice(0, 20);
   if (!bots.length) {
     await withOwnerTransaction(pool, owner, async (client) => {
       await assessmentPauseCheck(client, settings, true);

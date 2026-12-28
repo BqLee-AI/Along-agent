@@ -72,11 +72,9 @@ export const writeWechatInbound = (
 
 export async function listWechatBots(signal: AbortSignal): Promise<WechatBotOption[]> {
   const page = await getEnvelope<{
-    items: { id: string; read_only?: boolean; config: { name: string } }[];
+    items: { id: string; config: { name: string } }[];
   }>('/api/v1/bots', signal);
-  return page.items
-    .filter((bot) => !bot.read_only)
-    .map((bot) => ({ id: bot.id, name: bot.config.name }));
+  return page.items.map((bot) => ({ id: bot.id, name: bot.config.name }));
 }
 
 export const writeWechatPreference = (

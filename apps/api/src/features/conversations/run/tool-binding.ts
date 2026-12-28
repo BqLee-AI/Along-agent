@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { PoolClient } from 'pg';
-import { assertWritableHistory } from '../../../db/legacy-history.js';
 import { forbidden } from '../../../platform/errors.js';
 import { isActiveOwner } from '../../identity/public.js';
 import { workspaceGrantSchema, type WorkspaceGrant } from '@along/contracts';
@@ -107,9 +106,7 @@ export async function assertToolRunInterruptionBinding(
 ): Promise<void> {
   const result = await client.query(
     `SELECT 1 FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id
-     LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
      WHERE r.id=$1 AND r.owner_id=$2 AND c.owner_id=$2 AND r.conversation_id=$3
-       AND h.bot_id IS NULL
        AND r.execution='harness'
        AND r.frozen_context->>'authorization_revision'='delegation/1'`,
     [binding.runId, binding.ownerId, binding.conversationId],
@@ -133,7 +130,6 @@ async function lockToolBinding(
   const row = attempt.rows[0];
   if (!row) throw forbidden('invalid tool Run/attempt binding');
   const run = await client.query<{
-    read_only: boolean;
     status: string;
     execution: string;
     tools_allowlist: string[];
@@ -144,15 +140,13 @@ async function lockToolBinding(
       execution_lifecycle?: string;
     } | null;
   }>(
-    `SELECT r.status,r.execution,r.tools_allowlist,r.frozen_context,h.bot_id IS NOT NULL AS read_only
+    `SELECT r.status,r.execution,r.tools_allowlist,r.frozen_context
      FROM agent_runs r JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
-     LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
      WHERE r.id = $1 AND r.owner_id = $2 AND r.conversation_id = $3
      FOR UPDATE OF r`,
     [binding.runId, binding.ownerId, binding.conversationId],
   );
   if (!run.rows[0]) throw forbidden('invalid tool conversation/Run binding');
-  assertWritableHistory(run.rows[0].read_only);
   const latest = await client.query<{ attempt_no: number }>(
     'SELECT max(attempt_no) AS attempt_no FROM run_attempts WHERE run_id = $1',
     [binding.runId],
@@ -212,7 +206,7 @@ export function lockToolEffectAcceptanceBinding(
 
 // Read-only projection for standalone document approval views: allows active
 // compact-memory/1 delegation/1 Runs (including early approvals while still
-// running) and excludes retired historical profiles or read-only history.
+// running) and excludes retired historical profiles.
 export async function canConfirmDocumentApprovalRun(
   client: PoolClient,
   binding: Pick<ToolRunBinding, 'ownerId' | 'conversationId' | 'runId'>,
@@ -221,19 +215,16 @@ export async function canConfirmDocumentApprovalRun(
     await client.query<{
       execution: string;
       frozen_context: { authorization_revision?: unknown; execution_profile?: unknown } | null;
-      read_only: boolean;
     }>(
-      `SELECT r.execution, r.frozen_context, h.bot_id IS NOT NULL AS read_only
+      `SELECT r.execution, r.frozen_context
          FROM agent_runs r
          JOIN conversations c ON c.id = r.conversation_id AND c.owner_id = r.owner_id
-         LEFT JOIN legacy_history_bots h ON h.owner_id = c.owner_id AND h.bot_id = c.bot_id
         WHERE r.id = $1 AND r.owner_id = $2 AND r.conversation_id = $3`,
       [binding.runId, binding.ownerId, binding.conversationId],
     )
   ).rows[0];
   return Boolean(
     row &&
-    !row.read_only &&
     row.execution === 'harness' &&
     row.frozen_context?.authorization_revision === 'delegation/1' &&
     isActiveExecutionProfile(row.frozen_context?.execution_profile),
@@ -247,17 +238,10 @@ export async function lockDocumentApprovalRun(
   binding: Pick<ToolRunBinding, 'ownerId' | 'conversationId' | 'runId'> & {
     workspaceGrant?: WorkspaceGrant;
   },
-): Promise<{ canAuthorize: boolean; canConfirm: boolean; readOnly: boolean }> {
+): Promise<{ canAuthorize: boolean; canConfirm: boolean }> {
   const attemptId = await latestAttemptId(client, binding.ownerId, binding.runId);
-  const { run, readOnly } = await lockRun(
-    client,
-    { ...binding, attemptId },
-    false,
-    false,
-    'read-or-replay',
-  );
+  const { run } = await lockRun(client, { ...binding, attemptId }, false, false);
   const canAuthorize =
-    !readOnly &&
     run.execution === 'harness' &&
     (run.status === 'running' || run.status === 'suspended_approval') &&
     (await isActiveOwner(client, binding.ownerId));
@@ -270,5 +254,5 @@ export async function lockDocumentApprovalRun(
     isActiveExecutionProfile(run.frozen_context?.execution_profile);
   if (canAuthorize)
     await validateFrozenWorkspace(client, binding.ownerId, run.frozen_context, binding);
-  return { canAuthorize, canConfirm, readOnly };
+  return { canAuthorize, canConfirm };
 }

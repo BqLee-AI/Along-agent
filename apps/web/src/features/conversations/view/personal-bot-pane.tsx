@@ -138,7 +138,6 @@ export default function PersonalBotPane({
 
   const shouldCheckOpening = Boolean(
     resolvedBot &&
-    !resolvedBot.read_only &&
     !wrongParent &&
     !conversationId &&
     (!initialIntent || initialIntent === 'chat') &&
@@ -451,7 +450,7 @@ export default function PersonalBotPane({
               actions={headerActions}
               bot={previewBot ?? undefined}
               onEditBot={
-                previewBot && !previewBot.read_only
+                previewBot
                   ? () => {
                       setEditorSection('identity');
                       setEditor(previewBot.id);
@@ -561,7 +560,7 @@ export default function PersonalBotPane({
           onSaved={saved}
         />
       ) : null}
-      {bot && !bot.read_only && editor === bot.id ? (
+      {bot && editor === bot.id ? (
         <PersonalBotSettings
           key={`settings:${bot.id}:${editorSection}`}
           bot={bot}
@@ -602,7 +601,7 @@ function BotHeader({
             >
               {bot.config.name}
             </h1>
-            {!bot.read_only && onEditBot ? (
+            {onEditBot ? (
               <HintTooltip
                 title="编辑 Bot"
                 description="调整当前 Bot 的头像、角色说明、默认模型与授权范围。"
@@ -669,7 +668,7 @@ function BotConversations({
   useEffect(() => () => request.current?.abort(), []);
 
   async function create() {
-    if (bot.read_only || request.current) return;
+    if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setCreating(true);
@@ -700,14 +699,14 @@ function BotConversations({
           <div className={sidebar ? 'contents lg:hidden' : 'contents'}>
             <ConversationHistory history={history} />
           </div>
-          {conversationId && !bot.read_only && (
+          {conversationId && (
             <ConversationFollowups
               key={conversationId}
               conversationId={conversationId}
               triggerClass={actionClass}
             />
           )}
-          {conversationId && !bot.read_only ? (
+          {conversationId ? (
             <HintTooltip
               title={blockNewConversation ? '当前会话处理中' : '开启新对话'}
               description={
@@ -793,24 +792,18 @@ function BotConversations({
                   </p>
                 ) : null}
               </div>
-              {bot.read_only ? (
-                <p className="text-sm text-secondary-foreground">
-                  请从会话历史中选择要查看的会话。
-                </p>
-              ) : (
-                <div className="pt-1">
-                  <Button
-                    type="button"
-                    color="primary"
-                    className="along-primary-action h-10! rounded-full px-5! shadow-[0_8px_22px_-10px_rgba(24,48,35,0.45)]"
-                    disabled={creating}
-                    onClick={() => void create()}
-                  >
-                    <Plus className="size-4" aria-hidden="true" />
-                    {creating ? '正在创建对话…' : '新对话'}
-                  </Button>
-                </div>
-              )}
+              <div className="pt-1">
+                <Button
+                  type="button"
+                  color="primary"
+                  className="along-primary-action h-10! rounded-full px-5! shadow-[0_8px_22px_-10px_rgba(24,48,35,0.45)]"
+                  disabled={creating}
+                  onClick={() => void create()}
+                >
+                  <Plus className="size-4" aria-hidden="true" />
+                  {creating ? '正在创建对话…' : '新对话'}
+                </Button>
+              </div>
             </div>
           )}
         </section>

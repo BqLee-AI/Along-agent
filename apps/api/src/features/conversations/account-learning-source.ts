@@ -14,7 +14,6 @@ export async function readAccountLearningSource(
     `SELECT c.bot_id,m.content FROM conversations c
      JOIN messages m ON m.owner_id=c.owner_id AND m.conversation_id=c.id
      WHERE c.owner_id=$1 AND c.id=$2 AND m.id=$3 AND m.role='user' AND m.source_run_id IS NULL
-       AND NOT EXISTS (SELECT FROM legacy_history_bots h WHERE (h.owner_id,h.bot_id)=(c.owner_id,c.bot_id))
      FOR SHARE OF c,m`,
     [ownerId, conversationId, messageId],
   );
@@ -32,7 +31,6 @@ export async function eligibleAccountLearningSources<
      JOIN conversations c ON c.owner_id=$1 AND c.id=indexes.conversation_id
      JOIN messages m ON m.owner_id=c.owner_id AND m.conversation_id=c.id AND m.id=indexes.message_id
      WHERE m.role='user' AND m.source_run_id IS NULL
-       AND NOT EXISTS (SELECT FROM legacy_history_bots h WHERE (h.owner_id,h.bot_id)=(c.owner_id,c.bot_id))
      ORDER BY c.id,m.id FOR SHARE OF c,m`,
     [ownerId, refs.map((ref) => ref.conversationId), refs.map((ref) => ref.messageId)],
   );
@@ -52,7 +50,6 @@ export async function readOwnedChatMemorySource(
     `SELECT c.bot_id, m.role FROM conversations c
      JOIN messages m ON m.owner_id=c.owner_id AND m.conversation_id=c.id
      WHERE c.owner_id=$1 AND c.id=$2 AND m.id=$3 AND m.role IN ('user', 'assistant')
-       AND NOT EXISTS (SELECT FROM legacy_history_bots h WHERE (h.owner_id,h.bot_id)=(c.owner_id,c.bot_id))
      FOR SHARE OF c,m`,
     [ownerId, conversationId, messageId],
   );
@@ -70,7 +67,6 @@ export async function eligibleManualChatSources<
      JOIN conversations c ON c.owner_id=$1 AND c.id=indexes.conversation_id
      JOIN messages m ON m.owner_id=c.owner_id AND m.conversation_id=c.id AND m.id=indexes.message_id
      WHERE m.role IN ('user', 'assistant')
-       AND NOT EXISTS (SELECT FROM legacy_history_bots h WHERE (h.owner_id,h.bot_id)=(c.owner_id,c.bot_id))
      ORDER BY c.id,m.id FOR SHARE OF c,m`,
     [ownerId, refs.map((ref) => ref.conversationId), refs.map((ref) => ref.messageId)],
   );

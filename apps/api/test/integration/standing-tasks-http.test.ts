@@ -120,11 +120,6 @@ run('a signed viewer can read the empty standing tasks page without scheduling w
     expect(await prefilled.json()).toMatchObject({
       data: { botId, scope: '', output: input, sources: [] },
     });
-    await db.pool.query('INSERT INTO legacy_history_bots(owner_id,bot_id) VALUES($1,$2)', [
-      session.userId,
-      botId,
-    ]);
-    expect((await prefill(reference)).status).toBe(404);
     const { rows } = await db.pool.query('SELECT FROM standing_tasks WHERE owner_id=$1', [
       session.userId,
     ]);

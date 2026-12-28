@@ -334,16 +334,11 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
     if (errors.length > 0) throw new AggregateError(errors, 'inc-4 integration cleanup failed');
   });
 
-  test('HTTP GET/PUT /inbound enforces session, CSRF, Origin, required binding_id (400/409), read-only Bot rejection & least privilege', async () => {
+  test('HTTP GET/PUT /inbound enforces session, CSRF, Origin, required binding_id (400/409) & least privilege', async () => {
     const session = await seedAdmittedSession(db.pool);
     const ownerId = session.userId;
     const { bindingId } = await seedBinding(db.pool, ownerId);
     const botId = await seedPersonalBot(db.pool, ownerId);
-    const legacyBotId = await seedPersonalBot(db.pool, ownerId, { config: { name: 'Legacy' } });
-    await db.pool.query(`INSERT INTO legacy_history_bots (owner_id, bot_id) VALUES ($1, $2)`, [
-      ownerId,
-      legacyBotId,
-    ]);
     const app = createApp({ pool: appPool, apiRateLimitEnabled: false });
     const req = (
       method: string,
@@ -407,15 +402,6 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
         })
       ).status,
     ).toBe(409);
-    expect(
-      (
-        await req('PUT', '/api/v1/channels/wechat/inbound', {
-          enabled: true,
-          binding_id: bindingId,
-          default_bot_id: legacyBotId,
-        })
-      ).status,
-    ).toBe(400);
     expect((await req('PUT', '/api/v1/channels/wechat/inbound', { enabled: false })).status).toBe(
       400,
     );

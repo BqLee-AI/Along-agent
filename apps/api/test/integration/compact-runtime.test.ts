@@ -66,6 +66,7 @@ interface Fixture {
           conversationId,
           current,
           JSON.stringify({
+            authorization_revision: 'delegation/1',
             execution_profile: 'compact-memory/1',
             execution_lifecycle: 'request-bound',
           }),

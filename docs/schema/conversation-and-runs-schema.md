@@ -102,7 +102,6 @@ DB trigger 冻结身份/上下文并拒绝非法迁移、已完成结果改写�
 ## Bot 与技能
 
 - `personal_bots`（0042）以账户、Bot ID、配置 revision 持有本人 Bot；配置检查覆盖技能分配（0045）和 JPEG 头像（0047）。`bot_conversation_requests` 的 owner/key 记录原建会话结果，不使普通重试再生会话。
-- `legacy_history_bots`（0057）按 owner/Bot 唯一标记升级前保存的只读会话归属。原会话 ID、owner、消息、时间、Run 与回执保留；标记不授予新执行。0042 对含未转换旧会话的库拒绝切换，使用[迁移指南](../../infra/migrations/README.md)的历史保留入口。
 - `bot_openings`（0063）按 Bot 主键、会话唯一、创建请求 owner/key 唯一，记录开场消息、领取及记忆引用。已展示私密开场与供新提示继承的公共问题分开存放。
 - skills 的 `personal_skills`、`personal_skill_revisions`、`personal_skill_requests`（0045）分别保存本人技能与当前修订、不可改删的正文版本、幂等请求。停用保留最后版本，可重新启用；删除不移除已接纳历史。0088 为修订追加可空 `allowed_tools text[]`，无默认值、无回填，沿用不可变触发器。自动目录冻结 ID、版本、名称、说明及声明；激活集由同 Run 中已接受的 `skill_loaded` 回执按技能 ID 和修订去重重建，无独立激活表。Bot 当前配置不是旧消息已选技能事实。
 
@@ -148,5 +147,5 @@ memory 持有两类存储，不把推断当作原始用户消息：
 
 ## 代码与测试入口
 
-- [`features/conversations`](../../apps/api/src/features/conversations/)、[`agent/run`](../../apps/api/src/agent/run/)、[`agent/tools`](../../apps/api/src/agent/tools/)、[`agent/runtime`](../../apps/api/src/agent/runtime/)。[运行权威迁移](../../apps/api/test/integration/harness-authority-migration.test.ts)、[退役协议/跟进](../../apps/api/test/integration/retired-protocol-and-followup-r3.test.ts)、[调用账迁移](../../apps/api/test/integration/tool-invocations-migration.test.ts)、[上下文策略](../../apps/api/test/integration/run-context-policy.test.ts)、[历史](../../apps/api/test/integration/conversation-history.test.ts)提供相关合同覆盖。
+- [`features/conversations`](../../apps/api/src/features/conversations/)、[`agent/run`](../../apps/api/src/agent/run/)、[`agent/tools`](../../apps/api/src/agent/tools/)、[`agent/runtime`](../../apps/api/src/agent/runtime/)。[运行权威迁移](../../apps/api/test/integration/harness-authority-migration.test.ts)、[跟进 R3 隔离](../../apps/api/test/integration/followup-r3-context.test.ts)、[调用账迁移](../../apps/api/test/integration/tool-invocations-migration.test.ts)、[上下文策略](../../apps/api/test/integration/run-context-policy.test.ts)、[历史](../../apps/api/test/integration/conversation-history.test.ts)提供相关合同覆盖。
 - [`features/bots`](../../apps/api/src/features/bots/)、[`features/skills`](../../apps/api/src/features/skills/)、[`features/memory`](../../apps/api/src/features/memory/)；[compact](../../apps/api/test/integration/compact-store.test.ts)、[账号记忆](../../apps/api/test/integration/account-memory.test.ts)、[私密快照](../../apps/api/test/integration/private-snapshots.test.ts)覆盖修订、恢复与隔离边界。

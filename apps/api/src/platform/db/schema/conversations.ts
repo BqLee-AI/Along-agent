@@ -1034,22 +1034,6 @@ export const idleCompactRequests = pgTable(
   ],
 );
 
-export const legacyHistoryBots = pgTable(
-  'legacy_history_bots',
-  {
-    ownerId: uuid('owner_id').primaryKey(),
-    botId: uuid('bot_id').notNull(),
-  },
-  (table) => [
-    unique('legacy_history_bots_bot_id_key').on(table.botId),
-    foreignKey({
-      columns: [table.ownerId, table.botId],
-      foreignColumns: [personalBots.ownerId, personalBots.id],
-      name: 'legacy_history_bots_owner_id_bot_id_fkey',
-    }),
-  ],
-);
-
 export const messageAttachments = pgTable(
   'message_attachments',
   {

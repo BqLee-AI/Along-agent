@@ -232,19 +232,13 @@ export async function verifyBotRunDeliverySource(
   } = await client.query<{
     conversation_id: string;
     status: string;
-    legacy_bot: boolean;
   }>(
-    `SELECT r.conversation_id,
-            r.status,
-            (h.bot_id IS NOT NULL) AS legacy_bot
+    `SELECT r.conversation_id, r.status
        FROM agent_runs r
-       JOIN conversations c ON c.id = r.conversation_id AND c.owner_id = r.owner_id
-       LEFT JOIN legacy_history_bots h ON h.owner_id = c.owner_id AND h.bot_id = c.bot_id
       WHERE r.id = $1 AND r.owner_id = $2`,
     [candidate.source_id, candidate.owner_id],
   );
   if (!run) return { ok: false, failureCode: 'run_not_found' };
-  if (run.legacy_bot) return { ok: false, failureCode: 'legacy_history_bot' };
   if (run.status !== 'done' && run.status !== 'failed' && run.status !== 'cancelled') {
     return { ok: 'defer', retryAfterSeconds: 15, failureCode: 'run_not_terminal' };
   }
