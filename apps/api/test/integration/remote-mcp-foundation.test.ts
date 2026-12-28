@@ -700,7 +700,7 @@ suite(
         });
         attachConnection(req, {
           localAddress: '127.0.0.1',
-          remoteAddress: '127.0.0.1',
+          remoteAddress: opts.encrypted === false ? '198.51.100.10' : '127.0.0.1',
           encrypted: opts.encrypted ?? true,
         });
         return req;
