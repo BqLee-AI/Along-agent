@@ -1,46 +1,32 @@
 import {
   McpServerCreateSchema,
-  McpServerListSchema,
-  McpServerSyncResultSchema,
   McpServerUpdateSchema,
-  McpServerViewSchema,
   type McpServerCreateInput,
   type McpServerUpdateInput,
   type McpServerView,
 } from '@along/contracts';
-import { z } from 'zod';
-import { ApiReadError, readEnvelope } from '@/shared/http/client';
-import { api, writeOptions, type ApiClient } from '@/shared/http/eden';
-import { MeSchema } from '@/shared/session/identity';
+import { ApiReadError, readEnvelope, readWriteOptions } from '@/shared/http/client';
+import { api, type ApiClient } from '@/shared/http/eden';
 
 export async function readMcpServers(
   _cursor: string | null,
   signal: AbortSignal,
   client: ApiClient = api,
 ) {
-  const data = McpServerListSchema.parse(
-    await readEnvelope(await client.api.v1['mcp-servers'].get({ fetch: { signal } })),
-  );
+  const data = await readEnvelope(await client.api.v1['mcp-servers'].get({ fetch: { signal } }));
   return { items: data.items, nextCursor: null };
 }
 
-function serverReply(value: unknown, id?: string) {
-  const server = McpServerViewSchema.parse(value);
+function checkServerId(server: McpServerView, id?: string) {
   if (id && server.id !== id) throw new Error('MCP 服务回执与所选服务不匹配。');
   return server;
 }
 
 export async function readMcpServer(id: string, signal: AbortSignal, client: ApiClient = api) {
-  return serverReply(
-    await readEnvelope(await client.api.v1['mcp-servers']({ id }).get({ fetch: { signal } })),
-    id,
+  const server = await readEnvelope(
+    await client.api.v1['mcp-servers']({ id }).get({ fetch: { signal } }),
   );
-}
-
-async function signedOptions(client: ApiClient, signal: AbortSignal) {
-  const me = MeSchema.parse(await readEnvelope(await client.api.v1.me.get({ fetch: { signal } })));
-  signal.throwIfAborted();
-  return writeOptions(me.csrf_token, signal);
+  return checkServerId(server, id);
 }
 
 export async function registerMcpServer(
@@ -48,13 +34,9 @@ export async function registerMcpServer(
   signal: AbortSignal,
   client: ApiClient = api,
 ) {
-  return serverReply(
-    await readEnvelope(
-      await client.api.v1['mcp-servers'].post(
-        McpServerCreateSchema.parse(input),
-        await signedOptions(client, signal),
-      ),
-    ),
+  const options = await readWriteOptions(signal, { client });
+  return readEnvelope(
+    await client.api.v1['mcp-servers'].post(McpServerCreateSchema.parse(input), options),
   );
 }
 
@@ -64,15 +46,11 @@ export async function updateMcpServer(
   signal: AbortSignal,
   client: ApiClient = api,
 ) {
-  return serverReply(
-    await readEnvelope(
-      await client.api.v1['mcp-servers']({ id }).patch(
-        McpServerUpdateSchema.parse(input),
-        await signedOptions(client, signal),
-      ),
-    ),
-    id,
+  const options = await readWriteOptions(signal, { client });
+  const server = await readEnvelope(
+    await client.api.v1['mcp-servers']({ id }).patch(McpServerUpdateSchema.parse(input), options),
   );
+  return checkServerId(server, id);
 }
 
 export async function actOnMcpServer(
@@ -83,28 +61,24 @@ export async function actOnMcpServer(
 ) {
   const actions = client.api.v1['mcp-servers']({ id: server.id }).actions;
   const input = { expected_revision: server.revision };
-  const options = await signedOptions(client, signal);
+  const options = await readWriteOptions(signal, { client });
   if (action === 'delete') {
-    z.strictObject({ deleted: z.literal(true) }).parse(
-      await readEnvelope(await actions.delete.post(input, options)),
-    );
+    await readEnvelope(await actions.delete.post(input, options));
     return null;
   }
   if (action === 'sync') {
-    const { server: updated, snapshot } = McpServerSyncResultSchema.parse(
-      await readEnvelope(await actions.sync.post(input, options)),
+    const { server: updated, snapshot } = await readEnvelope(
+      await actions.sync.post(input, options),
     );
     if (updated.latest_snapshot?.id !== snapshot.id) throw new Error('MCP 同步回执不一致。');
-    return serverReply(updated, server.id);
+    return checkServerId(updated, server.id);
   }
-  return serverReply(
-    await readEnvelope(
-      await (action === 'enable'
-        ? actions.enable.post(input, options)
-        : actions.disable.post(input, options)),
-    ),
-    server.id,
+  const updated = await readEnvelope(
+    await (action === 'enable'
+      ? actions.enable.post(input, options)
+      : actions.disable.post(input, options)),
   );
+  return checkServerId(updated, server.id);
 }
 
 // Only display a closed set of error messages: transport errors may contain submitted credential data.

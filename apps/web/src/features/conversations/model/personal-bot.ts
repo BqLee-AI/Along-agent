@@ -6,10 +6,9 @@ import {
   workspaceSummarySchema,
 } from '@along/contracts';
 import { z } from 'zod';
-import { ApiReadError, readEnvelope } from '@/shared/http/client';
-import { api, writeOptions, type ApiClient } from '@/shared/http/eden';
+import { ApiReadError, readEnvelope, readWriteOptions } from '@/shared/http/client';
+import { api, type ApiClient } from '@/shared/http/eden';
 import { readHistoryCollectionPage } from '@/shared/http/page';
-import { MeSchema } from '@/shared/session/identity';
 import { prepareAvatar } from '@/shared/media/avatar-image';
 import type { TaskIntent } from './task';
 
@@ -170,12 +169,6 @@ export function readBotConversations(
   );
 }
 
-async function botWriteOptions(client: ApiClient, signal: AbortSignal, key?: string) {
-  const me = MeSchema.parse(await readEnvelope(await client.api.v1.me.get({ fetch: { signal } })));
-  signal.throwIfAborted();
-  return writeOptions(me.csrf_token, signal, key);
-}
-
 export async function saveBot(
   previous: PersonalBot | null,
   config: PersonalBotConfig,
@@ -205,7 +198,7 @@ export async function saveBot(
     config = { ...config, avatar: compressed };
   }
   const options = {
-    ...(await botWriteOptions(client, signal, previous ? undefined : creationKey)),
+    ...(await readWriteOptions(signal, { client, key: previous ? undefined : creationKey })),
     query: botQuery,
   };
   let data: unknown;
@@ -249,7 +242,7 @@ export async function createBotConversation(
   signal: AbortSignal,
   client: ApiClient = api,
 ) {
-  const options = await botWriteOptions(client, signal, key);
+  const options = await readWriteOptions(signal, { client, key });
   const result = await client.api.v1.bots({ botId }).conversations.post({}, options);
   return ConversationCreatedSchema.parse(await readEnvelope(result)).conversation_id;
 }

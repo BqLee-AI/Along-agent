@@ -75,3 +75,60 @@ export async function apiGet<T>(call: JsonCall<T>, returnTo?: string): Promise<A
     message: `HTTP ${response.status}${code ? ` · ${code}` : ''}: ${message}${requestId ? `（request_id: ${requestId}）` : ''}`,
   };
 }
+
+export interface ServerEnvelopeOptions<T> {
+  returnTo?: string;
+  schema?: { safeParse(input: unknown): { success: true; data: T } | { success: false } };
+  validate?: (data: T) => boolean;
+  invalidStatus?: number;
+  invalidCode?: string | null;
+  invalidMessage?: string;
+}
+
+/**
+ * Shared server-component envelope reader: fetches via Eden, forwards cookies,
+ * handles 401 protected redirects, and optionally validates the unwrapped payload.
+ */
+export async function readServerEnvelope<T>(
+  call: JsonCall<unknown>,
+  options: ServerEnvelopeOptions<T> & {
+    schema: { safeParse(input: unknown): { success: true; data: T } | { success: false } };
+  },
+): Promise<ApiResult<T>>;
+export async function readServerEnvelope<T>(
+  call: JsonCall<T>,
+  options?: ServerEnvelopeOptions<T>,
+): Promise<ApiResult<T>>;
+export async function readServerEnvelope<T>(
+  call: JsonCall<unknown>,
+  options?: ServerEnvelopeOptions<T>,
+): Promise<ApiResult<T>> {
+  const result = await apiGet(call, options?.returnTo);
+  if (!result.ok) return result;
+  let data: T;
+  if (options?.schema) {
+    const parsed = options.schema.safeParse(result.data);
+    if (!parsed.success) {
+      return {
+        ok: false,
+        status: options.invalidStatus ?? 200,
+        code: options.invalidCode !== undefined ? options.invalidCode : 'INVALID_RESPONSE',
+        requestId: null,
+        message: options.invalidMessage ?? '响应无法核验。',
+      };
+    }
+    data = parsed.data;
+  } else {
+    data = result.data as T;
+  }
+  if (options?.validate && !options.validate(data)) {
+    return {
+      ok: false,
+      status: options.invalidStatus ?? 200,
+      code: options.invalidCode !== undefined ? options.invalidCode : 'INVALID_RESPONSE',
+      requestId: null,
+      message: options.invalidMessage ?? '响应无法核验。',
+    };
+  }
+  return { ok: true, data };
+}

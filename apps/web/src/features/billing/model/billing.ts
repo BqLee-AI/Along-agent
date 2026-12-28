@@ -1,14 +1,6 @@
-import {
-  BillingStatusSchema,
-  EntitlementsViewSchema,
-  PlanCodeSchema,
-  UsageSummarySchema,
-  type PlanCode,
-  type UsageSummary,
-} from '@along/contracts';
-import { z } from 'zod';
+import type { BillingStatus, PlanCode, UsageSummary } from '@along/contracts';
 import { readEnvelope } from '@/shared/http/client';
-import { api, writeOptions } from '@/shared/http/eden';
+import { api, writeOptions, type ApiClient, type EdenData } from '@/shared/http/eden';
 import { safeHttpsUrl } from '@/shared/http/safe-url';
 import { MeSchema } from '@/shared/session/identity';
 
@@ -18,18 +10,12 @@ export const planNames: Record<PlanCode, string> = {
   self_hosted_unlimited: '自托管无限模式',
 };
 
-export type Entitlements = z.infer<typeof EntitlementsViewSchema>;
-const subscriptionSchema = z.object({
-  billing_enabled: z.boolean(),
-  plan_code: PlanCodeSchema,
-  // Some deployments report no subscription explicitly, others return Free + active.
-  billing_status: BillingStatusSchema.or(z.literal('none')),
-  current_period_end: z.string().datetime().nullable(),
-  cancel_at_period_end: z.boolean(),
-  grace_until: z.string().datetime().nullable(),
-  portal_available: z.boolean(),
-});
-export type Subscription = z.infer<typeof subscriptionSchema>;
+export type Entitlements = EdenData<ApiClient['api']['v1']['me']['entitlements']['get']>;
+type RawSubscription = EdenData<ApiClient['api']['v1']['billing']['subscription']['get']>;
+// Some deployments report no subscription explicitly, others return Free + active.
+export type Subscription = Omit<RawSubscription, 'billing_status'> & {
+  billing_status: BillingStatus | 'none';
+};
 
 export function resolveSubscriptionActions(
   subscription: Subscription,
@@ -56,40 +42,31 @@ export function resolveSubscriptionActions(
   return { checkout, portal: portal_available };
 }
 
-export async function readEntitlements(signal: AbortSignal) {
-  const response = await api.api.v1.me.entitlements.get({ fetch: { signal } });
-  return EntitlementsViewSchema.parse(await readEnvelope(response));
-}
+export const readEntitlements = async (signal: AbortSignal): Promise<Entitlements> =>
+  readEnvelope(await api.api.v1.me.entitlements.get({ fetch: { signal } }));
 
-export async function readSubscription(signal: AbortSignal) {
-  const response = await api.api.v1.billing.subscription.get({ fetch: { signal } });
-  return subscriptionSchema.parse(await readEnvelope(response));
-}
+export const readSubscription = async (signal: AbortSignal): Promise<Subscription> =>
+  readEnvelope(await api.api.v1.billing.subscription.get({ fetch: { signal } }));
 
-export async function readUsage(signal: AbortSignal) {
-  const response = await api.api.v1.me['usage-summary'].get({ fetch: { signal } });
-  return UsageSummarySchema.parse(await readEnvelope(response));
-}
+export const readUsage = async (signal: AbortSignal): Promise<UsageSummary> =>
+  readEnvelope(await api.api.v1.me['usage-summary'].get({ fetch: { signal } }));
 
-export async function readBillingIdentity(signal: AbortSignal) {
-  const response = await api.api.v1.me.get({ fetch: { signal } });
-  return MeSchema.parse(await readEnvelope(response));
-}
+export const readBillingIdentity = async (signal: AbortSignal) =>
+  MeSchema.parse(await readEnvelope(await api.api.v1.me.get({ fetch: { signal } })));
 
 export type BillingAction = 'monthly' | 'yearly' | 'portal' | 'cancel';
 export async function writeBilling(action: BillingAction, csrf: string, signal: AbortSignal) {
   const billing = api.api.v1.billing;
   const options = writeOptions(csrf, signal);
   if (action === 'cancel') {
-    const response = await billing.checkout.cancel.post(undefined, options);
-    return z.object({ canceled: z.boolean() }).parse(await readEnvelope(response));
+    return readEnvelope(await billing.checkout.cancel.post(undefined, options));
   }
   const response =
     action === 'portal'
       ? await billing.portal.post(undefined, options)
       : await billing.checkout.post({ interval: action }, options);
   const result = await readEnvelope(response);
-  const url = safeHttpsUrl(z.object({ url: z.string() }).parse(result).url);
+  const url = safeHttpsUrl(typeof result?.url === 'string' ? result.url : '');
   if (!url) throw new Error('无法打开支付服务。');
   return { url: url.href };
 }

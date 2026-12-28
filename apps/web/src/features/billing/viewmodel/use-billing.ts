@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiReadError } from '@/shared/http/client';
 import { queryKeys, useAppQuery } from '@/shared/http/query-client';
+import { useAsyncAction } from '@/shared/http/use-action';
 import type { Me } from '@/shared/session/identity';
 import {
   readBillingIdentity,
@@ -33,16 +34,12 @@ function useBillingQuery<T>(
   queryKey: readonly unknown[],
   load: (signal: AbortSignal) => Promise<T>,
 ) {
-  const query = useAppQuery({
-    queryKey,
-    queryFn: ({ signal }) => load(signal),
-  });
+  const query = useAppQuery({ queryKey, queryFn: ({ signal }) => load(signal) });
   const isFetchingRef = useRef(query.isFetching);
   isFetchingRef.current = query.isFetching;
 
   const refresh = useCallback(
     async (background = false) => {
-      // A slow read must not starve other panels or be restarted by every poll.
       if (background && isFetchingRef.current) return;
       await query.refetch();
     },
@@ -66,8 +63,6 @@ export function useBilling() {
   const refreshEntitlements = entitlements.refresh;
 
   useEffect(() => {
-    // The subscription record and effective rights both change on renewal or
-    // downgrade. Inference history is independent and only refreshed on demand.
     function poll() {
       if (document.visibilityState !== 'visible') return;
       void refreshSubscription(true);
@@ -95,48 +90,47 @@ export function useBilling() {
 
 export function useSubscriptionAction(csrf: string) {
   const [interval, setInterval] = useState<'monthly' | 'yearly'>('monthly');
-  const [busy, setBusy] = useState(false);
-  const [conflict, setConflict] = useState(false);
-  const [message, setMessage] = useState('');
-  const request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), []);
+  const lastActionRef = useRef<BillingAction>('monthly');
+  const action = useAsyncAction({
+    formatError: () => '未能确认操作结果，请刷新核对订阅状态后再试。',
+    onConflict: (error) => {
+      if (
+        (lastActionRef.current === 'monthly' || lastActionRef.current === 'yearly') &&
+        error instanceof ApiReadError &&
+        error.status === 409
+      ) {
+        action.setError('存在未完成的结账，请先取消待支付结账或刷新状态后再试。');
+        return true;
+      }
+      action.setConflict(false);
+      return false;
+    },
+  });
 
-  async function submit(action: BillingAction) {
-    if (request.current) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setBusy(true);
-    setMessage('');
-    try {
-      const result = await writeBilling(action, csrf, controller.signal);
-      if (controller.signal.aborted) return;
+  async function submit(kind: BillingAction) {
+    lastActionRef.current = kind;
+    await action.run(async (signal) => {
+      const result = await writeBilling(kind, csrf, signal);
+      if (signal.aborted) return;
       if ('url' in result) {
         window.location.assign(result.url);
         return;
       }
-      setConflict(false);
-      setMessage(
+      action.setConflict(false);
+      action.setNotice(
         result.canceled
           ? '已取消待支付结账，可重新选择周期。'
           : '没有待支付的结账，请刷新核对订阅状态。',
       );
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      if (
-        (action === 'monthly' || action === 'yearly') &&
-        error instanceof ApiReadError &&
-        error.status === 409
-      ) {
-        // A 409 can also mean a subscription became active in another tab.
-        setConflict(true);
-        setMessage('存在未完成的结账，请先取消待支付结账或刷新状态后再试。');
-      } else {
-        setMessage('未能确认操作结果，请刷新核对订阅状态后再试。');
-      }
-    } finally {
-      request.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
+    });
   }
-  return { interval, setInterval, busy, conflict, message, submit };
+
+  return {
+    interval,
+    setInterval,
+    busy: action.busy,
+    conflict: action.conflict,
+    message: action.error ?? action.notice ?? '',
+    submit,
+  };
 }

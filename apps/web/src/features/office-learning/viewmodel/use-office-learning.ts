@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { useAsyncAction } from '@/shared/http/use-action';
 import {
   officeLearningApi,
   type Purpose,
@@ -26,26 +27,25 @@ export function useOfficeLearning() {
     statusEpoch,
     refresh,
   } = useOfficeLearningStatus(true);
-  const [operationError, setOperationError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [busy, setBusy] = useState(false);
+  const action = useAsyncAction();
   const [picker, setPicker] = useState<OfficePicker>();
   const [browseTarget, setBrowseTarget] = useState<OfficePickerLocation & { more: boolean }>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
-  const operation = useRef<AbortController | null>(null);
   const canBrowse = status?.configured && status.connections.documents.state === 'connected';
   const browseGeneration = useRef(0);
 
   const { device, start, stop } = useOfficeDevice((message, connected) => {
-    setNotice(message);
+    action.setNotice(message);
     if (connected) refresh();
   });
 
-  useEffect(() => () => operation.current?.abort(), []);
   useEffect(() => {
     const resultNotice = readOfficeOAuthNotice();
-    if (resultNotice) setNotice(resultNotice);
+    if (resultNotice) action.setNotice(resultNotice);
+    // Run once on mount to capture OAuth query feedback.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
   useEffect(() => {
     if (canBrowse) return;
     browseGeneration.current++;
@@ -53,65 +53,51 @@ export function useOfficeLearning() {
     setBrowseTarget(undefined);
   }, [canBrowse]);
 
-  async function act(task: (signal: AbortSignal) => Promise<void>) {
-    if (operation.current) return;
-    const controller = new AbortController();
-    operation.current = controller;
-    setBusy(true);
-    setOperationError('');
-    try {
-      await task(controller.signal);
-    } catch (failure) {
-      if (!controller.signal.aborted)
-        setOperationError(failure instanceof Error ? failure.message : '操作失败，请重试。');
-    } finally {
-      operation.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-
   function browse({ kind, path }: OfficePickerLocation, after?: string) {
-    void act(async (signal) => {
-      const generation = browseGeneration.current;
-      setBrowseTarget({ kind, path, more: Boolean(after) });
-      try {
-        const next = await officeLearningApi.browse(kind, path.at(-1)?.id, after);
-        if (signal.aborted || generation !== browseGeneration.current) return;
-        setPicker((previous) => {
-          if (!after || !previous) return { kind, path, page: next };
-          const seen = new Set(previous.page.items.map(({ id }) => id));
-          return {
-            kind,
-            path,
-            page: {
-              items: [...previous.page.items, ...next.items.filter(({ id }) => !seen.has(id))],
-              next: next.next,
-            },
-          };
-        });
-      } finally {
-        if (!signal.aborted) setBrowseTarget(undefined);
-      }
-    });
+    void action.run(
+      async (signal) => {
+        const generation = browseGeneration.current;
+        setBrowseTarget({ kind, path, more: Boolean(after) });
+        try {
+          const next = await officeLearningApi.browse(kind, path.at(-1)?.id, after);
+          if (signal.aborted || generation !== browseGeneration.current) return;
+          setPicker((previous) => {
+            if (!after || !previous) return { kind, path, page: next };
+            const seen = new Set(previous.page.items.map(({ id }) => id));
+            return {
+              kind,
+              path,
+              page: {
+                items: [...previous.page.items, ...next.items.filter(({ id }) => !seen.has(id))],
+                next: next.next,
+              },
+            };
+          });
+        } finally {
+          if (!signal.aborted) setBrowseTarget(undefined);
+        }
+      },
+      { preserveFeedback: true },
+    );
   }
 
   function add(candidate: RootPage['items'][number]) {
-    void act(async (signal) => {
+    void action.run(async (signal) => {
       await officeLearningApi.add(candidate.selection);
       if (signal.aborted) return;
-      setNotice(`已选择「${candidate.title}」，后台将检查此范围。`);
+      action.setNotice(`已选择「${candidate.title}」，后台将检查此范围。`);
       refresh();
     });
   }
 
   function confirm(change: Confirmation) {
-    void act(async (signal) => {
+    void action.run(async (signal) => {
       if (change.type === 'disconnect') {
         if (device?.purpose === change.purpose) stop();
         const result = await officeLearningApi.disconnect(change.purpose);
         if (signal.aborted) return;
         if (change.purpose === 'documents') setPicker(undefined);
-        setNotice(
+        action.setNotice(
           result.upstreamRevoked === false
             ? 'Along 已断开并停止使用此来源，但未能确认飞书端撤销。若要撤销飞书侧授权，请在飞书授权管理中操作。'
             : `已断开${purposeLabel[change.purpose]}。`,
@@ -119,7 +105,7 @@ export function useOfficeLearning() {
       } else {
         await officeLearningApi.remove(change.id);
         if (signal.aborted) return;
-        setNotice(`已移出「${change.title}」，不再使用仅由此范围支持的资料。`);
+        action.setNotice(`已移出「${change.title}」，不再使用仅由此范围支持的资料。`);
       }
       setConfirmation(undefined);
       refresh();
@@ -127,18 +113,17 @@ export function useOfficeLearning() {
   }
 
   function startDevice(purpose: Purpose) {
-    setOperationError('');
-    setNotice('');
+    action.clearFeedback();
     void start(purpose);
   }
 
   function cancelDevice() {
     stop();
-    setNotice('已取消等待验证码授权。');
+    action.setNotice('已取消等待验证码授权。');
   }
 
   function authorize(purpose: Purpose) {
-    void act(async (signal) => {
+    void action.run(async (signal) => {
       stop();
       const { authorizationUrl } = await officeLearningApi.authorize(purpose);
       if (!signal.aborted) window.location.assign(authorizationUrl);
@@ -151,9 +136,9 @@ export function useOfficeLearning() {
     statusLoading,
     statusEpoch,
     refresh,
-    operationError,
-    notice,
-    busy,
+    operationError: action.error ?? '',
+    notice: action.notice ?? '',
+    busy: action.busy,
     device,
     startDevice,
     cancelDevice,

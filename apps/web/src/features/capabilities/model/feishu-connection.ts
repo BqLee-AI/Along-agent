@@ -1,38 +1,37 @@
-import { z } from 'zod';
 import { readCsrfToken } from '@/shared/http/client';
+import type { ApiClient, EdenData } from '@/shared/http/eden';
 
 const base = '/api/v1/office/feishu/bot';
-const status = z.object({
-  data: z.discriminatedUnion('state', [
-    z.object({ state: z.literal('idle') }),
-    z.object({ state: z.literal('preparing') }),
-    z.object({ state: z.literal('failed') }),
-    z.object({ state: z.literal('other_session') }),
-    z.object({
-      state: z.literal('waiting'),
-      scan: z.object({
-        url: z.string().refine((value) => {
-          const target = URL.parse(value);
-          return (
-            target?.origin === 'https://open.feishu.cn' &&
-            target.pathname === '/page/launcher' &&
-            !target.username &&
-            !target.password
-          );
-        }),
-        qr: z.string().regex(/^data:image\/png;base64,[A-Za-z0-9+/=]+$/),
-      }),
-    }),
-    z.object({ state: z.literal('connected'), name: z.string() }),
-  ]),
-});
 
-export type FeishuBotStatus = z.infer<typeof status>['data'];
+export type FeishuBotStatus = EdenData<ApiClient['api']['v1']['office']['feishu']['bot']['get']>;
 export type FeishuBotAction = 'scan' | 'cancel' | 'disconnect';
+
+const PNG_DATA_URL = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
+
+function assertFeishuBotStatus(data: unknown): FeishuBotStatus {
+  if (!data || typeof data !== 'object' || !('state' in data)) {
+    throw new Error('飞书机器人状态格式无效。');
+  }
+  const value = data as FeishuBotStatus;
+  if (value.state === 'waiting') {
+    const target = URL.parse(value.scan?.url ?? '');
+    if (
+      target?.origin !== 'https://open.feishu.cn' ||
+      target.pathname !== '/page/launcher' ||
+      target.username ||
+      target.password ||
+      !PNG_DATA_URL.test(value.scan?.qr ?? '')
+    ) {
+      throw new Error('飞书扫码链接校验失败。');
+    }
+  }
+  return value;
+}
 
 async function readStatus(response: Response, message: string): Promise<FeishuBotStatus> {
   if (!response.ok) throw new Error(message);
-  return status.parse(await response.json()).data;
+  const body = (await response.json()) as { data?: unknown };
+  return assertFeishuBotStatus(body?.data);
 }
 
 export async function readFeishuBotStatus(signal: AbortSignal) {
@@ -42,12 +41,13 @@ export async function readFeishuBotStatus(signal: AbortSignal) {
   );
 }
 
-export async function changeFeishuBotConnection(action: FeishuBotAction) {
-  const csrf = await readCsrfToken();
+export async function changeFeishuBotConnection(action: FeishuBotAction, signal?: AbortSignal) {
+  const csrf = await readCsrfToken(signal);
   return readStatus(
     await fetch(`${base}/${action}`, {
       method: 'POST',
       headers: { 'x-csrf-token': csrf },
+      signal,
     }),
     '操作失败，请重试。',
   );

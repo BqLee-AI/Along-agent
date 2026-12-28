@@ -1,14 +1,15 @@
 'use client';
 
-import { useEffect, useId, useRef, type FormEvent } from 'react';
+import { useId, useRef, type FormEvent } from 'react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
 import { Textarea } from '@lorelum/lumen-ui/components/textarea';
 import { ExternalLink } from 'lucide-react';
-import WorkspaceLink from '@/shell/view/workspace-link';
-import { ErrorNotice, PageHeading } from '@/shared/ui/page';
+import { ErrorNotice } from '@/shared/ui/page';
 import { useTencentDocs } from '../viewmodel/use-tencent-docs';
+import { ConnectorPageShell, SecretPasswordInput } from './connector-shell';
+import { TencentSpacePicker } from './tencent-docs-onboarding-dialog';
 
 const pendingText = {
   status: '正在查看连接状态…',
@@ -37,14 +38,6 @@ export function TencentDocsConnectionScreen() {
     receipts &&
     [...receipts].filter(([sourceId]) => pending !== 'create' || sourceId !== source?.document.id);
 
-  useEffect(() => {
-    function clearTokenInput() {
-      if (tokenInput.current) tokenInput.current.value = '';
-    }
-    window.addEventListener('pagehide', clearTokenInput);
-    return () => window.removeEventListener('pagehide', clearTokenInput);
-  }, []);
-
   function listSpaces(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const token = tokenInput.current?.value ?? '';
@@ -53,27 +46,15 @@ export function TencentDocsConnectionScreen() {
   }
 
   return (
-    <div className="w-full min-w-0 max-w-2xl space-y-5">
-      <PageHeading
-        title="腾讯文档"
-        description="连接一个文档空间，搜索会议原文并在同一空间创建在线纪要。"
-      />
-      <Button
-        render={<WorkspaceLink href="/connectors" />}
-        nativeButton={false}
-        role="link"
-        variant="clear"
-        size="sm"
-        className={touch}
-      >
-        返回连接应用
-      </Button>
-      {error && <ErrorNotice message={error} />}
-      {pending && (
-        <p className={help} role="status">
-          {pendingText[pending]}
-        </p>
-      )}
+    <ConnectorPageShell
+      title="腾讯文档"
+      description="连接一个文档空间，搜索会议原文并在同一空间创建在线纪要。"
+      showBack
+      backClassName={touch}
+      maxWidthClassName="max-w-2xl"
+      error={error || null}
+      pendingText={pending ? pendingText[pending] : null}
+    >
       {connection === null && !busy && (
         <Button
           type="button"
@@ -84,6 +65,7 @@ export function TencentDocsConnectionScreen() {
           重新查看连接状态
         </Button>
       )}
+
       {connection?.connected === false && !vm.listingSpaces && (
         <form method="post" onSubmit={listSpaces} className={section}>
           <h2 className={heading}>连接空间</h2>
@@ -98,103 +80,32 @@ export function TencentDocsConnectionScreen() {
               获取腾讯文档个人令牌（在新标签页打开）
             </a>
           </p>
-          <Input
+          <SecretPasswordInput
             id={`${id}-token`}
-            ref={tokenInput}
-            type="password"
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
+            inputRef={tokenInput}
             required
             maxLength={8192}
             disabled={busy}
-            aria-describedby={`${id}-token-help`}
-            className={touch}
-            variant="glass"
+            ariaDescribedBy={`${id}-token-help`}
+            showLabel="显示个人令牌"
+            hideLabel="隐藏个人令牌"
+            clearOnPageHide
           />
           <Button type="submit" variant="solid" className={touch} disabled={busy}>
             列出空间
           </Button>
         </form>
       )}
+
       {connection?.connected === false && vm.listingSpaces && (
         <section className={section} aria-labelledby={`${id}-space-heading`}>
           <h2 className={heading} id={`${id}-space-heading`}>
             选择腾讯文档空间
           </h2>
-          {vm.spaces && vm.spaces.options.length === 0 && (
-            <p className={help} role="status">
-              {vm.spaces.nextPage === null
-                ? '没有找到可访问的空间。请检查令牌或腾讯文档空间权限。'
-                : '已加载的页面中暂无可访问的空间，还有下一页。'}
-            </p>
-          )}
-          {!!vm.spaces?.options.length && (
-            <fieldset disabled={busy} className="min-w-0 space-y-2">
-              <legend className="sr-only">可访问的腾讯文档空间</legend>
-              {vm.spaces.options.map((space) => (
-                <label
-                  key={space.id}
-                  className="flex min-h-11 items-center gap-3 rounded-lg border border-separator px-3 py-2 text-sm"
-                >
-                  <input
-                    type="radio"
-                    name={`${id}-space`}
-                    className="size-4 shrink-0"
-                    checked={vm.selectedSpace?.id === space.id}
-                    onChange={() => vm.setSpaceId(space.id)}
-                  />
-                  <span className="min-w-0 [overflow-wrap:anywhere]">{space.title}</span>
-                </label>
-              ))}
-            </fieldset>
-          )}
-          <div className="flex flex-wrap gap-2">
-            {!!vm.spaces?.options.length && (
-              <Button
-                type="button"
-                variant="solid"
-                className={touch}
-                disabled={busy || !vm.selectedSpace}
-                onClick={vm.connect}
-              >
-                确认连接
-              </Button>
-            )}
-            {vm.spaces?.nextPage != null && (
-              <Button
-                type="button"
-                variant="glass"
-                className={touch}
-                disabled={busy}
-                onClick={() => vm.loadSpaces(undefined, true)}
-              >
-                加载下一页
-              </Button>
-            )}
-            {(!vm.spaces || vm.spaces.nextPage === null || !!error) && (
-              <Button
-                type="button"
-                variant="glass"
-                className={touch}
-                disabled={busy}
-                onClick={() => vm.loadSpaces()}
-              >
-                重新列出空间
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="clear"
-              className={touch}
-              disabled={busy}
-              onClick={vm.editToken}
-            >
-              修改令牌
-            </Button>
-          </div>
+          <TencentSpacePicker idPrefix={id} vm={vm} mode="page" />
         </section>
       )}
+
       {connection?.connected && (
         <>
           <section
@@ -215,6 +126,7 @@ export function TencentDocsConnectionScreen() {
               断开连接
             </Button>
           </section>
+
           {!!visibleReceipts?.length && (
             <section className={section} aria-labelledby={`${id}-receipts-heading`}>
               <h2 className={heading} id={`${id}-receipts-heading`}>
@@ -260,6 +172,7 @@ export function TencentDocsConnectionScreen() {
               </ul>
             </section>
           )}
+
           <section className={section} aria-labelledby={`${id}-search-heading`}>
             <h2 className={heading} id={`${id}-search-heading`}>
               查找会议文档
@@ -337,6 +250,7 @@ export function TencentDocsConnectionScreen() {
               </div>
             )}
           </section>
+
           {source && (
             <section className={section} aria-labelledby={`${id}-source-heading`}>
               <h2 className={heading} id={`${id}-source-heading`}>
@@ -383,6 +297,7 @@ export function TencentDocsConnectionScreen() {
               )}
             </section>
           )}
+
           {draft && publication?.kind !== 'created' && (
             <form
               className={section}
@@ -434,6 +349,6 @@ export function TencentDocsConnectionScreen() {
           )}
         </>
       )}
-    </div>
+    </ConnectorPageShell>
   );
 }

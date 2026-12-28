@@ -50,6 +50,14 @@ const fallback: Record<Action, string> = {
 
 const serverReceipts = () => getReceipts(null);
 
+function mergeById<T extends { id: string }>(previous: readonly T[], incoming: readonly T[]): T[] {
+  const map = new Map(previous.map((item) => [item.id, item]));
+  for (const item of incoming) {
+    if (!map.has(item.id)) map.set(item.id, item);
+  }
+  return [...map.values()];
+}
+
 export function useTencentDocs() {
   const request = useRef<AbortController | null>(null);
   const personalToken = useRef<string | null>(null);
@@ -133,17 +141,17 @@ export function useTencentDocs() {
 
   useEffect(() => {
     void loadStatus();
-    function clearTokenAndAbort() {
+    const clearTokenAndAbort = () => {
       personalToken.current = null;
       request.current?.abort();
       request.current = null;
-    }
-    function restore(event: PageTransitionEvent) {
+    };
+    const restore = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
       clearTokenAndAbort();
       replaceBinding(null);
       void loadStatus();
-    }
+    };
     window.addEventListener('pagehide', clearTokenAndAbort);
     window.addEventListener('pageshow', restore);
     return () => {
@@ -157,7 +165,6 @@ export function useTencentDocs() {
   const receiptSnapshot = useCallback(() => getReceipts(revision), [revision]);
   const receipts = useSyncExternalStore(subscribeToReceipts, receiptSnapshot, serverReceipts);
   const publication = source ? receipts?.get(source.document.id) : undefined;
-
   const selectedSpace = spaces?.options.find((space) => space.id === spaceId);
 
   function runForOwner(
@@ -168,7 +175,6 @@ export function useTencentDocs() {
     const { ownerId } = binding;
     void run(action, async (signal) => {
       const csrf = await tencentDocs.csrfForOwner(ownerId, signal);
-      // Use the token from the same /me response that verified this workflow's owner.
       signal.throwIfAborted();
       await task(csrf, signal);
     });
@@ -187,13 +193,13 @@ export function useTencentDocs() {
       }
       const result = await tencentDocs.spaces(credential, page, csrf, signal);
       if (signal.aborted) return;
-      const options = new Map(
-        (append ? (spaces?.options ?? []) : []).map((space) => [space.id, space]),
-      );
-      for (const space of result.spaces) {
-        if (!options.has(space.id)) options.set(space.id, { ...space, page });
-      }
-      setSpaces({ options: [...options.values()], nextPage: result.nextPage });
+      setSpaces({
+        options: mergeById(
+          append ? (spaces?.options ?? []) : [],
+          result.spaces.map((space) => ({ ...space, page })),
+        ),
+        nextPage: result.nextPage,
+      });
     });
   }
 
@@ -238,12 +244,11 @@ export function useTencentDocs() {
       }
       const result = await tencentDocs.search(revision, title, page, csrf, signal);
       if (signal.aborted) return;
-      const previous = append ? (search?.documents ?? []) : [];
-      const documents = new Map(previous.map((item) => [item.id, item]));
-      for (const item of result.documents) {
-        if (!documents.has(item.id)) documents.set(item.id, item);
-      }
-      setSearch({ query: title, documents: [...documents.values()], nextPage: result.nextPage });
+      setSearch({
+        query: title,
+        documents: mergeById(append ? (search?.documents ?? []) : [], result.documents),
+        nextPage: result.nextPage,
+      });
     });
   }
 
@@ -289,9 +294,8 @@ export function useTencentDocs() {
         return;
       }
       if (!settle) return;
-      let url: string;
       try {
-        url = await tencentDocs.create(revision, submittedTitle, markdown, csrf, signal);
+        settle(await tencentDocs.create(revision, submittedTitle, markdown, csrf, signal));
       } catch (failure) {
         if (failure instanceof TencentDocsCreateIndeterminate) {
           settle(null);
@@ -300,7 +304,6 @@ export function useTencentDocs() {
         settle();
         throw failure;
       }
-      settle(url);
     });
   }
 

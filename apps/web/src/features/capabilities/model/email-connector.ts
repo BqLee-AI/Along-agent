@@ -3,7 +3,14 @@ import {
   type EmailWriteGrantView,
   type EmailWriteTlsMode,
 } from '@along/contracts';
-import { ApiReadError, getEnvelope, requireOwnerCsrf, sendEnvelope } from '@/shared/http/client';
+import {
+  ApiReadError,
+  apiErrorReason,
+  getEnvelope,
+  isCsrfMismatch,
+  requireOwnerCsrf,
+  sendEnvelope,
+} from '@/shared/http/client';
 import type { ApiClient, EdenData } from '@/shared/http/eden';
 
 const base = '/api/v1/connectors/email';
@@ -188,57 +195,41 @@ export const EMAIL_ERROR_CODE_LABELS: Readonly<Record<string, string>> = {
   protocol: '上次 IMAP 协议响应异常',
 };
 
-function apiReason(error: ApiReadError): string | null {
-  const details = error.details;
-  if (
-    details &&
-    typeof details === 'object' &&
-    'reason' in details &&
-    typeof details.reason === 'string'
-  ) {
-    return details.reason;
-  }
-  return null;
-}
+const EMAIL_REASON_MESSAGES: Readonly<Record<string, string>> = {
+  EMAIL_BLOCKED_ADDRESS: '邮箱主机地址未通过公网安全校验（禁止连接回环、内网或保留地址）。',
+  EMAIL_TLS_FAILED: 'IMAP TLS 证书或加密升级校验失败。服务端拒绝降级明文传输。',
+  EMAIL_TIMEOUT: '连接 IMAP 服务器超时，请检查主机、端口或网络状态后重试。',
+  EMAIL_FOLDER_UNAVAILABLE: '所选文件夹不存在或无只读打开权限，请重新读取文件夹列表后再确认。',
+  EMAIL_TARGET_CHANGE_REQUIRES_CREDENTIAL:
+    '修改邮箱地址、主机、端口或加密模式时，必须显式提供新的授权码。',
+  EMAIL_CONNECTION_CHANGED: '邮箱连接配置已变更，请刷新当前状态后再操作。',
+  EMAIL_WRITE_GRANT_CHANGED: 'SMTP 发信配置已变更，请刷新当前状态后再操作。',
+  SMTP_IDENTITY_MISMATCH: '发件身份必须与所属邮箱连接的地址一致。',
+  SMTP_AUTH_FAILED: 'SMTP 认证失败，请检查发件身份和授权码。',
+  SMTP_TLS_FAILED: 'SMTP TLS 证书或加密升级校验失败，已拒绝明文降级。',
+  SMTP_TIMEOUT: '连接 SMTP 服务器超时，请检查主机、端口或网络状态后重试。',
+  SMTP_CONNECTION_FAILED: '无法连接到 SMTP 服务器，请检查配置后重试。',
+};
 
-class EmailSessionChanged extends Error {}
+export class EmailSessionChanged extends Error {}
 
 export function isEmailSessionChanged(error: unknown): boolean {
-  return (
-    error instanceof EmailSessionChanged ||
-    (error instanceof ApiReadError && error.status === 403 && apiReason(error) === 'CSRF_MISMATCH')
-  );
+  return error instanceof EmailSessionChanged || isCsrfMismatch(error);
 }
 
 export function emailConnectorError(error: unknown, fallback: string): string {
   if (error instanceof EmailSessionChanged) return error.message;
   if (error instanceof ApiReadError) {
-    const reason = apiReason(error);
-    if (reason === 'EMAIL_BLOCKED_ADDRESS')
-      return '邮箱主机地址未通过公网安全校验（禁止连接回环、内网或保留地址）。';
-    if (reason === 'EMAIL_AUTH_FAILED')
+    const reason = apiErrorReason(error);
+    if (reason === 'EMAIL_AUTH_FAILED') {
       return (
         error.publicMessage ||
         '邮箱登录认证失败。请确认邮箱地址正确，并使用 IMAP 授权码或应用专用密码。'
       );
-    if (reason === 'EMAIL_TLS_FAILED')
-      return 'IMAP TLS 证书或加密升级校验失败。服务端拒绝降级明文传输。';
-    if (reason === 'EMAIL_TIMEOUT')
-      return '连接 IMAP 服务器超时，请检查主机、端口或网络状态后重试。';
-    if (reason === 'EMAIL_FOLDER_UNAVAILABLE')
-      return '所选文件夹不存在或无只读打开权限，请重新读取文件夹列表后再确认。';
-    if (reason === 'EMAIL_TARGET_CHANGE_REQUIRES_CREDENTIAL')
-      return '修改邮箱地址、主机、端口或加密模式时，必须显式提供新的授权码。';
-    if (reason === 'EMAIL_CONNECTION_CHANGED')
-      return '邮箱连接配置已变更，请刷新当前状态后再操作。';
-    if (reason === 'EMAIL_WRITE_GRANT_CHANGED')
-      return 'SMTP 发信配置已变更，请刷新当前状态后再操作。';
-    if (reason === 'SMTP_IDENTITY_MISMATCH') return '发件身份必须与所属邮箱连接的地址一致。';
-    if (reason === 'SMTP_AUTH_FAILED') return 'SMTP 认证失败，请检查发件身份和授权码。';
-    if (reason === 'SMTP_TLS_FAILED') return 'SMTP TLS 证书或加密升级校验失败，已拒绝明文降级。';
-    if (reason === 'SMTP_TIMEOUT')
-      return '连接 SMTP 服务器超时，请检查主机、端口或网络状态后重试。';
-    if (reason === 'SMTP_CONNECTION_FAILED') return '无法连接到 SMTP 服务器，请检查配置后重试。';
+    }
+    if (reason && Object.hasOwn(EMAIL_REASON_MESSAGES, reason)) {
+      return EMAIL_REASON_MESSAGES[reason]!;
+    }
     if (error.publicMessage) return error.publicMessage;
   }
   return fallback;
@@ -248,27 +239,15 @@ const onUnauthorized = (): never => {
   throw new EmailSessionChanged('请先登录 Along。');
 };
 
-function csrfForOwner(ownerId: string, signal?: AbortSignal): Promise<string> {
-  return requireOwnerCsrf(ownerId, signal, (msg) => new EmailSessionChanged(msg));
-}
-
-function postJson<T>(path: string, body: object, csrf: string, signal?: AbortSignal) {
-  return sendEnvelope<T>(path, {
-    method: 'POST',
-    csrf,
-    body,
-    signal,
-    redirect: 'error',
-    onUnauthorized,
-  });
-}
+const postJson = <T>(path: string, body: object, csrf: string, signal?: AbortSignal) =>
+  sendEnvelope<T>(path, { method: 'POST', csrf, body, signal, redirect: 'error', onUnauthorized });
 
 export const emailConnectorApi = {
-  csrfForOwner,
-  list(signal?: AbortSignal): Promise<EmailConnectionList> {
-    return getEnvelope<EmailConnectionList>(base, signal, { onUnauthorized });
-  },
-  probeCredentials(
+  csrfForOwner: (ownerId: string, signal?: AbortSignal) =>
+    requireOwnerCsrf(ownerId, signal, (msg) => new EmailSessionChanged(msg)),
+  list: (signal?: AbortSignal) =>
+    getEnvelope<EmailConnectionList>(base, signal, { onUnauthorized }),
+  probeCredentials: (
     input: {
       emailAddress: string;
       imapHost: string;
@@ -278,23 +257,21 @@ export const emailConnectorApi = {
     },
     csrf: string,
     signal?: AbortSignal,
-  ) {
-    return postJson<{ ok: true; folders: EmailDiscoveredFolder[] }>(
+  ) =>
+    postJson<{ ok: true; folders: EmailDiscoveredFolder[] }>(
       `${base}/probe`,
       { mode: 'credentials', ...input },
       csrf,
       signal,
-    );
-  },
-  probeSaved(connectionId: string, revision: string, csrf: string, signal?: AbortSignal) {
-    return postJson<{ ok: true; folders: EmailDiscoveredFolder[] }>(
+    ),
+  probeSaved: (connectionId: string, revision: string, csrf: string, signal?: AbortSignal) =>
+    postJson<{ ok: true; folders: EmailDiscoveredFolder[] }>(
       `${base}/probe`,
       { mode: 'saved', connectionId, revision },
       csrf,
       signal,
-    );
-  },
-  create(
+    ),
+  create: (
     input: {
       label?: string;
       emailAddress: string;
@@ -308,10 +285,8 @@ export const emailConnectorApi = {
     },
     csrf: string,
     signal?: AbortSignal,
-  ) {
-    return postJson<EmailConnectionView>(base, input, csrf, signal);
-  },
-  update(
+  ) => postJson<EmailConnectionView>(base, input, csrf, signal),
+  update: (
     id: string,
     input: {
       revision: string;
@@ -327,23 +302,16 @@ export const emailConnectorApi = {
     },
     csrf: string,
     signal?: AbortSignal,
-  ) {
-    return postJson<EmailConnectionView>(
-      `${base}/${encodeURIComponent(id)}/update`,
-      input,
-      csrf,
-      signal,
-    );
-  },
-  disableRead(id: string, revision: string, csrf: string, signal?: AbortSignal) {
-    return postJson<{ disabled: true; id: string }>(
+  ) =>
+    postJson<EmailConnectionView>(`${base}/${encodeURIComponent(id)}/update`, input, csrf, signal),
+  disableRead: (id: string, revision: string, csrf: string, signal?: AbortSignal) =>
+    postJson<{ disabled: true; id: string }>(
       `${base}/${encodeURIComponent(id)}/disable-read`,
       { revision },
       csrf,
       signal,
-    );
-  },
-  probeWriteCredentials(
+    ),
+  probeWriteCredentials: (
     id: string,
     input: {
       senderAddress: string;
@@ -354,23 +322,21 @@ export const emailConnectorApi = {
     },
     csrf: string,
     signal?: AbortSignal,
-  ) {
-    return postJson<{ ok: true }>(
+  ) =>
+    postJson<{ ok: true }>(
       `${base}/${encodeURIComponent(id)}/write/probe`,
       { mode: 'credentials', ...input },
       csrf,
       signal,
-    );
-  },
-  probeWriteSaved(id: string, revision: string, csrf: string, signal?: AbortSignal) {
-    return postJson<{ ok: true }>(
+    ),
+  probeWriteSaved: (id: string, revision: string, csrf: string, signal?: AbortSignal) =>
+    postJson<{ ok: true }>(
       `${base}/${encodeURIComponent(id)}/write/probe`,
       { mode: 'saved', revision },
       csrf,
       signal,
-    );
-  },
-  async saveWrite(
+    ),
+  saveWrite: async (
     id: string,
     input: {
       revision?: string;
@@ -382,25 +348,22 @@ export const emailConnectorApi = {
     },
     csrf: string,
     signal?: AbortSignal,
-  ) {
-    return EmailWriteGrantViewSchema.parse(
+  ) =>
+    EmailWriteGrantViewSchema.parse(
       await postJson(`${base}/${encodeURIComponent(id)}/write`, input, csrf, signal),
-    );
-  },
-  revokeWrite(id: string, revision: string, csrf: string, signal?: AbortSignal) {
-    return postJson<{ revoked: true; connectionId: string }>(
+    ),
+  revokeWrite: (id: string, revision: string, csrf: string, signal?: AbortSignal) =>
+    postJson<{ revoked: true; connectionId: string }>(
       `${base}/${encodeURIComponent(id)}/write/revoke`,
       { revision },
       csrf,
       signal,
-    );
-  },
-  disconnect(id: string, revision: string, csrf: string, signal?: AbortSignal) {
-    return postJson<{ disconnected: true; id: string }>(
+    ),
+  disconnect: (id: string, revision: string, csrf: string, signal?: AbortSignal) =>
+    postJson<{ disconnected: true; id: string }>(
       `${base}/${encodeURIComponent(id)}/disconnect`,
       { revision },
       csrf,
       signal,
-    );
-  },
+    ),
 };

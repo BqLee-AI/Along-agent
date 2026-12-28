@@ -1,14 +1,11 @@
-import type { ModelSelection } from '@along/contracts';
 import { z } from 'zod';
-import { readEnvelope } from '@/shared/http/client';
-import { api, writeOptions } from '@/shared/http/eden';
-import { MeSchema } from '@/shared/session/identity';
+import { readEnvelope, readWriteOptions } from '@/shared/http/client';
+import { api, type ApiClient, type EdenData } from '@/shared/http/eden';
 
-export async function memoryWriteOptions(signal: AbortSignal) {
-  const me = MeSchema.parse(await readEnvelope(await api.api.v1.me.get({ fetch: { signal } })));
-  if (!me.csrf_token) throw new Error('当前会话没有 CSRF 凭据，请重新登录。');
-  return writeOptions(me.csrf_token, signal);
-}
+type AccountMemoryRoutes = ApiClient['api']['v1']['memories']['account'];
+
+export const memoryWriteOptions = (signal: AbortSignal) =>
+  readWriteOptions(signal, { requireToken: true });
 
 export const accountCategories = {
   project: '项目',
@@ -113,41 +110,9 @@ export async function searchUnifiedMemories(
   return searchResponseSchema.parse(await readEnvelope(response));
 }
 
-export type AccountMemorySettings = {
-  revision: number;
-  chat: boolean;
-  office: boolean;
-  binding: (ModelSelection & { version_id: string }) | null;
-};
-export type AccountMemoryTopic = {
-  id: string;
-  revision: number;
-  status: 'available' | 'withdrawn' | 'unavailable';
-  topic: Pick<AccountMemoryFields, 'category' | 'title'> | null;
-};
-export type AccountMemoryDetail = {
-  id: string;
-  revision: number;
-  revisions: {
-    revision: number;
-    createdAt: string;
-    status: AccountMemoryTopic['status'];
-    disclosureScope: AccountMemoryDisclosureScope;
-    fields: AccountMemoryFields | null;
-    evidence: (
-      | { kind: 'chat'; conversationId: string; messageId: string; observedAt: string }
-      | { kind: 'webpage'; title: string; url: string; observedAt: string }
-      | {
-          kind: 'office';
-          sourceId: string;
-          version: string;
-          paragraphIds: string[];
-          observedAt: string;
-          document: { title: string; url: string | null } | null;
-        }
-    )[];
-  }[];
-};
+export type AccountMemorySettings = EdenData<AccountMemoryRoutes['settings']['get']>;
+export type AccountMemoryTopic = EdenData<AccountMemoryRoutes['get']>['items'][number];
+export type AccountMemoryDetail = EdenData<ReturnType<AccountMemoryRoutes['items']>['get']>;
 
 export async function readAccountTopics(
   cursor: string | null,

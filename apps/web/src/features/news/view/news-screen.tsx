@@ -1,19 +1,18 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Checkbox } from '@lorelum/lumen-ui/components/checkbox';
 import { Switch } from '@lorelum/lumen-ui/components/switch';
-import WorkspaceLink from '@/shell/view/workspace-link';
+import { useAppQuery } from '@/shared/http/query-client';
+import { useCsrfMutation } from '@/shared/http/use-action';
 import { EmptyState, ErrorNotice, PageHeading } from '@/shared/ui/page';
+import WorkspaceLink from '@/shell/view/workspace-link';
 import {
   readEditions,
-  readNewsCsrf,
   readSubscription,
   readWechat,
   writeSubscription,
-  type Edition,
   type Subscription,
 } from '../model/news-api';
 import { EditionStatuses } from './edition-statuses';
@@ -78,45 +77,33 @@ const cities = [
 const linkClass =
   'inline-flex min-h-11 items-center text-brand-ink underline focus-visible:outline-2 focus-visible:outline-ring';
 
+const errMsg = (error: unknown, fallback: string) =>
+  error instanceof Error ? error.message : fallback;
+
 export function NewsScreen() {
-  const [settings, setSettings] = useState<{
-    subscription: Subscription;
-    bindingId: string | null;
-  }>();
-  const [settingsError, setSettingsError] = useState('');
-  const [settingsRevision, setSettingsRevision] = useState(0);
-  const [editions, setEditions] = useState<Edition[]>();
-  const [editionsError, setEditionsError] = useState('');
-  const [editionsRevision, setEditionsRevision] = useState(0);
+  const settingsQuery = useAppQuery({
+    queryKey: ['news', 'settings'],
+    queryFn: async ({ signal }) => {
+      const [subscription, binding] = await Promise.all([
+        readSubscription(signal),
+        readWechat(signal),
+      ]);
+      return { subscription, bindingId: binding.binding_id };
+    },
+  });
+  const editionsQuery = useAppQuery({
+    queryKey: ['news', 'editions'],
+    queryFn: ({ signal }) => readEditions(signal).then(({ items }) => items),
+  });
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void Promise.all([readSubscription(controller.signal), readWechat(controller.signal)]).then(
-      ([subscription, binding]) => {
-        if (!controller.signal.aborted)
-          setSettings({ subscription, bindingId: binding.binding_id });
-      },
-      (failure) => {
-        if (!controller.signal.aborted)
-          setSettingsError(failure instanceof Error ? failure.message : '无法读取订阅设置。');
-      },
-    );
-    return () => controller.abort();
-  }, [settingsRevision]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void readEditions(controller.signal).then(
-      ({ items }) => {
-        if (!controller.signal.aborted) setEditions(items);
-      },
-      (failure) => {
-        if (!controller.signal.aborted)
-          setEditionsError(failure instanceof Error ? failure.message : '无法读取历史简报。');
-      },
-    );
-    return () => controller.abort();
-  }, [editionsRevision]);
+  const settings = settingsQuery.data;
+  const settingsError = settingsQuery.isError
+    ? errMsg(settingsQuery.error, '无法读取订阅设置。')
+    : '';
+  const editions = editionsQuery.data;
+  const editionsError = editionsQuery.isError
+    ? errMsg(editionsQuery.error, '无法读取历史简报。')
+    : '';
 
   return (
     <div className="mx-auto w-full min-w-0 max-w-3xl space-y-6 [overflow-wrap:anywhere]">
@@ -140,10 +127,7 @@ export function NewsScreen() {
               type="button"
               variant="glass"
               color="default"
-              onClick={() => {
-                setSettingsError('');
-                setSettingsRevision((value) => value + 1);
-              }}
+              onClick={() => void settingsQuery.refetch()}
             >
               重新读取设置
             </Button>
@@ -165,10 +149,7 @@ export function NewsScreen() {
               type="button"
               variant="glass"
               color="default"
-              onClick={() => {
-                setEditionsError('');
-                setEditionsRevision((value) => value + 1);
-              }}
+              onClick={() => void editionsQuery.refetch()}
             >
               重新读取历史
             </Button>
@@ -213,69 +194,54 @@ function SubscriptionForm({
   const [topics, setTopics] = useState(initial.topics);
   const [region, setRegion] = useState(initial.region);
   const [draftTopic, setDraftTopic] = useState('');
+  const [enabled, setEnabled] = useState(initial.enabled);
+  const [timezone, setTimezone] = useState(initial.timezone_id);
+  const [saved, setSaved] = useState(false);
+
+  const mutation = useCsrfMutation({
+    missingSessionMessage: '请重新登录 Along。',
+    formatError: (err, fallback) => errMsg(err, fallback ?? '无法保存订阅设置。'),
+  });
+
   const topic = draftTopic.trim();
   const availableTopics = [...new Set([...topicChoices, ...initial.topics, ...topics])];
   const selectedTopics = topic && !topics.includes(topic) ? [...topics, topic] : topics;
-  const [enabled, setEnabled] = useState(initial.enabled);
-  const [timezone, setTimezone] = useState(initial.timezone_id);
-  const [error, setError] = useState('');
-  const [saved, setSaved] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), []);
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (request.current) return;
-    setError('');
+    if (mutation.busy) return;
+    mutation.setError(null);
     setSaved(false);
-    if (enabled && !currentBinding) {
-      setError('请先绑定微信。');
-      return;
-    }
-    if (enabled && !timezone) {
-      setError('请先设置账户时区。');
-      return;
-    }
+    if (enabled && !currentBinding) return mutation.setError('请先绑定微信。');
+    if (enabled && !timezone) return mutation.setError('请先设置账户时区。');
     const selectedRegion = region?.trim() || null;
-    if (selectedTopics.length > maxTopics) {
-      setError(`最多可选择 ${maxTopics} 个主题。`);
-      return;
-    }
-    if (enabled && !selectedTopics.length && !selectedRegion) {
-      setError('请至少选择一个关注主题或地区。');
-      return;
-    }
-    const controller = new AbortController();
-    request.current = controller;
-    const { signal } = controller;
-    setSaving(true);
-    try {
-      const csrf = await readNewsCsrf(signal);
-      const result = await writeSubscription(
-        { topics: selectedTopics, region: selectedRegion, enabled, binding_id: currentBinding },
-        csrf,
-        signal,
-      );
-      if (signal.aborted) return;
-      setTopics(result.topics);
-      setDraftTopic('');
-      setRegion(result.region);
-      setEnabled(result.enabled);
-      setTimezone(result.timezone_id);
-      setSaved(true);
-    } catch (failure) {
-      if (!signal.aborted)
-        setError(failure instanceof Error ? failure.message : '无法保存订阅设置。');
-    } finally {
-      request.current = null;
-      if (!signal.aborted) setSaving(false);
-    }
+    if (selectedTopics.length > maxTopics)
+      return mutation.setError(`最多可选择 ${maxTopics} 个主题。`);
+    if (enabled && !selectedTopics.length && !selectedRegion)
+      return mutation.setError('请至少选择一个关注主题或地区。');
+
+    void mutation.mutate(
+      async (csrf, signal) => {
+        const result = await writeSubscription(
+          { topics: selectedTopics, region: selectedRegion, enabled, binding_id: currentBinding },
+          csrf,
+          signal,
+        );
+        if (signal.aborted) return;
+        setTopics(result.topics);
+        setDraftTopic('');
+        setRegion(result.region);
+        setEnabled(result.enabled);
+        setTimezone(result.timezone_id);
+        setSaved(true);
+      },
+      { fallbackError: '无法保存订阅设置。' },
+    );
   }
 
   return (
-    <form onSubmit={(event) => void submit(event)}>
-      <fieldset disabled={saving} className="space-y-5">
+    <form onSubmit={submit}>
+      <fieldset disabled={mutation.busy} className="space-y-5">
         <fieldset className="min-w-0">
           <legend className="text-sm font-medium">
             关注主题{' '}
@@ -284,12 +250,12 @@ function SubscriptionForm({
             </span>
           </legend>
           <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {availableTopics.map((topic, index) => {
-              const checked = topics.includes(topic);
+            {availableTopics.map((item, index) => {
+              const checked = topics.includes(item);
               const id = `news-topic-${index}`;
               return (
                 <label
-                  key={topic}
+                  key={item}
                   htmlFor={id}
                   className={`flex min-h-11 min-w-0 items-center gap-2 rounded-control border px-3 text-sm ${
                     checked
@@ -300,15 +266,15 @@ function SubscriptionForm({
                   <Checkbox
                     id={id}
                     checked={checked}
-                    disabled={saving || (!checked && topics.length >= maxTopics)}
+                    disabled={mutation.busy || (!checked && topics.length >= maxTopics)}
                     onCheckedChange={(next) => {
-                      setTopics((previous) =>
-                        next ? [...previous, topic] : previous.filter((item) => item !== topic),
+                      setTopics((prev) =>
+                        next ? [...prev, item] : prev.filter((x) => x !== item),
                       );
                       setSaved(false);
                     }}
                   />
-                  <span className="min-w-0 wrap-anywhere">{topic}</span>
+                  <span className="min-w-0 wrap-anywhere">{item}</span>
                 </label>
               );
             })}
@@ -342,7 +308,7 @@ function SubscriptionForm({
         </fieldset>
         <RegionPicker
           region={region}
-          disabled={saving}
+          disabled={mutation.busy}
           onChange={(value) => {
             setRegion(value);
             setSaved(false);
@@ -381,16 +347,16 @@ function SubscriptionForm({
             id="news-enabled"
             color="success"
             checked={enabled}
-            disabled={saving}
+            disabled={mutation.busy}
             onCheckedChange={(value) => {
               setEnabled(value);
               setSaved(false);
             }}
           />
         </label>
-        {error ? <ErrorNotice message={error} /> : null}
-        <Button type="submit" color="primary" disabled={saving}>
-          {saving ? '正在保存…' : '保存订阅'}
+        {mutation.error ? <ErrorNotice message={mutation.error} /> : null}
+        <Button type="submit" color="primary" disabled={mutation.busy}>
+          {mutation.busy ? '正在保存…' : '保存订阅'}
         </Button>
         <p role="status" className="text-sm text-secondary-foreground" hidden={!saved}>
           {saved ? '订阅设置已保存。' : ''}

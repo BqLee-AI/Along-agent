@@ -5,96 +5,92 @@ import {
   DocumentApprovalDetailSchema,
   ExternalActionApprovalDetailSchema,
 } from '@along/contracts';
-import { apiGet } from '@/shared/http/server';
-import { pageReturnTo } from '@/shared/session/navigation';
-import type { PageQuery } from '@/shared/session/navigation';
+import { readServerEnvelope } from '@/shared/http/server';
+import { pageReturnTo, type PageQuery } from '@/shared/session/navigation';
 import { MeSchema } from '@/shared/session/identity';
 import { ApprovalPageSchema, approvalFilter } from './approval';
 
 export async function readApprovals(query: PageQuery) {
   const status = approvalFilter(query.status);
-  const result = await apiGet(
+  const result = await readServerEnvelope(
     (api) => api.api.v1.approvals.get({ query: { status, limit: '50' } }),
-    pageReturnTo('/approvals', query),
+    {
+      returnTo: pageReturnTo('/approvals', query),
+      schema: ApprovalPageSchema,
+      invalidMessage: '提醒确认响应无法核验，未将错误当作空列表。',
+    },
   );
-  const parsed = result.ok ? ApprovalPageSchema.safeParse(result.data) : null;
   return {
     status,
-    initial: parsed?.success ? parsed.data : null,
-    initialError: !result.ok
-      ? result.message
-      : parsed && !parsed.success
-        ? '提醒确认响应无法核验，未将错误当作空列表。'
-        : null,
+    initial: result.ok ? result.data : null,
+    initialError: result.ok ? null : result.message,
   };
 }
 
-export async function readReminderApproval(id: string, query: PageQuery) {
-  const returnTo = pageReturnTo(`/approvals/${encodeURIComponent(id)}`, query);
+async function readApprovalPage<T extends { approval_id: string }>(
+  path: string,
+  id: string,
+  query: PageQuery,
+  call: Parameters<typeof readServerEnvelope>[0],
+  schema: { safeParse(input: unknown): { success: true; data: T } | { success: false } },
+  invalidMessage: string,
+) {
+  const returnTo = pageReturnTo(`${path}/${encodeURIComponent(id)}`, query);
   const [result, identity] = await Promise.all([
-    apiGet((api) => api.api.v1.approvals({ id: encodeURIComponent(id) }).get(), returnTo),
-    apiGet((api) => api.api.v1.me.get(), returnTo),
+    readServerEnvelope<T>(call, {
+      returnTo,
+      schema,
+      validate: (d) => d.approval_id === id,
+      invalidMessage,
+    }),
+    readServerEnvelope((api) => api.api.v1.me.get(), {
+      returnTo,
+      schema: MeSchema,
+      invalidMessage: '身份响应无法核验。',
+    }),
   ]);
-  const parsed = result.ok ? ApprovalDetailSchema.safeParse(result.data) : null;
-  const me = identity.ok ? MeSchema.safeParse(identity.data) : null;
-  const detail = parsed?.success && parsed.data.approval_id === id ? parsed.data : null;
   return {
     returnTo,
-    detail,
-    error: !result.ok
-      ? result.message
-      : !detail
-        ? '冻结确认内容无法核验，未开放任何决议操作。'
-        : null,
-    me: me?.success ? me.data : null,
-    identityError: !identity.ok ? identity.message : !me?.success ? '身份响应无法核验。' : null,
+    detail: result.ok ? result.data : null,
+    error: result.ok ? null : result.message,
+    me: identity.ok ? identity.data : null,
+    identityError: identity.ok ? null : identity.message,
   };
 }
+
+export const readReminderApproval = (id: string, query: PageQuery) =>
+  readApprovalPage(
+    '/approvals',
+    id,
+    query,
+    (api) => api.api.v1.approvals({ id: encodeURIComponent(id) }).get(),
+    ApprovalDetailSchema,
+    '冻结确认内容无法核验，未开放任何决议操作。',
+  );
 
 export async function readExternalActionApproval(id: string, query: PageQuery) {
-  const returnTo = pageReturnTo(`/external-action-approvals/${encodeURIComponent(id)}`, query);
-  const [result, identity] = await Promise.all([
-    apiGet(
-      (api) => api.api.v1['external-action-approvals']({ id: encodeURIComponent(id) }).get(),
-      returnTo,
-    ),
-    apiGet((api) => api.api.v1.me.get(), returnTo),
-  ]);
-  const parsed = result.ok ? ExternalActionApprovalDetailSchema.safeParse(result.data) : null;
-  const me = identity.ok ? MeSchema.safeParse(identity.data) : null;
-  const detail =
-    parsed?.success && parsed.data.approval_id === id && me?.success ? parsed.data : null;
+  const page = await readApprovalPage(
+    '/external-action-approvals',
+    id,
+    query,
+    (api) => api.api.v1['external-action-approvals']({ id: encodeURIComponent(id) }).get(),
+    ExternalActionApprovalDetailSchema,
+    '身份或冻结内容无法核验，未开放决议操作。',
+  );
   return {
-    returnTo,
-    detail,
-    me: me?.success ? me.data : null,
-    error: !result.ok
-      ? result.message
-      : !identity.ok
-        ? identity.message
-        : !detail
-          ? '身份或冻结内容无法核验，未开放决议操作。'
-          : null,
+    returnTo: page.returnTo,
+    detail: page.detail && page.me ? page.detail : null,
+    me: page.me,
+    error: page.error ?? page.identityError,
   };
 }
 
-export async function readDocumentApproval(id: string, query: PageQuery) {
-  const returnTo = pageReturnTo(`/document-approvals/${encodeURIComponent(id)}`, query);
-  const [result, identity] = await Promise.all([
-    apiGet(
-      (api) => api.api.v1['document-approvals']({ id: encodeURIComponent(id) }).get(),
-      returnTo,
-    ),
-    apiGet((api) => api.api.v1.me.get(), returnTo),
-  ]);
-  const parsed = result.ok ? DocumentApprovalDetailSchema.safeParse(result.data) : null;
-  const me = identity.ok ? MeSchema.safeParse(identity.data) : null;
-  const detail = parsed?.success && parsed.data.approval_id === id ? parsed.data : null;
-  return {
-    returnTo,
-    detail,
-    error: !result.ok ? result.message : !detail ? '冻结文档正文无法核验，因此不能批准。' : null,
-    me: me?.success ? me.data : null,
-    identityError: !identity.ok ? identity.message : !me?.success ? '身份响应无法核验。' : null,
-  };
-}
+export const readDocumentApproval = (id: string, query: PageQuery) =>
+  readApprovalPage(
+    '/document-approvals',
+    id,
+    query,
+    (api) => api.api.v1['document-approvals']({ id: encodeURIComponent(id) }).get(),
+    DocumentApprovalDetailSchema,
+    '冻结文档正文无法核验，因此不能批准。',
+  );

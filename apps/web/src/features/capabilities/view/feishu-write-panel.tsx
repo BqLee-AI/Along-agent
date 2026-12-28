@@ -3,15 +3,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Button } from '@lorelum/lumen-ui/components/button';
-import { ErrorNotice } from '@/shared/ui/page';
+import { queryKeys, useAppQuery, useAppQueryClient } from '@/shared/http/query-client';
+import { useAsyncAction } from '@/shared/http/use-action';
 import {
   isOfficeWriteSessionChanged,
   officeWriteApi,
   officeWriteError,
   type OfficeWriteDeviceStart,
   type OfficeWritePurpose,
-  type OfficeWriteStatusResponse,
 } from '../model/office-write';
+import { ConnectorWriteGrantPanel, QrScanBlock } from './connector-shell';
 
 const PURPOSE_META: Record<OfficeWritePurpose, { title: string; description: string }> = {
   calendar_write: {
@@ -32,61 +33,64 @@ const STATUS_LABELS: Record<string, string> = {
   permission_denied: '权限不足',
 };
 
+const OAUTH_FEEDBACK: Record<string, { kind: 'notice' | 'error'; message: string }> = {
+  connected: { kind: 'notice', message: '飞书写授权已连接。' },
+  denied: { kind: 'error', message: '飞书写授权已被拒绝或权限范围不匹配。' },
+  expired: { kind: 'error', message: '飞书写授权请求已过期，请重新发起。' },
+  failed: { kind: 'error', message: '飞书写授权未完成，请重试。' },
+};
+
 export function FeishuWritePanel() {
-  const [ownerId, setOwnerId] = useState<string | null>(null);
-  const [data, setData] = useState<OfficeWriteStatusResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [busyPurpose, setBusyPurpose] = useState<OfficeWritePurpose | null>(null);
+  const queryClient = useAppQueryClient();
   const [deviceFlow, setDeviceFlow] = useState<{
     ownerId: string;
     purpose: OfficeWritePurpose;
     start: OfficeWriteDeviceStart;
   } | null>(null);
 
-  const resetOnSessionChange = useCallback((err: unknown) => {
-    if (isOfficeWriteSessionChanged(err)) {
-      setOwnerId(null);
-      setData(null);
-      setDeviceFlow(null);
-    }
-  }, []);
-
-  const load = useCallback(
-    async (signal?: AbortSignal) => {
-      try {
-        const next = await officeWriteApi.loadWithOwner(signal);
-        if (!signal?.aborted) {
-          setOwnerId(next.ownerId);
-          setData(next.status);
-        }
-      } catch (err) {
-        if (!signal?.aborted) {
-          resetOnSessionChange(err);
-          setError(officeWriteError(err, '无法加载飞书写授权状态。'));
-        }
-      }
+  const query = useAppQuery(
+    {
+      queryKey: queryKeys.officeWriteStatus,
+      queryFn: ({ signal }) => officeWriteApi.loadWithOwner(signal),
     },
-    [resetOnSessionChange],
+    queryClient,
   );
 
+  const resetOnSessionChange = useCallback(
+    (err: unknown) => {
+      if (isOfficeWriteSessionChanged(err)) {
+        queryClient.setQueryData(queryKeys.officeWriteStatus, null);
+        setDeviceFlow(null);
+      }
+    },
+    [queryClient],
+  );
+
+  const action = useAsyncAction<OfficeWritePurpose>({
+    formatError: (err, fallback) => officeWriteError(err, fallback ?? '操作失败。'),
+    onError: resetOnSessionChange,
+  });
+
+  const ownerId = query.data?.ownerId ?? null;
+  const data = query.data?.status ?? null;
+  const loadError = query.isError
+    ? officeWriteError(query.error, '无法加载飞书写授权状态。')
+    : null;
+
   useEffect(() => {
-    const abort = new AbortController();
-    void load(abort.signal);
-    const params = new URLSearchParams(window.location.search);
-    const oauthResult = params.get('office_write_oauth');
-    if (oauthResult === 'connected') setNotice('飞书写授权已连接。');
-    else if (oauthResult === 'denied') setError('飞书写授权已被拒绝或权限范围不匹配。');
-    else if (oauthResult === 'expired') setError('飞书写授权请求已过期，请重新发起。');
-    else if (oauthResult === 'failed') setError('飞书写授权未完成，请重试。');
-    return () => abort.abort();
-  }, [load]);
+    const oauthResult = new URLSearchParams(window.location.search).get('office_write_oauth');
+    const feedback = oauthResult ? OAUTH_FEEDBACK[oauthResult] : undefined;
+    if (feedback?.kind === 'notice') action.setNotice(feedback.message);
+    else if (feedback?.kind === 'error') action.setError(feedback.message);
+    // Run once on mount to reflect OAuth callback query params.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!deviceFlow) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
-    async function poll(delayMs: number) {
+    function poll(delayMs: number) {
       timer = setTimeout(async () => {
         if (!active || !deviceFlow) return;
         try {
@@ -97,108 +101,59 @@ export function FeishuWritePanel() {
           if (!active) return;
           if (result.status === 'connected') {
             setDeviceFlow(null);
-            setNotice('飞书写授权已完成设备绑定。');
-            await load();
+            action.setNotice('飞书写授权已完成设备绑定。');
+            await query.refetch();
             return;
           }
           if (result.status === 'pending' || result.status === 'slow_down') {
-            void poll((result.retryAfterSeconds ?? deviceFlow.start.intervalSeconds) * 1000);
+            poll((result.retryAfterSeconds ?? deviceFlow.start.intervalSeconds) * 1000);
             return;
           }
           setDeviceFlow(null);
-          setError('飞书写授权未能完成，请重试。');
+          action.setError('飞书写授权未能完成，请重试。');
         } catch (err) {
           if (!active) return;
           resetOnSessionChange(err);
           setDeviceFlow(null);
-          setError(officeWriteError(err, '检查设备授权状态失败。'));
+          action.setError(officeWriteError(err, '检查设备授权状态失败。'));
         }
       }, delayMs);
     }
-    void poll(deviceFlow.start.intervalSeconds * 1000);
+    poll(deviceFlow.start.intervalSeconds * 1000);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [deviceFlow, load, resetOnSessionChange]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deviceFlow, resetOnSessionChange]);
 
-  async function startOAuth(purpose: OfficeWritePurpose) {
+  function runPurpose(
+    purpose: OfficeWritePurpose,
+    work: (currentOwnerId: string, signal: AbortSignal) => Promise<void>,
+    fallbackError: string,
+  ) {
     if (!ownerId) return;
-    setBusyPurpose(purpose);
-    setError(null);
-    setNotice(null);
-    try {
-      const { url } = await officeWriteApi.beginOAuth(purpose, ownerId);
-      window.location.assign(url);
-    } catch (err) {
-      resetOnSessionChange(err);
-      setError(officeWriteError(err, '无法发起飞书写授权。'));
-    } finally {
-      setBusyPurpose(null);
-    }
-  }
-
-  async function startDevice(purpose: OfficeWritePurpose) {
-    if (!ownerId) return;
-    setBusyPurpose(purpose);
-    setError(null);
-    setNotice(null);
-    try {
-      const start = await officeWriteApi.startDevice(purpose, ownerId);
-      setDeviceFlow({ ownerId, purpose, start });
-    } catch (err) {
-      resetOnSessionChange(err);
-      setError(officeWriteError(err, '无法启动飞书扫码写授权。'));
-    } finally {
-      setBusyPurpose(null);
-    }
-  }
-
-  async function revoke(purpose: OfficeWritePurpose) {
-    if (!ownerId) return;
-    setBusyPurpose(purpose);
-    setError(null);
-    setNotice(null);
-    try {
-      await officeWriteApi.disconnect(purpose, ownerId);
-      setNotice(`已独立撤销${PURPOSE_META[purpose].title}；学习/只读授权不受影响。`);
-      await load();
-    } catch (err) {
-      resetOnSessionChange(err);
-      setError(officeWriteError(err, '撤销飞书写授权失败。'));
-    } finally {
-      setBusyPurpose(null);
-    }
+    void action.run((signal) => work(ownerId, signal), { action: purpose, fallbackError });
   }
 
   return (
-    <section
-      aria-label="飞书外部写入授权"
-      className="space-y-4 rounded-2xl border border-separator bg-surface p-5"
+    <ConnectorWriteGrantPanel
+      ariaLabel="飞书外部写入授权"
+      title="外部写入授权（与学习/读取独立）"
+      description="仅用于本人逐项审批后的外部写入，不参与资料学习、记忆提取或主动读取。"
+      error={action.error ?? loadError}
+      notice={action.notice}
     >
-      <div className="space-y-1">
-        <h2 className="type-title-md text-foreground">外部写入授权（与学习/读取独立）</h2>
-        <p className="type-body-sm text-muted-foreground">
-          仅用于本人逐项审批后的外部写入，不参与资料学习、记忆提取或主动读取。
-        </p>
-      </div>
-
-      {error && <ErrorNotice message={error} />}
-      {notice && (
-        <p className="type-body-sm text-foreground" role="status">
-          {notice}
-        </p>
-      )}
-      {data && !data.configured && (
+      {data && !data.configured ? (
         <p className="type-body-sm text-muted-foreground">
           当前环境尚未配置飞书应用凭据，暂无法发起写入授权。
         </p>
-      )}
+      ) : null}
 
       <div className="space-y-3">
         {(data?.purposes ?? []).map((item) => {
           const meta = PURPOSE_META[item.purpose];
-          const busy = busyPurpose === item.purpose;
+          const busy = action.pending === item.purpose;
           const activeDevice = deviceFlow?.purpose === item.purpose ? deviceFlow.start : null;
           return (
             <div
@@ -212,11 +167,11 @@ export function FeishuWritePanel() {
                     <Badge variant="glass">{STATUS_LABELS[item.status] ?? item.status}</Badge>
                   </div>
                   <p className="type-body-sm text-muted-foreground">{meta.description}</p>
-                  {item.displayName && (
+                  {item.displayName ? (
                     <p className="type-body-sm text-muted-foreground">
                       授权身份：{item.displayName}
                     </p>
-                  )}
+                  ) : null}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -224,7 +179,20 @@ export function FeishuWritePanel() {
                     variant="glass"
                     size="sm"
                     disabled={!ownerId || !data?.configured || busy}
-                    onClick={() => void startOAuth(item.purpose)}
+                    onClick={() =>
+                      runPurpose(
+                        item.purpose,
+                        async (uid, signal) => {
+                          const { url } = await officeWriteApi.beginOAuth(
+                            item.purpose,
+                            uid,
+                            signal,
+                          );
+                          window.location.assign(url);
+                        },
+                        '无法发起飞书写授权。',
+                      )
+                    }
                   >
                     {item.status === 'connected' ? '重新 OAuth 授权' : 'OAuth 授权'}
                   </Button>
@@ -233,65 +201,71 @@ export function FeishuWritePanel() {
                     variant="glass"
                     size="sm"
                     disabled={!ownerId || !data?.configured || busy}
-                    onClick={() => void startDevice(item.purpose)}
+                    onClick={() =>
+                      runPurpose(
+                        item.purpose,
+                        async (uid, signal) => {
+                          const start = await officeWriteApi.startDevice(item.purpose, uid, signal);
+                          setDeviceFlow({ ownerId: uid, purpose: item.purpose, start });
+                        },
+                        '无法启动飞书扫码写授权。',
+                      )
+                    }
                   >
                     扫码授权
                   </Button>
-                  {item.status !== 'disconnected' && (
+                  {item.status !== 'disconnected' ? (
                     <Button
                       type="button"
                       variant="clear"
                       size="sm"
                       className="text-danger"
                       disabled={!ownerId || busy}
-                      onClick={() => void revoke(item.purpose)}
+                      onClick={() =>
+                        runPurpose(
+                          item.purpose,
+                          async (uid, signal) => {
+                            await officeWriteApi.disconnect(item.purpose, uid, signal);
+                            action.setNotice(`已独立撤销${meta.title}；学习/只读授权不受影响。`);
+                            await query.refetch();
+                          },
+                          '撤销飞书写授权失败。',
+                        )
+                      }
                     >
                       撤销写授权
                     </Button>
-                  )}
+                  ) : null}
                 </div>
               </div>
 
-              {activeDevice && (
-                <div className="flex flex-wrap items-center gap-4 border-t border-separator pt-3">
-                  {/* Locally generated QR PNG from server; never fetched from third parties. */}
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={activeDevice.qr}
-                    alt={`飞书${meta.title}二维码`}
-                    width={160}
-                    height={160}
-                    className="rounded-xl border border-separator bg-white p-2"
-                  />
-                  <div className="space-y-2">
-                    <p className="type-body-sm text-foreground">
+              {activeDevice ? (
+                <QrScanBlock
+                  qrSrc={activeDevice.qr}
+                  qrAlt={`飞书${meta.title}二维码`}
+                  prompt={
+                    <>
                       请用飞书扫码并核对验证码：<strong>{activeDevice.userCode}</strong>
-                    </p>
-                    <a
-                      className="inline-block text-xs font-medium text-brand-ink underline underline-offset-4"
-                      href={activeDevice.verificationUrl}
-                      target="_blank"
-                      rel="noreferrer"
+                    </>
+                  }
+                  href={activeDevice.verificationUrl}
+                  linkLabel="在飞书打开授权确认页"
+                  actions={
+                    <Button
+                      type="button"
+                      variant="clear"
+                      size="sm"
+                      onClick={() => setDeviceFlow(null)}
                     >
-                      在飞书打开授权确认页
-                    </a>
-                    <div>
-                      <Button
-                        type="button"
-                        variant="clear"
-                        size="sm"
-                        onClick={() => setDeviceFlow(null)}
-                      >
-                        取消扫码
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              )}
+                      取消扫码
+                    </Button>
+                  }
+                />
+              ) : null}
             </div>
           );
         })}
       </div>
-    </section>
+    </ConnectorWriteGrantPanel>
   );
 }

@@ -1,7 +1,7 @@
 import { EnvelopeSchema } from '@along/contracts';
 import { MeSchema } from '../session/identity';
 import { requireClientSession } from '../session/navigation';
-import { api, type JsonResult } from './eden';
+import { api, writeOptions, type ApiClient, type JsonResult } from './eden';
 
 export class ApiReadError extends Error {
   constructor(
@@ -16,6 +16,29 @@ export class ApiReadError extends Error {
     );
     this.name = 'ApiReadError';
   }
+}
+
+export function apiErrorReason(error: unknown): string | null {
+  if (!(error instanceof ApiReadError)) return null;
+  const details = error.details;
+  return details &&
+    typeof details === 'object' &&
+    'reason' in details &&
+    typeof details.reason === 'string'
+    ? details.reason
+    : null;
+}
+
+export function isCsrfMismatch(error: unknown): boolean {
+  return (
+    error instanceof ApiReadError &&
+    error.status === 403 &&
+    apiErrorReason(error) === 'CSRF_MISMATCH'
+  );
+}
+
+export function isConflictError(error: unknown): boolean {
+  return error instanceof ApiReadError && (error.status === 409 || error.code === 'STATE_CONFLICT');
 }
 
 export function readEnvelope<T>(result: JsonResult<T>): Promise<T>;
@@ -149,6 +172,19 @@ export async function requireOwnerCsrf(
   if (!csrf_token) throw onSessionChanged('请先登录 Along。');
   if (user.id !== expectedOwnerId) throw onSessionChanged(mismatchMessage);
   return csrf_token;
+}
+
+export async function readWriteOptions(
+  signal?: AbortSignal,
+  options?: { client?: ApiClient; key?: string; requireToken?: boolean },
+) {
+  const client = options?.client ?? api;
+  const me = MeSchema.parse(await readEnvelope(await client.api.v1.me.get({ fetch: { signal } })));
+  signal?.throwIfAborted();
+  if (options?.requireToken && !me.csrf_token) {
+    throw new Error('当前会话没有 CSRF 凭据，请重新登录。');
+  }
+  return writeOptions(me.csrf_token, signal, options?.key);
 }
 
 export async function postWithCsrf<T = unknown>(

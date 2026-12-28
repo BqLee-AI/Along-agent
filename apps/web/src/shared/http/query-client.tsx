@@ -26,8 +26,12 @@ export const queryKeys = {
   billingUsage: ['billing', 'usage'] as const,
   workspaces: ['workspaces'] as const,
   officeLearningStatus: ['office-learning', 'status'] as const,
+  officeWriteStatus: ['office-write', 'status'] as const,
   feishuBotStatus: ['feishu', 'bot-status'] as const,
   tencentDocsStatus: ['tencent-docs', 'status'] as const,
+  emailConnections: ['connectors', 'email'] as const,
+  wechatChannel: ['channels', 'wechat'] as const,
+  mcpServers: ['mcp-servers'] as const,
   accountCollection: (path: string) => ['account', 'collection', path] as const,
 } as const;
 

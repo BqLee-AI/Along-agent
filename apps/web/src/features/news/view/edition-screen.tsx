@@ -1,46 +1,39 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@lorelum/lumen-ui/components/button';
-import WorkspaceLink from '@/shell/view/workspace-link';
+import { useAppQuery } from '@/shared/http/query-client';
+import { useAsyncAction } from '@/shared/http/use-action';
 import { EmptyState, ErrorNotice, PageHeading } from '@/shared/ui/page';
+import WorkspaceLink from '@/shell/view/workspace-link';
 import {
   botHref,
   createBotConversation,
   readBots,
-  type PersonalBot,
 } from '@/features/conversations/model/personal-bot';
-import { readEdition, type EditionDetail } from '../model/news-api';
+import { readEdition } from '../model/news-api';
 import { EditionStatuses } from './edition-statuses';
 
 const sectionLabels = { topic: '主题新闻', local: '本地新闻' } as const;
 
 export function EditionScreen({ id }: { id: string }) {
-  const [edition, setEdition] = useState<EditionDetail>();
-  const [error, setError] = useState('');
-  const [revision, setRevision] = useState(0);
   const [choosing, setChoosing] = useState(false);
+  const query = useAppQuery({
+    queryKey: ['news', 'edition', id],
+    queryFn: async ({ signal }) => {
+      const value = await readEdition(id, signal);
+      if (value.id !== id) throw new Error('简报响应与当前地址不匹配。');
+      return value;
+    },
+  });
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void readEdition(id, controller.signal).then(
-      (value) => {
-        if (controller.signal.aborted) return;
-        if (value.id !== id) {
-          setError('简报响应与当前地址不匹配。');
-          return;
-        }
-        setEdition(value);
-      },
-      (failure) => {
-        if (!controller.signal.aborted)
-          setError(failure instanceof Error ? failure.message : '无法读取本期简报。');
-      },
-    );
-    return () => controller.abort();
-  }, [id, revision]);
+  const edition = query.data;
+  const error = query.isError
+    ? query.error instanceof Error
+      ? query.error.message
+      : '无法读取本期简报。'
+    : '';
 
   return (
     <div className="mx-auto w-full min-w-0 max-w-3xl space-y-4 [overflow-wrap:anywhere]">
@@ -57,10 +50,7 @@ export function EditionScreen({ id }: { id: string }) {
             type="button"
             variant="glass"
             color="default"
-            onClick={() => {
-              setError('');
-              setRevision((value) => value + 1);
-            }}
+            onClick={() => void query.refetch()}
           >
             重新读取简报
           </Button>
@@ -135,55 +125,43 @@ export function EditionScreen({ id }: { id: string }) {
 
 function DiscussionForm({ editionId, onCancel }: { editionId: string; onCancel: () => void }) {
   const router = useRouter();
-  const [bots, setBots] = useState<PersonalBot[]>();
   const [botId, setBotId] = useState('');
-  const [readError, setReadError] = useState('');
-  const [error, setError] = useState('');
-  const [revision, setRevision] = useState(0);
-  const [creating, setCreating] = useState(false);
   const pending = useRef(new Map<string, string>());
-  const request = useRef<AbortController | null>(null);
+  const botsQuery = useAppQuery({
+    queryKey: ['news', 'discussion-bots'],
+    queryFn: ({ signal }) => readBots(null, signal).then(({ items }) => items),
+  });
+  const createAction = useAsyncAction({
+    formatError: (err, fallback) =>
+      err instanceof Error ? err.message : (fallback ?? '无法创建对话。'),
+  });
 
-  useEffect(() => () => request.current?.abort(), []);
-  useEffect(() => {
-    const controller = new AbortController();
-    void readBots(null, controller.signal).then(
-      ({ items }) => {
-        if (!controller.signal.aborted) setBots(items);
-      },
-      (failure) => {
-        if (!controller.signal.aborted)
-          setReadError(failure instanceof Error ? failure.message : '无法读取 Bot 列表。');
-      },
-    );
-    return () => controller.abort();
-  }, [revision]);
+  const bots = botsQuery.data;
+  const readError = botsQuery.isError
+    ? botsQuery.error instanceof Error
+      ? botsQuery.error.message
+      : '无法读取 Bot 列表。'
+    : '';
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!botId || request.current) return;
-    const controller = new AbortController();
-    request.current = controller;
+    if (!botId) return;
     const key = pending.current.get(botId) ?? crypto.randomUUID();
     pending.current.set(botId, key);
-    setCreating(true);
-    setError('');
-    try {
-      const id = await createBotConversation(botId, key, controller.signal);
-      if (controller.signal.aborted) return;
-      router.push(`${botHref(botId, id)}&news_edition_id=${encodeURIComponent(editionId)}`);
-    } catch (failure) {
-      if (!controller.signal.aborted) {
-        setError(failure instanceof Error ? failure.message : '无法创建对话。');
-        setCreating(false);
-        request.current = null;
-      }
-    }
+    void createAction.run(
+      async (signal) => {
+        const id = await createBotConversation(botId, key, signal);
+        if (!signal.aborted) {
+          router.push(`${botHref(botId, id)}&news_edition_id=${encodeURIComponent(editionId)}`);
+        }
+      },
+      { fallbackError: '无法创建对话。' },
+    );
   }
 
   return (
     <form
-      onSubmit={(event) => void submit(event)}
+      onSubmit={submit}
       className="space-y-3 rounded-lg border border-separator p-4"
       aria-labelledby="discussion-heading"
     >
@@ -204,10 +182,7 @@ function DiscussionForm({ editionId, onCancel }: { editionId: string; onCancel: 
             type="button"
             variant="glass"
             color="default"
-            onClick={() => {
-              setReadError('');
-              setRevision((value) => value + 1);
-            }}
+            onClick={() => void botsQuery.refetch()}
           >
             重新读取 Bot 列表
           </Button>
@@ -231,7 +206,7 @@ function DiscussionForm({ editionId, onCancel }: { editionId: string; onCancel: 
             required
             value={botId}
             onChange={(event) => setBotId(event.target.value)}
-            disabled={creating}
+            disabled={createAction.busy}
             className="along-select along-control min-h-11 rounded-control border border-separator bg-background px-3 text-base focus-visible:outline-2 focus-visible:outline-ring"
           >
             <option value="">请选择</option>
@@ -243,16 +218,16 @@ function DiscussionForm({ editionId, onCancel }: { editionId: string; onCancel: 
           </select>
         </div>
       ) : null}
-      {error ? <ErrorNotice message={error} /> : null}
+      {createAction.error ? <ErrorNotice message={createAction.error} /> : null}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" color="primary" disabled={!botId || creating}>
-          {creating ? '正在创建对话…' : '创建讨论对话'}
+        <Button type="submit" color="primary" disabled={!botId || createAction.busy}>
+          {createAction.busy ? '正在创建对话…' : '创建讨论对话'}
         </Button>
         <Button
           type="button"
           variant="glass"
           color="default"
-          disabled={creating}
+          disabled={createAction.busy}
           onClick={onCancel}
         >
           取消

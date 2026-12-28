@@ -1,6 +1,5 @@
-import { z } from 'zod';
 import { readEnvelope } from '@/shared/http/client';
-import { api } from '@/shared/http/eden';
+import { api, type ApiClient, type EdenData } from '@/shared/http/eden';
 
 export const filters = ['全部', '登录与会话', '凭据与密钥', '订阅与权益', '审批'] as const;
 export type Filter = (typeof filters)[number];
@@ -93,20 +92,8 @@ const resources = new Map(
 
 // The owner projection exposes only a sanitized action, never network identifiers
 // or raw audit metadata. Do not substitute the list request's own request_id.
-const auditPage = z.object({
-  items: z.array(
-    z.object({
-      id: z.string().uuid(),
-      event_type: z.string(),
-      outcome: z.enum(['succeeded', 'failed', 'denied', 'rate_limited']),
-      action: z.string().nullable(),
-      resource_type: z.string().nullable(),
-      recorded_at_utc: z.string().datetime(),
-    }),
-  ),
-  next_cursor: z.string().nullable(),
-});
-type AuditEvent = z.infer<typeof auditPage>['items'][number];
+type AuditPage = EdenData<ApiClient['api']['v1']['me']['audit-events']['get']>;
+type AuditEvent = Omit<AuditPage['items'][number], 'event_type'> & { event_type: string };
 
 export async function readAuditEvents(cursor: string | null, signal: AbortSignal) {
   try {
@@ -114,7 +101,7 @@ export async function readAuditEvents(cursor: string | null, signal: AbortSignal
       query: cursor === null ? {} : { before: cursor },
       fetch: { signal },
     });
-    const page = auditPage.parse(await readEnvelope(response));
+    const page = await readEnvelope(response);
     return { items: page.items, nextCursor: page.next_cursor };
   } catch (cause) {
     // ReadControls renders the error message. Keep request IDs and raw diagnostics out of the log.

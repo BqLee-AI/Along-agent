@@ -1,11 +1,8 @@
-import { apiGet } from '@/shared/http/server';
+import { readServerEnvelope } from '@/shared/http/server';
 import type { ApiResult } from '@/shared/http/result';
-import { pageReturnTo } from '@/shared/session/navigation';
-import type { PageQuery } from '@/shared/session/navigation';
-import { describeCard } from '@/features/reminders/model/presentation';
-import type { CardView } from '@/features/reminders/model/presentation';
-import { BriefSchema } from './types';
-import type { Brief } from './types';
+import { pageReturnTo, type PageQuery } from '@/shared/session/navigation';
+import { describeCard, type CardView } from '@/features/reminders/model/presentation';
+import { BriefSchema, type Brief } from './types';
 
 export interface BriefGroup {
   id: string;
@@ -57,19 +54,12 @@ async function readBrief(
   query: { date?: string; timezone?: string },
   returnTo: string,
 ): Promise<ApiResult<BriefWorkspace>> {
-  const response = await apiGet((api) => api.api.v1.brief.get({ query }), returnTo);
-  if (!response.ok) return response;
-  const parsed = BriefSchema.safeParse(response.data);
-  if (!parsed.success) {
-    return {
-      ok: false,
-      status: 200,
-      code: 'INVALID_RESPONSE',
-      requestId: null,
-      message: '简报响应无法核验，请重新读取。此错误不代表没有事项。',
-    };
-  }
-  return { ok: true, data: assembleBrief(parsed.data) };
+  const response = await readServerEnvelope((api) => api.api.v1.brief.get({ query }), {
+    returnTo,
+    schema: BriefSchema,
+    invalidMessage: '简报响应无法核验，请重新读取。此错误不代表没有事项。',
+  });
+  return response.ok ? { ok: true, data: assembleBrief(response.data) } : response;
 }
 
 export function loadTodayWorkspace(query: PageQuery): TodayWorkspace {

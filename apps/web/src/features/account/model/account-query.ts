@@ -1,46 +1,30 @@
 import 'server-only';
 
 import { AccountViewSchema, authStatusSchema, workspaceSummarySchema } from '@along/contracts';
-import type { AccountView as AccountProfile, AuthStatus } from '@along/contracts';
 import { z } from 'zod';
-import { apiGet } from '@/shared/http/server';
-import type { ApiResult } from '@/shared/http/result';
+import { readServerEnvelope } from '@/shared/http/server';
 import { MeSchema } from '@/shared/session/identity';
-import type { Me } from '@/shared/session/identity';
 import type { AccountRead } from './account';
 
-function checked<T>(
-  result: ApiResult<unknown>,
-  parse: (value: unknown) => { success: false } | { success: true; data: T },
-): AccountRead<T> {
-  if (!result.ok) return { ok: false, failure: result };
-  const parsed = parse(result.data);
-  return parsed.success
-    ? { ok: true, data: parsed.data }
-    : { ok: false, failure: { status: 200, code: null, requestId: null } };
-}
+const readAccount = async <T>(
+  call: Parameters<typeof readServerEnvelope>[0],
+  schema: { safeParse(input: unknown): { success: true; data: T } | { success: false } },
+  returnTo?: string,
+): Promise<AccountRead<T>> => {
+  const res = await readServerEnvelope<T>(call, { schema, returnTo, invalidCode: null });
+  return res.ok ? { ok: true, data: res.data } : { ok: false, failure: res };
+};
 
-export async function readAccountStatus(): Promise<AccountRead<AuthStatus>> {
-  return checked(await apiGet((api) => api.api.v1.auth.status.get()), (value) =>
-    authStatusSchema.safeParse(value),
-  );
-}
+export const readAccountStatus = () =>
+  readAccount((api) => api.api.v1.auth.status.get(), authStatusSchema);
 
-export async function readAccountIdentity(): Promise<AccountRead<Me>> {
-  return checked(await apiGet((api) => api.api.v1.me.get()), (value) => MeSchema.safeParse(value));
-}
+export const readAccountIdentity = () => readAccount((api) => api.api.v1.me.get(), MeSchema);
 
 /** Owner-scoped account read; a 401 here is a protected-page boundary and redirects to login. */
-export async function readAccountProfile(): Promise<AccountRead<AccountProfile>> {
-  return checked(await apiGet((api) => api.api.v1.auth.account.get(), '/account'), (value) =>
-    AccountViewSchema.safeParse(value),
-  );
-}
+export const readAccountProfile = () =>
+  readAccount((api) => api.api.v1.auth.account.get(), AccountViewSchema, '/account');
 
 const workspaceListSchema = z.object({ items: z.array(workspaceSummarySchema) }).strict();
 
-export async function readAccountWorkspaces() {
-  return checked(await apiGet((api) => api.api.v1.workspaces.get()), (value) =>
-    workspaceListSchema.safeParse(value),
-  );
-}
+export const readAccountWorkspaces = () =>
+  readAccount((api) => api.api.v1.workspaces.get(), workspaceListSchema);

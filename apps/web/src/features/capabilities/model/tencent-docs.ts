@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import {
   ApiReadError,
+  apiErrorReason,
   getEnvelope,
+  isCsrfMismatch,
   readEnvelope,
   requireOwnerCsrf,
   sendEnvelope,
@@ -36,27 +38,19 @@ const receipt = z.object({
   }),
 });
 
-function reason(error: ApiReadError): unknown {
-  const details = error.details;
-  return details && typeof details === 'object' && 'reason' in details ? details.reason : null;
-}
-
 export function tencentConnectionChanged(error: unknown): boolean {
   return (
     error instanceof ApiReadError &&
     error.status === 409 &&
     error.code === 'STATE_CONFLICT' &&
-    reason(error) === 'TENCENT_DOCS_CONNECTION_CHANGED'
+    apiErrorReason(error) === 'TENCENT_DOCS_CONNECTION_CHANGED'
   );
 }
 
-class TencentDocsSessionChanged extends Error {}
+export class TencentDocsSessionChanged extends Error {}
 
 export function tencentSessionChanged(error: unknown): boolean {
-  return (
-    error instanceof TencentDocsSessionChanged ||
-    (error instanceof ApiReadError && error.status === 403 && reason(error) === 'CSRF_MISMATCH')
-  );
+  return error instanceof TencentDocsSessionChanged || isCsrfMismatch(error);
 }
 
 const onUnauthorized = (): never => {
@@ -75,6 +69,12 @@ function validateToken(token: string) {
   if (!/^\S+$/.test(token)) throw new TencentDocsInputError('请填写完整的腾讯文档个人令牌。');
 }
 
+const REASON_MESSAGES: Readonly<Record<string, string>> = {
+  TENCENT_DOCS_AUTH: '腾讯文档拒绝了访问。请检查个人令牌及权限，必要时断开后重新连接。',
+  TENCENT_DOCS_SPACE_MISMATCH: '无法访问所选腾讯文档空间。请重新列出并选择空间，或检查空间权限。',
+  TENCENT_DOCS_UNAVAILABLE: '腾讯文档暂时无法完成操作，请稍后重试。',
+};
+
 export function tencentDocsError(error: unknown, fallback: string): string {
   if (
     error instanceof TencentDocsInputError ||
@@ -84,27 +84,14 @@ export function tencentDocsError(error: unknown, fallback: string): string {
     return error.message;
   if (error instanceof ApiReadError) {
     if (error.status === 413) return '提交内容过大。请缩短纪要正文后重新提交。';
-    if (reason(error) === 'TENCENT_DOCS_AUTH')
-      return '腾讯文档拒绝了访问。请检查个人令牌及权限，必要时断开后重新连接。';
-    if (reason(error) === 'TENCENT_DOCS_SPACE_MISMATCH')
-      return '无法访问所选腾讯文档空间。请重新列出并选择空间，或检查空间权限。';
-    if (reason(error) === 'TENCENT_DOCS_UNAVAILABLE')
-      return '腾讯文档暂时无法完成操作，请稍后重试。';
+    const r = apiErrorReason(error);
+    if (r && Object.hasOwn(REASON_MESSAGES, r)) return REASON_MESSAGES[r]!;
   }
   return fallback;
 }
 
-function csrfForOwner(ownerId: string, signal: AbortSignal): Promise<string> {
-  return requireOwnerCsrf(
-    ownerId,
-    signal,
-    (msg) => new TencentDocsSessionChanged(msg),
-    'Along 登录帐号已更改。请在当前帐号重新开始。',
-  );
-}
-
-function post<T>(action: string, body: object, csrf: string, signal?: AbortSignal) {
-  return sendEnvelope<T>(`${base}/${action}`, {
+const post = <T>(action: string, body: object, csrf: string, signal?: AbortSignal) =>
+  sendEnvelope<T>(`${base}/${action}`, {
     method: 'POST',
     csrf,
     body,
@@ -112,10 +99,15 @@ function post<T>(action: string, body: object, csrf: string, signal?: AbortSigna
     redirect: 'error',
     onUnauthorized,
   });
-}
 
 export const tencentDocs = {
-  csrfForOwner,
+  csrfForOwner: (ownerId: string, signal: AbortSignal) =>
+    requireOwnerCsrf(
+      ownerId,
+      signal,
+      (msg) => new TencentDocsSessionChanged(msg),
+      'Along 登录帐号已更改。请在当前帐号重新开始。',
+    ),
   async status(signal: AbortSignal): Promise<TencentDocsOwnerStatus> {
     const { ownerId, ...connection } = await getEnvelope<
       { ownerId: string } & TencentDocsConnection
@@ -147,12 +139,10 @@ export const tencentDocs = {
       signal,
     );
   },
-  disconnect(revision: string, csrf: string, signal: AbortSignal) {
-    return post<TencentDocsConnection>('disconnect', { revision }, csrf, signal);
-  },
-  search(revision: string, query: string, page: number, csrf: string, signal: AbortSignal) {
-    return post<TencentDocsSearchPage>('search', { revision, query, page }, csrf, signal);
-  },
+  disconnect: (revision: string, csrf: string, signal: AbortSignal) =>
+    post<TencentDocsConnection>('disconnect', { revision }, csrf, signal),
+  search: (revision: string, query: string, page: number, csrf: string, signal: AbortSignal) =>
+    post<TencentDocsSearchPage>('search', { revision, query, page }, csrf, signal),
   async read(revision: string, id: string, csrf: string, signal: AbortSignal) {
     return (await post<{ text: string }>('read', { revision, id }, csrf, signal)).text;
   },
@@ -182,7 +172,7 @@ export const tencentDocs = {
       if (error instanceof TencentDocsSessionChanged) throw error;
       if (
         error instanceof ApiReadError &&
-        (reason(error) === 'TENCENT_DOCS_UNAVAILABLE' ||
+        (apiErrorReason(error) === 'TENCENT_DOCS_UNAVAILABLE' ||
           error.status === 413 ||
           (error.code && [400, 401, 403, 409, 422].includes(error.status)))
       ) {

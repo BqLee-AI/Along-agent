@@ -1,60 +1,45 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
 import { Checkbox } from '@lorelum/lumen-ui/components/checkbox';
+import { useAppQuery, useAppQueryClient } from '@/shared/http/query-client';
+import { useAsyncAction } from '@/shared/http/use-action';
 import { ErrorNotice } from '@/shared/ui/page';
-import {
-  proactiveApi,
-  type ProactiveSettingsView,
-} from '@/features/proactive-service/model/proactive-service';
+import { proactiveApi } from '@/features/proactive-service/model/proactive-service';
+
+const queryKey = ['proactive-service', 'settings'] as const;
 
 /**
  * Independent default-closed toggle for enabling read-only email as a proactive-service source.
  * Preserves all existing proactive policy fields when saving so unrelated settings are never lost.
  */
 export function ProactiveEmailToggle() {
-  const [settings, setSettings] = useState<ProactiveSettingsView | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const queryClient = useAppQueryClient();
+  const query = useAppQuery(
+    { queryKey, queryFn: ({ signal }) => proactiveApi.settings(signal) },
+    queryClient,
+  );
+  const saveAction = useAsyncAction();
+  const settings = query.data ?? null;
+  const error =
+    saveAction.error ??
+    (query.isError
+      ? query.error instanceof Error
+        ? query.error.message
+        : '暂时无法读取主动服务设置。'
+      : null);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    try {
-      const next = await proactiveApi.settings(signal);
-      if (signal?.aborted) return;
-      setSettings(next);
-      setError('');
-    } catch (problem) {
-      if (!signal?.aborted) {
-        setError(problem instanceof Error ? problem.message : '暂时无法读取主动服务设置。');
-      }
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    const abort = new AbortController();
-    void load(abort.signal);
-    return () => abort.abort();
-  }, [load]);
-
-  async function toggle(nextEmail: boolean) {
-    if (!settings || busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      const saved = await proactiveApi.save(
-        { ...settings.policy, email: nextEmail },
-        settings.destination ?? settings.availableDestination,
-      );
-      setSettings(saved);
-    } catch (problem) {
-      setError(problem instanceof Error ? problem.message : '保存主动邮箱来源设置失败。');
-    } finally {
-      setBusy(false);
-    }
+  function toggle(nextEmail: boolean) {
+    if (!settings) return;
+    void saveAction.run(
+      async () => {
+        const saved = await proactiveApi.save(
+          { ...settings.policy, email: nextEmail },
+          settings.destination ?? settings.availableDestination,
+        );
+        queryClient.setQueryData(queryKey, saved);
+      },
+      { fallbackError: '保存主动邮箱来源设置失败。' },
+    );
   }
 
   return (
@@ -66,8 +51,8 @@ export function ProactiveEmailToggle() {
         <Checkbox
           id="proactive-email-source-toggle"
           checked={Boolean(settings?.policy.email)}
-          disabled={loading || busy || !settings}
-          onCheckedChange={(checked) => void toggle(Boolean(checked))}
+          disabled={query.isPending || saveAction.busy || !settings}
+          onCheckedChange={(checked) => toggle(Boolean(checked))}
         />
         <label htmlFor="proactive-email-source-toggle" className="min-w-0 space-y-1 text-sm">
           <span className="block font-medium text-foreground">
