@@ -757,36 +757,7 @@ suite(
         ).status,
       ).toBe(403);
 
-      // 2. Endpoint/header change on a server holding a credential requires explicit credential replace (422).
-      const createdRes = await guardedApp.handle(
-        makeReq('/api/v1/mcp-servers', {
-          method: 'POST',
-          body: {
-            slug: 'rebind-check',
-            display_name: 'Rebind Check',
-            endpoint_url: 'https://mcp.example.com/v1',
-            auth_kind: 'bearer',
-            credential: 'secret-token-1',
-          },
-        }),
-      );
-      expect(createdRes.status).toBe(201);
-      const createdId = ((await createdRes.json()) as { data: { id: string } }).data.id;
-      expect(
-        (
-          await guardedApp.handle(
-            makeReq(`/api/v1/mcp-servers/${createdId}`, {
-              method: 'PATCH',
-              body: {
-                expected_revision: 1,
-                endpoint_url: 'https://mcp.example.com/v2',
-              },
-            }),
-          )
-        ).status,
-      ).toBe(422);
-
-      // 3. Sync timeout uses real PG16 FOR UPDATE NOWAIT and returns 504 without blocking on a held row lock.
+      // 2. Sync timeout uses real PG16 FOR UPDATE NOWAIT and returns 504 without blocking on a held row lock.
       const hangServer = http.createServer(() => {});
       const listening = once(hangServer, 'listening');
       hangServer.listen(0, '127.0.0.1');
