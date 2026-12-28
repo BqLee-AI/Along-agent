@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -40,6 +40,7 @@ import {
   softSpring,
   useReducedContentMotion,
 } from '@/shared/ui/content-motion';
+import { queryKeys, useAppQuery, useAppQueryClient } from '@/shared/http/query-client';
 import { EmptyState, ErrorNotice, PageHeading } from '@/shared/ui/page';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { DesktopApprovalCard } from './desktop-approval-card';
@@ -100,13 +101,7 @@ export function DesktopPairingPanel({
   showBackToConnectors?: boolean;
   headingTitle?: string;
 }) {
-  const loadSeqRef = useRef(0);
-  const [devices, setDevices] = useState<DesktopDeviceView[] | null>(null);
-  const [sessions, setSessions] = useState<DesktopSessionView[]>([]);
-  const [realtimeProviders, setRealtimeProviders] = useState<ProviderView[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
+  const queryClient = useAppQueryClient();
   const [skydiveDeviceId, setSkydiveDeviceId] = useState('');
   const [skydiveProviderId, setSkydiveProviderId] = useState('');
   const [skydiveMode, setSkydiveMode] = useState<'skydive_guide' | 'skydive_act'>('skydive_act');
@@ -131,106 +126,89 @@ export function DesktopPairingPanel({
   const [revokeError, setRevokeError] = useState<string | null>(null);
 
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
-  const [events, setEvents] = useState<DesktopActionEventView[] | null>(null);
-  const [eventsLoading, setEventsLoading] = useState(false);
-  const [eventsError, setEventsError] = useState<string | null>(null);
   const [decidingApprovalId, setDecidingApprovalId] = useState<string | null>(null);
   const [decideError, setDecideError] = useState<string | null>(null);
-  const eventsSeqRef = useRef(0);
-  const mountedRef = useRef(true);
 
-  const loadSessionEvents = useCallback(async (sessionId: string, opts?: { silent?: boolean }) => {
-    const seq = ++eventsSeqRef.current;
-    if (!opts?.silent) {
-      setEventsLoading(true);
-      setEventsError(null);
-    }
-    try {
-      const items = await listDesktopSessionEvents(sessionId);
-      if (!mountedRef.current || seq !== eventsSeqRef.current) return;
-      setEvents(items);
-    } catch (error) {
-      if (!mountedRef.current || seq !== eventsSeqRef.current) return;
-      if (!opts?.silent) setEventsError(desktopDeviceError(error));
-    } finally {
-      if (mountedRef.current && seq === eventsSeqRef.current && !opts?.silent) {
-        setEventsLoading(false);
-      }
-    }
-  }, []);
-
-  const reload = useCallback(
-    async (opts?: { silent?: boolean }) => {
-      const seq = ++loadSeqRef.current;
-      if (!opts?.silent) {
-        setLoading(true);
-        setLoadError(null);
-      }
-      try {
-        const [nextDevices, nextSessions, nextProviders] = await Promise.all([
+  const pairingQuery = useAppQuery(
+    {
+      queryKey: queryKeys.desktopPairing,
+      queryFn: async () => {
+        const [devices, sessions, realtimeProviders] = await Promise.all([
           listDesktopDevices(),
           listDesktopSessions(),
-          listRealtimeDesktopProviders().catch(() => []),
+          listRealtimeDesktopProviders().catch(() => [] as ProviderView[]),
         ]);
-        if (!mountedRef.current || seq !== loadSeqRef.current) return;
-        setDevices(nextDevices);
-        setSessions(nextSessions);
-        setRealtimeProviders(nextProviders);
-        const activeLive = nextSessions.find(
-          (item) => item.status === 'active' || item.status === 'paused_by_human',
-        );
-        setSelectedSessionId((current) => activeLive?.id ?? current ?? nextSessions[0]?.id ?? null);
-        if (activeLive) {
-          void loadSessionEvents(activeLive.id, { silent: true });
-        }
-        const online = nextDevices.filter((item) => item.status === 'active' && item.online);
-        setSkydiveDeviceId((current) =>
-          online.some((item) => item.id === current) ? current : (online[0]?.id ?? ''),
-        );
-        setSkydiveProviderId((current) =>
-          nextProviders.some((item) => item.id === current)
-            ? current
-            : (nextProviders[0]?.id ?? ''),
-        );
-      } catch (error) {
-        if (!mountedRef.current || seq !== loadSeqRef.current) return;
-        if (!opts?.silent) setLoadError(desktopDeviceError(error));
-      } finally {
-        if (mountedRef.current && seq === loadSeqRef.current && !opts?.silent) {
-          setLoading(false);
-        }
-      }
+        return { devices, sessions, realtimeProviders };
+      },
+      refetchInterval: 5_000,
+      refetchOnWindowFocus: true,
     },
-    [loadSessionEvents],
+    queryClient,
   );
 
-  useEffect(() => {
-    mountedRef.current = true;
-    void reload();
-    const timer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void reload({ silent: true });
-    }, 5000);
-    const onVisible = () => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        void reload({ silent: true });
-      }
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      mountedRef.current = false;
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [reload]);
+  const devices = pairingQuery.data?.devices ?? null;
+  const sessions = pairingQuery.data?.sessions ?? [];
+  const realtimeProviders = pairingQuery.data?.realtimeProviders ?? [];
+  const loading = pairingQuery.isPending;
+  const loadError = pairingQuery.isError ? desktopDeviceError(pairingQuery.error) : null;
+
+  const liveSessionId =
+    sessions.find((item) => item.status === 'active' || item.status === 'paused_by_human')?.id ??
+    null;
 
   useEffect(() => {
-    if (!selectedSessionId) {
-      setEvents(null);
-      return;
-    }
-    void loadSessionEvents(selectedSessionId);
-  }, [selectedSessionId, loadSessionEvents]);
+    if (!pairingQuery.data) return;
+    const {
+      devices: nextDevices,
+      sessions: nextSessions,
+      realtimeProviders: nextProviders,
+    } = pairingQuery.data;
+    const activeLive = nextSessions.find(
+      (item) => item.status === 'active' || item.status === 'paused_by_human',
+    );
+    setSelectedSessionId((current) => activeLive?.id ?? current ?? nextSessions[0]?.id ?? null);
+    const online = nextDevices.filter((item) => item.status === 'active' && item.online);
+    setSkydiveDeviceId((current) =>
+      online.some((item) => item.id === current) ? current : (online[0]?.id ?? ''),
+    );
+    setSkydiveProviderId((current) =>
+      nextProviders.some((item) => item.id === current) ? current : (nextProviders[0]?.id ?? ''),
+    );
+  }, [pairingQuery.data]);
+
+  const eventsQuery = useAppQuery(
+    {
+      queryKey: queryKeys.desktopSessionEvents(selectedSessionId ?? ''),
+      queryFn: () => listDesktopSessionEvents(selectedSessionId!),
+      enabled: Boolean(selectedSessionId),
+      refetchInterval: selectedSessionId && selectedSessionId === liveSessionId ? 5_000 : false,
+    },
+    queryClient,
+  );
+
+  const events = selectedSessionId ? (eventsQuery.data ?? null) : null;
+  const eventsLoading = Boolean(selectedSessionId) && eventsQuery.isPending;
+  const eventsError =
+    selectedSessionId && eventsQuery.isError ? desktopDeviceError(eventsQuery.error) : null;
+
+  type PairingSnapshot = {
+    devices: DesktopDeviceView[];
+    sessions: DesktopSessionView[];
+    realtimeProviders: ProviderView[];
+  };
+  const updatePairing = (updater: (prev: PairingSnapshot) => PairingSnapshot) => {
+    queryClient.setQueryData<PairingSnapshot>(queryKeys.desktopPairing, (prev) =>
+      updater(prev ?? { devices: [], sessions: [], realtimeProviders: [] }),
+    );
+  };
+
+  async function reload() {
+    await pairingQuery.refetch();
+  }
+
+  async function loadSessionEvents(sessionId: string) {
+    await queryClient.invalidateQueries({ queryKey: queryKeys.desktopSessionEvents(sessionId) });
+  }
 
   async function handleCreate(event: FormEvent) {
     event.preventDefault();
@@ -244,10 +222,10 @@ export function DesktopPairingPanel({
       setShowAddDevice(false);
       setIssuedToken({ deviceName: created.item.name, token: created.token });
       setCopied(false);
-      setDevices((prev) => [
-        created.item,
-        ...(prev ?? []).filter((item) => item.id !== created.item.id),
-      ]);
+      updatePairing((prev) => ({
+        ...prev,
+        devices: [created.item, ...prev.devices.filter((item) => item.id !== created.item.id)],
+      }));
     } catch (error) {
       setCreateError(desktopDeviceError(error));
     } finally {
@@ -262,9 +240,10 @@ export function DesktopPairingPanel({
     try {
       const result = await revokeDesktopDevice(deviceId);
       setConfirmingRevokeId(null);
-      setDevices((prev) =>
-        prev ? prev.map((item) => (item.id === deviceId ? result.item : item)) : [result.item],
-      );
+      updatePairing((prev) => ({
+        ...prev,
+        devices: prev.devices.map((item) => (item.id === deviceId ? result.item : item)),
+      }));
     } catch (error) {
       setRevokeError(desktopDeviceError(error));
     } finally {
@@ -318,7 +297,10 @@ export function DesktopPairingPanel({
         max_duration_sec: Number(skydiveDurationSec) || 600,
       });
       setStartedSkydive(started);
-      setSessions((prev) => [started.session, ...prev.filter((s) => s.id !== started.session.id)]);
+      updatePairing((prev) => ({
+        ...prev,
+        sessions: [started.session, ...prev.sessions.filter((s) => s.id !== started.session.id)],
+      }));
       setSelectedSessionId(started.session.id);
     } catch (error) {
       setSkydiveError(desktopDeviceError(error));
@@ -333,7 +315,10 @@ export function DesktopPairingPanel({
     setEndSessionError(null);
     try {
       const result = await endDesktopSession(sessionId, 'user_stopped');
-      setSessions((prev) => prev.map((item) => (item.id === sessionId ? result.session : item)));
+      updatePairing((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((item) => (item.id === sessionId ? result.session : item)),
+      }));
       if (startedSkydive?.session.id === sessionId) setStartedSkydive(null);
       await loadSessionEvents(sessionId);
     } catch (error) {

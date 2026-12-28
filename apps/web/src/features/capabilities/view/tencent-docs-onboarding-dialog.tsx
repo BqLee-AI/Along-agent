@@ -14,14 +14,20 @@ import {
   LoaderCircle,
   ShieldCheck,
 } from 'lucide-react';
-import { AnimatePresence, motion, useIsPresent, usePresenceData } from 'motion/react';
+import { AnimatePresence } from 'motion/react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
-import { instant, useReducedContentMotion } from '@/shared/ui/content-motion';
+import { useReducedContentMotion } from '@/shared/ui/content-motion';
 import { ErrorNotice } from '@/shared/ui/page';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import type { TencentDocsConnection } from '../model/tencent-docs';
 import { useTencentDocs } from '../viewmodel/use-tencent-docs';
+import {
+  StepBar,
+  StepStage,
+  WIZARD_BRAND_CTA_CLASS as brandCta,
+  WIZARD_INPUT_CLASS as alongInput,
+} from './onboarding-wizard';
 
 type TencentStep = 'intro' | 'token' | 'space' | 'done';
 
@@ -41,106 +47,6 @@ const STEP_INDEX: Record<TencentStep, number> = {
   space: 2,
   done: 3,
 };
-
-const stepArrive = [0.22, 0.75, 0.25, 1] as const;
-const stepDepart = [0.32, 0, 0.67, 0] as const;
-
-const alongInput =
-  'h-11 w-full rounded-control border border-border bg-surface px-3.5 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50';
-
-const brandCta =
-  'along-brand-action min-h-11! h-11! w-full rounded-control! type-label-md justify-center';
-
-function StepStage({ reduced, children }: { reduced: boolean; children: React.ReactNode }) {
-  const present = useIsPresent();
-  const customDirection = usePresenceData();
-  const direction = typeof customDirection === 'number' ? customDirection : 1;
-  const enterX = direction >= 0 ? 24 : -24;
-  const exitX = direction >= 0 ? -18 : 18;
-
-  return (
-    <motion.div
-      inert={!present}
-      aria-hidden={!present || undefined}
-      className={
-        present ? 'relative z-[1] min-w-0' : 'pointer-events-none absolute inset-x-0 top-0 min-w-0'
-      }
-      initial={reduced ? false : { opacity: 0, x: enterX }}
-      animate={{
-        opacity: 1,
-        x: 0,
-        transition: reduced ? instant : { duration: 0.22, ease: stepArrive },
-      }}
-      exit={
-        reduced
-          ? undefined
-          : {
-              opacity: 0,
-              x: exitX,
-              transition: { duration: 0.14, ease: stepDepart },
-            }
-      }
-    >
-      {children}
-    </motion.div>
-  );
-}
-
-function StepBar({ step, reduced }: { step: Exclude<TencentStep, 'done'>; reduced: boolean }) {
-  const activeIdx = STEP_ORDER.findIndex((item) => item.id === step);
-  return (
-    <ol
-      aria-label="腾讯文档接入步骤"
-      className="grid grid-cols-3 gap-2 border-b border-separator pr-7 pb-3.5"
-    >
-      {STEP_ORDER.map((item, idx) => {
-        const done = idx < activeIdx;
-        const active = idx === activeIdx;
-        const filled = done || active;
-        return (
-          <li key={item.id} className="space-y-1.5">
-            <div className="h-1 overflow-hidden rounded-full bg-separator">
-              <motion.div
-                className="h-full w-full origin-left rounded-full bg-(--brand)"
-                initial={false}
-                animate={{ scaleX: filled ? 1 : 0 }}
-                transition={reduced ? instant : { duration: 0.26, ease: stepArrive }}
-              />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <motion.span
-                key={done ? 'done' : 'pending'}
-                initial={done && !reduced ? { scale: 0.82 } : false}
-                animate={{ scale: 1 }}
-                transition={reduced ? instant : { duration: 0.2, ease: stepArrive }}
-                className={`grid size-4 shrink-0 place-items-center rounded-full text-[10px] font-semibold transition-colors ${
-                  done
-                    ? 'bg-(--brand) text-(--primary-foreground)'
-                    : active
-                      ? 'bg-(--along-selection) text-brand-ink'
-                      : 'bg-muted text-muted-foreground'
-                }`}
-              >
-                {done ? (
-                  <Check className="size-2.5" strokeWidth={3} aria-hidden="true" />
-                ) : (
-                  item.num
-                )}
-              </motion.span>
-              <span
-                className={`truncate text-xs transition-colors ${
-                  active ? 'font-semibold text-foreground' : 'text-muted-foreground'
-                }`}
-              >
-                {item.label}
-              </span>
-            </div>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
 
 export function TencentDocsOnboardingDialog({
   open,
@@ -234,7 +140,14 @@ export function TencentDocsOnboardingDialog({
         finalFocus={finalFocus}
         className="max-h-[88dvh] max-w-[468px] overflow-x-hidden overflow-y-auto rounded-2xl border border-separator bg-surface p-5 shadow-xl sm:p-6"
       >
-        {step !== 'done' && <StepBar step={step} reduced={reduced} />}
+        {step !== 'done' && (
+          <StepBar
+            steps={STEP_ORDER}
+            activeIndex={STEP_ORDER.findIndex((item) => item.id === step)}
+            ariaLabel="腾讯文档接入步骤"
+            reduced={reduced}
+          />
+        )}
 
         <div className={`relative overflow-hidden ${step !== 'done' ? 'pt-4' : ''}`}>
           <AnimatePresence initial={false} custom={stepDirection}>
