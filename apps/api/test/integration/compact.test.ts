@@ -45,7 +45,9 @@ integration('simplified single-table conversation compaction on PG16', () => {
     const db = await dbPromise;
     const session = await seedAdmittedSession(db.pool);
     await configureTestModel(db.pool, session.userId, 'compact-test-model');
-    const conversationId = await createFixtureConversation(db.pool, session.userId, 'Compact Test');
+    const conversationId = await createFixtureConversation(db.pool, session.userId, {
+      title: 'Compact Test',
+    });
     const m1 = randomUUID();
     const m2 = randomUUID();
     const m3 = randomUUID();
@@ -126,7 +128,9 @@ integration('simplified single-table conversation compaction on PG16', () => {
     const ownerA = await seedAdmittedSession(db.pool);
     const ownerB = await seedAdmittedSession(db.pool);
     await configureTestModel(db.pool, ownerA.userId, 'compact-test-model');
-    const conversationId = await createFixtureConversation(db.pool, ownerA.userId, 'Active');
+    const conversationId = await createFixtureConversation(db.pool, ownerA.userId, {
+      title: 'Active',
+    });
     const runId = randomUUID();
 
     await withOwnerTransaction(db.pool, ownerA.userId, async (client) => {
