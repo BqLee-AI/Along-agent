@@ -104,7 +104,6 @@ async function expectMigrationCoverage(pool: Pool, schema: string): Promise<void
     'auth_accounts',
     'billing_webhook_events',
     'identity_account_admissions',
-    'identity_action_keys',
     'identity_challenges',
     'identity_contacts',
     'identity_invitations',

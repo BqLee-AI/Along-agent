@@ -476,7 +476,7 @@ suite('private Harness snapshots', () => {
       const waiting = await db.pool.query(
         `SELECT p.state,
           (SELECT count(*)::int FROM run_attempts WHERE run_id=p.run_id) AS attempts,
-          (SELECT count(*)::int FROM harness_pause_resumes WHERE pause_id=p.id OR idempotency_key=$2) AS resumes
+          (SELECT count(*)::int FROM idempotency_keys WHERE scope='harness_pause_resume' AND ((payload->>'pause_id')=p.id::text OR idempotency_key=$2)) AS resumes
          FROM harness_pauses p WHERE p.id=$1`,
         [privateRun.pause_id, key],
       );

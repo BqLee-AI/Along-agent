@@ -91,8 +91,12 @@ async function readRequest(
   lock = false,
 ): Promise<RevisionRequest | null> {
   const { rows } = await client.query<RevisionRequest>(
-    `SELECT target_approval_id, request_hash, anchor_received_at_utc, successor_approval_id
-     FROM approval_revision_requests WHERE owner_id = $1 AND idempotency_key = $2${lock ? ' FOR UPDATE' : ''}`,
+    `SELECT (payload->>'target_approval_id')::uuid AS target_approval_id,
+            request_hash,
+            (payload->>'anchor_received_at_utc')::timestamptz AS anchor_received_at_utc,
+            (payload->>'successor_approval_id')::uuid AS successor_approval_id
+       FROM idempotency_keys
+      WHERE owner_id = $1 AND scope = 'approval_revision' AND idempotency_key = $2${lock ? ' FOR UPDATE' : ''}`,
     [ownerId, key],
   );
   return rows[0] ?? null;
@@ -128,10 +132,15 @@ export async function reviseApproval(
   await withOwnerTransaction(pool, ownerId, async (client) => {
     if (!existing) requireContext(deps.timeContext);
     await client.query(
-      `INSERT INTO approval_revision_requests
-         (owner_id, idempotency_key, target_approval_id, request_hash, anchor_received_at_utc)
-       VALUES ($1,$2,$3,$4,clock_timestamp())
-       ON CONFLICT (owner_id, idempotency_key) DO NOTHING`,
+      `INSERT INTO idempotency_keys
+         (owner_id, scope, idempotency_key, request_hash, payload)
+       VALUES ($1,'approval_revision',$2,$4,
+         jsonb_build_object(
+           'target_approval_id',$3::text,
+           'anchor_received_at_utc',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+           'successor_approval_id',NULL
+         ))
+       ON CONFLICT (owner_id, scope, idempotency_key) DO NOTHING`,
       [ownerId, input.idempotency_key, targetId, hash],
     );
     const request = await readRequest(client, ownerId, input.idempotency_key);
@@ -219,8 +228,9 @@ export async function reviseApproval(
         });
         await client.query("UPDATE approvals SET state = 'superseded' WHERE id = $1", [row.id]);
         await client.query(
-          `UPDATE approval_revision_requests SET successor_approval_id = $3
-         WHERE owner_id = $1 AND idempotency_key = $2`,
+          `UPDATE idempotency_keys
+              SET payload = jsonb_set(payload, '{successor_approval_id}', to_jsonb($3::text))
+            WHERE owner_id = $1 AND scope = 'approval_revision' AND idempotency_key = $2`,
           [ownerId, input.idempotency_key, successor.approvalId],
         );
         return {

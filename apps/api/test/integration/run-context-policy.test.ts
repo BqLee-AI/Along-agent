@@ -446,7 +446,7 @@ maybe('harness frozen admission context', () => {
       'agent_runs',
       'run_attempts',
       'run_context_policies',
-      'conversation_idempotency',
+      'idempotency_keys',
     ]) {
       expect(
         (await pool.query(`SELECT count(*)::int n FROM ${table} WHERE owner_id=$1`, [ownerId]))

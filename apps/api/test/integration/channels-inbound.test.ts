@@ -1049,7 +1049,7 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
 
       // Cross-24h purge & redelivery: admitted row stays admitted with zero duplicate Run/delivery.
       await db.pool.query(
-        `DELETE FROM conversation_idempotency WHERE owner_id=$1 AND idempotency_key=$2`,
+        `DELETE FROM idempotency_keys WHERE owner_id=$1 AND scope='conversation_run' AND idempotency_key=$2`,
         [ownerId, adm.id],
       );
       await db.pool.query(

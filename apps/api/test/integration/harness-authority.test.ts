@@ -707,7 +707,7 @@ defineAuthoritySuite('harness durable authority against PostgreSQL', (ctx) => {
     expect(fixture.events.map((event) => event.type)).toEqual(['approval_required']);
     const inbound = (
       await ctx.database.pool.query<{ idempotency_key: string }>(
-        'SELECT idempotency_key FROM conversation_idempotency WHERE run_id=$1',
+        "SELECT idempotency_key FROM idempotency_keys WHERE scope='conversation_run' AND (payload->>'run_id')=$1::text",
         [fixture.context.runId],
       )
     ).rows[0]!;

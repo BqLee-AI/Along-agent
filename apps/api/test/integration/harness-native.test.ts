@@ -787,8 +787,8 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
             expect(detail.status).toBe('failed');
             const { rows } = await ctx.database.pool.query<{ status: string }>(
               `SELECT a.status FROM run_attempts a
-               JOIN harness_resumes r ON r.attempt_id=a.id
-               WHERE r.run_id=$1 AND r.checkpoint_id=$2`,
+               JOIN idempotency_keys r ON r.scope='harness_resume' AND (r.payload->>'attempt_id')=a.id::text
+               WHERE (r.payload->>'run_id')=$1::text AND (r.payload->>'checkpoint_id')=$2::text`,
               [runId, resume.checkpoint_id],
             );
             expect(rows).toEqual([{ status: 'fenced_out' }]);

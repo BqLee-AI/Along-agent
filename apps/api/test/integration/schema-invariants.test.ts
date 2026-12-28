@@ -94,20 +94,18 @@ maybe('PostgreSQL 16 schema invariants, append-only triggers, RLS and role grant
     await db?.close();
   });
 
-  it('enforces approval_revision_requests constraints, uniqueness, and RESTRICT deletes', async () => {
+  it('enforces idempotency_keys approval_revision constraints, uniqueness, and immutability', async () => {
     const pool = db.pool;
     const old = await seedApproval(pool, {});
     const next = await seedApproval(pool, { ownerId: old.ownerId });
-    const insert = `INSERT INTO approval_revision_requests(owner_id,idempotency_key,target_approval_id,request_hash,successor_approval_id) VALUES($1,$2,$3,$4,$5)`;
+    const insert = `INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,request_hash,payload)
+      VALUES($1,'approval_revision',$2,$4,jsonb_build_object('target_approval_id',$3::text,'anchor_received_at_utc',clock_timestamp()::text,'successor_approval_id',$5::text))`;
     await expect(
       pool.query(insert, [old.ownerId, randomUUID(), old.id, 'INVALID', null]),
     ).rejects.toMatchObject({ code: '23514' });
     await expect(
       pool.query(insert, [old.ownerId, randomUUID(), old.id, HASH, old.id]),
     ).rejects.toMatchObject({ code: '23514' });
-    await expect(
-      pool.query(insert, [old.ownerId, randomUUID(), randomUUID(), HASH, null]),
-    ).rejects.toMatchObject({ code: '23503' });
     const key = randomUUID();
     await pool.query(insert, [old.ownerId, key, old.id, HASH, next.id]);
     await expect(
@@ -116,12 +114,12 @@ maybe('PostgreSQL 16 schema invariants, append-only triggers, RLS and role grant
     await expect(
       pool.query(insert, [old.ownerId, randomUUID(), old.id, 'b'.repeat(64), next.id]),
     ).rejects.toMatchObject({ code: '23505' });
-    await expect(pool.query('DELETE FROM approvals WHERE id=$1', [old.id])).rejects.toMatchObject({
-      code: '23503',
-    });
-    await expect(pool.query('DELETE FROM approvals WHERE id=$1', [next.id])).rejects.toMatchObject({
-      code: '23503',
-    });
+    await expect(
+      pool.query(
+        "DELETE FROM idempotency_keys WHERE owner_id=$1 AND scope='approval_revision' AND idempotency_key=$2",
+        [old.ownerId, key],
+      ),
+    ).rejects.toMatchObject({ code: 'P0001' });
   });
 
   it('enforces append-only guards on run_checkpoints, tool_calls and frozen agent_runs/run_context_policies', async () => {
@@ -509,10 +507,10 @@ maybe('PostgreSQL 16 schema invariants, append-only triggers, RLS and role grant
       const bobSeries = await seedSeries(client, bob);
       const bobTask = await seedRecurringTask(client, bob, bobSeries);
       await seedException(client, bob, bobSeries);
-      await client.query("INSERT INTO recurring_reminder_requests VALUES($1,$2,'{}','{}')", [
-        bob,
-        randomUUID(),
-      ]);
+      await client.query(
+        "INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,payload) VALUES($1,'recurring_reminder',$2,'{}')",
+        [bob, randomUUID()],
+      );
 
       await client.query('SET LOCAL ROLE along_app');
       await client.query("SELECT set_config('app.current_owner_id', $1, true)", [alice]);
@@ -546,11 +544,7 @@ maybe('PostgreSQL 16 schema invariants, append-only triggers, RLS and role grant
       const ownSeries = await seedSeries(client, alice);
       const ownTask = await seedRecurringTask(client, alice, ownSeries);
       await seedException(client, alice, ownSeries);
-      for (const table of [
-        'recurring_reminder_series',
-        'recurring_reminder_exceptions',
-        'recurring_reminder_requests',
-      ]) {
+      for (const table of ['recurring_reminder_series', 'recurring_reminder_exceptions']) {
         expect(
           (await client.query(`SELECT * FROM ${table} WHERE owner_id=$1`, [bob])).rowCount,
         ).toBe(0);
@@ -560,6 +554,9 @@ maybe('PostgreSQL 16 schema invariants, append-only triggers, RLS and role grant
           '42501',
         );
       }
+      expect(
+        (await client.query('SELECT * FROM idempotency_keys WHERE owner_id=$1', [bob])).rowCount,
+      ).toBe(0);
       await expectSqlError(
         client,
         () =>
@@ -600,10 +597,10 @@ maybe('PostgreSQL 16 schema invariants, append-only triggers, RLS and role grant
       await expectSqlError(
         client,
         () =>
-          client.query("INSERT INTO recurring_reminder_requests VALUES($1,$2,'{}','{}')", [
-            bob,
-            randomUUID(),
-          ]),
+          client.query(
+            "INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,payload) VALUES($1,'recurring_reminder',$2,'{}')",
+            [bob, randomUUID()],
+          ),
         '42501',
       );
 
@@ -661,15 +658,6 @@ maybe('PostgreSQL 16 schema invariants, append-only triggers, RLS and role grant
             "UPDATE recurring_reminder_exceptions SET kind='restore' WHERE series_id=$1",
             [ownSeries],
           ),
-        '42501',
-      );
-      await expectSqlError(
-        client,
-        () =>
-          client.query("INSERT INTO recurring_reminder_requests VALUES($1,$2,'{}','{}')", [
-            alice,
-            randomUUID(),
-          ]),
         '42501',
       );
       await client.query('RESET ROLE');

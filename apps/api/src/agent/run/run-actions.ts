@@ -78,9 +78,11 @@ async function loadWaitingApproval(client: PoolClient, run: RunRow, checkpoint: 
 }
 
 async function assertUnusedWaitingPoint(client: PoolClient, checkpoint: string): Promise<void> {
-  const used = await client.query('SELECT 1 FROM harness_resumes WHERE checkpoint_id=$1', [
-    checkpoint,
-  ]);
+  const used = await client.query(
+    `SELECT 1 FROM idempotency_keys
+      WHERE scope='harness_resume' AND (payload->>'checkpoint_id')=$1::text`,
+    [checkpoint],
+  );
   if (used.rowCount) throw stateConflict('approval waiting point already resumed');
 }
 
@@ -291,7 +293,9 @@ export async function cancelConversationRun(
         throw stateConflict('selected waiting point changed');
       const previous = (
         await client.query<{ run_id: string; reason: string }>(
-          'SELECT run_id,reason FROM harness_cancellations WHERE owner_id=$1 AND idempotency_key=$2',
+          `SELECT payload->>'run_id' AS run_id, payload->>'reason' AS reason
+             FROM idempotency_keys
+            WHERE owner_id=$1 AND scope='harness_cancel' AND idempotency_key=$2`,
           [ownerId, input.idempotency_key],
         )
       ).rows[0];
@@ -312,7 +316,8 @@ export async function cancelConversationRun(
       }
       if (!previous)
         await client.query(
-          'INSERT INTO harness_cancellations(owner_id,idempotency_key,run_id,reason) VALUES($1,$2,$3,$4)',
+          `INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,payload)
+           VALUES($1,'harness_cancel',$2,jsonb_build_object('run_id',$3::text,'reason',$4::text))`,
           [ownerId, input.idempotency_key, runId, reason],
         );
       await client.query(
@@ -470,7 +475,8 @@ export async function resumeConversationRun(
         ...(ownership ? { leaseToken: ownership.token } : {}),
       });
       await client.query(
-        'INSERT INTO harness_resumes(owner_id,idempotency_key,run_id,checkpoint_id,attempt_id) VALUES($1,$2,$3,$4,$5)',
+        `INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,payload)
+         VALUES($1,'harness_resume',$2,jsonb_build_object('run_id',$3::text,'checkpoint_id',$4::text,'attempt_id',$5::text))`,
         [ownerId, input.idempotency_key, runId, input.checkpoint_id, attemptId],
       );
       await client.query(

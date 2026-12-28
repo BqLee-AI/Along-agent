@@ -193,10 +193,11 @@ export async function readConsumedCompactContinuation(
       `SELECT p.id AS pause_id,p.attempt_id AS pause_attempt_id,p.snapshot AS pause_snapshot,
              p.purpose,c.snapshot,c.context,o.status,o.call_started,o.usage_recorded,
              o.usage_tokens::text,o.summary_id
-      FROM harness_pause_resumes r JOIN harness_pauses p ON p.id=r.pause_id
+      FROM idempotency_keys r JOIN harness_pauses p ON p.id=(r.payload->>'pause_id')::uuid
       JOIN compact_operations o ON o.pause_id=p.id
-      JOIN compact_continuations c ON c.pause_id=p.id AND c.attempt_id=r.attempt_id
-      WHERE r.attempt_id=$1 AND r.owner_id=$2 AND r.run_id=$3 AND r.source='runtime'
+      JOIN compact_continuations c ON c.pause_id=p.id AND c.attempt_id=(r.payload->>'attempt_id')::uuid
+      WHERE r.scope='harness_pause_resume' AND (r.payload->>'attempt_id')=$1::text AND r.owner_id=$2
+        AND (r.payload->>'run_id')=($3::uuid)::text AND (r.payload->>'source')='runtime'
         AND p.owner_id=$2 AND p.conversation_id=$4 AND p.run_id=$3 AND p.state='consumed'`,
       [binding.attemptId, binding.ownerId, binding.runId, binding.conversationId],
     )

@@ -1,4 +1,9 @@
 import type { Pool, PoolClient } from 'pg';
+import {
+  deleteExpiredIdempotencyKey,
+  insertIdempotencyKey,
+  readIdempotencyKey,
+} from '../../../db/idempotency.js';
 
 export interface IdempotencyRow {
   request_hash: string;
@@ -11,31 +16,29 @@ export async function findIdempotency(
   ownerId: string,
   idempotencyKey: string,
 ): Promise<IdempotencyRow | null> {
-  const { rows } = await client.query<IdempotencyRow>(
-    `SELECT request_hash, conversation_id, run_id
-     FROM conversation_idempotency
-     WHERE owner_id = $1 AND idempotency_key = $2 AND expires_at > now()`,
-    [ownerId, idempotencyKey],
+  const row = await readIdempotencyKey<{ conversation_id: string; run_id: string }>(
+    client,
+    ownerId,
+    'conversation_run',
+    idempotencyKey,
+    { activeOnly: true },
   );
-  return rows[0] ?? null;
+  if (!row || !row.request_hash) return null;
+  return {
+    request_hash: row.request_hash,
+    conversation_id: row.payload.conversation_id,
+    run_id: row.payload.run_id,
+  };
 }
 
-// Expired keys are deleted before re-insert so a 24h-later retry with the
-// same key starts a fresh run instead of colliding with the stale PK.
 export async function deleteExpiredIdempotency(
   client: Pick<Pool | PoolClient, 'query'>,
   ownerId: string,
   idempotencyKey: string,
 ): Promise<void> {
-  await client.query(
-    `DELETE FROM conversation_idempotency
-     WHERE owner_id = $1 AND idempotency_key = $2 AND expires_at <= now()`,
-    [ownerId, idempotencyKey],
-  );
+  await deleteExpiredIdempotencyKey(client, ownerId, 'conversation_run', idempotencyKey);
 }
 
-// Plain insert: a concurrent duplicate raises 23505, which the caller turns
-// into a replay of the winning run (first writer wins, no overwrite).
 export async function insertIdempotency(
   client: Pick<Pool | PoolClient, 'query'>,
   args: {
@@ -47,17 +50,16 @@ export async function insertIdempotency(
     userMessageId: string;
   },
 ): Promise<void> {
-  await client.query(
-    `INSERT INTO conversation_idempotency (owner_id, idempotency_key,
-       request_hash, conversation_id, run_id, user_message_id, expires_at)
-     VALUES ($1,$2,$3,$4,$5,$6, now() + interval '24 hours')`,
-    [
-      args.ownerId,
-      args.idempotencyKey,
-      args.requestHash,
-      args.conversationId,
-      args.runId,
-      args.userMessageId,
-    ],
-  );
+  await insertIdempotencyKey(client, {
+    ownerId: args.ownerId,
+    scope: 'conversation_run',
+    key: args.idempotencyKey,
+    requestHash: args.requestHash,
+    payload: {
+      conversation_id: args.conversationId,
+      run_id: args.runId,
+      user_message_id: args.userMessageId,
+    },
+    ttl: '24h',
+  });
 }

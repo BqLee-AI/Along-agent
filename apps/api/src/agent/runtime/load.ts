@@ -77,16 +77,20 @@ export async function loadHarnessSession(
     if (feishu && !('kind' in feishu)) throw stateConflict('legacy Feishu Run cannot be restored');
     const resume = (
       await client.query<{ checkpoint_id: string }>(
-        'SELECT checkpoint_id FROM harness_resumes WHERE attempt_id=$1 AND run_id=$2 AND owner_id=$3',
+        `SELECT payload->>'checkpoint_id' AS checkpoint_id
+           FROM idempotency_keys
+          WHERE scope='harness_resume' AND (payload->>'attempt_id')=$1::text
+            AND (payload->>'run_id')=$2::text AND owner_id=$3`,
         [supplied.attemptId, supplied.runId, supplied.ownerId],
       )
     ).rows[0];
     const pausedResume = (
       await client.query<{ id: string; attempt_id: string; snapshot: unknown; source: string }>(
-        `SELECT p.id,p.attempt_id,p.snapshot,r.source
-       FROM harness_pause_resumes r JOIN harness_pauses p ON p.id=r.pause_id
-       WHERE r.attempt_id=$1 AND r.run_id=$2 AND r.owner_id=$3 AND p.state='consumed'
-         AND p.run_id=r.run_id AND p.owner_id=r.owner_id AND p.conversation_id=$4`,
+        `SELECT p.id,p.attempt_id,p.snapshot,r.payload->>'source' AS source
+       FROM idempotency_keys r JOIN harness_pauses p ON p.id=(r.payload->>'pause_id')::uuid
+       WHERE r.scope='harness_pause_resume' AND (r.payload->>'attempt_id')=$1::text
+         AND (r.payload->>'run_id')=($2::uuid)::text AND r.owner_id=$3 AND p.state='consumed'
+         AND p.run_id=$2 AND p.owner_id=r.owner_id AND p.conversation_id=$4`,
         [supplied.attemptId, supplied.runId, supplied.ownerId, supplied.conversationId],
       )
     ).rows[0];

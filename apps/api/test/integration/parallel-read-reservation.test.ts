@@ -134,12 +134,16 @@ describe('atomic parallel read reservation', () => {
   // must wait on that writer, not simply run after an artificial timer.
   async function insertBarrier(
     ctx: ToolContext,
-    table: 'harness_pauses' | 'harness_cancellations' | 'tool_invocations',
+    table: 'harness_pauses' | 'idempotency_keys' | 'tool_invocations',
     action: (pid: number, release: () => Promise<void>) => Promise<void>,
   ) {
     const blocker = await db.pool.connect();
     const key = Number.parseInt(ctx.runId.slice(0, 7), 16);
     const name = `barrier_${ctx.runId.replaceAll('-', '')}`;
+    const whenClause =
+      table === 'idempotency_keys'
+        ? `NEW.scope='harness_cancel' AND (NEW.payload->>'run_id')='${ctx.runId}'`
+        : `NEW.run_id='${ctx.runId}'::uuid${table === 'tool_invocations' ? " AND NEW.call_key='harness/3'" : ''}`;
     try {
       await blocker.query('SELECT pg_advisory_lock(397,$1)', [key]);
       const pid = (await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!
@@ -147,7 +151,7 @@ describe('atomic parallel read reservation', () => {
       await db.pool.query(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN PERFORM pg_advisory_xact_lock(397,${key}); RETURN NEW; END $$;
         CREATE TRIGGER ${name} BEFORE INSERT ON ${table} FOR EACH ROW
-        WHEN (NEW.run_id='${ctx.runId}'::uuid${table === 'tool_invocations' ? " AND NEW.call_key='harness/3'" : ''}) EXECUTE FUNCTION ${name}()`);
+        WHEN (${whenClause}) EXECUTE FUNCTION ${name}()`);
       await action(pid, async () => {
         await blocker.query('SELECT pg_advisory_unlock(397,$1)', [key]);
       });
@@ -362,7 +366,7 @@ describe('atomic parallel read reservation', () => {
       invocationId: invocationIds[0]!,
     });
     expect(accepted.status).toBe('ok');
-    await insertBarrier(ctx, 'harness_cancellations', async (pid, release) => {
+    await insertBarrier(ctx, 'idempotency_keys', async (pid, release) => {
       const observed = await withTransaction(db.pool, (client) => runGetUserPrefs(client, ctx, {}));
       const entered = Promise.withResolvers<void>();
       const releaseIO = Promise.withResolvers<void>();

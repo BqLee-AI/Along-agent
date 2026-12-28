@@ -25,18 +25,21 @@ export async function resumeRun(
   resume: (client: PoolClient, locked: LockedRun, ownership?: RunOwnership) => Promise<StartResult>,
 ): Promise<StartResult> {
   const pause = point.kind === 'pause';
-  const receipt = pause ? 'harness_pause_resumes' : 'harness_resumes';
-  const column = pause ? 'pause_id' : 'checkpoint_id';
+  const scope = pause ? 'harness_pause_resume' : 'harness_resume';
+  const field = pause ? 'pause_id' : 'checkpoint_id';
   const { rows } = await withOwnerRead(requirePool(deps), ownerId, (client) =>
     client.query<{
       lifecycle: string | null;
       prior: boolean;
     }>(
       `SELECT r.frozen_context->>'execution_lifecycle' AS lifecycle,
-       EXISTS(SELECT 1 FROM ${receipt} WHERE owner_id=$1 AND idempotency_key=$4) AS prior
+       EXISTS(
+         SELECT 1 FROM idempotency_keys
+          WHERE owner_id=$1 AND scope=$5 AND idempotency_key=$4
+       ) AS prior
      FROM agent_runs r
      WHERE r.owner_id=$1 AND r.conversation_id=$2 AND r.id=$3`,
-      [ownerId, conversationId, runId, key],
+      [ownerId, conversationId, runId, key, scope],
     ),
   );
   let ownership: RunOwnership | undefined;
@@ -57,12 +60,14 @@ export async function resumeRun(
           attempt_id: string;
           status: string | null;
         }>(
-          `SELECT receipt.run_id, receipt.${column} AS point_id, receipt.attempt_id,
+          `SELECT receipt.payload->>'run_id' AS run_id,
+                  receipt.payload->>'${field}' AS point_id,
+                  receipt.payload->>'attempt_id' AS attempt_id,
                   ${pause ? 'NULL' : 'attempt.status'} AS status
-           FROM ${receipt} receipt
-           ${pause ? '' : 'LEFT JOIN run_attempts attempt ON attempt.id=receipt.attempt_id'}
-           WHERE receipt.owner_id=$1 AND receipt.idempotency_key=$2`,
-          [ownerId, key],
+           FROM idempotency_keys receipt
+           ${pause ? '' : "LEFT JOIN run_attempts attempt ON attempt.id=(receipt.payload->>'attempt_id')::uuid"}
+           WHERE receipt.owner_id=$1 AND receipt.scope=$3 AND receipt.idempotency_key=$2`,
+          [ownerId, key, scope],
         );
         const prior = rows[0];
         if (!prior) {

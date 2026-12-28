@@ -505,10 +505,10 @@ function buildAuthorityHelpers(state: {
     const context = { ...legacyContext, runId, attemptId, allowlist: [...allowlist] };
     const inboundKey = randomUUID();
     await state.database.pool.query(
-      `INSERT INTO conversation_idempotency(owner_id,idempotency_key,request_hash,
-        conversation_id,run_id,user_message_id,expires_at)
-       SELECT owner_id,$2,request_hash,conversation_id,$3,user_message_id,expires_at
-       FROM conversation_idempotency WHERE run_id=$1`,
+      `INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,request_hash,payload,expires_at)
+       SELECT owner_id,'conversation_run',$2,request_hash,
+              jsonb_set(payload,'{run_id}',to_jsonb($3::text)),expires_at
+       FROM idempotency_keys WHERE scope='conversation_run' AND (payload->>'run_id')=$1::text`,
       [source.context.runId, inboundKey, runId],
     );
     const invocationId = randomUUID();

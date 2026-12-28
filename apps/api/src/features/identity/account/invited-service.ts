@@ -15,7 +15,7 @@ import {
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { notifyAuthRevoked, notifyOwnerDisabled } from '../../../db/signal-hub.js';
-import { withSystemTransaction } from '../../../db/transaction.js';
+import { setTransactionOwner, withSystemTransaction } from '../../../db/transaction.js';
 import { recordSecurityAuditEvent } from '../../../platform/audit/security-audit.js';
 import { z } from 'zod';
 import {
@@ -426,29 +426,40 @@ export function createInvitedAccountService(
     }
     return { limit: parsed.limit ?? 20, after };
   }
+  const inviteScope = (action: 'invite_create' | 'invite_resend') =>
+    action === 'invite_create' ? 'identity_invite_create' : 'identity_invite_resend';
   async function actionReplay(
     client: PoolClient,
     actor: Actor,
-    action: string,
+    action: 'invite_create' | 'invite_resend',
     key: string,
     k: IdentityKeyring,
     request: string,
   ): Promise<InvitationView | null> {
     const row = (
       await client.query<{
-        request_digest: Buffer;
+        request_hash: string;
         request_key_id: string;
         response_snapshot: InvitationView;
         replay_until: Date;
       }>(
-        'SELECT request_digest,request_key_id,response_snapshot,replay_until FROM identity_action_keys WHERE actor_id=$1 AND action=$2 AND key=$3',
-        [actor.ownerId, action, key],
+        `SELECT request_hash,
+                payload->>'request_key_id' AS request_key_id,
+                payload->'response_snapshot' AS response_snapshot,
+                expires_at AS replay_until
+           FROM idempotency_keys
+          WHERE owner_id=$1 AND scope=$2 AND idempotency_key=$3`,
+        [actor.ownerId, inviteScope(action), key],
       )
     ).rows[0];
     if (!row) return null;
     if (row.replay_until.getTime() <= (await now(client)).getTime())
       conflict('IDEMPOTENCY_EXPIRED');
-    if (!row.request_digest.equals(tokenDigest(k, 'invitation', request, row.request_key_id)))
+    const expectedHex = tokenDigest(k, 'invitation', request, row.request_key_id).toString('hex');
+    if (
+      row.request_hash.length !== expectedHex.length ||
+      !timingSafeEqual(Buffer.from(row.request_hash, 'hex'), Buffer.from(expectedHex, 'hex'))
+    )
       conflict('IDEMPOTENCY_MISMATCH');
     return row.response_snapshot;
   }
@@ -472,17 +483,20 @@ export function createInvitedAccountService(
     });
     const snapshot = await invitationView(client, row);
     await client.query(
-      `INSERT INTO identity_action_keys(actor_id,action,key,request_digest,request_key_id,invitation_id,generation,delivery_id,response_snapshot,created_at,replay_until) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp(),clock_timestamp()+interval '7 days')`,
+      `INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,request_hash,payload,created_at,expires_at)
+       VALUES($1,$2,$3,$4,$5::jsonb,clock_timestamp(),clock_timestamp()+interval '7 days')`,
       [
         row.created_by,
-        action,
+        inviteScope(action),
         key,
-        tokenDigest(k, 'invitation', request),
-        k.challenge.active,
-        snapshot.id,
-        snapshot.generation,
-        snapshot.delivery.delivery_id,
-        snapshot,
+        tokenDigest(k, 'invitation', request).toString('hex'),
+        JSON.stringify({
+          request_key_id: k.challenge.active,
+          invitation_id: snapshot.id,
+          generation: snapshot.generation,
+          delivery_id: snapshot.delivery.delivery_id,
+          response_snapshot: snapshot,
+        }),
       ],
     );
     return snapshot;
@@ -657,6 +671,7 @@ export function createInvitedAccountService(
       const digest = lookupDigest(k, address.normalized),
         request = `action:invite_create:${address.normalized}`;
       return tx(async (client) => {
+        await setTransactionOwner(client, actor.ownerId);
         await requireLookupKey(client, k);
         await addressLock(client, digest);
         await lockUsers(client, [actor.ownerId]);
@@ -752,6 +767,7 @@ export function createInvitedAccountService(
       const digest = address ? lookupDigest(k, address.normalized) : initial.lookup_digest;
       const request = `action:invite_resend:${invitationId}`;
       return tx(async (client) => {
+        await setTransactionOwner(client, actor.ownerId);
         await requireLookupKey(client, k);
         await addressLock(client, digest);
         await lockUsers(client, [actor.ownerId]);

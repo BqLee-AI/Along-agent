@@ -58,7 +58,7 @@ export function hasExplicitPositiveReminderDirective(text: string): boolean {
  * Excludes remote MCP, workspaces, Feishu private docs, memory read/write/source,
  * attachments, sandbox, interactive browser/download, skills, followups, brief cards,
  * indirect observation recovery, and recurring reminder write tools (along_worker
- * lacks write grants on recurring_reminder_requests/series rules per 0087).
+ * lacks write grants on recurring_reminder_series rules per 0087).
  */
 export const IM_MINIMAL_TOOL_ALLOWLIST: ReadonlySet<string> = new Set<string>([
   'get_user_prefs',

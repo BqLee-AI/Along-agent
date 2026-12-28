@@ -36,9 +36,11 @@ export async function terminateRejectedDocumentRun(
 
   if ((await readLatestAttemptSnapshotId(client, attempt.id)) !== run.waiting_checkpoint_id)
     throw stateConflict('approval waiting checkpoint is not current');
-  const used = await client.query('SELECT 1 FROM harness_resumes WHERE checkpoint_id=$1', [
-    run.waiting_checkpoint_id,
-  ]);
+  const used = await client.query(
+    `SELECT 1 FROM idempotency_keys
+      WHERE scope='harness_resume' AND (payload->>'checkpoint_id')=$1::text`,
+    [run.waiting_checkpoint_id],
+  );
   if (used.rowCount) throw stateConflict('approval waiting point already resumed');
 
   const snapshot = await readSnapshot(client, run, run.waiting_checkpoint_id);
