@@ -1193,7 +1193,7 @@ describe('direct reminder accepted facts', () => {
     expect(
       (
         await db.pool.query(
-          "SELECT count(*)::int n FROM tool_calls WHERE invocation_id=$1 AND record_kind='accepted'",
+          "SELECT count(*)::int n FROM tool_invocations WHERE invocation_id=$1 AND state='completed'",
           [binding.invocationId],
         )
       ).rows[0].n,

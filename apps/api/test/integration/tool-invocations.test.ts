@@ -724,8 +724,8 @@ maybe('persistent tool invocation identity and local results', () => {
             // Dispatch and acceptance are separate audit facts. Count actual
             // acceptances by identity, not incidental coordinator transitions.
             const accepted = await pool.query(
-              `SELECT c.invocation_id FROM tool_calls c JOIN tool_invocations i USING(invocation_id)
-               WHERE c.run_id=$1 AND c.record_kind='accepted' AND i.state='completed' AND i.outcome_kind='success'`,
+              `SELECT invocation_id FROM tool_invocations
+               WHERE run_id=$1 AND state='completed' AND outcome_kind='success'`,
               [ctx.runId],
             );
             const refs = [page, create, read, task].map((receipt) => receipt.invocationId);

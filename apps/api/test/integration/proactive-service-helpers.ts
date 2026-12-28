@@ -162,9 +162,12 @@ export async function seedShipment(db: IntegrationDatabase, deadlineIn = 3_600_0
 
 export async function pause(db: IntegrationDatabase, ownerId: string, expired = false) {
   await db.pool.query(
-    `INSERT INTO account_background_pauses(owner_id,paused_since,paused_until,updated_at)
-       VALUES($1,clock_timestamp()-interval '1 minute',
-         CASE WHEN $2 THEN clock_timestamp()-interval '1 millisecond' END,clock_timestamp())`,
+    `UPDATE users SET
+       background_paused_since = clock_timestamp() - interval '1 minute',
+       background_paused_until = CASE WHEN $2 THEN clock_timestamp() - interval '1 millisecond' END,
+       background_resumed_at = NULL,
+       background_pause_updated_at = clock_timestamp()
+     WHERE id = $1`,
     [ownerId, expired],
   );
 }

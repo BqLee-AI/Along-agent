@@ -206,7 +206,7 @@ maybe('scheduler fault injection (F1/F2, D9)', () => {
     );
     expect(cancelledEvents).toEqual([{ evidence_ref: receipts[0].provider_receipt_id }]);
     const { rows: actualBreaches } = await pool.query(
-      "SELECT 1 FROM security_events WHERE task_id = $1 AND type = 'cancel_breach'",
+      "SELECT 1 FROM security_audit_events WHERE resource_id = $1::text AND event_type = 'task.cancel_breach'",
       [taskId],
     );
     expect(actualBreaches).toHaveLength(0);
@@ -214,7 +214,7 @@ maybe('scheduler fault injection (F1/F2, D9)', () => {
     // natural cancellation path (whose actual breach count above is zero).
     await recordCancelBreachVia(pool, ownerId, taskId);
     const { rows: breaches } = await pool.query(
-      "SELECT count(*) AS n FROM security_events WHERE task_id = $1 AND type = 'cancel_breach'",
+      "SELECT count(*) AS n FROM security_audit_events WHERE resource_id = $1::text AND event_type = 'task.cancel_breach'",
       [taskId],
     );
     expect(Number(breaches[0]?.n)).toBeGreaterThanOrEqual(1);

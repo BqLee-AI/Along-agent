@@ -18,7 +18,6 @@ import { accept, denyInvocation, gate } from './accept.js';
 import { readAcceptedInvocationResult } from './accepted-result.js';
 import { canonicalJson } from './args.js';
 import {
-  audit,
   denied,
   executionContext,
   failed,
@@ -101,7 +100,6 @@ export async function executeReadOnlyInvocation(
     // Reads with a durable dispatch permit must acquire it in the same
     // transaction that checks for a completed receipt.
     if ((await prepareRead?.(client)) === 'unknown') {
-      await audit(client, ctx, row, 'unknown', unknown);
       return {
         outcome: { ...unknown, invocationId: row.invocation_id, replayed: true },
         frozen: null,
@@ -309,7 +307,6 @@ export async function executeNonTransactionalInvocation(
           throw stateConflict('invocation is not non-transactional');
         const binding = { invocationId: row.invocation_id, argsHash: row.args_hash };
         if (row.state === 'unknown') {
-          await audit(client, ctx, row, 'unknown', unknown);
           return { outcome: null, permission: false as const, binding };
         }
         const frozen = await executionContext(client, ctx, row);
@@ -342,7 +339,6 @@ export async function executeNonTransactionalInvocation(
             throw stateConflict('invocation is not non-transactional');
           const binding = { invocationId: row.invocation_id, argsHash: row.args_hash };
           if (row.state === 'unknown') {
-            await audit(client, ctx, row, 'unknown', unknown);
             return { outcome: null, permission: false as const, binding };
           }
           const frozen = await executionContext(client, ctx, row);
@@ -351,7 +347,6 @@ export async function executeNonTransactionalInvocation(
             "UPDATE tool_invocations SET state = 'unknown' WHERE invocation_id = $1",
             [row.invocation_id],
           );
-          await audit(client, ctx, row, 'dispatch', unknown);
           permitPrepared = true;
           dispatchRow = row;
           return { outcome: null, permission: true as const, binding, row };
@@ -593,7 +588,6 @@ export async function executeNonTransactionalInvocation(
       const accepted = await readAcceptedInvocationResult(client, ctx, row);
       if (canonicalJson(accepted) !== canonicalJson(result))
         throw stateConflict('conflicting external effect evidence');
-      await audit(client, ctx, row, 'replayed', accepted);
       return { ...accepted, invocationId: row.invocation_id, replayed: true };
     }
     if (row.state !== 'unknown') throw stateConflict('external effect was not dispatched');

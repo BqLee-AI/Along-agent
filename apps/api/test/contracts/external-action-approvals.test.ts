@@ -560,7 +560,7 @@ for (const mode of ['local', 'http'] as const) {
       // Pause may land after approval but before a permit. No capability call
       // starts until the owner explicitly resumes.
       await db.pool.query(
-        'INSERT INTO account_background_pauses(owner_id,paused_since,updated_at) VALUES($1,clock_timestamp(),clock_timestamp())',
+        'UPDATE users SET background_paused_since=clock_timestamp(), background_paused_until=NULL, background_resumed_at=NULL, background_pause_updated_at=clock_timestamp() WHERE id=$1',
         [fixture.ownerId],
       );
       expect(await executeExternalAction(deps, identity, fixture.ownerId, ref.approval_id)).toBe(
@@ -568,10 +568,9 @@ for (const mode of ['local', 'http'] as const) {
       );
       expect(received).toHaveLength(0);
       expect((await read()).effect.permit_id).toBeNull();
-      await db.pool.query(
-        'UPDATE account_background_pauses SET resumed_at=clock_timestamp() WHERE owner_id=$1',
-        [fixture.ownerId],
-      );
+      await db.pool.query('UPDATE users SET background_resumed_at=clock_timestamp() WHERE id=$1', [
+        fixture.ownerId,
+      ]);
       const winners = await Promise.all([
         executeExternalAction(deps, identity, fixture.ownerId, ref.approval_id),
         executeExternalAction(deps, identity, fixture.ownerId, ref.approval_id),

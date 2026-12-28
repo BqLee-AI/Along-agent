@@ -580,10 +580,10 @@ maybe('conversation SSE, idempotency, cursor, revocation, and disconnect contrac
     });
     expect(outcome.status).toBe('denied');
     const { rows } = await pool.query(
-      "SELECT decision, error_code FROM tool_calls WHERE run_id = $1 AND tool_id = 'set_user_timezone'",
+      "SELECT outcome_kind FROM tool_invocations WHERE run_id = $1 AND tool_id = 'set_user_timezone'",
       [started.runId],
     );
-    expect(rows[0]).toMatchObject({ decision: 'deny', error_code: 'TOOL_DENIED' });
+    expect(rows[0]).toMatchObject({ outcome_kind: 'denied' });
   });
 
   it('GET route replays history for the owner and hides other owners', async () => {

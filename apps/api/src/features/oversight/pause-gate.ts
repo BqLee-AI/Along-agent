@@ -9,19 +9,22 @@ export interface BackgroundPauseGate {
   readBackgroundPause(client: QueryClient, ownerId: string): Promise<BackgroundPauseState>;
 }
 
-const active = `resumed_at IS NULL AND (paused_until IS NULL OR paused_until > clock_timestamp())`;
+const activeSql = (alias = '') => {
+  const p = alias ? `${alias}.` : '';
+  return `${p}background_paused_since IS NOT NULL AND ${p}background_resumed_at IS NULL AND (${p}background_paused_until IS NULL OR ${p}background_paused_until > clock_timestamp())`;
+};
+const active = activeSql();
 
 /** Static owner column expression for filtering before a worker's batch limit. */
 export function backgroundRunningSql(owner: string): string {
-  return `NOT EXISTS (SELECT 1 FROM account_background_pauses p WHERE p.owner_id=${owner} AND ${active})`;
+  return `NOT EXISTS (SELECT 1 FROM users u WHERE u.id=${owner} AND ${activeSql('u')})`;
 }
 
 export const backgroundPauseGate: BackgroundPauseGate = {
   async isBackgroundPaused(client, ownerId) {
-    const { rowCount } = await client.query(
-      `SELECT 1 FROM account_background_pauses WHERE owner_id=$1 AND ${active}`,
-      [ownerId],
-    );
+    const { rowCount } = await client.query(`SELECT 1 FROM users WHERE id=$1 AND ${active}`, [
+      ownerId,
+    ]);
     return rowCount === 1;
   },
   async readBackgroundPause(client, ownerId) {
@@ -29,17 +32,17 @@ export const backgroundPauseGate: BackgroundPauseGate = {
       rows: [row],
     } = await client.query<{
       paused: boolean;
-      paused_until: Date | null;
-      updated_at: Date;
+      background_paused_until: Date | null;
+      background_pause_updated_at: Date | null;
     }>(
-      `SELECT ${active} AS paused, paused_until, updated_at
-       FROM account_background_pauses WHERE owner_id=$1`,
+      `SELECT ${active} AS paused, background_paused_until, background_pause_updated_at
+       FROM users WHERE id=$1`,
       [ownerId],
     );
     return {
       paused: row?.paused ?? false,
-      until: row?.paused ? (row.paused_until?.toISOString() ?? null) : null,
-      updatedAt: row?.updated_at.toISOString() ?? null,
+      until: row?.paused ? (row.background_paused_until?.toISOString() ?? null) : null,
+      updatedAt: row?.background_pause_updated_at?.toISOString() ?? null,
     };
   },
 };
@@ -68,10 +71,10 @@ export async function isBackgroundOpportunitySkipped(
   // With multiple independent triggers, any one after the cutoff can admit the
   // effect. Compare in PostgreSQL to retain the precision of stored timestamps.
   const beforeResume = Array.isArray(eligibleAt)
-    ? `coalesce(resumed_at, paused_until) >= ALL($2::timestamptz[])`
-    : `$2::timestamptz <= coalesce(resumed_at, paused_until)`;
+    ? `coalesce(background_resumed_at, background_paused_until) >= ALL($2::timestamptz[])`
+    : `$2::timestamptz <= coalesce(background_resumed_at, background_paused_until)`;
   const { rowCount } = await client.query(
-    `SELECT 1 FROM account_background_pauses WHERE owner_id=$1
+    `SELECT 1 FROM users WHERE id=$1 AND background_paused_since IS NOT NULL
      AND ((${active}) OR ${beforeResume})`,
     [ownerId, eligibleAt],
   );

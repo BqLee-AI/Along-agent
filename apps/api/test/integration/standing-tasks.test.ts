@@ -576,7 +576,7 @@ import {
     // Age the actual pause row so the test can observe expiry with the PG clock.
     const expiry = new Date(due.getTime() + 10_000);
     await db.pool.query(
-      `UPDATE account_background_pauses SET paused_since=$2,updated_at=$2,paused_until=$3 WHERE owner_id=$1`,
+      `UPDATE users SET background_paused_since=$2, background_pause_updated_at=$2, background_paused_until=$3, background_resumed_at=NULL WHERE id=$1`,
       [actor.ownerId, new Date(expiry.getTime() - 7_200_000), expiry],
     );
     state.now = new Date(due.getTime() + 15_000);

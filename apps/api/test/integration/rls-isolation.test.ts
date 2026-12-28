@@ -152,9 +152,9 @@ async function expectMigrationCoverage(pool: Pool, schema: string): Promise<void
 async function expectCheckoutIsolation(pool: Pool, alice: string, bob: string): Promise<void> {
   const reserve = (client: PoolClient, owner: string, interval = 'monthly') =>
     client.query(
-      `INSERT INTO billing_checkout_sessions(id, owner_id, provider, interval,
-          idempotency_key, status, expires_at)
-       VALUES (gen_random_uuid(), $1, 'stripe', $2, gen_random_uuid()::text, 'pending', now() + interval '1 hour')`,
+      `INSERT INTO account_subscriptions(owner_id, pending_checkout)
+       VALUES ($1, jsonb_build_object('id', gen_random_uuid(), 'provider', 'stripe', 'interval', $2))
+       ON CONFLICT (owner_id) DO UPDATE SET pending_checkout = EXCLUDED.pending_checkout`,
       [owner, interval],
     );
   const billingWrite = (owner: string, action: (client: PoolClient) => Promise<unknown>) =>
@@ -168,10 +168,10 @@ async function expectCheckoutIsolation(pool: Pool, alice: string, bob: string): 
   ).rejects.toMatchObject({ code: '42501' });
   await billingWrite(alice, (client) => reserve(client, alice));
   await billingWrite(bob, (client) => reserve(client, bob));
-  expect((await pool.query('SELECT owner_id FROM billing_checkout_sessions')).rows).toEqual([]);
+  expect((await pool.query('SELECT owner_id FROM account_subscriptions')).rows).toEqual([]);
   for (const owner of [alice, bob]) {
     await withOwnerRead(pool, owner, async (client) => {
-      expect((await client.query('SELECT owner_id FROM billing_checkout_sessions')).rows).toEqual([
+      expect((await client.query('SELECT owner_id FROM account_subscriptions')).rows).toEqual([
         { owner_id: owner },
       ]);
     });
@@ -179,39 +179,39 @@ async function expectCheckoutIsolation(pool: Pool, alice: string, bob: string): 
   // The trusted write purpose must not leak to the next pooled transaction.
   await withOwnerTransaction(pool, alice, async (client) => {
     expect(
-      (await client.query("UPDATE billing_checkout_sessions SET status = 'completed'")).rowCount,
+      (await client.query('UPDATE account_subscriptions SET pending_checkout = NULL')).rowCount,
     ).toBe(0);
   });
   await expect(billingWrite(alice, (client) => reserve(client, bob))).rejects.toMatchObject({
     code: '42501',
   });
-  await expect(
-    billingWrite(alice, (client) => reserve(client, alice, 'yearly')),
-  ).rejects.toMatchObject({ code: '23505' });
   await billingWrite(alice, async (client) => {
     expect(
       (
         await client.query(
-          "UPDATE billing_checkout_sessions SET status = 'completed' WHERE owner_id = $1",
+          'UPDATE account_subscriptions SET pending_checkout = NULL WHERE owner_id = $1',
           [bob],
         )
       ).rowCount,
     ).toBe(0);
     expect(
-      (await client.query("UPDATE billing_checkout_sessions SET status = 'expired'")).rowCount,
+      (await client.query('UPDATE account_subscriptions SET pending_checkout = NULL')).rowCount,
     ).toBe(1);
-    // Closing a pending reservation releases only that account's provider slot.
     await reserve(client, alice, 'yearly');
   });
   await expect(
     billingWrite(alice, (client) =>
-      client.query('UPDATE billing_checkout_sessions SET owner_id = $1', [bob]),
+      client.query('UPDATE account_subscriptions SET owner_id = $1', [bob]),
     ),
   ).rejects.toMatchObject({ code: '42501' });
   await withOwnerRead(pool, bob, async (client) => {
-    expect((await client.query('SELECT status FROM billing_checkout_sessions')).rows).toEqual([
-      { status: 'pending' },
-    ]);
+    expect(
+      (
+        await client.query(
+          "SELECT pending_checkout->>'interval' AS interval FROM account_subscriptions",
+        )
+      ).rows,
+    ).toEqual([{ interval: 'monthly' }]);
   });
 }
 

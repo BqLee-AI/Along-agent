@@ -29,6 +29,7 @@ export const SecurityAuditEventType = z.enum([
   'billing.subscription_change',
   'entitlement.override_change',
   'external_action.approval',
+  'task.cancel_breach',
 ]);
 export type SecurityAuditEventType = z.infer<typeof SecurityAuditEventType>;
 const outcome = z.enum(['succeeded', 'failed', 'denied', 'rate_limited']);

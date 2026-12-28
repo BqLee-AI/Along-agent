@@ -132,7 +132,7 @@ async function waitBlocked(pool: Pool, waiter: number, blocker: number): Promise
        (SELECT count(*)::int FROM notifications WHERE task_id=t.id) AS notices,
        (SELECT count(*)::int FROM task_events WHERE task_id=t.id AND type='fired') AS fired,
        (SELECT count(*)::int FROM task_events WHERE task_id=t.id AND type='missed') AS missed,
-       (SELECT count(*)::int FROM security_events WHERE task_id=t.id AND type='cancel_breach') AS breaches
+       (SELECT count(*)::int FROM security_audit_events WHERE resource_id=t.id::text AND event_type='task.cancel_breach') AS breaches
        FROM tasks t WHERE id=$1`,
         [taskId],
       )
@@ -482,7 +482,7 @@ async function waitBlocked(pool: Pool, waiter: number, blocker: number): Promise
     expect(
       (
         await pool.query(
-          `SELECT owner_id,evidence_ref FROM security_events WHERE task_id=$1 AND type='cancel_breach'`,
+          `SELECT owner_id, metadata->>'evidence_ref' AS evidence_ref FROM security_audit_events WHERE resource_id=$1::text AND event_type='task.cancel_breach'`,
           [taskId],
         )
       ).rows,

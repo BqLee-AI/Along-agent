@@ -47,7 +47,7 @@ import {
   });
   async function pause(owner: string) {
     await db.pool.query(
-      'INSERT INTO account_background_pauses(owner_id,paused_since,updated_at) VALUES($1, now(), now())',
+      'UPDATE users SET background_paused_since=now(), background_paused_until=NULL, background_resumed_at=NULL, background_pause_updated_at=now() WHERE id=$1',
       [owner],
     );
   }

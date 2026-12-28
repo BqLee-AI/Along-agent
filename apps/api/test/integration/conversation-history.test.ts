@@ -967,7 +967,7 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
       (SELECT count(*) FROM messages) AS messages,(SELECT count(*) FROM agent_runs) AS runs,
       (SELECT count(*) FROM run_attempts) AS attempts,(SELECT count(*) FROM run_checkpoints) AS checkpoints,
       (SELECT count(*) FROM approvals) AS approvals,(SELECT count(*) FROM idempotency_keys) AS idempotency,
-      (SELECT count(*) FROM tool_calls) AS audits,(SELECT count(*) FROM tool_invocations) AS invocations`)
+      (SELECT count(*) FROM tool_invocations) AS invocations`)
       ).rows;
     const before = await snapshot();
     for (let i = 0; i < 3; i++) {

@@ -446,7 +446,10 @@ dbTests(
         async (tx) =>
           (
             await tx.query(
-              'SELECT committed_bytes, pending_bytes, object_count FROM owner_storage_usage WHERE owner_id=$1',
+              `SELECT COALESCE(SUM(byte_size) FILTER (WHERE status='committed'), 0)::text AS committed_bytes,
+                      COALESCE(SUM(byte_size) FILTER (WHERE status='pending'), 0)::text AS pending_bytes,
+                      COUNT(*) FILTER (WHERE status='committed')::int AS object_count
+               FROM stored_objects WHERE owner_id=$1 AND status IN ('pending', 'committed')`,
               [ownerId],
             )
           ).rows[0],
@@ -468,7 +471,7 @@ dbTests(
         async (c) =>
           (
             await c.query(
-              "SELECT 1 FROM tool_calls WHERE invocation_id=$1 AND record_kind='dispatch'",
+              "SELECT 1 FROM tool_invocations WHERE invocation_id=$1 AND state <> 'reserved'",
               [s.invId],
             )
           ).rows,

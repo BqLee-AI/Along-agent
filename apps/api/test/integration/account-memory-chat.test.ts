@@ -718,20 +718,17 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
            WHERE c.id=$1 AND c.owner_id=$2`,
           [conversationId, ownerId],
         );
-        await client.query(
-          'INSERT INTO account_memory_run_context(run_id,owner_id,refs) VALUES ($1,$2,$3)',
-          [
-            started.runId,
-            ownerId,
-            {
-              botId: rows[0]!.bot_id,
-              binding: settings.binding,
-              bindingEpoch: rows[0]!.binding_epoch,
-              refs: [entry],
-              // Pre-disclosure-scope rows default to private_readonly.
-            },
-          ],
-        );
+        await client.query('UPDATE agent_runs SET memory_context=$3 WHERE id=$1 AND owner_id=$2', [
+          started.runId,
+          ownerId,
+          {
+            botId: rows[0]!.bot_id,
+            binding: settings.binding,
+            bindingEpoch: rows[0]!.binding_epoch,
+            refs: [entry],
+            // Pre-disclosure-scope rows default to private_readonly.
+          },
+        ]);
       });
 
       const stream = await streamRun(deps, started, actor, randomUUID());

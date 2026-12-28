@@ -279,17 +279,7 @@ maybe('durable invocation real non-transactional boundary', () => {
       );
       expect(JSON.stringify(persisted.rows)).not.toContain('not-for-storage');
       expect(JSON.stringify(persisted.rows)).not.toContain('secret exception');
-      expect(
-        (
-          await database.pool.query(
-            'SELECT record_kind,outcome_kind FROM tool_calls WHERE invocation_id=$1 ORDER BY created_at',
-            [invocationId],
-          )
-        ).rows,
-      ).toEqual([
-        { record_kind: 'failed', outcome_kind: 'failed' },
-        { record_kind: 'replayed', outcome_kind: 'failed' },
-      ]);
+      expect(persisted.rows[0]).toMatchObject({ state: 'completed', outcome_kind: 'failed' });
     });
   }
 });

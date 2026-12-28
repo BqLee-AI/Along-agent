@@ -74,8 +74,8 @@ const origin = process.env.APP_ORIGIN ?? 'http://localhost:3000';
     });
     expect(await request(other)).toMatchObject({ data: { pause: { paused: false, until: null } } });
     await db.pool.query(
-      `UPDATE account_background_pauses SET updated_at=clock_timestamp()-interval '3 hours',
-        paused_until=clock_timestamp()-interval '1 hour' WHERE owner_id=$1`,
+      `UPDATE users SET background_pause_updated_at=clock_timestamp()-interval '3 hours',
+        background_paused_until=clock_timestamp()-interval '1 hour' WHERE id=$1`,
       [owner.userId],
     );
     expect(await request(owner)).toMatchObject({ data: { pause: { paused: false, until: null } } });

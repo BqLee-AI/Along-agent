@@ -215,8 +215,9 @@ function webhook(
       const start = () => billing.startCheckout(userId, 'monthly');
       await expect(start()).rejects.toMatchObject({ code: 502 });
       const persisted = await db.pool.query(
-        `SELECT idempotency_key, checkout_url FROM billing_checkout_sessions
-         WHERE owner_id=$1 AND status='pending'`,
+        `SELECT pending_checkout->>'idempotency_key' AS idempotency_key,
+                pending_checkout->>'checkout_url' AS checkout_url
+         FROM account_subscriptions WHERE owner_id=$1`,
         [userId],
       );
       expect(persisted.rows).toEqual([{ idempotency_key: calls[0], checkout_url: null }]);
@@ -226,7 +227,9 @@ function webhook(
       expect(calls).toEqual([calls[0], calls[0]]);
       await expect(billing.startCheckout(userId, 'yearly')).rejects.toMatchObject({ code: 409 });
       await db.pool.query(
-        `UPDATE billing_checkout_sessions SET expires_at=now()-interval '1 second' WHERE owner_id=$1`,
+        `UPDATE account_subscriptions
+         SET pending_checkout = jsonb_set(pending_checkout, '{expires_at}', to_jsonb((now() - interval '1 second')::text))
+         WHERE owner_id=$1`,
         [userId],
       );
       expect(await billing.startCheckout(userId, 'yearly')).toEqual({
@@ -247,14 +250,11 @@ function webhook(
       expect(
         (
           await db.pool.query(
-            `SELECT provider_session_id, status FROM billing_checkout_sessions WHERE owner_id=$1 ORDER BY provider_session_id`,
+            `SELECT pending_checkout FROM account_subscriptions WHERE owner_id=$1`,
             [userId],
           )
         ).rows,
-      ).toEqual([
-        { provider_session_id: 'cs_2', status: 'expired' },
-        { provider_session_id: 'cs_3', status: 'completed' },
-      ]);
+      ).toEqual([{ pending_checkout: null }]);
       const conflict = await webhook(
         app,
         'evt_conflict',
@@ -343,14 +343,11 @@ function webhook(
         expect(
           (
             await db.pool.query(
-              `SELECT interval,status FROM billing_checkout_sessions WHERE owner_id=$1 ORDER BY interval`,
+              `SELECT pending_checkout->>'interval' AS interval FROM account_subscriptions WHERE owner_id=$1`,
               [member.userId],
             )
           ).rows,
-        ).toEqual([
-          { interval: 'monthly', status: 'canceled' },
-          { interval: 'yearly', status: 'pending' },
-        ]);
+        ).toEqual([{ interval: 'yearly' }]);
       } finally {
         transport.mockRestore();
       }
@@ -376,11 +373,11 @@ function webhook(
       expect(
         (
           await db.pool.query(
-            `SELECT provider_session_id,status FROM billing_checkout_sessions WHERE owner_id=$1`,
+            `SELECT pending_checkout FROM account_subscriptions WHERE owner_id=$1`,
             [admin.userId],
           )
         ).rows,
-      ).toEqual([{ provider_session_id: 'cs_lost', status: 'canceled' }]);
+      ).toEqual([{ pending_checkout: null }]);
     });
 
     test('same-second stale incomplete snapshot reconciles against Stripe without losing Pro', async () => {
@@ -500,18 +497,14 @@ function webhook(
         }),
       );
       expect(replay.sort()).toEqual(['duplicate', 'duplicate', 'processed']);
-      for (const table of ['billing_subscription_events', 'security_audit_events']) {
-        expect(
-          (
-            await db.pool.query(
-              table === 'security_audit_events'
-                ? "SELECT FROM security_audit_events WHERE owner_id=$1 AND event_type='billing.subscription_change'"
-                : `SELECT FROM ${table} WHERE owner_id=$1`,
-              [owner.userId],
-            )
-          ).rowCount,
-        ).toBe(1);
-      }
+      expect(
+        (
+          await db.pool.query(
+            "SELECT FROM security_audit_events WHERE owner_id=$1 AND event_type='billing.subscription_change'",
+            [owner.userId],
+          )
+        ).rowCount,
+      ).toBe(1);
       async function deliver(
         id: string,
         type: string,
@@ -595,14 +588,6 @@ function webhook(
       expect((await request(owner, botsPath, bot)).status).toBe(200);
       await proactive.tick();
       expect(reads).toBeGreaterThan(0);
-      for (const sql of [
-        "UPDATE billing_subscription_events SET reason='changed'",
-        'DELETE FROM billing_subscription_events',
-      ]) {
-        await expect(
-          db.pool.query(`${sql} WHERE owner_id=$1`, [owner.userId]),
-        ).rejects.toMatchObject({ code: 'P0001' });
-      }
     });
 
     test('admin-only overrides, signed write gates, quota races, period resets and self-hosted bypass', async () => {
@@ -789,7 +774,8 @@ function webhook(
       });
       await withOwnerTransaction(runtime, user.userId, async (client) => {
         await client.query(
-          'INSERT INTO owner_storage_usage(owner_id,committed_bytes,object_count) VALUES($1,1,1)',
+          `INSERT INTO stored_objects(id,owner_id,category,storage_key,content_type,byte_size,sha256,status,expires_at,committed_at)
+           VALUES(gen_random_uuid(),$1,'attachment','seed/' || gen_random_uuid(),'text/plain',1,repeat('0',64),'committed',now()+interval '1 hour',now())`,
           [user.userId],
         );
         await client.query(
@@ -934,7 +920,6 @@ function webhook(
           'account_subscriptions',
           'account_entitlement_overrides',
           'account_quota_usage',
-          'billing_subscription_events',
         ]) {
           const sql = `SELECT owner_id FROM ${table}`;
           expect((await appPool.query(sql)).rows).toEqual([]);

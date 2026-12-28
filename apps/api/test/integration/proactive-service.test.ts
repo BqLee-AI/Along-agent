@@ -302,8 +302,8 @@ withDatabase('proactive service', () => {
       await Promise.race([started.promise, tick]);
       await pause(fixture.actor.ownerId);
       await db.pool.query(
-        `UPDATE account_background_pauses SET resumed_at=clock_timestamp(),updated_at=clock_timestamp()
-         WHERE owner_id=$1`,
+        `UPDATE users SET background_resumed_at=clock_timestamp(), background_pause_updated_at=clock_timestamp()
+         WHERE id=$1`,
         [fixture.actor.ownerId],
       );
     } finally {
@@ -331,8 +331,8 @@ withDatabase('proactive service', () => {
 
     await pause(fixture.actor.ownerId);
     await db.pool.query(
-      `UPDATE account_background_pauses SET resumed_at=clock_timestamp(),updated_at=clock_timestamp()
-       WHERE owner_id=$1`,
+      `UPDATE users SET background_resumed_at=clock_timestamp(), background_pause_updated_at=clock_timestamp()
+       WHERE id=$1`,
       [fixture.actor.ownerId],
     );
     let sends = 0;
@@ -446,9 +446,9 @@ withDatabase('proactive service', () => {
     const {
       rows: [resumed],
     } = await db.pool.query<{ observed_at: string }>(
-      `UPDATE account_background_pauses SET resumed_at=clock_timestamp(),updated_at=clock_timestamp()
-       WHERE owner_id=$1 RETURNING
-       to_char((resumed_at+interval '1 microsecond') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS observed_at`,
+      `UPDATE users SET background_resumed_at=clock_timestamp(), background_pause_updated_at=clock_timestamp()
+       WHERE id=$1 RETURNING
+       to_char((background_resumed_at+interval '1 microsecond') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS observed_at`,
       [ownerId],
     );
     fixture.sources.documents.push({

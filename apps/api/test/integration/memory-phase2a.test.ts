@@ -189,22 +189,19 @@ import {
           'SELECT binding_epoch FROM account_memory_settings WHERE owner_id=$1',
           [ownerId],
         );
-        await client.query(
-          'INSERT INTO account_memory_run_context(run_id, owner_id, refs) VALUES ($1, $2, $3)',
-          [
-            runId,
-            ownerId,
-            {
-              botId,
-              binding,
-              bindingEpoch: rows[0]!.binding_epoch,
-              refs: mixed === 'primary' || mixed === 'background' ? [local, mixedRef] : [local],
-              matchedCount: mixed === 'background' ? 1 : mixed === 'primary' ? 2 : 1,
-              ...(mixed === 'catalog' ? { catalogRefs: [mixedRef] } : {}),
-              ...(disclosureScope ? { disclosureScope } : {}),
-            },
-          ],
-        );
+        await client.query('UPDATE agent_runs SET memory_context=$3 WHERE id=$1 AND owner_id=$2', [
+          runId,
+          ownerId,
+          {
+            botId,
+            binding,
+            bindingEpoch: rows[0]!.binding_epoch,
+            refs: mixed === 'primary' || mixed === 'background' ? [local, mixedRef] : [local],
+            matchedCount: mixed === 'background' ? 1 : mixed === 'primary' ? 2 : 1,
+            ...(mixed === 'catalog' ? { catalogRefs: [mixedRef] } : {}),
+            ...(disclosureScope ? { disclosureScope } : {}),
+          },
+        ]);
         return assertAccountMemoryScopeForRun(client, { ownerId, runId }, office);
       });
       expect(scope).toEqual({
@@ -268,7 +265,7 @@ import {
         // A prior verified binding must still fail closed, even before Bot locks.
         await withOwnerTransaction(db.pool, ownerId, async (client) => {
           await client.query('SAVEPOINT removed_projection');
-          await client.query('DELETE FROM account_memory_run_context WHERE run_id=$1', [runId]);
+          await client.query('UPDATE agent_runs SET memory_context=NULL WHERE id=$1', [runId]);
           await expect(
             assertAccountMemoryScopeForRun(client, {
               ownerId,
@@ -701,22 +698,19 @@ import {
       // 2. Legacy pre-Phase-2A snapshot (omitting disclosureScope) must fail-closed to private_readonly
       const legacyRunId = randomUUID();
       await withOwnerTransaction(db.pool, ownerId, async (client) => {
-        await client.query(
-          `INSERT INTO account_memory_run_context(run_id, owner_id, refs) VALUES ($1, $2, $3)`,
-          [
-            legacyRunId,
-            ownerId,
-            {
-              botId,
-              binding: {
-                provider_id: selected.provider_id,
-                model_id: selected.model_id,
-                version_id: selected.version_id,
-              },
-              refs: [{ id: wp.id, revision: wp.revision }],
+        await client.query(`UPDATE agent_runs SET memory_context=$3 WHERE id=$1 AND owner_id=$2`, [
+          legacyRunId,
+          ownerId,
+          {
+            botId,
+            binding: {
+              provider_id: selected.provider_id,
+              model_id: selected.model_id,
+              version_id: selected.version_id,
             },
-          ],
-        );
+            refs: [{ id: wp.id, revision: wp.revision }],
+          },
+        ]);
         const scope = await assertAccountMemoryScopeForRun(client, { ownerId, runId: legacyRunId });
         expect(scope).toEqual({ disclosureScope: 'private_readonly', hasOfficeEvidence: false });
       });

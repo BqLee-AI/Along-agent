@@ -574,12 +574,12 @@ suite(
         ).toBe('done');
         expect(
           (
-            await db.pool.query<{ tool_id: string; decision: string }>(
-              'SELECT tool_id, decision FROM tool_calls WHERE run_id = $1',
+            await db.pool.query<{ tool_id: string; outcome_kind: string }>(
+              'SELECT tool_id, outcome_kind FROM tool_invocations WHERE run_id = $1',
               [runOk.runId],
             )
           ).rows,
-        ).toEqual([{ tool_id: 'mcp__docs__lookup', decision: 'allow' }]);
+        ).toEqual([{ tool_id: 'mcp__docs__lookup', outcome_kind: 'success' }]);
         expect(JSON.stringify(model.captured)).not.toContain(secretToken);
 
         // 2. Zero-outbound counting proof on invalid args, forged name, accepted replay, and revocation.

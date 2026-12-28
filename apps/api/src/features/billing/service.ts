@@ -28,10 +28,33 @@ interface SubscriptionRow {
 }
 interface PendingCheckout {
   id: string;
+  provider: string;
   interval: BillingInterval;
   idempotency_key: string;
+  provider_session_id: string | null;
   checkout_url: string | null;
-  expires_at: Date;
+  expires_at: string;
+}
+
+function parsePendingCheckout(raw: unknown, providerId: string): PendingCheckout | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as PendingCheckout;
+  if (obj.provider !== providerId || !obj.id || !obj.idempotency_key || !obj.expires_at)
+    return null;
+  return obj;
+}
+
+async function savePendingCheckout(
+  client: PoolClient,
+  ownerId: string,
+  pending: PendingCheckout | null,
+) {
+  await client.query(
+    `INSERT INTO account_subscriptions (owner_id, pending_checkout)
+     VALUES ($1, $2)
+     ON CONFLICT (owner_id) DO UPDATE SET pending_checkout = EXCLUDED.pending_checkout, updated_at = now()`,
+    [ownerId, pending ? JSON.stringify(pending) : null],
+  );
 }
 
 interface RequestMeta {
@@ -86,7 +109,7 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
       customerId,
       interval: reservation.interval,
       idempotencyKey: reservation.idempotency_key,
-      expiresAt: reservation.expires_at,
+      expiresAt: new Date(reservation.expires_at),
     });
   }
   async function checkoutCustomer(client: PoolClient, ownerId: string) {
@@ -111,35 +134,37 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
       // second COMMIT must retry the same request, including its expiry.
       const reservation = await withOwnerTransaction(pool, ownerId, async (client) => {
         await checkoutCustomer(client, ownerId);
-        await client.query(
-          `UPDATE billing_checkout_sessions SET status='expired', updated_at=now()
-           WHERE owner_id=$1 AND provider=$2 AND status='pending' AND expires_at <= clock_timestamp()`,
-          [ownerId, provider.id],
-        );
         const {
-          rows: [pending],
-        } = await client.query<PendingCheckout>(
-          `SELECT id, interval, idempotency_key, checkout_url, expires_at
-           FROM billing_checkout_sessions WHERE owner_id=$1 AND provider=$2 AND status='pending'`,
-          [ownerId, provider.id],
+          rows: [sub],
+        } = await client.query<{ pending_checkout: unknown; now: Date }>(
+          `SELECT pending_checkout, clock_timestamp() AS now FROM account_subscriptions WHERE owner_id=$1`,
+          [ownerId],
         );
-        if (pending) {
-          if (pending.interval !== interval)
+        const now =
+          sub?.now ??
+          (await client.query<{ now: Date }>('SELECT clock_timestamp() AS now')).rows[0]!.now;
+        const existing = parsePendingCheckout(sub?.pending_checkout, provider.id);
+        if (existing && new Date(existing.expires_at).getTime() > now.getTime()) {
+          if (existing.interval !== interval)
             throw new ApplicationError(
               409,
               'STATE_CONFLICT',
               'another checkout interval is pending',
             );
-          return pending;
+          return existing;
         }
-        const { rows } = await client.query<PendingCheckout>(
-          `INSERT INTO billing_checkout_sessions
-           (id, owner_id, provider, interval, idempotency_key, status, expires_at)
-           VALUES ($1,$2,$3,$4,$5,'pending',date_trunc('second', clock_timestamp()) + interval '1 hour')
-           RETURNING id, interval, idempotency_key, checkout_url, expires_at`,
-          [randomUUID(), ownerId, provider.id, interval, randomUUID()],
-        );
-        return rows[0]!;
+        const expiresAt = new Date(Math.floor(now.getTime() / 1000) * 1000 + 3_600_000);
+        const created: PendingCheckout = {
+          id: randomUUID(),
+          provider: provider.id,
+          interval,
+          idempotency_key: randomUUID(),
+          provider_session_id: null,
+          checkout_url: null,
+          expires_at: expiresAt.toISOString(),
+        };
+        await savePendingCheckout(client, ownerId, created);
+        return created;
       });
       if (reservation.checkout_url) return { url: reservation.checkout_url };
       return withOwnerTransaction(pool, ownerId, async (client) => {
@@ -147,21 +172,25 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
         // have activated a subscription, between the two transactions.
         const customerId = await checkoutCustomer(client, ownerId);
         const {
-          rows: [current],
-        } = await client.query<{ checkout_url: string | null }>(
-          `SELECT checkout_url FROM billing_checkout_sessions
-           WHERE id=$1 AND status='pending' AND expires_at > clock_timestamp()`,
-          [reservation.id],
+          rows: [sub],
+        } = await client.query<{ pending_checkout: unknown; now: Date }>(
+          `SELECT pending_checkout, clock_timestamp() AS now FROM account_subscriptions WHERE owner_id=$1`,
+          [ownerId],
         );
-        if (!current)
+        const current = parsePendingCheckout(sub?.pending_checkout, provider.id);
+        if (
+          !current ||
+          current.id !== reservation.id ||
+          new Date(current.expires_at).getTime() <= (sub?.now?.getTime() ?? Date.now())
+        )
           throw new ApplicationError(409, 'STATE_CONFLICT', 'checkout no longer pending');
         if (current.checkout_url) return { url: current.checkout_url };
         const session = await createSession(ownerId, customerId, reservation);
-        await client.query(
-          `UPDATE billing_checkout_sessions SET provider_session_id=$2, checkout_url=$3, updated_at=now()
-           WHERE id=$1`,
-          [reservation.id, session.id, session.url],
-        );
+        await savePendingCheckout(client, ownerId, {
+          ...current,
+          provider_session_id: session.id,
+          checkout_url: session.url,
+        });
         return { url: session.url };
       });
     },
@@ -170,22 +199,16 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
       return withOwnerTransaction(pool, ownerId, async (client) => {
         await lockBilling(client, ownerId);
         const {
-          rows: [pending],
-        } = await client.query<
-          PendingCheckout & {
-            provider_session_id: string | null;
-            live: boolean;
-          }
-        >(
-          `SELECT id, interval, idempotency_key, provider_session_id, expires_at,
-                  expires_at > clock_timestamp() AS live
-           FROM billing_checkout_sessions
-           WHERE owner_id=$1 AND provider=$2 AND status='pending' FOR UPDATE`,
-          [ownerId, provider.id],
+          rows: [sub],
+        } = await client.query<{ pending_checkout: unknown; now: Date }>(
+          `SELECT pending_checkout, clock_timestamp() AS now FROM account_subscriptions WHERE owner_id=$1 FOR UPDATE`,
+          [ownerId],
         );
+        const pending = parsePendingCheckout(sub?.pending_checkout, provider.id);
         if (!pending) return { canceled: false };
+        const live = new Date(pending.expires_at).getTime() > sub!.now.getTime();
         let sessionId = pending.provider_session_id;
-        if (!sessionId && pending.live) {
+        if (!sessionId && live) {
           // A lost create response can leave a payable session without a saved ID.
           // Replay the durable key under the same lock before expiring it.
           const row = await readSubscription(client, ownerId);
@@ -193,11 +216,7 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
           sessionId = (await createSession(ownerId, customerId, pending)).id;
         }
         if (sessionId) await provider.expireCheckoutSession(sessionId);
-        await client.query(
-          `UPDATE billing_checkout_sessions SET status='canceled', provider_session_id=$2, updated_at=now()
-           WHERE id=$1`,
-          [pending.id, sessionId],
-        );
+        await savePendingCheckout(client, ownerId, null);
         return { canceled: true };
       });
     },
@@ -347,28 +366,12 @@ export function createBillingService(pool: Pool, provider: BillingProvider) {
         );
         if (status === 'active' || status === 'trialing') {
           await client.query(
-            `UPDATE billing_checkout_sessions SET status='completed', updated_at=now()
-             WHERE owner_id=$1 AND provider=$2 AND status='pending'`,
-            [ownerId, provider.id],
+            `UPDATE account_subscriptions SET pending_checkout = NULL, updated_at = now()
+             WHERE owner_id = $1 AND pending_checkout IS NOT NULL`,
+            [ownerId],
           );
         }
         const reason = state.hasProPrice ? event.type : 'unsupported_price';
-        await client.query(
-          `INSERT INTO billing_subscription_events
-            (id, owner_id, provider, provider_event_id, previous_plan_code, new_plan_code, previous_status, new_status, reason)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-          [
-            randomUUID(),
-            ownerId,
-            provider.id,
-            event.id,
-            previous?.plan_code ?? null,
-            plan,
-            previous?.billing_status ?? null,
-            status,
-            reason,
-          ],
-        );
         await recordSecurityAuditEvent(client, {
           ownerId,
           eventType: 'billing.subscription_change',
