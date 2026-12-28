@@ -1,6 +1,5 @@
 import { lookup } from 'node:dns/promises';
-import { connect as netConnect, isIP, type Socket } from 'node:net';
-import { connect as tlsConnect, type TLSSocket } from 'node:tls';
+import { isIP } from 'node:net';
 import { isPublicAddress } from '../../platform/public-address.js';
 import { EmailProviderError } from './provider.js';
 
@@ -17,14 +16,8 @@ export interface EmailSocketTransport {
   resolve(hostname: string): Promise<{ address: string; family: number }[]>;
   /** Code-injected test seam only; production transport never permits loopback/private addresses. */
   readonly allowTestLoopback?: boolean;
-  connectTls(options: {
-    address: string;
-    port: number;
-    family: number;
-    servername: string | undefined;
-  }): TLSSocket;
-  connectTcp(options: { address: string; port: number; family: number }): Socket;
-  upgradeTls(options: { socket: Socket; servername: string | undefined }): TLSSocket;
+  /** Code-injected test seam only; trusted CA PEM(s) for local TLS test stubs. */
+  readonly tlsCa?: string | readonly string[];
 }
 
 export type ImapTransport = EmailSocketTransport;
@@ -32,23 +25,6 @@ export type SmtpTransport = EmailSocketTransport;
 
 export const productionEmailTransport: EmailSocketTransport = {
   resolve: (hostname) => lookup(hostname, { all: true, verbatim: true }),
-  connectTls: ({ address, port, family, servername }) =>
-    tlsConnect({
-      host: address,
-      port,
-      family,
-      servername,
-      rejectUnauthorized: true,
-      minVersion: 'TLSv1.2',
-    }),
-  connectTcp: ({ address, port, family }) => netConnect({ host: address, port, family }),
-  upgradeTls: ({ socket, servername }) =>
-    tlsConnect({
-      socket,
-      servername,
-      rejectUnauthorized: true,
-      minVersion: 'TLSv1.2',
-    }),
 };
 
 export const productionImapTransport: ImapTransport = productionEmailTransport;

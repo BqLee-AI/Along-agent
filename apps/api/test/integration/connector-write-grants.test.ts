@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { connect as tcpConnect } from 'node:net';
-import { connect as tlsConnect } from 'node:tls';
 import pg from 'pg';
 import {
   countEmailConnections,
@@ -45,18 +43,7 @@ function smtpTransportForStub(stub: SmtpStubHandle): SmtpTransport {
       throw new Error(`unexpected host ${hostname}`);
     },
     allowTestLoopback: true,
-    connectTls: ({ address, port, family, servername }) =>
-      tlsConnect({
-        host: address,
-        port,
-        family,
-        servername,
-        rejectUnauthorized: true,
-        ca: [stub.cert],
-      }),
-    connectTcp: ({ address, port, family }) => tcpConnect({ host: address, port, family }),
-    upgradeTls: ({ socket, servername }) =>
-      tlsConnect({ socket, servername, rejectUnauthorized: true, ca: [stub.cert] }),
+    tlsCa: stub.cert,
   };
 }
 

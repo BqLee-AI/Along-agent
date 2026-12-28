@@ -181,7 +181,7 @@ export async function startSmtpStubServer(options: SmtpStubOptions): Promise<Smt
           continue;
         }
         if (upper === 'STARTTLS') {
-          if (options.rejectStarttls) {
+          if (options.rejectStarttls || options.advertiseStarttls === false) {
             send('454 TLS not available');
             continue;
           }

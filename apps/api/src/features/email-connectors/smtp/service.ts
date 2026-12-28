@@ -18,13 +18,13 @@ import {
 } from '../../../platform/errors.js';
 import { lockViewerAccess } from '../../identity/public.js';
 import { lockOwner } from '../../model-providers/public.js';
-import { normalizeEmailAddressIdentity } from '../crypto.js';
-import { EmailProviderError } from '../provider.js';
 import {
   emailCredentialKey,
+  normalizeEmailAddressIdentity,
   openEmailWriteCredential,
   sealEmailWriteCredential,
-} from './crypto.js';
+} from '../crypto.js';
+import { EmailProviderError } from '../provider.js';
 
 export interface EmailActor {
   ownerId: string;

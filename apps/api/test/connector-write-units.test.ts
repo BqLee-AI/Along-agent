@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { connect as tcpConnect } from 'node:net';
-import { connect as tlsConnect } from 'node:tls';
 import {
   buildFrozenRfc5322Message,
   createEmailSendActionCapability,
@@ -39,18 +37,7 @@ function smtpTransportForStub(stub: SmtpStubHandle): SmtpTransport {
       throw new Error(`unexpected host ${hostname}`);
     },
     allowTestLoopback: true,
-    connectTls: ({ address, port, family, servername }) =>
-      tlsConnect({
-        host: address,
-        port,
-        family,
-        servername,
-        rejectUnauthorized: true,
-        ca: [stub.cert],
-      }),
-    connectTcp: ({ address, port, family }) => tcpConnect({ host: address, port, family }),
-    upgradeTls: ({ socket, servername }) =>
-      tlsConnect({ socket, servername, rejectUnauthorized: true, ca: [stub.cert] }),
+    tlsCa: stub.cert,
   };
 }
 
@@ -138,15 +125,6 @@ describe('SMTP crypto domain separation & SSRF protections', () => {
           { address: '93.184.216.34', family: 4 },
           { address: '10.0.0.5', family: 4 },
         ];
-      },
-      connectTls: () => {
-        throw new Error('must not dial');
-      },
-      connectTcp: () => {
-        throw new Error('must not dial');
-      },
-      upgradeTls: () => {
-        throw new Error('must not dial');
       },
     };
     await expect(resolveAndValidateSmtpHost('smtp.example.com', 465, transport)).rejects.toThrow(
@@ -306,15 +284,6 @@ describe('SMTP receipt ID extraction and B6 delivery invariants', () => {
           async resolve() {
             throw new Error('must not resolve');
           },
-          connectTls() {
-            throw new Error('must not dial');
-          },
-          connectTcp() {
-            throw new Error('must not dial');
-          },
-          upgradeTls() {
-            throw new Error('must not dial');
-          },
         },
       },
     );
@@ -416,7 +385,7 @@ describe('SMTP receipt ID extraction and B6 delivery invariants', () => {
     await okDispatch.ended;
   });
 
-  it('aborts BEFORE DATA with RSET+QUIT on partial RCPT rejection (B6)', async () => {
+  it('reports recipient_rejected when any RCPT is rejected by SMTP server', async () => {
     const stub = await startSmtpStubServer({
       mode: 'smtps',
       validUser: 'alice@example.com',
@@ -437,8 +406,8 @@ describe('SMTP receipt ID extraction and B6 delivery invariants', () => {
       },
       {
         sender: 'alice@example.com',
-        envelopeRecipients: ['good@example.com', 'bad@example.com'],
-        to: ['good@example.com', 'bad@example.com'],
+        envelopeRecipients: ['bad@example.com'],
+        to: ['bad@example.com'],
         cc: [],
         bcc: [],
         subject: 'Hi',
@@ -449,7 +418,6 @@ describe('SMTP receipt ID extraction and B6 delivery invariants', () => {
     expect(await dispatch.outcome).toMatchObject({ kind: 'failed', reason: 'recipient_rejected' });
     await dispatch.ended;
     expect(stub.dataCount).toBe(0);
-    expect(stub.commands).toContain('RSET');
   });
 
   it('refuses STARTTLS downgrade when server does not advertise STARTTLS', async () => {

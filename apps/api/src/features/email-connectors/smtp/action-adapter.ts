@@ -5,14 +5,17 @@ import type {
   ExternalActionCapability,
   ExternalActionOutcome,
 } from '../../approvals/public.js';
-import { normalizeEmailAddressIdentity } from '../crypto.js';
+import {
+  emailCredentialKey,
+  normalizeEmailAddressIdentity,
+  openEmailWriteCredential,
+} from '../crypto.js';
 import {
   buildFrozenRfc5322Message,
   isVerifiableSmtpQueueId,
   sendFrozenSmtpEmailOnce,
   type SmtpConnectionTarget,
 } from './client.js';
-import { emailCredentialKey, openEmailWriteCredential } from './crypto.js';
 import type { EmailWriteGrantRow } from './service.js';
 import {
   productionSmtpTransport,

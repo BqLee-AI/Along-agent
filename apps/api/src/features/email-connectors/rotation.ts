@@ -5,9 +5,14 @@ import {
   sumRotationCounts,
   type RotationOptions,
 } from '../../platform/crypto/rotation.js';
-import { emailCredentialKey, openEmailCredential, sealEmailCredential } from './crypto.js';
+import {
+  emailCredentialKey,
+  openEmailCredential,
+  openEmailWriteCredential,
+  sealEmailCredential,
+  sealEmailWriteCredential,
+} from './crypto.js';
 import type { EmailTlsMode } from './provider.js';
-import { openEmailWriteCredential, sealEmailWriteCredential } from './smtp/crypto.js';
 
 export function rotateEmailReadCredentials(pool: Pool, options: RotationOptions) {
   return rotateCredentialTable<{

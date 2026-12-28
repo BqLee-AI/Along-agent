@@ -88,7 +88,7 @@ export {
   openEmailWriteCredential,
   sealEmailWriteCredential,
   type EmailWriteCredentialBinding,
-} from './smtp/crypto.js';
+} from './crypto.js';
 export {
   buildFrozenRfc5322Message,
   extractUpstreamSmtpReceiptId,
