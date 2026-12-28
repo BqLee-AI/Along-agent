@@ -11,25 +11,12 @@ export {
   resolveOwnerRunLimit,
 } from './run/capacity.js';
 export { readStandingPrefillSource } from './history/standing-prefill.js';
-export { freezeCompact, publishCompact, readCompactView } from './compact/compact-store.js';
-export type { FrozenCompact } from './compact/compact-store.js';
-export type { CompactBinding } from './compact/compact-eligibility.js';
-export { validateCompactSources } from './compact/compact-sources.js';
 export {
-  assertCompactEligibility,
-  beginCompactCall,
-  failCompact,
-  failCompactCandidates,
-  finishCompactCandidates,
-  insertCompactPause,
-  markCompactPublished,
-  recordCompactUsage,
-} from './compact/compact-operations.js';
-export {
-  readCompactContinuation,
-  readConsumedCompactContinuation,
-  validateR3SnapshotContext,
-} from './compact/compact-continuation.js';
+  readLatestSummary,
+  readConversationCompactState,
+  saveConversationSummary,
+} from './compact/summary-store.js';
+export type { ConversationSummary, UncoveredConversationMessage } from './compact/summary-store.js';
 export {
   ActionKeySchema,
   ConversationEventsQuerySchema,
@@ -93,21 +80,16 @@ export {
 } from './run/private-disclosure.js';
 export {
   freezeR3Context,
-  freezeR3ControlContext,
   freezeImR3Context,
   freezeSingleMessageR3Context,
   readR3Context,
-  readR3ControlContext,
+  validateR3SnapshotContext,
 } from './compact/r3-context.js';
-export { lockIdleCompactRequest, saveIdleCompactRequest } from './compact/idle-compact.js';
-export type { IdleCompactReceipt } from './compact/idle-compact.js';
-export { AutoCompactPolicySchema, createAutoCompactPolicy } from './compact/auto-compact-policy.js';
 export {
   createFirstBotConversation,
   insertImConversation,
   insertProactiveConversation,
 } from './first-conversation.js';
-export type { AutoCompactPolicy } from './compact/auto-compact-policy.js';
 export { acceptReminderDate, readReminderDateInput } from './run/reminder-date-continuation.js';
 export type { RunContext } from './contracts.js';
 export { listReleaseWaitingRuns, readReleaseWaitingRun } from './history/release-waiting.js';

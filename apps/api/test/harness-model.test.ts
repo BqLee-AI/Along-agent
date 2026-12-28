@@ -608,8 +608,6 @@ describe('harness deployment-only cumulative budgets', () => {
     expect(loadHarnessServices(environment)).toMatchObject({
       maxIterations: 24,
       maxTokens: 512000,
-      autoCompactPlanningTokens: 16384,
-      compactCompletionCap: 4096,
     });
   });
 
@@ -627,20 +625,6 @@ describe('harness deployment-only cumulative budgets', () => {
     const services = loadHarnessServices({ ...environment, HARNESS_MAX_TOKENS: '8000' });
     expect(services?.maxTokens).toBe(8000);
     expect(services?.contextPolicy.completion_cap).toBe(512);
-  });
-
-  test('uses an independently configured compact output limit without changing normal output', () => {
-    const services = loadHarnessServices({
-      ...environment,
-      HARNESS_COMPACT_COMPLETION_CAP: '4096',
-    });
-    expect(services?.compactCompletionCap).toBe(4096);
-    expect(services?.contextPolicy.completion_cap).toBe(512);
-    for (const value of ['', '0', '-1', '1.5', 'NaN', 'Infinity', '9007199254740992']) {
-      expect(
-        loadHarnessServices({ ...environment, HARNESS_COMPACT_COMPLETION_CAP: value }),
-      ).toBeNull();
-    }
   });
 });
 

@@ -2,7 +2,6 @@ import type { Pool } from 'pg';
 import type { ThreadEvent } from '@along/stream-protocol';
 import type {
   RunContext as RunFacts,
-  AutoCompactPolicy,
   FollowupRunScope,
 } from '../../features/conversations/public.js';
 import type { TimeContext } from '../../features/time/public.js';
@@ -30,8 +29,6 @@ import type { ActiveCalendarWriteGrantOption } from '../../features/office-conne
 export interface HarnessServices {
   maxIterations: number;
   maxTokens: number;
-  autoCompactPlanningTokens?: number;
-  compactCompletionCap?: number;
   contextPolicy: ContextPolicy;
   measure?: ModelContextMeasurement;
   model: ModelStepTransport;
@@ -49,22 +46,11 @@ export interface RunContext extends Omit<RunFacts, 'ownership'>, RunToolPolicyCo
   calendarWriteTarget?: ActiveCalendarWriteGrantOption | undefined;
 }
 
-export type ContinueCompact = (
-  deps: ConversationDeps,
-  context: RunContext,
-  signal: AbortSignal,
-) => Promise<RunContext | null>;
-
 export interface ConversationDeps {
   pool: Pool | null;
   timeContext: TimeContext;
   proactiveService?: Pick<ProactiveService, 'isMatterConversation'> | undefined;
-  harness?:
-    | (Omit<HarnessServices, 'model' | 'measure'> & {
-        autoCompactPolicy?: AutoCompactPolicy;
-        autoCompactPlanningTokens?: number;
-      })
-    | null;
+  harness?: Omit<HarnessServices, 'model' | 'measure'> | null;
   /** In-process driver override for controlled executions. */
   runHarness?: (options: { start: HarnessR3ContextStart; signal: AbortSignal }) => Promise<void>;
   modelTransport?: ModelTransportFactory;
@@ -78,7 +64,7 @@ export interface ConversationDeps {
       owner: RunOwnership,
       options?: { notifyOnlyIfCapacityBlocked?: boolean },
     ): Promise<void>;
-    start(deps: ConversationDeps, context: RunContext, continueCompact: ContinueCompact): void;
+    start(deps: ConversationDeps, context: RunContext): void;
   };
 }
 

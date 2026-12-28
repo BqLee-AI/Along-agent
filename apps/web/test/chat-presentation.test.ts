@@ -129,9 +129,6 @@ function composerTask(overrides: Partial<ConversationTask> = {}): ConversationTa
     compactStatus: null,
     compactBusy: false,
     compactAvailable: true,
-    compactRetryAllowed: false,
-    async retryCompact() {},
-    refreshCompact() {},
     streaming: false,
     retryResume: null,
     sendUncertain: false,
@@ -1221,19 +1218,15 @@ describe('composer consumer states', () => {
     expect(openingTag(markup, 'send-message')).not.toMatch(/\sdisabled(?:=|[\s>])/);
   });
 
-  it('reports a status read failure without claiming compact completion', () => {
+  it('reports a compact error without claiming compact completion', () => {
     const markup = renderToStaticMarkup(
       createElement(TaskComposer, {
         botName,
         task: composerTask({
           compactStatus: {
-            phase: 'read_error',
-            message: '状态读取失败',
-            receipt: {
-              status: 'compacting',
-              run_id: '22222222-2222-4222-8222-222222222222',
-              pause_id: '11111111-1111-4111-8111-111111111111',
-            },
+            phase: 'done',
+            message: '上下文压缩失败',
+            receipt: null,
           },
           compactAvailable: false,
         }),
@@ -1241,11 +1234,9 @@ describe('composer consumer states', () => {
     );
     withMarkupDom(markup, (doc) => {
       const alert = doc.querySelector('[role="alert"]')!;
-      expect(alert.textContent).toContain('状态读取失败');
-      expect(alert.querySelector('button') !== null).toBe(true);
+      expect(alert.textContent).toContain('上下文压缩失败');
     });
-    // Keep global D10 negative safety claim across the entire Composer output.
-    expect(markup).not.toContain('压缩已完成');
+    expect(markup).not.toContain('会话上下文已压缩');
   });
 
   const ambiguousProposal: NonNullable<ConversationTask['ambiguousProposal']> = {

@@ -77,7 +77,7 @@ Pool.prototype.connect = function (callback) {
   }
   return Promise.resolve({
     query: async (sql) => {
-      if (!sql.includes('FROM agent_runs r') || !sql.includes('harness_pauses p')) throw offline;
+      if (!sql.includes('FROM agent_runs r') || !sql.includes("r.status='running'")) throw offline;
       scans.push(this.options.connectionString);
       return { rows: [] };
     },

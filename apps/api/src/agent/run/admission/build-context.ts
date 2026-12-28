@@ -4,11 +4,7 @@ import {
   type WorkspaceGrant,
   type WorkspaceSummary,
 } from '@along/contracts';
-import {
-  AutoCompactPolicySchema,
-  createAutoCompactPolicy,
-  type SendMessageBody,
-} from '../../../features/conversations/public.js';
+import { type SendMessageBody } from '../../../features/conversations/public.js';
 import type { ConversationDeps, RunContext } from '../../execution/contracts.js';
 import type { RunOwnership } from '../../execution/driver/ownership.js';
 import type { ContextPolicy } from '../../../platform/harness-contracts';
@@ -36,7 +32,6 @@ export interface BuildAdmissionContextsInput {
   serverOwned: boolean;
   ownership: RunOwnership | undefined;
   modelContextPolicy: ContextPolicy;
-  compactCompletionCap: number;
   selectedImageInput: boolean | null | undefined;
   hasDocumentAttachments: boolean;
   bot: { id: string; revision: number; config: { role: string; instructions: string } };
@@ -69,8 +64,6 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
     maxTokens,
     serverOwned,
     ownership,
-    modelContextPolicy,
-    compactCompletionCap,
     selectedImageInput,
     hasDocumentAttachments,
     bot,
@@ -101,14 +94,6 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
     emailWriteTargets,
     calendarWriteTarget,
   } = grants;
-
-  // Decouple R3 context freezing from auto-compact execution eligibility (strictly server-owned).
-  const autoCompactPolicy = serverOwned
-    ? deps.harness!.autoCompactPolicy
-      ? AutoCompactPolicySchema.parse(deps.harness!.autoCompactPolicy)
-      : (createAutoCompactPolicy(modelContextPolicy, deps.harness!.autoCompactPlanningTokens) ??
-        undefined)
-    : undefined;
 
   const anchorReceivedAtUtc = targetContinuation?.anchor ?? reminderDate.anchor;
   const trustedExecutionContext = TrustedExecutionContextSchema.parse({
@@ -166,8 +151,6 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
     personalBot,
     execution_profile: executionProfile,
     ...(skillCatalog.length ? { skillCatalog } : {}),
-    ...(autoCompactPolicy ? { autoCompactPolicy } : {}),
-    compactCompletionCap,
     confirmedTimezone,
     anchorReceivedAtUtc,
     receivedAtUtc,
@@ -252,8 +235,6 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
       userMessageId,
       allowlist,
       personalBot,
-      ...(autoCompactPolicy ? { autoCompactPolicy } : {}),
-      compactCompletionCap,
       r3Context,
       contextPolicy,
       workspaceGrants: workspaceSet.grants,

@@ -26,113 +26,36 @@ export const ResumeRequestSchema = z
   })
   .strict();
 export type ResumeRequest = z.infer<typeof ResumeRequestSchema>;
-export const CompactReceiptSchema = z
-  .object({
-    status: z.enum([
-      'pending',
-      'paused',
-      'compacting',
-      'published',
-      'failed',
-      'cancelled',
-      'continued',
-      'no_content',
-    ]),
-    run_id: z.string().uuid().nullable(),
-    pause_id: z.string().uuid().nullable(),
-    error_code: z.string().nullable().optional(),
-    candidate_status: z.enum(['pending', 'saved', 'failed', 'cancelled']).nullable().optional(),
-  })
-  .passthrough()
-  .superRefine((value, context) => {
-    if (
-      value.status === 'no_content'
-        ? value.run_id !== null || value.pause_id !== null
-        : !value.run_id || !value.pause_id
-    )
-      context.addIssue({ code: z.ZodIssueCode.custom, message: '压缩回执身份不完整。' });
-  });
+export const CompactReceiptSchema = z.union([
+  z
+    .object({
+      status: z.literal('published'),
+      summary_id: z.string().uuid(),
+      revision: z.number().int().positive(),
+      covered_count: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
+      status: z.literal('no_content'),
+      summary_id: z.null(),
+      revision: z.null(),
+      covered_count: z.literal(0),
+    })
+    .strict(),
+]);
 export type CompactReceipt = z.infer<typeof CompactReceiptSchema>;
 
-export function compactIsFinal(receipt: CompactReceipt): boolean {
-  return ['continued', 'failed', 'cancelled', 'no_content'].includes(receipt.status);
-}
-
-export const CompactRequestSchema = z
-  .object({
-    conversationId: z.string().uuid(),
-    runId: z.string().uuid().nullable(),
-    key: z.string().uuid(),
-    receipt: CompactReceiptSchema.nullable(),
-  })
-  .strict();
-export type CompactRequest = z.infer<typeof CompactRequestSchema>;
-
-/** Drop subscriptions from the old attempt only for the selected continued Run. */
-export function handoffCompactStreams(
-  request: CompactRequest,
-  receipt: CompactReceipt,
-  selected: { conversationId: string; runId: string } | null,
-  admission: AbortController | null,
-  follower: AbortController | null,
-): boolean {
-  if (
-    receipt.status !== 'continued' ||
-    !request.runId ||
-    request.runId !== receipt.run_id ||
-    selected?.conversationId !== request.conversationId ||
-    selected.runId !== request.runId
-  )
-    return false;
-  admission?.abort();
-  follower?.abort();
-  return true;
-}
-
-export function compactRetryEligible(request: CompactRequest | null): boolean {
-  return Boolean(request && !request.receipt);
-}
-
 export async function postCompact(
-  request: CompactRequest,
+  conversationId: string,
   csrf: string | null,
   signal: AbortSignal,
   fetchAction: typeof fetch = fetch,
-) {
-  const endpoint = createBrowserApi(fetchAction).api.v1.conversations({
-    id: encodeURIComponent(request.conversationId),
-  });
-  const options = writeOptions(csrf, signal, request.key);
-  const response = request.runId
-    ? await endpoint
-        .runs({ run: encodeURIComponent(request.runId) })
-        .actions.compact.post({}, options)
-    : await endpoint.actions.compact.post({}, options);
-  const receipt = CompactReceiptSchema.parse(await readEnvelope(response));
-  if (request.runId && receipt.run_id !== request.runId)
-    throw new Error('压缩回执与原运行不匹配。');
-  return receipt;
-}
-
-export async function readCompact(
-  conversationId: string,
-  runId: string,
-  pauseId: string,
-  signal: AbortSignal,
-  fetchAction: typeof fetch = fetch,
-) {
-  const receipt = CompactReceiptSchema.parse(
-    await readEnvelope(
-      await createBrowserApi(fetchAction)
-        .api.v1.conversations({ id: encodeURIComponent(conversationId) })
-        .runs({ run: encodeURIComponent(runId) })
-        .compacts({ pause: encodeURIComponent(pauseId) })
-        .get({ fetch: { signal } }),
-    ),
-  );
-  if (receipt.run_id !== runId || receipt.pause_id !== pauseId)
-    throw new Error('压缩状态与原请求不匹配。');
-  return receipt;
+): Promise<CompactReceipt> {
+  const response = await createBrowserApi(fetchAction)
+    .api.v1.conversations({ id: encodeURIComponent(conversationId) })
+    .actions.compact.post({}, writeOptions(csrf, signal));
+  return CompactReceiptSchema.parse(await readEnvelope(response));
 }
 
 export function modelSelectionLabel(

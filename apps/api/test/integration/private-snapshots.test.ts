@@ -173,26 +173,16 @@ suite('private Harness snapshots', () => {
         await client.query(
           `INSERT INTO harness_pauses(id,owner_id,conversation_id,run_id,attempt_id,idempotency_key,
              reason,purpose,resume_source,state,snapshot)
-           VALUES($1,$2,$3,$4,$5,$1,'runtime','manual_compact','runtime','paused',$6::jsonb)`,
+           VALUES($1,$2,$3,$4,$5,$1,'user','none','user','paused',$6::jsonb)`,
           [pauseId, ownerId, conversationId, runId, attemptId, sealedPause],
         );
-        await client.query(
-          `INSERT INTO compact_operations(pause_id,owner_id,conversation_id,run_id,attempt_id,status)
-           VALUES($1,$2,$3,$4,$5,'pending')`,
-          [pauseId, ownerId, conversationId, runId, attemptId],
-        );
-        await client.query(
-          `INSERT INTO compact_continuations(pause_id,attempt_id,snapshot,context) VALUES($1,$2,$3::jsonb,$4::jsonb)`,
-          [pauseId, attemptId, sealedSnapshot, sealedContext],
-        );
-        return { checkpointId, legacyId };
+        return { checkpointId, legacyId, sealedSnapshot, sealedContext };
       });
       await withTransaction(db.pool, async (client) => {
         const {
           rows: [row],
-        } = await client.query<{ pause: unknown; snapshot: unknown; context: unknown }>(
-          `SELECT p.snapshot AS pause,c.snapshot,c.context FROM harness_pauses p
-           JOIN compact_continuations c ON c.pause_id=p.id WHERE p.id=$1`,
+        } = await client.query<{ pause: unknown }>(
+          `SELECT p.snapshot AS pause FROM harness_pauses p WHERE p.id=$1`,
           [pauseId],
         );
         expect(await readRunSnapshotPayload(client, binding, stored.checkpointId)).toEqual(
@@ -202,11 +192,15 @@ suite('private Harness snapshots', () => {
         expect(await decodeRunSnapshot(client, pause, row!.pause)).toEqual({
           content: privateText,
         });
-        expect(await decodeRunSnapshot(client, continuation, row!.snapshot)).toEqual(large);
-        expect(await decodeRunSnapshot(client, continuationContext, row!.context)).toEqual(large);
-        await expect(decodeRunSnapshot(client, continuationContext, row!.snapshot)).rejects.toThrow(
-          'invalid private snapshot ciphertext',
-        );
+        expect(
+          await decodeRunSnapshot(client, continuation, JSON.parse(stored.sealedSnapshot)),
+        ).toEqual(large);
+        expect(
+          await decodeRunSnapshot(client, continuationContext, JSON.parse(stored.sealedContext)),
+        ).toEqual(large);
+        await expect(
+          decodeRunSnapshot(client, continuationContext, JSON.parse(stored.sealedSnapshot)),
+        ).rejects.toThrow('invalid private snapshot ciphertext');
         await expect(
           decodeRunSnapshot(client, { ...pause, id: randomUUID() }, row!.pause),
         ).rejects.toThrow('invalid private snapshot ciphertext');

@@ -6,11 +6,6 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import type { ThreadEvent } from '@along/stream-protocol';
-import {
-  createAutoCompactPolicy,
-  createContextPolicy,
-} from '../../src/features/conversations/public.js';
-import { measureSdkContext } from '../../src/features/model-providers/public.js';
 import { frames, started, pending } from '../helpers/harness-consumer.js';
 import { defineNativeSuite, learnCases, parseR3Visible, Run } from './harness-native-helpers.js';
 
@@ -216,7 +211,7 @@ defineNativeSuite(
       });
       const run = started(events);
       const freeze = await ctx.database.pool.query<{ manifest: { message_ids: string[] } }>(
-        `SELECT context->'manifest' AS manifest FROM r3_context_freezes WHERE run_id=$1`,
+        `SELECT r3_context->'manifest' AS manifest FROM agent_runs WHERE id=$1`,
         [run.run_id],
       );
       expect(freeze.rows[0]?.manifest.message_ids).toHaveLength(65);
@@ -632,102 +627,6 @@ defineNativeSuite(
       } finally {
         await configureWorkspaceRegistry([]);
         await rm(workspaceRoot, { recursive: true, force: true });
-      }
-    });
-
-    it('request-bound Run without runDriver freezes compact-memory/1 R3 context but disables auto_compact above threshold', async () => {
-      const { session, headers, conversationId } = await actor();
-      const eligiblePolicy = createContextPolicy({
-        completionCap: 1024,
-        model: 'fixture-transport-only',
-        modelWindowTokens: 2048,
-        inputMeter: 'estimated',
-        meterRevision: 'fixture-meter/1',
-        reserveTokens: 100,
-      });
-      const autoPolicy = createAutoCompactPolicy(eligiblePolicy);
-      // Prove the policy + budget genuinely qualify for auto_compact when serverOwned is true,
-      // so this test fails if the serverOwned guard in admit-message.ts is ever removed.
-      expect(autoPolicy).not.toBeNull();
-      const measured: Array<{
-        inputTokens: number | null;
-        meterRevision: string;
-        quality: string;
-      }> = [];
-      ctx.testMaxTokens = 20000;
-      ctx.testContextPolicy = eligiblePolicy;
-      ctx.testMeasure = async (...measureArgs) => {
-        const baseMeasurement = await measureSdkContext(...measureArgs);
-        const measurement = {
-          ...baseMeasurement,
-          input_meter: {
-            quality: 'estimated' as const,
-            input_tokens: 1700,
-            meter_revision: 'fixture-meter/1',
-          },
-          output_ceiling: 248,
-          limit_reason: null,
-        };
-        measured.push({
-          inputTokens: measurement.input_meter.input_tokens,
-          meterRevision: measurement.input_meter.meter_revision,
-          quality: measurement.input_meter.quality,
-        });
-        return measurement;
-      };
-      try {
-        await ctx.database.pool.query(
-          `INSERT INTO messages(id,owner_id,conversation_id,role,content,created_at)
-         VALUES (gen_random_uuid(),$1,$2,'user',$3,now()-interval '2 minutes'),
-                (gen_random_uuid(),$1,$2,'assistant',$4,now()-interval '1 minute')`,
-          [session.userId, conversationId, '历史资料'.repeat(2500), '历史回复'.repeat(2500)],
-        );
-        const id = randomUUID();
-        const response = await post(
-          '/api/v1/conversations/messages',
-          input(conversationId, id, 'read'),
-          headers,
-        );
-        expect(response.status).toBe(200);
-        const events = frames(await response.text());
-        const run = started(events);
-        expect(events.at(-1)?.type).toBe('thread.completed');
-        // Verify the runtime genuinely received a valid above-threshold measurement from the meter.
-        expect(measured.length).toBeGreaterThan(0);
-        expect(
-          measured.every(
-            (item) =>
-              item.quality === 'estimated' &&
-              item.meterRevision === eligiblePolicy.meter_revision &&
-              item.inputTokens !== null &&
-              item.inputTokens / autoPolicy!.windowTokens >= autoPolicy!.triggerRatio,
-          ),
-        ).toBe(true);
-        const final = await view(run.conversation_id, run.run_id, headers);
-        expect(final.status).toBe('done');
-        expect(final.execution_lifecycle).toBe('request-bound');
-        const persisted = (
-          await ctx.database.pool.query<{
-            execution_profile: string;
-            auto_compact_policy: unknown;
-            pauses: number;
-          }>(
-            `SELECT r.frozen_context->>'execution_profile' AS execution_profile,
-                  r.frozen_context->'autoCompactPolicy' AS auto_compact_policy,
-                  (SELECT count(*)::int FROM harness_pauses p WHERE p.run_id=r.id) AS pauses
-             FROM agent_runs r WHERE r.id=$1`,
-            [run.run_id],
-          )
-        ).rows[0];
-        expect(persisted).toEqual({
-          execution_profile: 'compact-memory/1',
-          auto_compact_policy: null,
-          pauses: 0,
-        });
-      } finally {
-        ctx.testMaxTokens = 8000;
-        ctx.testContextPolicy = undefined;
-        ctx.testMeasure = undefined;
       }
     });
   },

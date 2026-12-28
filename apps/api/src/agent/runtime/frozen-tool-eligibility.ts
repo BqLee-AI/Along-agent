@@ -91,7 +91,6 @@ export function supportsFrozenTools(run: RunRow): boolean {
     )
       return false;
   }
-  if (frozen.compactControl === true) return run.tools_allowlist.length === 0;
   if (frozen.authorization_revision !== 'delegation/1') return false;
   // User-identity Feishu grants are historical evidence only, not a restore capability.
   if (frozen.feishuDocx && !('kind' in frozen.feishuDocx)) return false;

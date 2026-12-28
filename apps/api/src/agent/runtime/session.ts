@@ -42,7 +42,7 @@ import {
   type HarnessUsage,
 } from '../../platform/harness-contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
-import { forbidden, stateConflict, validationError } from '../../platform/errors.js';
+import { forbidden, stateConflict } from '../../platform/errors.js';
 import { hasRejectedDocumentApproval } from '../../features/approvals/public.js';
 import { readRunContextSource } from '../tools/invocations/context-query.js';
 import { assertContextSourcesAuthorized } from '../tools/invocations/context-source.js';
@@ -107,7 +107,7 @@ export interface HarnessSessionOperations {
     input: { invocation_id: string; view: 'full' | 'projected' },
     accept: AcceptReply<HarnessObservation>,
   ): Promise<void>;
-  pauseProbe(input: { auto_compact?: true }): Promise<{ pending: boolean }>;
+  pauseProbe(input?: Record<string, never>): Promise<{ pending: boolean }>;
   pausePoint(input: { context: HarnessR3Snapshot }): Promise<{ paused: boolean }>;
   writeSnapshot(snapshot: HarnessR3Snapshot): Promise<{ checkpoint_ref: string }>;
   suspend(input: {
@@ -153,7 +153,7 @@ export async function createHarnessSession(
     initial.observations,
     initial.approval,
   );
-  const tools = context.compactControl ? [] : [...start.tools, GOAL_CONTROL_TOOL];
+  const tools = [...start.tools, GOAL_CONTROL_TOOL];
   const attemptState: AttemptState = {
     stopped: false,
     correctingGoal: initial.snapshot?.native_state.closing_goal ?? false,
@@ -165,7 +165,6 @@ export async function createHarnessSession(
     modelToolCount: initial.snapshot?.tool_refs.length ?? 0,
     nextPermit: false,
     lastModelInputTokens: null,
-    measuredForCompact: false,
     ephemeralBrowserImage: null,
     modelStream: null,
   };
@@ -263,7 +262,6 @@ export async function createHarnessSession(
   const validateSnapshot = createSnapshotValidator(context, attemptState);
   const pauseHandlers = createPauseHandlers(
     context,
-    'auto_compact' in start,
     attemptState,
     guarded,
     assertActionAuthority,
@@ -330,20 +328,6 @@ export async function createHarnessSession(
   }
 
   async function beforeOperation(request: OperationControl): Promise<void> {
-    if (
-      context.compactControl &&
-      request.type !== 'pause_probe' &&
-      request.type !== 'pause_point' &&
-      request.type !== 'finish'
-    )
-      throw stateConflict('compact control cannot execute conversational actions');
-    if (
-      context.compactControl &&
-      request.type === 'finish' &&
-      request.outcome === 'done' &&
-      (!initial.snapshot || !initial.compact)
-    )
-      throw stateConflict('compact control requires a published successor');
     // Skip redundant empty guarded transactions on hot delta streaming steps:
     // `emitDelta` and terminal `nextModelStep` each enforce full transactional authority.
     if (request.type !== 'model_next' && request.type !== 'answer') {
@@ -500,12 +484,7 @@ export async function createHarnessSession(
         () => readContextSource(input),
         accept,
       ),
-    pauseProbe: (input) => {
-      // Reject non-true auto_compact values before touching nextPermit or DB state.
-      if (input.auto_compact !== undefined && input.auto_compact !== true)
-        return Promise.reject(validationError('pause probe auto_compact must be true when set'));
-      return runDirect({ type: 'pause_probe' }, () => pauseHandlers.pauseProbe(input));
-    },
+    pauseProbe: () => runDirect({ type: 'pause_probe' }, () => pauseHandlers.pauseProbe()),
     pausePoint: (input) =>
       runDirect({ type: 'pause_point' }, () => {
         const snapshot = decodePauseSnapshot(input.context);

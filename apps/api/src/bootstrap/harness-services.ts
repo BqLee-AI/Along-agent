@@ -10,16 +10,11 @@ export function loadHarnessServices(
   // approval attempts. The document loop needs more than eight model rounds.
   const maxIterations = Number(environment.HARNESS_MAX_ITERATIONS ?? 24);
   const maxTokens = Number(environment.HARNESS_MAX_TOKENS ?? 512000);
-  const autoCompactPlanningTokens = Number(
-    environment.HARNESS_AUTO_COMPACT_PLANNING_TOKENS ?? 16384,
-  );
   if (
     !Number.isSafeInteger(maxIterations) ||
     maxIterations < 1 ||
     !Number.isSafeInteger(maxTokens) ||
-    maxTokens < 1 ||
-    !Number.isSafeInteger(autoCompactPlanningTokens) ||
-    autoCompactPlanningTokens < 1
+    maxTokens < 1
   )
     return null;
   let contextPolicy;
@@ -40,15 +35,9 @@ export function loadHarnessServices(
   } catch {
     return null;
   }
-  const compactCompletionCap = Number(
-    environment.HARNESS_COMPACT_COMPLETION_CAP ?? Math.max(contextPolicy.completion_cap, 4096),
-  );
-  if (!Number.isSafeInteger(compactCompletionCap) || compactCompletionCap < 1) return null;
   return {
     maxIterations,
     maxTokens,
-    autoCompactPlanningTokens,
-    compactCompletionCap,
     contextPolicy,
   };
 }

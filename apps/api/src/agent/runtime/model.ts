@@ -247,7 +247,6 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     request: ModelInput | MeasureInput,
     modelRef?: string,
   ): Promise<ModelStartReply | HarnessContextMeasurement> {
-    attemptState.measuredForCompact = false;
     if (request.type === 'model') {
       if (!attemptState.nextPermit) throw stateConflict('model requires a safe-point permit');
       attemptState.nextPermit = false;
@@ -285,10 +284,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     // Respect admission-frozen image_input capability so pause/resume never changes meaning.
     const effectiveImageInput =
       context.modelImageInput !== undefined ? context.modelImageInput : selected.image_input;
-    const currentInput =
-      !context.compactControl && context.r3Context?.input.type === 'user'
-        ? context.r3Context.input
-        : null;
+    const currentInput = context.r3Context?.input.type === 'user' ? context.r3Context.input : null;
     const turnImageAttachmentIds =
       currentInput?.attachments
         ?.filter((att) => att.kind === 'image')
@@ -323,7 +319,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       admitted.hasLoadedSkill,
     );
     let memory: Awaited<ReturnType<typeof readAccountMemoryForRun>> = null;
-    if (context.authorizationRevision && context.personalBot && !context.compactControl) {
+    if (context.authorizationRevision && context.personalBot) {
       if (request.type === 'measure_context') {
         if (!measuredRunMemory) {
           measuredRunMemory = {
@@ -444,7 +440,6 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       | undefined;
     if (
       effectiveImageInput === true &&
-      !context.compactControl &&
       (turnImageParts?.length ?? 0) < ATTACHMENT_MAX_IMAGES &&
       effective.messages.some(
         (msg) => msg.role === 'tool' && msg.content.includes('"tool_id":"sandbox_run"'),
@@ -494,9 +489,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       }
     }
     const candidateBrowserImage =
-      effectiveImageInput === true && !context.compactControl
-        ? attemptState.ephemeralBrowserImage
-        : null;
+      effectiveImageInput === true ? attemptState.ephemeralBrowserImage : null;
     const ephemeralBrowserPart =
       candidateBrowserImage &&
       effective.messages.some(
@@ -576,13 +569,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       );
     }
     if (request.type === 'measure_context') {
-      const measured = HarnessContextMeasurementSchema.parse(measurement);
-      attemptState.measuredForCompact =
-        context.autoCompactPolicy !== undefined &&
-        measured.input_meter.input_tokens !== null &&
-        measured.input_meter.meter_revision === context.autoCompactPolicy.meterRevision &&
-        measured.limit_reason === null;
-      return measured;
+      return HarnessContextMeasurementSchema.parse(measurement);
     }
     // Verify live email source authorization OUTSIDE any PG transaction before
     // submitting the next model turn so revoked email bodies never re-enter the model (P0-03).

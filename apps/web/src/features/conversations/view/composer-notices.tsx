@@ -45,22 +45,9 @@ function ComposerNoticeSlot({
 
 function compactPhaseMessage(status: NonNullable<ConversationTask['compactStatus']>): string {
   if (status.message) return status.message;
-  if (status.phase === 'submitting') return '正在提交压缩请求…';
-  if (status.phase === 'waiting') {
-    return status.receipt?.status === 'published'
-      ? '摘要已保存，正在等待后续处理与运行裁决…'
-      : '压缩处理中，等待服务端状态…';
-  }
-  switch (status.receipt?.status) {
-    case 'no_content':
-      return '没有可压缩的历史。';
-    case 'failed':
-      return `压缩失败${status.receipt.error_code ? `：${status.receipt.error_code}` : '。'}`;
-    case 'cancelled':
-      return '压缩已取消。';
-    default:
-      return '压缩已完成；运行状态以原运行记录为准。';
-  }
+  if (status.phase === 'submitting') return '正在压缩会话上下文…';
+  if (status.receipt?.status === 'no_content') return '没有可压缩的历史。';
+  return '会话上下文已压缩。';
 }
 
 export function ComposerNotices({
@@ -198,26 +185,6 @@ export function ComposerNotices({
           aria-live="polite"
         >
           <p>{compactPhaseMessage(task.compactStatus)}</p>
-          {task.compactStatus.receipt?.candidate_status === 'failed' ? (
-            <p>部分记忆候选未能保存；已保存的摘要不会因此撤销。</p>
-          ) : null}
-          {task.compactStatus.phase === 'read_error' ? (
-            <Button type="button" variant="glass" color="default" onClick={task.refreshCompact}>
-              重新读取压缩状态
-            </Button>
-          ) : null}
-          {task.compactRetryAllowed ? (
-            <Button
-              type="button"
-              variant="glass"
-              color="default"
-              onClick={() => void task.retryCompact()}
-            >
-              重试原压缩请求（同键）
-            </Button>
-          ) : task.compactStatus.phase === 'uncertain' ? (
-            <p>请保留此会话并联系维护者核对；不会自动创建新的压缩请求。</p>
-          ) : null}
         </div>
       ) : null}
     </div>

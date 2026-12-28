@@ -93,8 +93,7 @@ export function createFinishHandlers(
     usage: HarnessUsage;
     error?: { code: string; message: string };
   }): Promise<{ accepted: true }> {
-    if (request.outcome === 'done' && !context.compactControl)
-      throw stateConflict('delegated goal requires finish_goal');
+    if (request.outcome === 'done') throw stateConflict('delegated goal requires finish_goal');
     if (
       attemptState.modelStarted &&
       (request.usage.iterations !== attemptState.cumulative.iterations ||
@@ -146,9 +145,7 @@ export function createFinishHandlers(
         privateOutput,
         await commitTerminal(client, context, request.outcome, {
           ...payload,
-          ...(context.authorizationRevision || context.compactControl
-            ? { usage: attemptState.cumulative }
-            : {}),
+          ...(context.authorizationRevision ? { usage: attemptState.cumulative } : {}),
         }),
       );
     });

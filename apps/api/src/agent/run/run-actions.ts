@@ -162,7 +162,7 @@ export async function inspectReleaseWaiting(
                 modelBindingsExist: table.rows[0]!.modelBindingsExist,
               },
             );
-            await restoreSnapshotContext(client, context, snapshot, { inspectOnly: true });
+            await restoreSnapshotContext(client, context, snapshot);
             const observations = await readSnapshotObservations(client, context, snapshot, {
               inspectOnly: true,
             });
@@ -322,15 +322,6 @@ export async function cancelConversationRun(
         );
       await client.query(
         `UPDATE harness_pauses SET state='invalidated' WHERE run_id=$1 AND owner_id=$2 AND state IN ('pending','paused')`,
-        [runId, ownerId],
-      );
-      await client.query(
-        `UPDATE compact_operations
-         SET status=CASE WHEN status IN ('pending','running') THEN 'cancelled' ELSE status END,
-             candidate_status=CASE WHEN candidate_status='pending' THEN 'cancelled' ELSE candidate_status END,
-             updated_at=now()
-         WHERE run_id=$1 AND owner_id=$2 AND (status IN ('pending','running') OR
-               (status='published' AND candidate_status='pending'))`,
         [runId, ownerId],
       );
       if (

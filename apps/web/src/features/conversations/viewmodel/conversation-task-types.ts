@@ -169,15 +169,12 @@ export interface ConversationTask {
   continuePaused: () => Promise<void>;
   pauseBusy: boolean;
   compactStatus: {
-    phase: 'submitting' | 'waiting' | 'uncertain' | 'read_error' | 'done';
+    phase: 'submitting' | 'done';
     receipt: CompactReceipt | null;
     message: string | null;
   } | null;
   compactBusy: boolean;
   compactAvailable: boolean;
-  retryCompact: () => Promise<void>;
-  compactRetryAllowed: boolean;
-  refreshCompact: () => void;
   stop: () => Promise<void>;
   refresh: (clearError?: boolean) => Promise<void>;
   leaving: boolean;

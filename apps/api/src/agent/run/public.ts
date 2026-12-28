@@ -1,5 +1,8 @@
 export { startConversationRun, type AdmitChannelSource } from './admit-message.js';
-export { startIdleCompact } from '../compact/start-idle-compact.js';
+export {
+  compactConversation,
+  type CompactConversationResult,
+} from '../compact/compact-conversation.js';
 export {
   getRunView,
   cancelConversationRun,
@@ -8,7 +11,6 @@ export {
   type CancelChannelSource,
 } from './run-actions.js';
 export { requestConversationPause, continueConversationPause } from './pause.js';
-export { requestRuntimeCompactPause, getCompactReceipt } from '../compact/runtime-compact.js';
 export {
   confirmDocumentApproval,
   lockDocumentApprovalNoticeAuthority,

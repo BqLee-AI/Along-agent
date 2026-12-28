@@ -288,8 +288,8 @@ export async function executeRuntimeLoop(
       }
     }
   };
-  const pausePoint = async (automatic = false, beforePause?: () => void) => {
-    if (!(await ops.pauseProbe(automatic ? { auto_compact: true } : {})).pending) return false;
+  const pausePoint = async (_automatic = false, beforePause?: () => void) => {
+    if (!(await ops.pauseProbe()).pending) return false;
     const prevProtectedCount = context.protectedMessages.length;
     beforePause?.();
     for (;;) {
@@ -340,13 +340,6 @@ export async function executeRuntimeLoop(
     }
   } else if (approval) protocolError('approval has no corresponding waiting observation');
 
-  if (state.compactControl) {
-    if (state.waiting || state.pendingModel || context.units.length || toolRefs.length)
-      protocolError('invalid compact control context');
-    if (state.restoredPause) return finish();
-    if (await pausePoint()) return;
-    return finish('COMPACT_PAUSE_UNAVAILABLE');
-  }
   const notePausedBeforeDirectRelease = () => {
     // Pause snapshots cannot retain `waiting` (`pause.ts` rejects it), so a continued
     // attempt will not have `initial.approval` to dispatch `release`. Record the exact
