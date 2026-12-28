@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { ImapFlow } from 'imapflow';
+import { ApplicationError } from '../../../platform/errors.js';
 import {
   EmailProviderError,
   type EmailConnectionTarget,
@@ -170,6 +171,7 @@ async function withImapClient<T>(
     await client.connect();
     return await fn(client);
   } catch (error) {
+    if (error instanceof ApplicationError) throw error;
     if (combinedSignal.aborted) {
       throw new EmailProviderError('timeout', '邮箱连接已超时或被取消。');
     }
@@ -192,6 +194,7 @@ export function createImapReadProvider(
       return withImapClient(target, transport, commandTimeoutMs, opOptions, async (client) => {
         await opOptions?.assertPermitted?.();
         const mailboxes = await client.list();
+        await opOptions?.assertPermitted?.();
         const folders: EmailFolderInfo[] = [];
         for (const box of mailboxes.slice(0, MAX_LIST_FOLDERS)) {
           const flags = new Set([...(box.flags ?? [])].map((f) => f.toLowerCase()));
