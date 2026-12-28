@@ -46,6 +46,9 @@ interface StoredSubscription {
   provider: unknown;
   provider_customer_id: unknown;
   provider_subscription_id: unknown;
+  current_period_start: unknown;
+  current_period_end: unknown;
+  cancel_at_period_end: unknown;
   grace_until: unknown;
   last_provider_event_at: unknown;
 }
@@ -58,9 +61,22 @@ function fixture(stripe = provider) {
   let connections = 0;
   let scope: unknown;
   let billingWrite = false;
+  const toDate = (v: unknown) => (typeof v === 'string' ? new Date(v) : v);
   const client = {
     release() {},
-    async query(sql: string, params: unknown[] = []) {
+    async query(
+      input: string | { text: string; values?: unknown[]; rowMode?: string },
+      rawParams: unknown[] = [],
+    ) {
+      const rawSql = typeof input === 'string' ? input : input.text;
+      const params = typeof input === 'string' ? rawParams : (input.values ?? rawParams);
+      const arrayMode = typeof input !== 'string' && input.rowMode === 'array';
+      const sql = rawSql.replaceAll('"', '');
+      const upper = sql.toUpperCase();
+      const rowsResult = (rows: Record<string, unknown>[], cols: string[]) => ({
+        rows: arrayMode ? rows.map((r) => cols.map((c) => r[c])) : rows,
+        rowCount: rows.length,
+      });
       if (sql === 'BEGIN') {
         scope = undefined;
         billingWrite = false;
@@ -78,18 +94,20 @@ function fixture(stripe = provider) {
       if (sql.includes("current_setting('app.current_owner_id'"))
         return { rows: [{ previous: scope }] };
       if (sql.includes('pg_advisory_xact_lock')) return {};
-      if (sql.startsWith('SELECT id FROM users'))
-        return { rowCount: params[0] === ownerId ? 1 : 0 };
-      if (sql.includes('INSERT INTO billing_webhook_events')) {
-        if (webhookEvents.has(params[1])) return { rowCount: 0 };
+      if (upper.startsWith('SELECT ID FROM USERS'))
+        return rowsResult(params[0] === ownerId ? [{ id: ownerId }] : [], ['id']);
+      if (upper.includes('INSERT INTO BILLING_WEBHOOK_EVENTS')) {
+        if (webhookEvents.has(params[1])) return rowsResult([], ['provider_event_id']);
         webhookEvents.set(params[1], 'processing');
-        return { rowCount: 1 };
+        return rowsResult([{ provider_event_id: params[1] }], ['provider_event_id']);
       }
-      if (sql.includes('UPDATE billing_webhook_events')) {
-        webhookEvents.set(params[1], params[2]);
+      if (upper.includes('UPDATE BILLING_WEBHOOK_EVENTS')) {
+        const providerEventId = params[3] ?? params[1];
+        const status = params[0];
+        webhookEvents.set(providerEventId, status);
         return {};
       }
-      if (sql.includes('INSERT INTO billing_checkout_sessions')) {
+      if (upper.includes('INSERT INTO BILLING_CHECKOUT_SESSIONS')) {
         pending = {
           id: params[0],
           interval: params[3],
@@ -97,40 +115,62 @@ function fixture(stripe = provider) {
           checkout_url: null,
           expires_at: new Date(Date.now() + 3600000),
         };
-        return { rows: [pending] };
+        return rowsResult(
+          [pending],
+          ['id', 'interval', 'idempotency_key', 'checkout_url', 'expires_at'],
+        );
       }
-      if (sql.includes('FROM billing_checkout_sessions')) return { rows: pending ? [pending] : [] };
-      if (sql.includes('UPDATE billing_checkout_sessions')) {
-        if (pending && sql.includes('provider_session_id=')) pending.checkout_url = params[2];
-        if (sql.includes("status='completed'")) pending = undefined;
+      if (upper.includes('FROM BILLING_CHECKOUT_SESSIONS')) {
+        const cols = upper.startsWith('SELECT CHECKOUT_URL ')
+          ? ['checkout_url']
+          : ['id', 'interval', 'idempotency_key', 'checkout_url', 'expires_at'];
+        return rowsResult(pending ? [pending] : [], cols);
+      }
+      if (upper.includes('UPDATE BILLING_CHECKOUT_SESSIONS')) {
+        if (pending && sql.includes('provider_session_id =')) pending.checkout_url = params[1];
+        if (params[0] === 'completed') pending = undefined;
         return {};
       }
-      if (sql.includes('FROM account_subscriptions')) {
+      if (upper.includes('FROM ACCOUNT_SUBSCRIPTIONS')) {
         if (scope !== params[0]) throw new Error('owner scope not bound');
-        return { rows: row ? [row] : [] };
+        return rowsResult(row ? [row as unknown as Record<string, unknown>] : [], [
+          'plan_code',
+          'billing_status',
+          'provider',
+          'provider_customer_id',
+          'provider_subscription_id',
+          'current_period_start',
+          'current_period_end',
+          'cancel_at_period_end',
+          'grace_until',
+          'last_provider_event_at',
+        ]);
       }
-      if (sql.includes('INSERT INTO account_subscriptions')) {
+      if (upper.includes('INSERT INTO ACCOUNT_SUBSCRIPTIONS')) {
         if (!billingWrite || scope !== params[0]) throw new Error('billing writer scope not bound');
         row = {
           plan_code: params[1],
           billing_status: params[2],
-          grace_until: params[6],
+          current_period_start: toDate(params[3]),
+          current_period_end: toDate(params[4]),
+          cancel_at_period_end: params[5],
+          grace_until: toDate(params[6]),
           provider: params[7],
           provider_customer_id: params[8],
           provider_subscription_id: params[9],
-          last_provider_event_at: params[10],
+          last_provider_event_at: toDate(params[10]),
         };
         return {};
       }
-      if (sql.includes('INSERT INTO billing_subscription_events')) {
+      if (upper.includes('INSERT INTO BILLING_SUBSCRIPTION_EVENTS')) {
         history.push(params);
         return {};
       }
-      if (sql.includes('INSERT INTO security_audit_events')) {
+      if (upper.includes('INSERT INTO SECURITY_AUDIT_EVENTS')) {
         audits.push(params);
         return {};
       }
-      throw new Error(`unexpected fixture query: ${sql}`);
+      throw new Error(`unexpected fixture query: ${rawSql}`);
     },
   };
   const pool = {
