@@ -74,7 +74,9 @@ function fixture(stripe = provider) {
       const sql = rawSql.replaceAll('"', '');
       const upper = sql.toUpperCase();
       const rowsResult = (rows: Record<string, unknown>[], cols: string[]) => ({
-        rows: arrayMode ? rows.map((r) => cols.map((c) => r[c])) : rows,
+        rows: arrayMode
+          ? rows.map((r) => cols.map((c) => (r[c] instanceof Date ? r[c].toISOString() : r[c])))
+          : rows,
         rowCount: rows.length,
       });
       if (sql === 'BEGIN') {
