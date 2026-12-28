@@ -27,14 +27,7 @@ INSERT INTO messages (id, owner_id, conversation_id, role, content, request_id)
 VALUES ('10000000-0000-0000-0000-000000000013', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
         '10000000-0000-0000-0000-000000000001', 'assistant', 'noted again', NULL);
 
--- GREEN: revision + prompt version + run chain.
-INSERT INTO prompt_versions (id, name, version, content_hash)
-VALUES ('10000000-0000-0000-0000-000000000021', 'confirm_preview', 'v1', 'hash-v1');
-
-INSERT INTO agent_revisions (id, owner_id, name, revision, prompt_version)
-VALUES ('10000000-0000-0000-0000-000000000022', NULL, 'assistant', 'r1', 'v1');
-
--- agent_runs.agent_revision is a logical reference: unpublished value inserts fine.
+-- GREEN: run chain (agent_runs.agent_revision is a logical text version reference).
 INSERT INTO agent_runs (id, owner_id, conversation_id, agent_revision, mode, budget_max_iterations, budget_max_tokens)
 VALUES ('10000000-0000-0000-0000-000000000031', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
         '10000000-0000-0000-0000-000000000001', 'r-unpublished', 'task', 5, 2000);
@@ -111,34 +104,6 @@ BEGIN
 END;
 $$;
 
--- RED: duplicate (name, revision) must fail.
-DO $$
-BEGIN
-  BEGIN
-    INSERT INTO agent_revisions (id, owner_id, name, revision, prompt_version)
-    VALUES ('10000000-0000-0000-0000-000000000023', NULL, 'assistant', 'r1', 'v1');
-    RAISE EXCEPTION 'D6-FAIL: duplicate revision unexpectedly succeeded' USING ERRCODE = 'P0999';
-  EXCEPTION
-    WHEN unique_violation THEN
-      RAISE NOTICE 'D6 ok: duplicate revision rejected (%)', SQLSTATE;
-  END;
-END;
-$$;
-
--- RED: duplicate (name, version) must fail.
-DO $$
-BEGIN
-  BEGIN
-    INSERT INTO prompt_versions (id, name, version, content_hash)
-    VALUES ('10000000-0000-0000-0000-000000000024', 'confirm_preview', 'v1', 'hash-v1-dup');
-    RAISE EXCEPTION 'D6-FAIL: duplicate prompt version unexpectedly succeeded' USING ERRCODE = 'P0999';
-  EXCEPTION
-    WHEN unique_violation THEN
-      RAISE NOTICE 'D6 ok: duplicate prompt version rejected (%)', SQLSTATE;
-  END;
-END;
-$$;
-
 -- RED: illegal enum values must fail the checks.
 DO $$
 DECLARE
@@ -197,58 +162,6 @@ $$;
 -- RED: UPDATE/DELETE on immutable tables must be rejected by the triggers.
 -- WHERE targets a real row so the row-level trigger fires; the P0999 sentinel
 -- surfaces a missing/disabled trigger as failure instead of a false 'ok'.
-DO $$
-BEGIN
-  BEGIN
-    UPDATE agent_revisions SET tools_allowlist = '["x"]'
-    WHERE id = '10000000-0000-0000-0000-000000000022';
-    RAISE EXCEPTION 'D6-FAIL: agent_revisions UPDATE unexpectedly succeeded' USING ERRCODE = 'P0999';
-  EXCEPTION
-    WHEN OTHERS THEN
-      IF SQLSTATE = 'P0999' THEN RAISE;
-      ELSIF SQLSTATE = 'P0001' THEN RAISE NOTICE 'D6 ok: agent_revisions UPDATE rejected (%)', SQLSTATE;
-      ELSE RAISE;
-      END IF;
-  END;
-  BEGIN
-    DELETE FROM agent_revisions WHERE id = '10000000-0000-0000-0000-000000000022';
-    RAISE EXCEPTION 'D6-FAIL: agent_revisions DELETE unexpectedly succeeded' USING ERRCODE = 'P0999';
-  EXCEPTION
-    WHEN OTHERS THEN
-      IF SQLSTATE = 'P0999' THEN RAISE;
-      ELSIF SQLSTATE = 'P0001' THEN RAISE NOTICE 'D6 ok: agent_revisions DELETE rejected (%)', SQLSTATE;
-      ELSE RAISE;
-      END IF;
-  END;
-END;
-$$;
-
-DO $$
-BEGIN
-  BEGIN
-    UPDATE prompt_versions SET content_hash = 'tampered'
-    WHERE id = '10000000-0000-0000-0000-000000000021';
-    RAISE EXCEPTION 'D6-FAIL: prompt_versions UPDATE unexpectedly succeeded' USING ERRCODE = 'P0999';
-  EXCEPTION
-    WHEN OTHERS THEN
-      IF SQLSTATE = 'P0999' THEN RAISE;
-      ELSIF SQLSTATE = 'P0001' THEN RAISE NOTICE 'D6 ok: prompt_versions UPDATE rejected (%)', SQLSTATE;
-      ELSE RAISE;
-      END IF;
-  END;
-  BEGIN
-    DELETE FROM prompt_versions WHERE id = '10000000-0000-0000-0000-000000000021';
-    RAISE EXCEPTION 'D6-FAIL: prompt_versions DELETE unexpectedly succeeded' USING ERRCODE = 'P0999';
-  EXCEPTION
-    WHEN OTHERS THEN
-      IF SQLSTATE = 'P0999' THEN RAISE;
-      ELSIF SQLSTATE = 'P0001' THEN RAISE NOTICE 'D6 ok: prompt_versions DELETE rejected (%)', SQLSTATE;
-      ELSE RAISE;
-      END IF;
-  END;
-END;
-$$;
-
 DO $$
 BEGIN
   BEGIN

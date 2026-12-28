@@ -219,24 +219,6 @@ export const agentFollowups = pgTable(
   ],
 );
 
-export const agentRevisions = pgTable(
-  'agent_revisions',
-  {
-    id: uuid('id').primaryKey(),
-    ownerId: uuid('owner_id'),
-    name: text('name').notNull(),
-    revision: text('revision').notNull(),
-    promptVersion: text('prompt_version').notNull(),
-    toolsAllowlist: jsonb('tools_allowlist')
-      .default(sql`'[]'::jsonb`)
-      .notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
-      .defaultNow()
-      .notNull(),
-  },
-  (table) => [unique('agent_revisions_name_revision_uniq').on(table.name, table.revision)],
-);
-
 export const agentRuns = pgTable(
   'agent_runs',
   {
@@ -1169,20 +1151,6 @@ export const personalBots = pgTable(
     // personal_bot_config_shape lives in 0001_pg_policies_triggers_roles.sql (depends on SQL function).
     check('personal_bots_revision_check', sql`(revision > 0)`),
   ],
-);
-
-export const promptVersions = pgTable(
-  'prompt_versions',
-  {
-    id: uuid('id').primaryKey(),
-    name: text('name').notNull(),
-    version: text('version').notNull(),
-    contentHash: text('content_hash').notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
-      .defaultNow()
-      .notNull(),
-  },
-  (table) => [unique('prompt_versions_name_version_uniq').on(table.name, table.version)],
 );
 
 export const runArtifacts = pgTable(

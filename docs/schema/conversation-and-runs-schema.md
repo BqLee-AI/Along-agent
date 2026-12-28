@@ -85,10 +85,6 @@ DB trigger 冻结身份/上下文并拒绝非法迁移、已完成结果改写�
 
 0011、0014 的 Gateway 只追加审计。记录 owner、Run、可选 attempt（物理引用）、tool、args hash、allow/deny、可选旧提醒批准和错误码、时间；新记录还含 invocation FK、request、record kind/outcome kind。0014 删除旧 `(run_id,tool_id,args_hash)` UNIQUE；同参数新动作与多次提交审计合法。查询索引 `(run_id,created_at)`、`(invocation_id,created_at)`，旧审计不反推稳定调用身份或接受结果。UPDATE/DELETE 被 DB 拒绝。
 
-## `agent_revisions` / `prompt_versions`
-
-0002 的不可变版本关系，分别按 `(name,revision)` 与 `(name,version)` 唯一，后者保存内容 hash。`agent_runs.agent_revision` 与 `agent_revisions.prompt_version` 是文本版本逻辑引用，不作运行时外键授权。DB 禁 UPDATE/DELETE，版本修订不得替换既有批准展示或运行历史。
-
 ## R1 工作区与类型化等待
 
 工作区 grant 和安全摘要独立冻结在 Run 上（真实根目录不出现在公开投影）；宿主登记文件是当前授权来源，没有 workspace 持久表。资料调用冻结单目标精确 grant，必须属于原集合并通过实时复验。历史详情、已接受事件或取消不要求恢复旧授权；新的动作、批准及继续另验当前资格。

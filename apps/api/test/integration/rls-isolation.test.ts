@@ -111,7 +111,6 @@ async function expectMigrationCoverage(pool: Pool, schema: string): Promise<void
     'identity_mail_deliveries',
     'identity_rate_limits',
     'installation_admin',
-    'prompt_versions',
     'schema_migrations',
     'search_budget_settings',
     'sessions',
