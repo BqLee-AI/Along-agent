@@ -39,7 +39,6 @@ const blockedWrites = [
   'cancel_reminder',
   'cancel_followup',
   'set_user_timezone',
-  'remember_memory',
   'register_followup',
 ];
 

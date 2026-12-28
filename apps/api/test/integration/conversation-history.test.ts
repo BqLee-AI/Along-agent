@@ -379,8 +379,8 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
     const dlvId1 = randomUUID();
     await pool.query(
       `INSERT INTO channel_deliveries(id,owner_id,channel_kind,binding_id,source_kind,source_id,idempotency_key,client_id,status,payload_text,metadata_json)
-       VALUES ($1,$2,'wechat_ilink',NULL,'bot_run',$3,'bot_run:' || $3::text || ':wechat_ilink','along-dlv-' || $1::text,'unbound','','{"bot_name":"History"}'::jsonb)`,
-      [dlvId1, owner, rid],
+       VALUES ($1,$2,'wechat_ilink',NULL,'bot_run',$3,$4,$5,'unbound','','{"bot_name":"History"}'::jsonb)`,
+      [dlvId1, owner, rid, `bot_run:${rid}:wechat_ilink`, `along-dlv-${dlvId1}`],
     );
     await withTransaction(pool, (client) =>
       insertAttempt(client, { ownerId: owner, runId: rid, attemptId: randomUUID(), attemptNo: 1 }),
@@ -770,8 +770,8 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
     const dlvId1 = randomUUID();
     await pool.query(
       `INSERT INTO channel_deliveries(id,owner_id,channel_kind,binding_id,source_kind,source_id,idempotency_key,client_id,status,payload_text,metadata_json)
-       VALUES ($1,$2,'wechat_ilink',NULL,'bot_run',$3,'bot_run:' || $3::text || ':wechat_ilink','along-dlv-' || $1::text,'unbound','','{"bot_name":"History"}'::jsonb)`,
-      [dlvId1, owner, rid],
+       VALUES ($1,$2,'wechat_ilink',NULL,'bot_run',$3,$4,$5,'unbound','','{"bot_name":"History"}'::jsonb)`,
+      [dlvId1, owner, rid, `bot_run:${rid}:wechat_ilink`, `along-dlv-${dlvId1}`],
     );
 
     const path = `${base}/${cid}/runs`;

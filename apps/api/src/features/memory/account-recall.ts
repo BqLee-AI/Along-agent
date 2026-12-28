@@ -799,6 +799,22 @@ function toUnifiedAccountCandidate(
   };
 }
 
+function compareUnifiedAccountCandidates(
+  a: ScoredAccountCandidateRow,
+  b: ScoredAccountCandidateRow,
+): number {
+  const tierA = a.id_hits > 0 ? 0 : 1;
+  const tierB = b.id_hits > 0 ? 0 : 1;
+  if (tierA !== tierB) return tierA - tierB;
+  const scoreA = a.user_score + a.id_hits * 1000;
+  const scoreB = b.user_score + b.id_hits * 1000;
+  if (scoreB !== scoreA) return scoreB - scoreA;
+  if (b.created_at_us !== a.created_at_us) {
+    return b.created_at_us.localeCompare(a.created_at_us);
+  }
+  return a.id.localeCompare(b.id);
+}
+
 export async function searchAccountMemories(
   pool: Pool,
   input: UnifiedMemoryRecallInput,
@@ -846,12 +862,12 @@ export async function searchAccountMemories(
   }
   const verifiedCache = new Map<string, MemoryEvidence[]>();
   const { passed, hadUnavailable } = await verifyAccountCandidates({
-    rows: initial.rows,
+    rows: [...initial.rows].sort(compareUnifiedAccountCandidates),
     maxSelect: limit,
     enforceCoreOnPartialRevocation: true,
     truncateToMaxSelect: true,
     verifyOffice: evidenceVerifier(input.ownerId, office),
-    compare: compareScoredAccountCandidates,
+    compare: compareUnifiedAccountCandidates,
     cacheKey: (row) => `${row.id}:${row.revision}`,
     verifiedCache,
   });

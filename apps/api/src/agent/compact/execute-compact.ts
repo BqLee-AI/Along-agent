@@ -169,20 +169,23 @@ export async function executeCompact(input: {
     const code = error instanceof ApplicationError ? error.errorCode : 'COMPACT_PUBLISH_FAILED';
     return { status: 'failed', code: await recordFailure(code) };
   }
+  const candidates = result.candidates;
   try {
     return await tx(async (client) => {
       await assertCompactEligibility(client, binding, guard(fullIds));
+      const failed = candidates.ok ? 0 : 1;
+      const code = candidates.ok ? undefined : candidates.code;
       await finishCompactCandidates(
         client,
         binding,
         published.summaryId,
-        { saved: 0, failed: 0 },
+        { saved: 0, failed, ...(code ? { errorCode: code } : {}) },
         guard(fullIds),
       );
       return {
         status: 'published' as const,
         ...published,
-        candidates: { saved: 0, failed: 0 },
+        candidates: { saved: 0, failed, ...(code ? { code } : {}) },
       };
     });
   } catch (error) {
