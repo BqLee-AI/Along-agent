@@ -53,13 +53,8 @@ build_image release "$release_image"
 bash scripts/ci/contracts.sh "$release_image" &
 pids+=("$!")
 if [[ "$mode" == all ]]; then
-  # A fixed subnet can only belong to one Docker network at a time.
-  host_modes=(all)
-  if [[ -z "${ALONG_HOST_SMOKE_SUBNET:-}" ]]; then host_modes=(conversations lifecycle); fi
-  for host_mode in "${host_modes[@]}"; do
-    bash scripts/ci/host-smoke.sh "$release_image" "$host_mode" &
-    pids+=("$!")
-  done
+  bash scripts/ci/host-smoke.sh "$release_image" &
+  pids+=("$!")
   env -u DATABASE_URL -u TZDB_VERSION \
     COMPOSE_PROJECT_NAME="along-ci-smoke-$(basename "$owned" | tr '[:upper:].' '[:lower:]-')" \
     bash scripts/ci/compose-smoke.sh "$release_image" &
