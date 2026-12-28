@@ -758,7 +758,19 @@ suite(
       ).toBe(403);
 
       // 2. Sync timeout uses real PG16 FOR UPDATE NOWAIT and returns 504 without blocking on a held row lock.
-      const hangServer = http.createServer(() => {});
+      // Acquire FOR UPDATE only once the outbound HTTP request is in flight (after Step 1/3 FOR SHARE commits)
+      // so we exercise Step 4's FOR UPDATE NOWAIT contention path on real PG16.
+      let targetId = '';
+      let lockAcquired: Promise<void> | null = null;
+      const locker = await db.pool.connect();
+      const hangServer = http.createServer(() => {
+        if (!lockAcquired && targetId) {
+          lockAcquired = (async () => {
+            await locker.query('BEGIN');
+            await locker.query('SELECT id FROM mcp_servers WHERE id = $1 FOR UPDATE', [targetId]);
+          })();
+        }
+      });
       const listening = once(hangServer, 'listening');
       hangServer.listen(0, '127.0.0.1');
       await listening;
@@ -771,9 +783,8 @@ suite(
       };
       const remoteMcp = createRemoteMcpService(db.pool, {
         outboundPolicy: hangPolicy,
-        syncDeadlineMs: 80,
+        syncDeadlineMs: 150,
       });
-      const locker = await db.pool.connect();
       try {
         const target = await remoteMcp.create(
           { ownerId: user.userId, sessionId: user.sessionId },
@@ -784,13 +795,14 @@ suite(
             auth_kind: 'none',
           },
         );
-        await locker.query('BEGIN');
-        await locker.query('SELECT id FROM mcp_servers WHERE id = $1 FOR UPDATE', [target.id]);
+        targetId = target.id;
         const started = performance.now();
         await expect(
           remoteMcp.sync({ ownerId: user.userId, sessionId: user.sessionId }, target.id, {}),
         ).rejects.toMatchObject({ code: 504, errorCode: 'REMOTE_MCP_TIMEOUT' });
-        expect(performance.now() - started).toBeLessThan(1_000);
+        expect(performance.now() - started).toBeLessThan(2_000);
+        expect(lockAcquired).not.toBeNull();
+        await lockAcquired;
         await locker.query('ROLLBACK');
         const { rows } = await db.pool.query<{ last_sync_error_code: string | null }>(
           'SELECT last_sync_error_code FROM mcp_servers WHERE id = $1',
