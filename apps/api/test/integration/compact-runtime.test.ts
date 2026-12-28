@@ -221,7 +221,7 @@ interface Fixture {
     const result = await executeCompact(args(f, m.transport));
     expect(result).toMatchObject({
       status: 'published',
-      candidates: { saved: 0, failed: 0 },
+      candidates: { saved: 0, failed: 1, code: 'COMPACT_INVALID_CANDIDATES' },
     });
     expect(
       (
@@ -239,7 +239,7 @@ interface Fixture {
     expect(op).toEqual({
       usage_recorded: true,
       usage_tokens: null,
-      candidate_status: 'saved',
+      candidate_status: 'failed',
     });
     expect(m.calls()).toBe(1);
   });
