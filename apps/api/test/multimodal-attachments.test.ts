@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
-import jpeg from 'jpeg-js';
-import { PNG } from 'pngjs';
+import sharp from 'sharp';
 import {
   ATTACHMENT_IMAGE_ESTIMATED_TOKENS,
   ATTACHMENT_MAX_IMAGE_MODEL_BYTES,
@@ -167,30 +166,53 @@ function buildPdf(pages: ReadonlyArray<string | null>): Buffer {
   return Buffer.from(out, 'ascii');
 }
 
-function makePng(width: number, height: number, noisy = false): Buffer {
-  const png = new PNG({ width, height });
+async function makePng(width: number, height: number, noisy = false): Promise<Buffer> {
+  const data = Buffer.allocUnsafe(width * height * 4);
   let seed = 0x12345678;
-  for (let i = 0; i < png.data.length; i += 4) {
+  for (let i = 0; i < data.length; i += 4) {
     if (noisy) {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      png.data[i] = seed & 0xff;
-      png.data[i + 1] = (seed >>> 8) & 0xff;
-      png.data[i + 2] = (seed >>> 16) & 0xff;
-      png.data[i + 3] = 255;
+      data[i] = seed & 0xff;
+      data[i + 1] = (seed >>> 8) & 0xff;
+      data[i + 2] = (seed >>> 16) & 0xff;
+      data[i + 3] = 255;
     } else {
-      png.data[i] = 40;
-      png.data[i + 1] = 120;
-      png.data[i + 2] = 200;
-      png.data[i + 3] = 255;
+      data[i] = 40;
+      data[i + 1] = 120;
+      data[i + 2] = 200;
+      data[i + 3] = 255;
     }
   }
-  return PNG.sync.write(png);
+  return sharp(data, { raw: { width, height, channels: 4 } })
+    .png()
+    .toBuffer();
 }
 
-function makeJpegWithExif(width: number, height: number, secretText: string): Buffer {
-  const data = new Uint8Array(width * height * 4);
-  data.fill(180);
-  const raw = Buffer.from(jpeg.encode({ data, width, height }, 85).data);
+async function makeNoisyWebp(width: number, height: number): Promise<Buffer> {
+  const data = Buffer.allocUnsafe(width * height * 4);
+  let seed = 0x87654321;
+  for (let i = 0; i < data.length; i += 4) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    data[i] = seed & 0xff;
+    data[i + 1] = (seed >>> 8) & 0xff;
+    data[i + 2] = (seed >>> 16) & 0xff;
+    data[i + 3] = 255;
+  }
+  return sharp(data, { raw: { width, height, channels: 4 } })
+    .webp({ lossless: true })
+    .toBuffer();
+}
+
+async function makeJpegWithExif(
+  width: number,
+  height: number,
+  secretText: string,
+): Promise<Buffer> {
+  const raw = await sharp({
+    create: { width, height, channels: 4, background: { r: 180, g: 180, b: 180, alpha: 1 } },
+  })
+    .jpeg({ quality: 85 })
+    .toBuffer();
   const payload = Buffer.from(`Exif\0\0${secretText}`, 'utf8');
   const app1 = Buffer.alloc(4 + payload.length);
   app1[0] = 0xff;
@@ -221,8 +243,8 @@ function makeMinimalWebp(width: number, height: number): Buffer {
 }
 
 describe('image magic-byte validation, EXIF stripping, and bounded normalization', () => {
-  it('validates PNG, JPEG, and WebP magic + headers and rejects spoofed MIME or SVG/GIF', () => {
-    const png = makePng(32, 24);
+  it('validates PNG, JPEG, and WebP magic + headers and rejects spoofed MIME or SVG/GIF', async () => {
+    const png = await makePng(32, 24);
     expect(detectImageMagic(png)).toBe('image/png');
     expect(validateImageHeader(png, 'image/png')).toEqual({
       mediaType: 'image/png',
@@ -243,8 +265,8 @@ describe('image magic-byte validation, EXIF stripping, and bounded normalization
     });
   });
 
-  it('rejects pixel/dimension bombs from headers before decoding pixels', () => {
-    const png = makePng(16, 16);
+  it('rejects pixel/dimension bombs from headers before decoding pixels', async () => {
+    const png = await makePng(16, 16);
     // Patch IHDR width to 9000 (> 8192 max edge).
     const wide = Buffer.from(png);
     wide.writeUInt32BE(9000, 16);
@@ -257,21 +279,29 @@ describe('image magic-byte validation, EXIF stripping, and bounded normalization
     expect(() => validateImageHeader(huge, 'image/png')).toThrow();
   });
 
-  it('strips EXIF APP1 segments from JPEG and downscales > 512 KiB PNG to <= 512 KiB', () => {
-    const jpegWithSecret = makeJpegWithExif(64, 48, 'GPS_LAT_31.2304_SECRET');
+  it('strips EXIF APP1 segments from JPEG and downscales > 512 KiB PNG and WebP to <= 512 KiB', async () => {
+    const jpegWithSecret = await makeJpegWithExif(64, 48, 'GPS_LAT_31.2304_SECRET');
     expect(jpegWithSecret.includes(Buffer.from('GPS_LAT_31.2304_SECRET'))).toBe(true);
-    const cleanJpeg = normalizeImageForModel(jpegWithSecret, 'image/jpeg');
+    const cleanJpeg = await normalizeImageForModel(jpegWithSecret, 'image/jpeg');
     expect(cleanJpeg.mediaType).toBe('image/jpeg');
     expect(cleanJpeg.bytes.includes(Buffer.from('GPS_LAT_31.2304_SECRET'))).toBe(false);
     expect(cleanJpeg.bytes.length).toBeLessThanOrEqual(ATTACHMENT_MAX_IMAGE_MODEL_BYTES);
 
     // 600x600 noisy PNG exceeds 512 KiB and must be re-encoded to <= 512 KiB JPEG.
-    const bigPng = makePng(600, 600, true);
+    const bigPng = await makePng(600, 600, true);
     expect(bigPng.length).toBeGreaterThan(ATTACHMENT_MAX_IMAGE_MODEL_BYTES);
-    const normalized = normalizeImageForModel(bigPng, 'image/png');
+    const normalized = await normalizeImageForModel(bigPng, 'image/png');
     expect(normalized.mediaType).toBe('image/jpeg');
     expect(normalized.bytes.length).toBeLessThanOrEqual(ATTACHMENT_MAX_IMAGE_MODEL_BYTES);
     expect(detectImageMagic(normalized.bytes)).toBe('image/jpeg');
+
+    // 600x600 noisy WebP exceeding 512 KiB now compresses/downscales cleanly to <= 512 KiB via sharp.
+    const bigWebp = await makeNoisyWebp(600, 600);
+    expect(bigWebp.length).toBeGreaterThan(ATTACHMENT_MAX_IMAGE_MODEL_BYTES);
+    const normalizedWebp = await normalizeImageForModel(bigWebp, 'image/webp');
+    expect(['image/webp', 'image/jpeg']).toContain(normalizedWebp.mediaType);
+    expect(normalizedWebp.bytes.length).toBeLessThanOrEqual(ATTACHMENT_MAX_IMAGE_MODEL_BYTES);
+    expect(detectImageMagic(normalizedWebp.bytes)).toBe(normalizedWebp.mediaType);
   });
 });
 

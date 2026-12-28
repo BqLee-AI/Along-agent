@@ -118,7 +118,7 @@ export async function prepareAttachmentsForAdmission(
     if (kind === 'image') {
       const info = validateImageHeader(bytes, obj.content_type);
       // Verify bounded normalization succeeds before admitting so oversized/corrupt images fail fast.
-      normalizeImageForModel(bytes, obj.content_type);
+      await normalizeImageForModel(bytes, obj.content_type);
       prepared.push({
         objectId: obj.id,
         sha256: obj.sha256,
@@ -295,7 +295,7 @@ export async function loadRunTurnImages(
       },
       { version_sha256: row.sha256, byte_size: String(row.byte_size) },
     );
-    const normalized = normalizeImageForModel(rawBytes, row.content_type);
+    const normalized = await normalizeImageForModel(rawBytes, row.content_type);
     images.push({
       attachmentId: row.id,
       filename: row.filename,

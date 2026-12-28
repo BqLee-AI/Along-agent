@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { PNG } from 'pngjs';
+import sharp from 'sharp';
 import {
   ATTACHMENT_SLICE_MAX_BYTES,
   MessageHistoryItemSchema,
@@ -32,15 +32,12 @@ const maybe = databaseUrl ? describe : describe.skip;
 
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-function makePng(width: number, height: number): Buffer {
-  const png = new PNG({ width, height });
-  for (let i = 0; i < png.data.length; i += 4) {
-    png.data[i] = 20;
-    png.data[i + 1] = 140;
-    png.data[i + 2] = 90;
-    png.data[i + 3] = 255;
-  }
-  return PNG.sync.write(png);
+function makePng(width: number, height: number): Promise<Buffer> {
+  return sharp({
+    create: { width, height, channels: 4, background: { r: 20, g: 140, b: 90, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
 }
 
 function buildPdf(pages: ReadonlyArray<string | null>): Buffer {
@@ -594,7 +591,7 @@ maybe('PG16 multimodal attachments & controlled office parsing (#399 Phase 1)', 
   it('enforces 422 UNSUPPORTED_MODALITY when image_input !== true, sends Turn 1 image with zero DB base64, and degrades Turn 2', async () => {
     const f = await createHarnessFixture({ storageEnabled: true });
     try {
-      const pngBytes = makePng(24, 18);
+      const pngBytes = await makePng(24, 18);
       const imgObjId = await f.uploadAttachment(pngBytes, 'chart.png', 'image/png', f.a);
 
       // 1. Model with image_input: false -> 422 UNSUPPORTED_MODALITY, zero message/Run/claim/outbound.

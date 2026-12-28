@@ -27,8 +27,7 @@
     "test/**/*.ts",
     "browser-test/**/*.ts",
     "e2e/**/*.ts",
-    ".next/types/**/*.ts",
-    "../api/src/types/jpeg-js.d.ts"
+    ".next/types/**/*.ts"
   ],
   "exclude": ["node_modules"]
 }

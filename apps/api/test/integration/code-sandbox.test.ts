@@ -5,7 +5,7 @@ import { readFile, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
-import { PNG } from 'pngjs';
+import sharp from 'sharp';
 import { withOwnerRead, withOwnerTransaction } from '../../src/db/transaction.js';
 import {
   downloadRunArtifact,
@@ -43,10 +43,12 @@ import { createIntegrationDatabase, type IntegrationDatabase } from './setup.js'
 const connectionString = process.env.DATABASE_URL;
 const dbTests = connectionString ? describe : describe.skip;
 
-function makePng(): Buffer {
-  const png = new PNG({ width: 8, height: 8 });
-  png.data.fill(128);
-  return PNG.sync.write(png);
+function makePng(): Promise<Buffer> {
+  return sharp({
+    create: { width: 8, height: 8, channels: 4, background: { r: 128, g: 128, b: 128, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
 }
 
 function sha256(buf: Buffer): string {
@@ -573,7 +575,7 @@ dbTests(
     it('enforces run_artifacts / run_chart_inspections RLS, composite FKs, and real along_app/along_worker privileges', async () => {
       const a = await seedRun(randomUUID());
       const b = await seedRun(randomUUID());
-      const chartBytes = makePng();
+      const chartBytes = await makePng();
       const digest = sha256(chartBytes);
 
       let artifactId = '';
@@ -775,7 +777,7 @@ dbTests(
 
       // Negative control 2: run_artifacts row alone (without changing tool_invocations state).
       const withArtifact = await seedDoneRun();
-      const pngBytes = makePng();
+      const pngBytes = await makePng();
       const pngDigest = sha256(pngBytes);
       await withOwnerTransaction(appPool, withArtifact.ownerId, async (client) => {
         const artObjId = await insertCommittedObject(
@@ -1017,7 +1019,7 @@ dbTests(
 
     it('P1-8 #4 + P1-5: runs real invokeSandboxRun end-to-end with artifact commit/download and maps 503 busy to failed', async () => {
       const s3 = startS3Stub();
-      const pngBytes = makePng();
+      const pngBytes = await makePng();
       const pngSha = sha256(pngBytes);
       let mode: 'ok' | 'busy' = 'ok';
       const runner = await startRunnerStub(async (urlPath, body) => {
@@ -1362,7 +1364,7 @@ dbTests(
       const s3 = startS3Stub();
       try {
         const s = await seedRun(randomUUID());
-        const pngBytes = makePng();
+        const pngBytes = await makePng();
         const staged = await stagePendingBytes(
           appPool,
           s.ownerId,

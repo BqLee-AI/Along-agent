@@ -74,7 +74,7 @@ export async function loadRunChartImageForInspection(
     },
     { version_sha256: row.sha256, byte_size: String(row.byte_size) },
   );
-  const normalized = normalizeImageForModel(rawBytes, row.content_type);
+  const normalized = await normalizeImageForModel(rawBytes, row.content_type);
   return {
     artifactId: row.id,
     invocationId: row.invocation_id,

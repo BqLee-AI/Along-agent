@@ -1,7 +1,6 @@
 // Image magic-byte verification, header-only pixel-bomb protection, metadata
-// stripping, and bounded model-payload normalization (<= 512 KiB).
-import jpeg from 'jpeg-js';
-import { PNG } from 'pngjs';
+// stripping, and bounded model-payload normalization (<= 512 KiB) via sharp.
+import sharp from 'sharp';
 import { ApplicationError } from '../../../platform/errors.js';
 import {
   ATTACHMENT_IMAGE_MAX_EDGE,
@@ -200,222 +199,65 @@ export function validateImageHeader(
   return { mediaType: detected, width, height };
 }
 
-/** Strip EXIF/text/comment chunks from PNG without re-encoding pixels. */
-function stripPngMetadata(bytes: Buffer): Buffer {
-  const safeChunks = new Set([
-    'IHDR',
-    'PLTE',
-    'IDAT',
-    'IEND',
-    'tRNS',
-    'gAMA',
-    'cHRM',
-    'sRGB',
-    'iCCP',
-  ]);
-  const out: Buffer[] = [bytes.subarray(0, 8)];
-  let offset = 8;
-  let sawIend = false;
-  while (offset + 12 <= bytes.length) {
-    const length = readUint32BE(bytes, offset);
-    const chunkEnd = offset + 12 + length;
-    if (chunkEnd > bytes.length) throw invalidImage('PNG 数据块损坏。', 'CORRUPT_PNG_CHUNK');
-    const type = bytes.toString('ascii', offset + 4, offset + 8);
-    if (safeChunks.has(type)) {
-      out.push(bytes.subarray(offset, chunkEnd));
-    }
-    offset = chunkEnd;
-    if (type === 'IEND') {
-      sawIend = true;
-      break;
-    }
-  }
-  if (!sawIend) throw invalidImage('PNG 缺少 IEND 结束块。', 'CORRUPT_PNG_CHUNK');
-  return Buffer.concat(out);
-}
-
-/** Strip APP1..APP15 (EXIF/XMP/IPTC) and COM segments from JPEG without re-encoding pixels. */
-function stripJpegMetadata(bytes: Buffer): Buffer {
-  const out: Buffer[] = [bytes.subarray(0, 2)];
-  let offset = 2;
-  while (offset + 2 <= bytes.length) {
-    if (bytes[offset] !== 0xff) throw invalidImage('JPEG 数据损坏。', 'CORRUPT_JPEG_DATA');
-    const markerStart = offset;
-    while (offset < bytes.length && bytes[offset] === 0xff) offset++;
-    if (offset >= bytes.length) break;
-    const marker = bytes[offset++]!;
-    if (marker === 0xda) {
-      // SOS: rest of stream through EOI is entropy-coded scan data.
-      out.push(bytes.subarray(markerStart));
-      return Buffer.concat(out);
-    }
-    if (marker === 0xd9) {
-      out.push(bytes.subarray(markerStart, offset));
-      return Buffer.concat(out);
-    }
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-      out.push(bytes.subarray(markerStart, offset));
-      continue;
-    }
-    if (offset + 2 > bytes.length) throw invalidImage('JPEG 分段损坏。', 'CORRUPT_JPEG_DATA');
-    const length = readUint16BE(bytes, offset);
-    const segEnd = offset + length;
-    if (length < 2 || segEnd > bytes.length) {
-      throw invalidImage('JPEG 分段长度越界。', 'CORRUPT_JPEG_DATA');
-    }
-    // Drop APP1..APP15 (0xE1..0xEF, containing EXIF/XMP/Adobe/ICC metadata) and COM (0xFE).
-    const drop = (marker >= 0xe1 && marker <= 0xef) || marker === 0xfe;
-    if (!drop) out.push(bytes.subarray(markerStart, segEnd));
-    offset = segEnd;
-  }
-  throw invalidImage('JPEG 缺少结束标记。', 'CORRUPT_JPEG_DATA');
-}
-
-/** Strip EXIF/XMP metadata chunks from WebP RIFF container. */
-function stripWebpMetadata(bytes: Buffer): Buffer {
-  const chunks: Buffer[] = [];
-  let offset = 12;
-  let hasVp8x = false;
-  while (offset + 8 <= bytes.length) {
-    const fourcc = bytes.toString('ascii', offset, offset + 4);
-    const size = readUint32LE(bytes, offset + 4);
-    const padded = size + (size % 2);
-    const end = offset + 8 + padded;
-    if (offset + 8 + size > bytes.length)
-      throw invalidImage('WebP 块长度越界。', 'CORRUPT_WEBP_DATA');
-    if (fourcc !== 'EXIF' && fourcc !== 'XMP ') {
-      const slice = Buffer.from(bytes.subarray(offset, Math.min(end, bytes.length)));
-      if (fourcc === 'VP8X' && slice.length >= 12) {
-        hasVp8x = true;
-        // Clear EXIF (bit 3) and XMP (bit 2) flags in VP8X header byte 8.
-        slice[8] = slice[8]! & ~(0x08 | 0x04);
-      }
-      if (size % 2 === 1 && slice.length === 8 + size) {
-        chunks.push(Buffer.concat([slice, Buffer.from([0])]));
-      } else {
-        chunks.push(slice);
-      }
-    }
-    offset = end;
-  }
-  if (!chunks.length) throw invalidImage('WebP 缺少图像数据。', 'CORRUPT_WEBP_DATA');
-  const body = Buffer.concat(chunks);
-  const header = Buffer.alloc(12);
-  header.write('RIFF', 0, 'ascii');
-  header.writeUInt32LE(body.length + 4, 4);
-  header.write('WEBP', 8, 'ascii');
-  void hasVp8x;
-  return Buffer.concat([header, body]);
-}
-
-/** Downscale RGBA bitmap using area/bilinear sampling to fit within maxEdge. */
-function downscaleRgba(
-  src: Uint8Array,
-  srcW: number,
-  srcH: number,
-  maxEdge: number,
-): { data: Uint8Array; width: number; height: number } {
-  const longest = Math.max(srcW, srcH);
-  if (longest <= maxEdge) return { data: src, width: srcW, height: srcH };
-  const scale = maxEdge / longest;
-  const dstW = Math.max(1, Math.round(srcW * scale));
-  const dstH = Math.max(1, Math.round(srcH * scale));
-  const dst = new Uint8Array(dstW * dstH * 4);
-  const xRatio = srcW / dstW;
-  const yRatio = srcH / dstH;
-  for (let y = 0; y < dstH; y++) {
-    const sy = Math.min(srcH - 1, Math.floor((y + 0.5) * yRatio));
-    for (let x = 0; x < dstW; x++) {
-      const sx = Math.min(srcW - 1, Math.floor((x + 0.5) * xRatio));
-      const si = (sy * srcW + sx) * 4;
-      const di = (y * dstW + x) * 4;
-      dst[di] = src[si]!;
-      dst[di + 1] = src[si + 1]!;
-      dst[di + 2] = src[si + 2]!;
-      dst[di + 3] = src[si + 3]!;
-    }
-  }
-  return { data: dst, width: dstW, height: dstH };
-}
+const DOWNSCALE_ATTEMPTS: ReadonlyArray<{ maxEdge: number; quality: number }> = [
+  { maxEdge: 2048, quality: 82 },
+  { maxEdge: 1536, quality: 72 },
+  { maxEdge: 1280, quality: 62 },
+  { maxEdge: 1024, quality: 52 },
+  { maxEdge: 768, quality: 45 },
+];
 
 /**
- * Validate, strip EXIF/metadata, and normalize an image to <= 512 KiB for model dispatch.
- * Never persists output to Postgres; returned bytes live strictly in memory for the turn.
+ * Validate, strip EXIF/XMP/IPTC metadata, and normalize PNG/JPEG/WebP to <= 512 KiB
+ * for model dispatch. Never persists output to Postgres; returned bytes live in memory.
  */
-export function normalizeImageForModel(
+export async function normalizeImageForModel(
   bytes: Buffer,
   declaredContentType: string,
-): NormalizedModelImage {
+): Promise<NormalizedModelImage> {
   const info = validateImageHeader(bytes, declaredContentType);
-  const stripped =
-    info.mediaType === 'image/png'
-      ? stripPngMetadata(bytes)
-      : info.mediaType === 'image/jpeg'
-        ? stripJpegMetadata(bytes)
-        : stripWebpMetadata(bytes);
+  const sharpOpts = { limitInputPixels: ATTACHMENT_IMAGE_MAX_PIXELS, failOn: 'error' as const };
 
-  if (stripped.length <= ATTACHMENT_MAX_IMAGE_MODEL_BYTES) {
-    return {
-      mediaType: info.mediaType,
-      bytes: stripped,
-      width: info.width,
-      height: info.height,
-    };
-  }
-
-  // Re-encode oversized PNG/JPEG by bounded downscaling + JPEG compression.
-  if (info.mediaType === 'image/webp') {
-    throw invalidImage(
-      'WebP 图片去除元数据后仍超过 512 KiB 送模上限，请压缩或转为 PNG/JPEG 后重试。',
-      'IMAGE_PAYLOAD_TOO_LARGE',
-    );
-  }
-
-  let rgba: Uint8Array;
-  let width = info.width;
-  let height = info.height;
   try {
-    if (info.mediaType === 'image/png') {
-      const decoded = PNG.sync.read(stripped);
-      rgba = decoded.data;
-      width = decoded.width;
-      height = decoded.height;
-    } else {
-      const decoded = jpeg.decode(stripped, {
-        useTArray: true,
-        formatAsRGBA: true,
-        maxResolutionInMP: 34,
-        maxMemoryUsageInMB: 256,
-      });
-      rgba = decoded.data;
-      width = decoded.width;
-      height = decoded.height;
+    // Re-encode once in the original format without `.keepMetadata()`, stripping all
+    // EXIF/XMP/IPTC/text chunks while honoring EXIF orientation via `.rotate()`.
+    const base = sharp(bytes, sharpOpts).rotate();
+    const sameFormat =
+      info.mediaType === 'image/png'
+        ? await base.png().toBuffer({ resolveWithObject: true })
+        : info.mediaType === 'image/jpeg'
+          ? await base.jpeg({ quality: 88 }).toBuffer({ resolveWithObject: true })
+          : await base.webp({ quality: 88 }).toBuffer({ resolveWithObject: true });
+
+    if (sameFormat.data.length <= ATTACHMENT_MAX_IMAGE_MODEL_BYTES) {
+      return {
+        mediaType: info.mediaType,
+        bytes: sameFormat.data,
+        width: sameFormat.info.width,
+        height: sameFormat.info.height,
+      };
     }
-  } catch {
+
+    // Re-encode oversized PNG/JPEG/WebP by bounded downscaling + JPEG compression.
+    for (const { maxEdge, quality } of DOWNSCALE_ATTEMPTS) {
+      const encoded = await sharp(bytes, sharpOpts)
+        .rotate()
+        .resize({ width: maxEdge, height: maxEdge, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality })
+        .toBuffer({ resolveWithObject: true });
+      if (encoded.data.length <= ATTACHMENT_MAX_IMAGE_MODEL_BYTES) {
+        return {
+          mediaType: 'image/jpeg',
+          bytes: encoded.data,
+          width: encoded.info.width,
+          height: encoded.info.height,
+        };
+      }
+    }
+  } catch (error) {
+    if (error instanceof ApplicationError) throw error;
     throw invalidImage('图片解码失败，无法规范化压缩。', 'IMAGE_DECODE_FAILED');
   }
 
-  const attempts: ReadonlyArray<{ maxEdge: number; quality: number }> = [
-    { maxEdge: 2048, quality: 82 },
-    { maxEdge: 1536, quality: 72 },
-    { maxEdge: 1280, quality: 62 },
-    { maxEdge: 1024, quality: 52 },
-    { maxEdge: 768, quality: 45 },
-  ];
-  for (const { maxEdge, quality } of attempts) {
-    const resized = downscaleRgba(rgba, width, height, maxEdge);
-    const encoded = jpeg.encode(
-      { data: resized.data, width: resized.width, height: resized.height },
-      quality,
-    );
-    if (encoded.data.length <= ATTACHMENT_MAX_IMAGE_MODEL_BYTES) {
-      return {
-        mediaType: 'image/jpeg',
-        bytes: Buffer.from(encoded.data),
-        width: resized.width,
-        height: resized.height,
-      };
-    }
-  }
   throw invalidImage('图片压缩后仍超过 512 KiB 送模上限。', 'IMAGE_PAYLOAD_TOO_LARGE');
 }

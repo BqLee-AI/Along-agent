@@ -6,7 +6,7 @@ import {
   HARNESS_MAX_MULTIMODAL_HTTP_BYTES,
   type ContextPolicy,
 } from '../src/platform/harness-contracts';
-import { PNG } from 'pngjs';
+import sharp from 'sharp';
 import { validateSandboxArtifact } from '../src/features/conversations/artifacts/validate.js';
 import { uploadSchema } from '../src/features/storage/public.js';
 import { narrowPrivateSourceAllowlist } from '../src/agent/run/admission/allowlist.js';
@@ -26,10 +26,12 @@ import {
 } from '../src/features/model-providers/inference/sdk-context.js';
 import type { RunRow } from '../src/features/conversations/public.js';
 
-function makePngBytes(width = 16, height = 16): Buffer {
-  const png = new PNG({ width, height });
-  png.data.fill(200);
-  return PNG.sync.write(png);
+function makePngBytes(width = 16, height = 16): Promise<Buffer> {
+  return sharp({
+    create: { width, height, channels: 4, background: { r: 200, g: 200, b: 200, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
 }
 
 function makeSimpleZip(entries: Array<{ name: string; content: string }>): Buffer {
@@ -71,8 +73,8 @@ function makeSimpleZip(entries: Array<{ name: string; content: string }>): Buffe
 }
 
 describe('code sandbox artifact validation & storage isolation', () => {
-  it('accepts valid allowlisted artifacts with matching magic bytes', () => {
-    expect(validateSandboxArtifact('chart.png', makePngBytes())).toMatchObject({
+  it('accepts valid allowlisted artifacts with matching magic bytes', async () => {
+    expect(validateSandboxArtifact('chart.png', await makePngBytes())).toMatchObject({
       ok: true,
       meta: { contentType: 'image/png', kind: 'image' },
     });
@@ -451,7 +453,7 @@ describe('chart-only multimodal HTTP limit without user images', () => {
           artifactId,
           invocationId: invId,
           mediaType: 'image/png',
-          data: makePngBytes(8, 8).toString('base64'),
+          data: (await makePngBytes(8, 8)).toString('base64'),
         },
       },
       [],
