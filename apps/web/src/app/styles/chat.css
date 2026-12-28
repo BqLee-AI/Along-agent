@@ -1,0 +1,456 @@
+.along-workbench {
+  background-color: var(--along-chat-base);
+}
+
+/* Transparent wrappers so the serene chat canvas and borderless sidebar share one continuous background. */
+.along-chat-surface,
+.along-chat-canvas {
+  background-color: transparent;
+}
+
+/* Dissolving borderless top bar so scrolling messages refract smoothly beneath floating glass. */
+.along-chat-header {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in oklab, var(--along-chat-base) 76%, transparent) 48%,
+    color-mix(in oklab, var(--along-chat-base) 32%, transparent) 82%,
+    transparent
+  );
+  backdrop-filter: blur(20px) saturate(1.55);
+}
+
+.along-chat-sidebar {
+  border-inline-end: 1px solid rgba(24, 48, 35, 0.09);
+  background: var(--along-sidebar);
+}
+.dark .along-chat-sidebar {
+  border-inline-end: 1px solid rgba(255, 255, 255, 0.05);
+  background: transparent;
+}
+
+@media (width >= 64rem) {
+  .dark .along-chat-sidebar {
+    border-inline-end-color: transparent;
+  }
+  .along-chat-sidebar {
+    transition: width var(--along-motion-enter) var(--along-motion-arrive);
+  }
+  .along-chat-sidebar[data-collapsed='true'] {
+    transition-duration: var(--along-motion-exit);
+    transition-timing-function: var(--along-motion-depart);
+  }
+}
+
+/* Active Bot card & collapsed Bot rail tile in the left navigation rail. */
+.along-bot-card {
+  transition:
+    background-color 180ms var(--along-motion-ease),
+    transform 180ms var(--along-motion-arrive),
+    color 160ms var(--along-motion-ease);
+}
+.along-bot-card-avatar {
+  transition: transform 180ms var(--along-motion-arrive);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .along-bot-card:hover:not([data-active='true']) {
+    background: color-mix(in oklab, var(--surface) 58%, transparent);
+  }
+  .dark .along-bot-card:hover:not([data-active='true']) {
+    background: rgba(255, 255, 255, 0.05);
+  }
+  .along-bot-card:hover .along-bot-card-avatar {
+    transform: scale(1.04);
+  }
+  .along-bot-card:active {
+    transform: scale(0.982);
+  }
+}
+
+.along-bot-tile {
+  transition:
+    background-color 160ms var(--along-motion-ease),
+    border-color 160ms var(--along-motion-ease),
+    box-shadow 180ms var(--along-motion-arrive),
+    transform 150ms var(--along-motion-arrive);
+}
+.along-bot-tile-avatar {
+  transition:
+    transform 180ms var(--along-motion-arrive),
+    opacity 160ms var(--along-motion-ease);
+}
+.along-bot-tile[data-active='false'] .along-bot-tile-avatar {
+  opacity: 0.78;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .along-bot-tile[data-active='false']:hover {
+    background: color-mix(in oklab, var(--muted) 80%, transparent);
+    border-color: color-mix(in oklab, var(--separator) 75%, transparent);
+  }
+  .along-bot-tile[data-active='false']:hover .along-bot-tile-avatar {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+  .along-bot-tile[data-active='true']:hover .along-bot-tile-avatar {
+    transform: scale(1.03);
+  }
+  .along-bot-tile:active {
+    transform: scale(0.95);
+  }
+}
+
+.along-presence-dot {
+  position: relative;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--brand);
+  box-shadow: 0 0 8px color-mix(in oklab, var(--brand) 65%, transparent);
+}
+
+.along-thread-row {
+  position: relative;
+  transition:
+    background-color 150ms var(--along-motion-ease),
+    color 150ms var(--along-motion-ease),
+    transform 160ms var(--along-motion-arrive);
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .along-thread-row:hover {
+    transform: translateX(2px);
+  }
+}
+
+/* Vivid translucent emerald Liquid Glass user pill bubble. */
+/* Double-class specificity beats Lumen UI's `.lumen-material[data-material-surface="control"]` reset (`background-image: none`). */
+.along-user-bubble.along-user-bubble {
+  border: 1px solid color-mix(in oklab, #fff 28%, var(--brand));
+  background-color: var(--brand);
+  background-image: linear-gradient(
+    160deg,
+    color-mix(in oklab, var(--brand) 86%, #fff 14%),
+    var(--brand)
+  );
+  color: var(--primary-foreground);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -0.5px 0 rgba(0, 0, 0, 0.14),
+    0 6px 18px -8px color-mix(in oklab, var(--brand) 55%, transparent);
+}
+.along-user-bubble a {
+  color: inherit;
+}
+.dark .along-user-bubble.along-user-bubble {
+  border-color: rgba(164, 223, 197, 0.24);
+  background-color: rgba(29, 96, 67, 0.92);
+  background-image: linear-gradient(160deg, rgba(44, 128, 90, 0.88), rgba(29, 96, 67, 0.92));
+  color: #f4fbf7;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 8px 22px -8px rgba(0, 0, 0, 0.7);
+}
+
+/* Liquid Glass token deltas for assistant reply bubbles (base recipe in surfaces.css). */
+.along-assistant-bubble {
+  --along-lg-border: rgba(24, 48, 35, 0.12);
+  --along-lg-bg: rgba(255, 255, 255, 0.92);
+  --along-lg-sheen: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.95) 0%,
+    rgba(255, 255, 255, 0.65) 46%,
+    rgba(24, 48, 35, 0.015) 100%
+  );
+  --along-bottom-edge: rgba(24, 48, 35, 0.06);
+  --along-elevation:
+    0 2px 6px -2px rgba(24, 48, 35, 0.08), 0 10px 24px -14px rgba(24, 48, 35, 0.16);
+  --along-lg-sat: 1.45;
+}
+.dark .along-assistant-bubble {
+  --along-lg-border: rgba(255, 255, 255, 0.11);
+  --along-lg-bg: rgba(34, 36, 35, 0.64);
+  --along-lg-sheen: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(255, 255, 255, 0.02) 48%,
+    transparent 100%
+  );
+  --along-specular: rgba(255, 255, 255, 0.15);
+  --along-elevation: 0 12px 28px -14px rgba(0, 0, 0, 0.74);
+  --along-lg-sat: 1.5;
+}
+
+/* Pure Apple Liquid Glass composer pill with optical specular sheen & crisp contour. */
+.chat-composer[data-slot='prompt-input'] {
+  border: 1px solid rgba(24, 48, 35, 0.15);
+  border-radius: 1.75rem;
+  background-color: rgba(255, 255, 255, 0.92) !important;
+  background-image: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(255, 255, 255, 0.72) 48%,
+    rgba(24, 48, 35, 0.015) 100%
+  ) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    inset 0 -0.5px 0 rgba(24, 48, 35, 0.08),
+    0 2px 8px -3px rgba(24, 48, 35, 0.1),
+    0 16px 36px -18px rgba(24, 48, 35, 0.2);
+  backdrop-filter: blur(28px) saturate(1.5);
+  transition:
+    border-color 220ms var(--along-motion-ease),
+    box-shadow 260ms var(--along-motion-arrive),
+    background-color 220ms var(--along-motion-ease);
+}
+.chat-composer[data-slot='prompt-input']:has(textarea:focus-visible) {
+  border-color: color-mix(in oklab, var(--brand) 55%, rgba(24, 48, 35, 0.18));
+  background-color: rgba(255, 255, 255, 0.98) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    inset 0 -0.5px 0 rgba(24, 48, 35, 0.08),
+    0 0 0 3.5px color-mix(in oklab, var(--brand) 14%, transparent),
+    0 20px 44px -18px rgba(24, 48, 35, 0.24);
+}
+.dark .chat-composer[data-slot='prompt-input'] {
+  border-color: rgba(255, 255, 255, 0.15);
+  background-color: rgba(36, 39, 38, 0.56) !important;
+  background-image: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.03) 48%,
+    rgba(255, 255, 255, 0.01) 100%
+  ) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -0.5px 0 rgba(0, 0, 0, 0.5),
+    0 18px 42px -16px rgba(0, 0, 0, 0.82);
+  backdrop-filter: blur(28px) saturate(1.7);
+}
+.dark .chat-composer[data-slot='prompt-input']:has(textarea:focus-visible) {
+  border-color: color-mix(in oklab, var(--brand) 52%, rgba(255, 255, 255, 0.26));
+  background-color: rgba(44, 48, 46, 0.66) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -0.5px 0 rgba(0, 0, 0, 0.5),
+    0 0 0 4px color-mix(in oklab, var(--brand) 18%, transparent),
+    0 24px 50px -16px rgba(0, 0, 0, 0.88);
+}
+
+.chat-composer textarea:focus-visible {
+  caret-color: var(--brand-ink);
+}
+
+/* Keep the composer's single border visible without the library's material highlight. */
+.chat-composer[data-slot='prompt-input']::before,
+.chat-composer[data-slot='prompt-input'] > .lumen-material-focus {
+  display: none;
+}
+
+.chat-composer .chat-composer-tool {
+  background-color: transparent;
+  color: var(--muted-foreground);
+  transition:
+    background-color var(--along-motion-fast) var(--along-motion-ease),
+    color var(--along-motion-fast) var(--along-motion-ease),
+    transform var(--along-motion-fast) var(--along-motion-arrive);
+}
+@media (hover: hover) {
+  .chat-composer .chat-composer-tool:hover:not(:disabled) {
+    background-color: var(--muted);
+    color: var(--foreground);
+  }
+}
+
+.chat-composer .chat-composer-send {
+  background-color: var(--brand);
+  color: var(--primary-foreground);
+  transition:
+    background-color 160ms var(--along-motion-ease),
+    transform 180ms var(--along-motion-arrive),
+    opacity 160ms var(--along-motion-ease),
+    box-shadow 180ms var(--along-motion-ease);
+}
+.chat-composer .chat-composer-send:disabled {
+  background-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+  color: color-mix(in oklab, var(--foreground) 42%, transparent);
+  opacity: 1;
+}
+.dark .chat-composer .chat-composer-send:disabled {
+  background-color: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.48);
+  opacity: 1;
+}
+.chat-composer .chat-composer-send:not(:disabled) {
+  box-shadow: 0 4px 14px -4px color-mix(in oklab, var(--brand) 58%, transparent);
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .chat-composer .chat-composer-send:not(:disabled):hover {
+    transform: scale(1.04);
+  }
+  .chat-composer .chat-composer-send:not(:disabled):active {
+    transform: scale(0.95);
+  }
+}
+
+/* Subtle bottom dissolve above the docked composer so scrolled messages glide beneath it. */
+.along-composer-veil {
+  --along-tools-max: clamp(2rem, 20dvh - 2rem, 8rem);
+  --along-input-max: clamp(2.25rem, 32dvh - 5rem, 10rem);
+  background: linear-gradient(
+    to top,
+    var(--along-chat-base) 56%,
+    color-mix(in oklab, var(--along-chat-base) 82%, transparent) 82%,
+    transparent
+  );
+}
+
+/* On very short screens let the header scroll out with the history, not over it. */
+.along-conversation-history .along-chat-header {
+  position: relative;
+}
+@media (height <= 30rem) {
+  .along-chat-header > div:first-child {
+    width: auto;
+    flex: 1;
+  }
+  .along-composer-veil {
+    flex-shrink: 0;
+    max-height: clamp(8.75rem, 100dvh - 10rem, 60dvh);
+    padding-block: 0.25rem max(0.25rem, env(safe-area-inset-bottom));
+  }
+}
+
+/* Volumetric breathing aura while the assistant is thinking or streaming. */
+.along-avatar-live {
+  position: relative;
+  isolation: isolate;
+  border-radius: 9999px;
+}
+.along-avatar-live::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  z-index: -1;
+  border-radius: inherit;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--brand) 62%, #d4fae7 38%) 0%,
+    color-mix(in oklab, var(--brand) 34%, transparent) 48%,
+    transparent 74%
+  );
+  filter: blur(7px);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: along-avatar-aura 2.8s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+.along-avatar-live::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--brand) 58%, transparent),
+    0 0 8px 1px color-mix(in oklab, var(--brand) 38%, transparent),
+    0 0 18px 2px color-mix(in oklab, var(--brand) 16%, transparent);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: along-avatar-breathe 2.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.dark .along-avatar-live::before {
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--brand) 74%, #e2fff1 26%) 0%,
+    color-mix(in oklab, var(--brand) 36%, transparent) 50%,
+    transparent 76%
+  );
+  filter: blur(9px);
+}
+.dark .along-avatar-live::after {
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--brand) 72%, #e6fff3 28%),
+    0 0 10px 1px color-mix(in oklab, var(--brand) 48%, transparent),
+    0 0 22px 3px color-mix(in oklab, var(--brand) 22%, transparent);
+}
+
+/* Soft radial ambient aura behind the centered Bot avatar on the empty stage. */
+.along-hero-aura {
+  position: relative;
+  isolation: isolate;
+}
+.along-hero-aura::before {
+  content: '';
+  position: absolute;
+  inset: -18px;
+  z-index: -1;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--brand) 26%, transparent) 0%,
+    transparent 70%
+  );
+  filter: blur(14px);
+  pointer-events: none;
+  animation: along-hero-glow 5s ease-in-out infinite alternate;
+}
+
+/* Shimmer status text while awaiting the first model delta. */
+.along-shimmer-text {
+  background: linear-gradient(
+    110deg,
+    var(--muted-foreground) 32%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 68%
+  );
+  background-size: 240% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: along-shimmer-sweep 1.8s linear infinite;
+}
+
+.along-thinking-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 12px;
+}
+.along-thinking-bars > span {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--brand);
+  animation: along-bar-wave 1.1s var(--along-motion-ease) infinite;
+}
+.along-thinking-bars > span:nth-child(2) {
+  animation-delay: 140ms;
+}
+.along-thinking-bars > span:nth-child(3) {
+  animation-delay: 280ms;
+}
+
+.along-stream-caret {
+  display: inline-block;
+  width: 6px;
+  height: 14px;
+  margin-left: 2px;
+  border-radius: 9999px;
+  background: var(--brand);
+  vertical-align: -2px;
+  animation: along-caret-pulse 950ms ease-in-out infinite;
+}
+
+/* Desktop hover-reveal for assistant message actions; touch/keyboard always accessible. */
+.along-hover-actions {
+  opacity: 1;
+  transition: opacity 150ms var(--along-motion-ease);
+}
+@media (hover: hover) and (pointer: fine) {
+  .along-hover-actions {
+    opacity: 0;
+  }
+  .group\/reply:hover .along-hover-actions,
+  .group\/reply:focus-within .along-hover-actions,
+  .along-hover-actions:focus-within {
+    opacity: 1;
+  }
+}

@@ -267,7 +267,7 @@ export default function ModelSettingsScreen() {
               return (
                 <article
                   key={provider.id}
-                  className="along-account-tile group relative flex min-w-0 flex-col justify-between gap-4 rounded-2xl border border-separator/90 bg-surface p-4.5"
+                  className="along-card-interactive group relative flex min-w-0 flex-col justify-between gap-4 rounded-2xl border border-separator/90 bg-surface p-4.5"
                 >
                   {/* Top row: Icon + Name + Status + Inline Switch */}
                   <div className="flex items-start justify-between gap-3">
@@ -397,7 +397,7 @@ export default function ModelSettingsScreen() {
                   type="button"
                   disabled={vm.working}
                   onClick={() => void handleAddPreset(preset.name, preset.apiHost)}
-                  className="along-account-tile group flex min-w-0 cursor-pointer items-center justify-between gap-3 rounded-2xl border border-separator/85 bg-surface p-3.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60"
+                  className="along-card-interactive group flex min-w-0 cursor-pointer items-center justify-between gap-3 rounded-2xl border border-separator/85 bg-surface p-3.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <div className="flex min-w-0 items-center gap-3">
                     <ProviderIcon name={preset.name} />
@@ -443,7 +443,7 @@ export default function ModelSettingsScreen() {
           data-testid="provider-config-dialog"
           initialFocus={false}
           showCloseButton={false}
-          className="max-h-[86dvh] w-[calc(100vw-2rem)] max-w-[660px]! flex-col gap-0 overflow-hidden! rounded-[24px] border border-border/85 p-0 shadow-2xl outline-none"
+          className="along-dialog-surface along-dialog-form max-h-[86dvh] w-[calc(100vw-2rem)] max-w-[660px]! flex-col gap-0 overflow-hidden! rounded-[24px] border border-border/85 p-0 shadow-2xl outline-none"
         >
           {vm.selected ? (
             <>
@@ -512,7 +512,7 @@ export default function ModelSettingsScreen() {
           data-testid="custom-provider-dialog"
           initialFocus={false}
           showCloseButton={false}
-          className="max-h-[86dvh] w-[calc(100vw-2rem)] max-w-[460px]! flex-col gap-0 overflow-hidden! rounded-[24px] border border-border/85 p-0 shadow-2xl outline-none"
+          className="along-dialog-surface along-dialog-form max-h-[86dvh] w-[calc(100vw-2rem)] max-w-[460px]! flex-col gap-0 overflow-hidden! rounded-[24px] border border-border/85 p-0 shadow-2xl outline-none"
         >
           <header className="flex shrink-0 items-center justify-between gap-4 border-b border-separator/80 bg-(--along-sidebar)/60 px-6 py-4.5">
             <div className="flex min-w-0 items-center gap-3.5">

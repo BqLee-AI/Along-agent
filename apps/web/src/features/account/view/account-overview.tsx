@@ -389,7 +389,7 @@ function BentoCard({
     <button
       type="button"
       onClick={onClick}
-      className="along-account-tile group flex min-w-0 cursor-pointer flex-col justify-between gap-4 rounded-2xl border border-separator/90 bg-surface p-4 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      className="along-card-interactive group flex min-w-0 cursor-pointer flex-col justify-between gap-4 rounded-2xl border border-separator/90 bg-surface p-4 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
       <div className="flex items-start justify-between gap-2">
         <span
@@ -829,7 +829,7 @@ function AccountOverviewContent({
           data-testid="account-section-dialog"
           initialFocus={false}
           showCloseButton={false}
-          className={`max-h-[86dvh] w-[calc(100vw-2rem)] ${activeMeta?.widthClass ?? 'max-w-[520px]!'} flex-col gap-0 overflow-hidden! rounded-[24px] border border-border/85 p-0 shadow-2xl outline-none focus-visible:outline-none`}
+          className={`along-dialog-surface along-dialog-form max-h-[86dvh] w-[calc(100vw-2rem)] ${activeMeta?.widthClass ?? 'max-w-[520px]!'} flex-col gap-0 overflow-hidden! rounded-[24px] border border-border/85 p-0 shadow-2xl outline-none focus-visible:outline-none`}
         >
           {activeMeta && activeSection ? (
             <>

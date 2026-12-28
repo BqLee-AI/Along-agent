@@ -710,7 +710,7 @@ export function OfficeMaterials() {
         <button
           type="button"
           onClick={() => setActiveTool('office-summary')}
-          className="along-account-tile group flex min-w-0 cursor-pointer flex-col justify-between gap-4 rounded-2xl border border-separator/90 bg-surface p-5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="along-card-interactive group flex min-w-0 cursor-pointer flex-col justify-between gap-4 rounded-2xl border border-separator/90 bg-surface p-5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           <div className="space-y-3">
             <div className="flex items-start justify-between gap-3">
@@ -747,7 +747,7 @@ export function OfficeMaterials() {
         <button
           type="button"
           onClick={() => setActiveTool('task-compare')}
-          className="along-account-tile group flex min-w-0 cursor-pointer flex-col justify-between gap-4 rounded-2xl border border-separator/90 bg-surface p-5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="along-card-interactive group flex min-w-0 cursor-pointer flex-col justify-between gap-4 rounded-2xl border border-separator/90 bg-surface p-5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           <div className="space-y-3">
             <div className="flex items-start justify-between gap-3">
