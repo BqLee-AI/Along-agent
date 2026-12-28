@@ -21,9 +21,8 @@ import { webSearchBackend } from '../../tools/web-search-client.js';
 import { browserRunnerConfigured } from '../../../platform/browser-runner-client.js';
 import { codeRunnerConfigured } from '../../../platform/code-runner-client.js';
 import { storageEnabled } from '../../../features/storage/public.js';
+import { splitClauses } from './text-clauses.js';
 
-const QUOTED_SPAN_RE =
-  /“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|《[^》\n]*》|"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/gu;
 // Negation or prohibition appearing BEFORE the reminder verb (e.g. "禁止在十分钟后提醒我喝水").
 const LEADING_NEGATION_RE =
   /(?:不要|不用|不必|不需要|别|切勿|千万别|勿|无需|不再|不想|不能|不准|禁止|严禁|停止|取消|删掉|算了|免得)|(?:don't|do\s+not|never|no\s+need\s+to|stop|forbid|cancel)\b/iu;
@@ -44,16 +43,7 @@ const TRAILING_META_RE = /(?:是什么|什么|啥)意思(?:啊|呢|吗)?\s*$/u;
  * after the directive remain allowed.
  */
 export function hasExplicitPositiveReminderDirective(text: string): boolean {
-  const withoutBlockquotes = text
-    .split(/\r?\n/u)
-    .filter((line) => !/^\s*>/u.test(line))
-    .join('\n');
-  const unquoted = withoutBlockquotes.replace(QUOTED_SPAN_RE, ' ');
-  const clauses = unquoted
-    .split(/[。！？!?;；\n,，]+/u)
-    .map((part) => part.trim())
-    .filter(Boolean);
-  return clauses.some((clause) => {
+  return splitClauses(text).some((clause) => {
     const directiveIndex = findReminderDirective(clause);
     if (directiveIndex < 0) return false;
     const prefix = clause.slice(0, directiveIndex);
