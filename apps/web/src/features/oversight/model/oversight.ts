@@ -1,13 +1,11 @@
 import { BackgroundPauseStateSchema, OversightSchema } from '@along/contracts';
 import type { BackgroundPauseAction } from '@along/contracts';
-import { postWithCsrf, readEnvelope } from '@/shared/http/client';
+import { getEnvelope, postWithCsrf } from '@/shared/http/client';
 
 const path = '/api/v1/oversight';
 
 export async function readOversight(signal: AbortSignal) {
-  return OversightSchema.parse(
-    await readEnvelope(await fetch(path, { cache: 'no-store', signal })),
-  );
+  return OversightSchema.parse(await getEnvelope(path, signal));
 }
 
 export async function writeBackgroundPause(action: BackgroundPauseAction, signal: AbortSignal) {

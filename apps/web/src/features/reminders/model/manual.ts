@@ -1,5 +1,5 @@
-import { z } from 'zod';
-import { ApiReadError, postWithCsrf, readEnvelope } from '@/shared/http/client';
+import { ApiReadError, getEnvelope, postWithCsrf } from '@/shared/http/client';
+import type { ApiClient, EdenData } from '@/shared/http/eden';
 import { TaskListItemSchema, type TaskListItem } from './types';
 
 export interface CreateManualReminderCommand {
@@ -10,26 +10,13 @@ export interface CreateManualReminderCommand {
   fold?: 'first' | 'second';
 }
 
-export const TaskCreationDefaultsSchema = z.object({
-  timezone_id: z.string(),
-  today_local_date: z.string(),
-  today_weekday: z.number().int().min(1).max(7),
-  today_day_of_month: z.number().int().min(1).max(31),
-  presets: z.object({
-    in_one_hour: z.string(),
-    today_evening: z.string(),
-    tomorrow_morning: z.string(),
-  }),
-});
-export type TaskCreationDefaults = z.infer<typeof TaskCreationDefaultsSchema>;
+export type TaskCreationDefaults = EdenData<ApiClient['api']['v1']['tasks']['defaults']['get']>;
 
 export async function readTaskCreationDefaults(
   signal?: AbortSignal,
 ): Promise<TaskCreationDefaults | null> {
   try {
-    const res = await fetch('/api/v1/tasks/defaults', { cache: 'no-store', signal });
-    if (!res.ok) return null;
-    return TaskCreationDefaultsSchema.parse(await readEnvelope(res));
+    return await getEnvelope<TaskCreationDefaults>('/api/v1/tasks/defaults', signal);
   } catch {
     return null;
   }

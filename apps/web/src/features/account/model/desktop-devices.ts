@@ -19,7 +19,7 @@ import {
   type ProviderView,
 } from '@along/contracts';
 import { formatFrozenUtc } from '@/shared/time/frozen-format';
-import { ApiReadError, postWithCsrf, readEnvelope } from '@/shared/http/client';
+import { ApiReadError, getEnvelope, postWithCsrf } from '@/shared/http/client';
 
 const DEVICES_PATH = '/api/v1/desktop/devices';
 const SESSIONS_PATH = '/api/v1/desktop/sessions';
@@ -27,8 +27,7 @@ const SKYDIVE_SESSIONS_PATH = '/api/v1/desktop/skydive/sessions';
 const MODEL_PROVIDERS_PATH = '/api/v1/model-providers';
 
 export async function listDesktopDevices(signal?: AbortSignal): Promise<DesktopDeviceView[]> {
-  const response = await fetch(DEVICES_PATH, { cache: 'no-store', signal });
-  return DesktopDeviceListSchema.parse(await readEnvelope(response)).items;
+  return DesktopDeviceListSchema.parse(await getEnvelope(DEVICES_PATH, signal)).items;
 }
 
 export async function createDesktopDevice(
@@ -52,19 +51,16 @@ export async function revokeDesktopDevice(
 }
 
 export async function listDesktopSessions(signal?: AbortSignal): Promise<DesktopSessionView[]> {
-  const response = await fetch(SESSIONS_PATH, { cache: 'no-store', signal });
-  return DesktopSessionListSchema.parse(await readEnvelope(response)).items;
+  return DesktopSessionListSchema.parse(await getEnvelope(SESSIONS_PATH, signal)).items;
 }
 
 export async function listDesktopSessionEvents(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<DesktopActionEventView[]> {
-  const response = await fetch(`${SESSIONS_PATH}/${encodeURIComponent(sessionId)}/events`, {
-    cache: 'no-store',
-    signal,
-  });
-  return DesktopAuditListSchema.parse(await readEnvelope(response)).items;
+  return DesktopAuditListSchema.parse(
+    await getEnvelope(`${SESSIONS_PATH}/${encodeURIComponent(sessionId)}/events`, signal),
+  ).items;
 }
 
 export async function decideDesktopApproval(
@@ -89,9 +85,8 @@ export function filterRealtimeDesktopProviders(items: readonly ProviderView[]): 
 }
 
 export async function listRealtimeDesktopProviders(signal?: AbortSignal): Promise<ProviderView[]> {
-  const response = await fetch(MODEL_PROVIDERS_PATH, { cache: 'no-store', signal });
   return filterRealtimeDesktopProviders(
-    ProviderListSchema.parse(await readEnvelope(response)).items,
+    ProviderListSchema.parse(await getEnvelope(MODEL_PROVIDERS_PATH, signal)).items,
   );
 }
 

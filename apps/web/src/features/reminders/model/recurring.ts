@@ -3,14 +3,12 @@ import {
   RecurringReminderSchema,
   type RecurringCommand,
 } from '@along/contracts';
-import { ApiReadError, postWithCsrf, readEnvelope } from '@/shared/http/client';
+import { ApiReadError, getEnvelope, postWithCsrf } from '@/shared/http/client';
 
 const endpoint = '/api/v1/recurring-reminders';
 
 export async function listRecurring(signal?: AbortSignal) {
-  return RecurringReminderListSchema.parse(
-    await readEnvelope(await fetch(endpoint, { cache: 'no-store', signal })),
-  ).items;
+  return RecurringReminderListSchema.parse(await getEnvelope(endpoint, signal)).items;
 }
 
 export async function changeRecurring(command: RecurringCommand) {
