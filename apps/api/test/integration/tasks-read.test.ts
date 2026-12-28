@@ -254,11 +254,12 @@ maybe('tasks read routes', () => {
         return new Proxy(client, {
           get(target, property) {
             if (property === 'query') {
-              return (sql: string, values: unknown[]) => {
-                if (sql.includes('FROM notifications')) {
+              return (sql: string | { text: string }, values?: unknown[]) => {
+                const text = typeof sql === 'string' ? sql : sql.text;
+                if (text.replaceAll('"', '').toLowerCase().includes('from notifications')) {
                   return Promise.reject(new Error('notification read unavailable'));
                 }
-                return target.query(sql, values);
+                return target.query(sql as never, values);
               };
             }
             const value = Reflect.get(target, property);
