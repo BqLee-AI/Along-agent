@@ -125,7 +125,7 @@ function webhook(
       if (
         (
           await db.pool.query(
-            "SELECT 1 FROM pg_roles WHERE rolname='along_app' AND has_table_privilege('along_app', 'users', 'SELECT')",
+            "SELECT 1 FROM pg_roles WHERE rolname='along_app' AND has_table_privilege(oid, 'users', 'SELECT')",
           )
         ).rowCount
       ) {
