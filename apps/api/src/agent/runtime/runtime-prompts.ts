@@ -1,4 +1,4 @@
-import type { HarnessR3ContextStart } from '@along/contracts';
+import type { HarnessR3ContextStart } from '../../platform/harness-contracts';
 import type { RuntimeModelMessage } from './runtime-context.js';
 
 export function bootstrapPrompts(

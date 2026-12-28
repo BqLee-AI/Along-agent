@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { HarnessR3ContextStart } from '@along/contracts';
+import type { HarnessR3ContextStart } from '../../platform/harness-contracts';
 import { isAccountMemoryAdvice } from './memory-tool-scope.js';
 import { isDirectAnswerEligible } from './runtime-loop.js';
 

@@ -8,11 +8,13 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import {
   GoalResultSchema,
-  HarnessModelMessageSchema,
   TrustedExecutionContextSchema,
   workspaceResultSchema,
-  type HarnessModelReply,
 } from '@along/contracts';
+import {
+  HarnessModelMessageSchema,
+  type HarnessModelReply,
+} from '../../src/platform/harness-contracts';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';

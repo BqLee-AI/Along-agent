@@ -6,7 +6,7 @@ import {
   HARNESS_MAX_FRAME_BYTES,
   HarnessContextMeasurementSchema,
   HarnessR3SnapshotSchema,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import {

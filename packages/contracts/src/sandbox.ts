@@ -3,7 +3,7 @@
 // bounded sanitized execution summaries — never code payloads, raw stdout dumps, or image base64.
 import { z } from 'zod';
 
-export const SANDBOX_MAX_CODE_BYTES = 64 * 1024;
+const SANDBOX_MAX_CODE_BYTES = 64 * 1024;
 export const SANDBOX_MAX_INPUT_BYTES = 32 * 1024 * 1024;
 export const SANDBOX_MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
 export const SANDBOX_MAX_OUTPUT_FILES = 10;
@@ -11,12 +11,11 @@ export const SANDBOX_MAX_REQUEST_BYTES = 48 * 1024 * 1024;
 export const SANDBOX_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 export const SANDBOX_MAX_STREAM_BYTES = 32 * 1024;
 export const SANDBOX_DEFAULT_TIMEOUT_SECONDS = 30;
-export const SANDBOX_MAX_TIMEOUT_SECONDS = 60;
+const SANDBOX_MAX_TIMEOUT_SECONDS = 60;
 export const SANDBOX_MAX_CALLS_PER_RUN = 6;
-export const SANDBOX_MAX_CONCURRENT_PER_OWNER = 1;
 export const SANDBOX_SLOT_WAIT_TIMEOUT_MS = 10_000;
 
-export const SANDBOX_ALLOWED_ARTIFACT_MIMES = [
+const SANDBOX_ALLOWED_ARTIFACT_MIMES = [
   'image/png',
   'image/jpeg',
   'text/csv',
@@ -29,26 +28,13 @@ export const SANDBOX_ALLOWED_ARTIFACT_MIMES = [
 ] as const;
 export type SandboxAllowedArtifactMime = (typeof SANDBOX_ALLOWED_ARTIFACT_MIMES)[number];
 
-export const SandboxArtifactKindSchema = z.enum([
-  'image',
-  'spreadsheet',
-  'document',
-  'data',
-  'text',
-]);
+const SandboxArtifactKindSchema = z.enum(['image', 'spreadsheet', 'document', 'data', 'text']);
 export type SandboxArtifactKind = z.infer<typeof SandboxArtifactKindSchema>;
 
-export const SandboxRuntimeSchema = z.enum(['python', 'node']);
+const SandboxRuntimeSchema = z.enum(['python', 'node']);
 export type SandboxRuntime = z.infer<typeof SandboxRuntimeSchema>;
 
-export const SandboxRunStatusSchema = z.enum([
-  'ok',
-  'timeout',
-  'oom',
-  'runtime_error',
-  'output_limit_exceeded',
-]);
-export type SandboxRunStatus = z.infer<typeof SandboxRunStatusSchema>;
+export type SandboxRunStatus = 'ok' | 'timeout' | 'oom' | 'runtime_error' | 'output_limit_exceeded';
 
 const uuid = z.string().uuid();
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -64,7 +50,7 @@ const boundedUtf8 = (max: number) =>
       message: `expected at most ${max} UTF-8 bytes of Unicode text`,
     });
 
-export const SandboxMountNameSchema = z
+const SandboxMountNameSchema = z
   .string()
   .min(1)
   .max(128)
@@ -77,7 +63,7 @@ export const SandboxMountNameSchema = z
     'invalid sandbox mount_name',
   );
 
-export const SandboxInputFileSchema = z.discriminatedUnion('source', [
+const SandboxInputFileSchema = z.discriminatedUnion('source', [
   z
     .object({
       source: z.literal('attachment'),
@@ -94,7 +80,6 @@ export const SandboxInputFileSchema = z.discriminatedUnion('source', [
     })
     .strict(),
 ]);
-export type SandboxInputFile = z.infer<typeof SandboxInputFileSchema>;
 
 export const SandboxRunInputSchema = z
   .object({
@@ -110,7 +95,6 @@ export const SandboxRunInputSchema = z
     timeout_seconds: z.number().int().min(1).max(SANDBOX_MAX_TIMEOUT_SECONDS).optional(),
   })
   .strict();
-export type SandboxRunInput = z.infer<typeof SandboxRunInputSchema>;
 
 /** Safe owner-scoped artifact metadata exposed to the model and Web UI (never storage_key/base64). */
 export const SandboxArtifactViewSchema = z
@@ -161,12 +145,3 @@ export const SandboxRunPayloadSchema = z
   })
   .strict();
 export type SandboxRunPayload = z.infer<typeof SandboxRunPayloadSchema>;
-
-/** Single-use durable receipt tracking which chart artifact was already inspected by a vision model. */
-export const SandboxChartInspectionSchema = z
-  .object({
-    artifact_id: uuid,
-    invocation_id: uuid,
-  })
-  .strict();
-export type SandboxChartInspection = z.infer<typeof SandboxChartInspectionSchema>;

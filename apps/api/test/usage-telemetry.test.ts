@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { HarnessModelStepSchema } from '@along/contracts';
+import { HarnessModelStepSchema } from '../src/platform/harness-contracts';
 import { reportedModelUsage } from '../src/features/model-providers/inference/model-contract.js';
 import { ProviderChunkSchema } from '../src/features/model-providers/inference/model-stream.js';
 import { createConfiguredSdkStep } from '../src/features/model-providers/inference/sdk-step.js';

@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'bun:test';
+import { RunViewSchema } from '@along/contracts';
 import {
   HarnessApprovalDecisionSchema,
   HarnessModelStepSchema,
   HarnessR3ContextStartSchema,
   HarnessR3SnapshotSchema,
   HarnessToolPayloadSchema,
-  RunViewSchema,
-} from '../src/harness.js';
+} from '../src/platform/harness-contracts';
 
 it('accepts a bounded frozen skill body as a strict full tool payload', () => {
   const result = {

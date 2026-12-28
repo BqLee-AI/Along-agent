@@ -5,7 +5,7 @@ import {
   HarnessModelReplySchema,
   HarnessR3ContextSchema,
   HarnessR3SnapshotSchema,
-} from '../src/harness.js';
+} from '../src/platform/harness-contracts';
 
 const ids = Array.from({ length: 4 }, () => randomUUID());
 const context = {

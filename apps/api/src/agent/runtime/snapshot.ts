@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { HarnessR3SnapshotSchema, type HarnessR3Snapshot } from '@along/contracts';
+import { HarnessR3SnapshotSchema, type HarnessR3Snapshot } from '../../platform/harness-contracts';
 import { stateConflict } from '../../platform/errors.js';
 import {
   readLatestRunSnapshotPayload,

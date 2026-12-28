@@ -4,7 +4,8 @@ import { assertSkillActive } from '../../features/skills/public.js';
 import { assertCurrentWorkspaceGrant } from '../../features/workspaces/public.js';
 import { forbidden, stateConflict } from '../../platform/errors.js';
 import type { RunContext } from '../execution/contracts.js';
-import type { FrozenSkillCandidate, HarnessModelInput } from '@along/contracts';
+import type { FrozenSkillCandidate } from '@along/contracts';
+import type { HarnessModelInput } from '../../platform/harness-contracts';
 
 export function withBotInstructions<T extends Pick<HarnessModelInput, 'messages'>>(
   request: T,

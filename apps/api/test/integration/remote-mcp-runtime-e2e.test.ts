@@ -6,10 +6,12 @@ import { join } from 'node:path';
 import {
   CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   type GoalResult,
-  type HarnessModelMessage,
-  type HarnessModelStep,
   type McpServerView,
 } from '@along/contracts';
+import {
+  type HarnessModelMessage,
+  type HarnessModelStep,
+} from '../../src/platform/harness-contracts';
 import type { PersonalBot } from '../../src/features/bots/public.js';
 import { z } from 'zod';
 import { createApp } from '../../src/http/app.js';

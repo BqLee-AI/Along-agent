@@ -3,12 +3,12 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import {
-  BrowserResearchPublicWebPayloadSchema,
   type ConversationListItem,
   type ConversationRunHistoryItem,
   type MessageHistoryItem,
   type PublicWebResearchReceipt,
 } from '@along/contracts';
+import { BrowserResearchPublicWebPayloadSchema } from '../../../platform/harness-contracts';
 import type { HistoryCursor } from '../schemas.js';
 
 export interface HistoryPageArgs {

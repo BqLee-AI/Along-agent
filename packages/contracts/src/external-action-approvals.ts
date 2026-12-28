@@ -70,7 +70,7 @@ export const ExternalActionSchema = z
   }, 'Calendar creation and updates require distinct target/version bindings.');
 export type ExternalAction = z.infer<typeof ExternalActionSchema>;
 
-export const ExternalActionStateSchema = z.enum([
+const ExternalActionStateSchema = z.enum([
   'pending',
   'approved',
   'rejected',
@@ -78,7 +78,7 @@ export const ExternalActionStateSchema = z.enum([
   'superseded',
 ]);
 export type ExternalActionState = z.infer<typeof ExternalActionStateSchema>;
-export const ExternalActionEffectStateSchema = z.enum([
+const ExternalActionEffectStateSchema = z.enum([
   'not_started',
   'dispatching',
   'executed',
@@ -86,20 +86,19 @@ export const ExternalActionEffectStateSchema = z.enum([
   'unknown',
 ]);
 export type ExternalActionEffectState = z.infer<typeof ExternalActionEffectStateSchema>;
-export const ExternalActionApprovalRefSchema = z.strictObject({
+const ExternalActionApprovalRefSchema = z.strictObject({
   approval_kind: z.literal('external_action'),
   approval_id: id,
 });
 export type ExternalActionApprovalRef = z.infer<typeof ExternalActionApprovalRefSchema>;
 
-export const ExternalActionApprovalSummarySchema = ExternalActionApprovalRefSchema.extend({
-  href: z.string(),
-  title: z.string().min(1),
-  expires_at: timestamp,
-}).refine((summary) => summary.href === `/external-action-approvals/${summary.approval_id}`);
-export type ExternalActionApprovalSummary = z.infer<typeof ExternalActionApprovalSummarySchema>;
+export interface ExternalActionApprovalSummary extends ExternalActionApprovalRef {
+  href: string;
+  title: string;
+  expires_at: string;
+}
 
-export const ExternalActionEffectSchema = z.strictObject({
+const ExternalActionEffectSchema = z.strictObject({
   status: ExternalActionEffectStateSchema,
   permit_id: id.nullable(),
   permitted_at: timestamp.nullable(),
@@ -108,7 +107,6 @@ export const ExternalActionEffectSchema = z.strictObject({
   resolved_at: timestamp.nullable(),
   conflict: z.boolean(),
 });
-export type ExternalActionEffect = z.infer<typeof ExternalActionEffectSchema>;
 
 export const ExternalActionApprovalDetailSchema = ExternalActionApprovalRefSchema.extend({
   action_kind: ExternalActionKindSchema,
@@ -185,18 +183,18 @@ export const ExternalActionProposalReceiptSchema = z.strictObject({
 });
 export type ExternalActionProposalReceipt = z.infer<typeof ExternalActionProposalReceiptSchema>;
 
-export const STANDING_ACTION_CORRELATION_BLOCK_REASONS = [
+const STANDING_ACTION_CORRELATION_BLOCK_REASONS = [
   'related_dispatch_permitted',
   'related_effect_unknown',
   'contradictory_upstream_receipt',
   'delegation_rejected',
   'duplicate_in_batch',
 ] as const;
-export const STANDING_ACTION_IDENTITY_BLOCK_REASONS = [
+const STANDING_ACTION_IDENTITY_BLOCK_REASONS = [
   'missing_correlation_identity',
   'ambiguous_correlation_identity',
 ] as const;
-export const StandingActionBlockReasonSchema = z.enum([
+const StandingActionBlockReasonSchema = z.enum([
   ...STANDING_ACTION_CORRELATION_BLOCK_REASONS,
   ...STANDING_ACTION_IDENTITY_BLOCK_REASONS,
 ]);
@@ -219,12 +217,10 @@ export const StandingActionBlockSchema = z
       ? block.action_correlation_key === null && block.blocked_by_approval_id === null
       : block.action_correlation_key !== null && block.blocked_by_approval_id !== null;
   }, 'Action block fields must match reason class.');
-export type StandingActionBlock = z.infer<typeof StandingActionBlockSchema>;
 
 // feishu_doc_write is intentionally excluded from enabled standing proposal policies
 // until Feishu Docx v1 provides a strict server-side version-equality precondition (B6).
-export const StandingProposableActionKindSchema = z.enum(['email_send', 'feishu_calendar_upsert']);
-export type StandingProposableActionKind = z.infer<typeof StandingProposableActionKindSchema>;
+const StandingProposableActionKindSchema = z.enum(['email_send', 'feishu_calendar_upsert']);
 
 export const StandingActionProposalPolicySchema = z
   .strictObject({
@@ -255,7 +251,7 @@ export const StandingActionProposalPolicySchema = z
   }, 'Enabled standing action proposal policy requires bound write connections and revisions.');
 export type StandingActionProposalPolicy = z.infer<typeof StandingActionProposalPolicySchema>;
 
-export const EmailSearchReadMessageSchema = z.strictObject({
+const EmailSearchReadMessageSchema = z.strictObject({
   connection_id: id,
   folder_id: id,
   folder_name: z.string().min(1).max(255),
@@ -274,7 +270,6 @@ export const EmailSearchReadMessageSchema = z.strictObject({
   text_excerpt: z.string().max(32768),
   truncated: z.boolean(),
 });
-export type EmailSearchReadMessage = z.infer<typeof EmailSearchReadMessageSchema>;
 
 export const EmailSearchReadPayloadSchema = z.strictObject({
   kind: z.literal('email_search_read'),

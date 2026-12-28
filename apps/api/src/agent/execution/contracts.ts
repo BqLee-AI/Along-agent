@@ -11,7 +11,7 @@ import type {
   ModelContextMeasurement,
   ModelStepTransport,
 } from '../../features/model-providers/public.js';
-import type { ContextPolicy, HarnessR3ContextStart } from '@along/contracts';
+import type { ContextPolicy, HarnessR3ContextStart } from '../../platform/harness-contracts';
 import type { RunOwnership } from './driver/ownership.js';
 import type { RunToolPolicyContext } from '../tools/contracts.js';
 import type {

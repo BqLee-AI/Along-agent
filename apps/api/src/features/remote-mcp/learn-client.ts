@@ -1,4 +1,7 @@
-import { LearnDocsQuerySchema, LearnDocsSearchPayloadSchema } from '@along/contracts';
+import {
+  LearnDocsQuerySchema,
+  LearnDocsSearchPayloadSchema,
+} from '../../platform/harness-contracts';
 import { Client, ProtocolError, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { z } from 'zod';
 

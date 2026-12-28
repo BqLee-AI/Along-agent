@@ -1,4 +1,7 @@
-import { PublicWebSearchQuerySchema, type BrowserReadPublicPagePayload } from '@along/contracts';
+import {
+  PublicWebSearchQuerySchema,
+  type BrowserReadPublicPagePayload,
+} from '../../platform/harness-contracts';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { isPublicAddress } from '../../platform/public-address.js';

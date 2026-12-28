@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import type { HarnessR3Snapshot } from '@along/contracts';
+import type { HarnessR3Snapshot } from '../../../platform/harness-contracts';
 import { notifyRunChanged } from '../../../db/signal-hub.js';
 import { stateConflict } from '../../../platform/errors.js';
 import type { RunContext } from '../contracts.js';

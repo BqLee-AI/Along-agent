@@ -5,7 +5,7 @@ import {
   type ContextPolicy,
   type HarnessObservation,
   type HarnessR3ContextStart,
-} from '@along/contracts';
+} from '../src/platform/harness-contracts';
 import { ESTIMATED_METER_REVISION } from '../src/features/model-providers/inference/model-transport.js';
 import { selectDelegationToolDefinitions } from '../src/agent/tools/catalog.js';
 import { DELEGATION_TOOL_IDS } from '../src/agent/tools/contracts.js';

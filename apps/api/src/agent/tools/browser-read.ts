@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
-import { BrowserReadPublicPagePayloadSchema, decodeChatMessage } from '@along/contracts';
+import { decodeChatMessage } from '@along/contracts';
+import { BrowserReadPublicPagePayloadSchema } from '../../platform/harness-contracts';
 import { currentSkillAllows } from './skill-scope.js';
 import { lockToolRunBinding } from '../../features/conversations/public.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';

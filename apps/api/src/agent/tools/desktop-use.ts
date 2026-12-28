@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { type DesktopActionPayload, type DesktopUiElement } from '@along/contracts';
 import {
   DesktopApprovalPayloadSchema,
   DesktopUsePayloadSchema,
-  type DesktopActionPayload,
   type DesktopApprovalReference,
-  type DesktopUiElement,
-} from '@along/contracts';
+} from '../../platform/desktop-tool-contracts';
 import {
   appendDesktopActionEvent,
   buildDesktopActionPreviewOverlay,

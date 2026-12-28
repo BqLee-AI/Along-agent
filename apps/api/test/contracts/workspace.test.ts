@@ -7,13 +7,13 @@ import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { DocumentApprovalReceiptSchema, workspaceResultSchema } from '@along/contracts';
 import {
-  DocumentApprovalReceiptSchema,
   HarnessModelMessageSchema,
   HarnessObservationSchema,
-  workspaceResultSchema,
-} from '@along/contracts';
-import type { HarnessModelReply, WorkspaceResult } from '@along/contracts';
+} from '../../src/platform/harness-contracts';
+import type { WorkspaceResult } from '@along/contracts';
+import type { HarnessModelReply } from '../../src/platform/harness-contracts';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';

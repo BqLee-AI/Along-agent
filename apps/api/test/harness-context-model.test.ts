@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { createLocalFixtureModelTransport } from './helpers/local-fixture-model.js';
 import { createContextPolicy } from '../src/features/conversations/public.js';
 import { serializeSdkRequest, measureSdkContext } from '../src/features/model-providers/public.js';
-import { HARNESS_MAX_FRAME_BYTES, type HarnessModelInput } from '@along/contracts';
+import { HARNESS_MAX_FRAME_BYTES, type HarnessModelInput } from '../src/platform/harness-contracts';
 
 const servers: Server[] = [];
 afterEach(async () => {

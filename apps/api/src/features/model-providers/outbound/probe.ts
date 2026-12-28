@@ -1,12 +1,11 @@
 import type { Pool } from 'pg';
+import { type ProviderConnectionTest, type ProviderTest } from '@along/contracts';
 import {
   HarnessModelStepSchema,
   type HarnessModelInput,
   type HarnessModelReply,
   type HarnessTool,
-  type ProviderConnectionTest,
-  type ProviderTest,
-} from '@along/contracts';
+} from '../../../platform/harness-contracts';
 import { decryptCredential, credentialKey } from '../configuration/crypto.js';
 import { ownedProvider } from '../configuration/service.js';
 import { externalFailure } from './errors.js';

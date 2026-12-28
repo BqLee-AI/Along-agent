@@ -8,7 +8,7 @@ import {
   HarnessModelMessageSchema,
   HarnessToolResultSchema,
   type HarnessModelReply,
-} from '@along/contracts';
+} from '../../src/platform/harness-contracts';
 import { ThreadEventSchema, type ThreadEvent } from '@along/stream-protocol';
 import { handleRequest } from '../helpers/http-app.js';
 import { executeRun } from '../../src/agent/run/execute-turn.js';

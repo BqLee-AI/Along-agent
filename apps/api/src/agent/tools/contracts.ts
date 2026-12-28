@@ -1,4 +1,4 @@
-import type { CreatedApproval, ExternalActionConfig } from '../../features/approvals/public.js';
+import type { ExternalActionConfig } from '../../features/approvals/public.js';
 import type {
   ActiveEmailWriteGrantOption,
   FrozenEmailReadScopeEntry,
@@ -13,35 +13,46 @@ import type {
   BrowserUsePayload,
   EmailSearchReadPayload,
   ExternalActionProposalReceipt,
-  DesktopApprovalPayload,
-  DesktopUsePayload,
   FrozenMcpTool,
   FrozenSkillCandidate,
-  HarnessApprovalDecision,
-  HarnessR3Context,
+  SandboxRunPayload,
+} from '@along/contracts';
+import type {
+  ApprovalPayloadSchema,
+  BriefPayloadSchema,
   BrowserDownloadPublicCsvPayload,
   BrowserReadPublicPagePayload,
   BrowserResearchPublicWebPayload,
   BrowserSearchPublicWebPayload,
-  LearnDocsSearchPayload,
-  RemoteMcpResultPayload,
-  SandboxRunPayload,
-  SkillLoadedPayload,
-} from '@along/contracts';
-import type {
-  FollowupRegisteredPayload,
-  FollowupListedPayload,
+  ClarifyPayloadSchema,
+  DocumentApprovalPayloadSchema,
+  EvidencePayloadSchema,
+  FeishuDocxReadPayloadSchema,
   FollowupCancelledPayload,
+  FollowupRegisteredPayload,
+  HarnessApprovalDecision,
+  HarnessMemorySourceSchema,
+  HarnessR3Context,
+  LearnDocsSearchPayload,
+  ListTasksPayloadSchema,
+  MemorySavedPayloadSchema,
+  PrefsPayloadSchema,
+  RemoteMcpResultPayload,
+  SkillLoadedPayload,
+  TaskDetailPayloadSchema,
+  TimezoneSettingPayloadSchema,
+} from '../../platform/harness-contracts';
+import type {
+  DesktopApprovalPayload,
+  DesktopUsePayload,
+} from '../../platform/desktop-tool-contracts';
+import type {
+  FollowupListedPayload,
   RecurringReminder,
   RecurringCommand,
+  TaskCreatedSchema,
 } from '@along/contracts';
-import type {
-  WorkspaceGrant,
-  WorkspaceResult,
-  DocumentApprovalReceipt,
-  ElapsedTimeBasis,
-  HarnessMemorySourceSchema,
-} from '@along/contracts';
+import type { WorkspaceGrant, WorkspaceResult } from '@along/contracts';
 import type { RunOwnership } from '../execution/driver/ownership.js';
 import type { AccountMemoryDisclosureScope } from '../../features/memory/public.js';
 import type { RemoteMcpServiceOptions } from '../../features/remote-mcp/public.js';
@@ -218,113 +229,28 @@ export interface ToolContext extends RunToolPolicyContext {
   };
   signal?: AbortSignal;
 }
-export interface ApprovalPayload {
-  kind: 'approval';
-  approval: CreatedApproval;
-  echo_text: string;
-  card_id: string;
-  original_text: string;
-}
-export interface ClarifyPayload {
-  kind: 'clarify';
-  reason: string;
-  phrase_key: string;
-  text: string;
-}
+export type ApprovalPayload = z.infer<typeof ApprovalPayloadSchema>;
+export type ClarifyPayload = z.infer<typeof ClarifyPayloadSchema>;
 export interface TimeErrorPayload {
   kind: 'time_error';
   error: TimeFailure;
 }
-export interface ListTasksPayload {
-  kind: 'list_tasks';
-  tasks: {
-    task_id: string;
-    note_preview: string;
-    fire_at_local_text: string;
-    timezone_id: string;
-    state: string;
-  }[];
-  has_more: boolean;
-  next_cursor?: string | null;
-}
-export interface TaskDetailPayload {
-  kind: 'task_detail';
-  task: {
-    task_id: string;
-    note: string | null;
-    fire_at_local_text: string;
-    timezone_id: string;
-    state: string;
-    series_id?: string;
-    series_revision?: number;
-    series_slot_key?: string;
-  };
-}
+export type ListTasksPayload = z.infer<typeof ListTasksPayloadSchema>;
+export type TaskDetailPayload = z.infer<typeof TaskDetailPayloadSchema>;
 export interface ReminderCancelledPayload {
   kind: 'reminder_cancelled';
   task_id: string;
   state: string;
   duplicate: boolean;
 }
-export interface BriefPayload {
-  kind: 'brief';
-  brief_id: string;
-  date: string;
-  timezone_id?: string;
-  cards: {
-    card_id: string;
-    kind: string;
-    title: string;
-    body_text: string;
-    source_refs: string[];
-    presentation_version: string;
-    state?: string;
-    series_id?: string;
-    series_revision?: number;
-    series_slot_key?: string;
-  }[];
-}
-export interface PrefsPayload {
-  kind: 'prefs';
-  timezone_id: string | null;
-  alias_version: string;
-  quiet_hours: null;
-  locale: null;
-}
-export interface TimezoneSettingPayload {
-  kind: 'timezone_setting';
-  timezone_id: string | null;
-  previous_timezone_id: string | null;
-  alias_version: string;
-}
-export interface TaskCreatedPayload {
-  kind: 'task_created';
-  task_id: string;
-  state: 'saved';
-  wall_time: string;
-  timezone_id: string;
-  fold: 0 | 1;
-  resolved_utc_offset_seconds: number;
-  tzdb_version: string | null;
-  time_basis?: ElapsedTimeBasis;
-  display_version?: 'elapsed/1';
-  fire_at_utc: string;
-  original_note: string | null;
-}
+export type BriefPayload = z.infer<typeof BriefPayloadSchema>;
+export type PrefsPayload = z.infer<typeof PrefsPayloadSchema>;
+export type TimezoneSettingPayload = z.infer<typeof TimezoneSettingPayloadSchema>;
+export type TaskCreatedPayload = z.infer<typeof TaskCreatedSchema>;
 // Internal non-transactional evidence, not a registered product tool.
-export interface EvidencePayload {
-  kind: 'effect_evidence';
-  evidence_ref: string;
-}
-export interface DocumentApprovalPayload {
-  kind: 'document_approval';
-  approval: DocumentApprovalReceipt;
-}
-export interface MemorySavedPayload {
-  kind: 'memory_saved';
-  memory_id: string;
-  content: string;
-}
+export type EvidencePayload = z.infer<typeof EvidencePayloadSchema>;
+export type DocumentApprovalPayload = z.infer<typeof DocumentApprovalPayloadSchema>;
+export type MemorySavedPayload = z.infer<typeof MemorySavedPayloadSchema>;
 export interface MemoryRecallPayload {
   kind: 'memory_recall';
   items: {
@@ -339,16 +265,7 @@ export interface MemoryRecallPayload {
   completeness: 'complete' | 'degraded' | 'incomplete';
 }
 export type MemorySourcePayload = z.infer<typeof HarnessMemorySourceSchema>;
-export interface FeishuDocxPayload {
-  kind: 'feishu_docx_read';
-  source: { type: 'feishu_docx'; url: string; title: string; identity?: 'bot' };
-  revision: { before: number; after: number };
-  fetched_at: string;
-  content_hash: string;
-  representation: 'plain_text';
-  completeness: 'complete_plain_text';
-  content: string;
-}
+export type FeishuDocxPayload = z.infer<typeof FeishuDocxReadPayloadSchema>;
 export type ToolPayload =
   | ApprovalPayload
   | DocumentApprovalPayload

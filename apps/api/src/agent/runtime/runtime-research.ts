@@ -1,8 +1,8 @@
+import type { GoalResult } from '@along/contracts';
 import type {
   BrowserResearchPublicWebPayload,
-  GoalResult,
   HarnessObservation,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import { ApplicationError } from '../../platform/errors.js';
 import type { RunToolPolicyContext, ToolResult } from '../tools/contracts.js';
 import { researchToolRole } from '../tools/outcome-policy.js';

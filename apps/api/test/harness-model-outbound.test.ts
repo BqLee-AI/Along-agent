@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { createServer, request as httpRequest, type ClientRequest, type Server } from 'node:http';
-import type { HarnessModelInput } from '@along/contracts';
+import type { HarnessModelInput } from '../src/platform/harness-contracts';
 import { createConfiguredSdkStep } from '../src/features/model-providers/public.js';
 import { createContextPolicy } from '../src/features/conversations/public.js';
 import { measureSdkContext } from '../src/features/model-providers/public.js';

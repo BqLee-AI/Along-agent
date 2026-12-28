@@ -25,7 +25,7 @@ export const workspaceGrantSchema = z
   })
   .strict();
 export type WorkspaceGrant = z.infer<typeof workspaceGrantSchema>;
-export const workspaceOperationErrorSchema = z
+const workspaceOperationErrorSchema = z
   .object({
     kind: z.literal('operation_error'),
     path: z.string(),
@@ -43,7 +43,7 @@ export const workspaceOperationErrorSchema = z
     ]),
   })
   .strict();
-export const workspaceReadResultSchema = z
+const workspaceReadResultSchema = z
   .object({
     kind: z.literal('read'),
     workspace_id: z.string().min(1).optional(),
@@ -53,7 +53,7 @@ export const workspaceReadResultSchema = z
     content: z.string(),
   })
   .strict();
-export const workspaceListResultSchema = z
+const workspaceListResultSchema = z
   .object({
     kind: z.literal('list'),
     workspace_id: z.string().min(1).optional(),
@@ -63,7 +63,7 @@ export const workspaceListResultSchema = z
     failures: z.array(workspaceOperationErrorSchema),
   })
   .strict();
-export const workspaceSearchResultSchema = z
+const workspaceSearchResultSchema = z
   .object({
     kind: z.literal('search'),
     workspace_id: z.string().min(1).optional(),
@@ -81,7 +81,7 @@ export const workspaceSearchResultSchema = z
     failures: z.array(workspaceOperationErrorSchema),
   })
   .strict();
-export const workspaceAppliedResultSchema = z
+const workspaceAppliedResultSchema = z
   .object({
     kind: z.literal('applied'),
     workspace_id: z.string(),
@@ -95,7 +95,7 @@ export const workspaceAppliedResultSchema = z
     evidence_ref: z.string(),
   })
   .strict();
-export const workspaceConflictResultSchema = z
+const workspaceConflictResultSchema = z
   .object({
     kind: z.literal('conflict'),
     workspace_id: z.string(),
@@ -110,10 +110,10 @@ export const workspaceConflictResultSchema = z
   })
   .strict();
 
-export const workspaceEditAppliedResultSchema = workspaceAppliedResultSchema
+const workspaceEditAppliedResultSchema = workspaceAppliedResultSchema
   .omit({ approval_id: true, kind: true })
   .extend({ kind: z.literal('edit_applied') });
-export const workspaceEditConflictResultSchema = workspaceConflictResultSchema
+const workspaceEditConflictResultSchema = workspaceConflictResultSchema
   .omit({ approval_id: true, kind: true })
   .extend({ kind: z.literal('edit_conflict') });
 
@@ -123,7 +123,7 @@ const workspaceCreateIdentity = {
   invocation_id: z.string().uuid(),
   args_hash: z.string(),
 };
-export const workspaceCreateAppliedResultSchema = z
+const workspaceCreateAppliedResultSchema = z
   .object({
     ...workspaceCreateIdentity,
     kind: z.literal('create_applied'),
@@ -132,7 +132,7 @@ export const workspaceCreateAppliedResultSchema = z
     evidence_ref: z.string(),
   })
   .strict();
-export const workspaceCreateConflictResultSchema = z
+const workspaceCreateConflictResultSchema = z
   .object({
     ...workspaceCreateIdentity,
     kind: z.literal('create_conflict'),
@@ -140,7 +140,7 @@ export const workspaceCreateConflictResultSchema = z
     zero_write: z.literal(true),
   })
   .strict();
-export const workspaceCreateFailedResultSchema = z
+const workspaceCreateFailedResultSchema = z
   .object({
     ...workspaceCreateIdentity,
     kind: z.literal('create_failed'),

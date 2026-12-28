@@ -1,7 +1,7 @@
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { HarnessR3Snapshot } from '@along/contracts';
+import type { HarnessR3Snapshot } from '../../src/platform/harness-contracts';
 import { continueConversationPause, requestConversationPause } from '../../src/agent/run/pause.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';

@@ -1,7 +1,7 @@
 import {
   BrowserResearchPublicWebPayloadSchema,
   type BrowserResearchPublicWebPayload,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { permitsNewInvocation } from './run-policy.js';

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { ToolPayload, ToolResult } from './contracts.js';
-import { HarnessToolResultSchema } from '@along/contracts';
+import { HarnessToolResultSchema } from '../../platform/harness-contracts';
 
 const small = z.string().max(512);
 export const resultSchema = HarnessToolResultSchema;

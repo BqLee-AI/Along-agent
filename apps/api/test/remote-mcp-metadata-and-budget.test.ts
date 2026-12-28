@@ -1,10 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import {
-  McpOriginalToolNameSchema,
-  RemoteMcpResultPayloadSchema,
-  type FrozenMcpTool,
-} from '@along/contracts';
+import { McpOriginalToolNameSchema, type FrozenMcpTool } from '@along/contracts';
+import { RemoteMcpResultPayloadSchema } from '../src/platform/harness-contracts';
 import {
   normalizeMcpInputSchemaMetadata,
   normalizeMcpMetadataText,

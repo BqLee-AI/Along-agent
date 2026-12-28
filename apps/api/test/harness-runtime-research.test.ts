@@ -1,10 +1,10 @@
+import type { GoalResult } from '@along/contracts';
 import type {
   BrowserResearchPublicWebPayload,
-  GoalResult,
   HarnessModelReply,
   HarnessObservation,
   HarnessR3ContextStart,
-} from '@along/contracts';
+} from '../src/platform/harness-contracts';
 import { expect, test } from 'bun:test';
 import { RuntimeResearch } from '../src/agent/runtime/runtime-research.js';
 import { executeRuntimeLoop } from '../src/agent/runtime/runtime-loop.js';

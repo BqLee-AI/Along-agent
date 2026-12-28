@@ -5,13 +5,12 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { z } from 'zod';
+import { EnvelopeSchema, RunViewSchema } from '@along/contracts';
 import {
-  EnvelopeSchema,
   HarnessModelMessageSchema,
   HarnessToolResultSchema,
-  RunViewSchema,
   type HarnessModelReply,
-} from '@along/contracts';
+} from '../../src/platform/harness-contracts';
 import { ThreadEventSchema, type ThreadEvent } from '@along/stream-protocol';
 import { handleRequest } from '../helpers/http-app.js';
 import { executeRun } from '../../src/agent/run/execute-turn.js';

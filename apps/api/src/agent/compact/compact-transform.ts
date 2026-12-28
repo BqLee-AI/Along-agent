@@ -3,7 +3,7 @@ import {
   ContextPolicySchema,
   HARNESS_MAX_FRAME_BYTES,
   type HarnessModelInput,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 
 const ref = z.string().min(1).max(128);
 const item = z.object({ sequence: z.number().int().nonnegative().safe(), id: ref }).strict();

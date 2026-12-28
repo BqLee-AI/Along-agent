@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import type { ContextPolicy } from '@along/contracts';
+import type { ContextPolicy } from '../../platform/harness-contracts';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, stateConflict } from '../../platform/errors.js';
 import { createMemoryService } from '../../features/memory/public.js';

@@ -1,7 +1,10 @@
 import type { PoolClient } from 'pg';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import { HarnessMemorySourceSchema, ReadMemorySourceInputSchema } from '@along/contracts';
+import {
+  HarnessMemorySourceSchema,
+  ReadMemorySourceInputSchema,
+} from '../../../platform/harness-contracts';
 import { forbidden, stateConflict, validationError } from '../../../platform/errors.js';
 import { MAX_ENVELOPE_PREFIX } from '../../../platform/crypto/index.js';
 import {

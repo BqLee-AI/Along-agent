@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ContextPolicySchema, type ContextPolicy } from '@along/contracts';
+import { ContextPolicySchema, type ContextPolicy } from '../../../platform/harness-contracts';
 
 const positive = z.number().int().positive().safe();
 

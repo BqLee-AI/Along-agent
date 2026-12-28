@@ -1,0 +1,1174 @@
+import { z } from 'zod';
+import {
+  AttachmentSliceCoverageSchema,
+  AttachmentSlicePayloadSchema,
+  boundedUtf8,
+  BrowserApprovalDecisionSchema,
+  BrowserApprovalPayloadSchema,
+  BrowserReportSchema,
+  BrowserUsePayloadSchema,
+  DocumentApprovalDecisionSchema,
+  DocumentApprovalReceiptSchema,
+  DocumentAttachmentKindSchema,
+  EmailSearchReadPayloadSchema,
+  ExternalActionProposalReceiptSchema,
+  FollowupBaseViewSchema,
+  FollowupPageSchema,
+  followupReceiptFields,
+  McpModelToolNameSchema,
+  McpOriginalToolNameSchema,
+  McpServerSlugSchema,
+  PublicWebPageSchema,
+  R3HistoryAttachmentSchema,
+  R3InputAttachmentSchema,
+  RecurringReminderSchema,
+  SandboxRunPayloadSchema,
+  SkillDetailSchema,
+  TaskCreatedSchema,
+  TimeFailureSchema,
+  TrustedExecutionContextSchema,
+  workspaceResultSchema,
+  workspaceSummarySchema,
+} from '@along/contracts';
+import {
+  DesktopApprovalDecisionSchema,
+  DesktopApprovalPayloadSchema,
+  DesktopUsePayloadSchema,
+} from './desktop-tool-contracts';
+
+export const HARNESS_CONTEXT_PROTOCOL_VERSION = 'harness/v8' as const;
+export const HARNESS_MAX_FRAME_BYTES = 1024 * 1024;
+/** Independent HTTP body limit ONLY for provider requests containing authorized image parts. */
+export const HARNESS_MAX_MULTIMODAL_HTTP_BYTES = 4 * 1024 * 1024;
+// The provider envelope admits up to 64 proposals so oversized batches can
+// be charged and corrected; only this many reads may enter execution or v4.
+export const MAX_PARALLEL_READ_CALLS = 6;
+
+const uuid = z.string().uuid();
+const reference = z.string().min(1).max(128);
+const text = z.string().max(HARNESS_MAX_FRAME_BYTES);
+const args = z.record(z.unknown());
+const safe = z.number().int().nonnegative().safe();
+const positive = z.number().int().positive().safe();
+const meterQuality = z.enum(['verified', 'estimated', 'unavailable']);
+const failure = z.object({ code: reference, message: z.string().max(8192) }).strict();
+const small = z.string().max(512);
+const payloadText = z.string().max(8192);
+const toolFailure = z.object({ code: small, message: payloadText }).strict();
+const utf8 = new TextEncoder();
+const unpairedSurrogate = /[\uD800-\uDFFF]/u;
+
+export const ContextPolicySchema = z
+  .object({
+    revision: z.literal('r2a/1'),
+    completion_cap: positive,
+    model_window_tokens: positive.nullable(),
+    input_meter: meterQuality,
+    meter_revision: z.string().min(1),
+    reserve_tokens: safe,
+    model_binding: z
+      .object({ model: z.string().min(1), adapter_revision: z.string().min(1) })
+      .strict(),
+  })
+  .strict()
+  .refine(
+    (policy) => policy.input_meter === 'unavailable' || policy.meter_revision !== 'unavailable/1',
+    {
+      message: 'a usable input meter requires its capability revision',
+    },
+  );
+
+export const HarnessContextMeasurementSchema = z
+  .object({
+    wire_bytes: safe,
+    http_bytes: safe,
+    input_meter: z
+      .object({
+        quality: meterQuality,
+        input_tokens: safe.nullable(),
+        meter_revision: z.string().min(1),
+      })
+      .strict()
+      .refine((meter) =>
+        meter.quality === 'unavailable' ? meter.input_tokens === null : meter.input_tokens !== null,
+      ),
+    output_ceiling: safe,
+    limit_reason: z.enum(['budget', 'context']).nullable(),
+    /** Present and true ONLY when this serialized provider HTTP request actually carries image parts. */
+    has_image_parts: z.literal(true).optional(),
+  })
+  .strict();
+
+export const ReadMemorySourceInputSchema = z
+  .object({
+    recall_invocation_id: uuid,
+    memory_id: uuid,
+    message_id: uuid,
+    offset: safe,
+    limit: positive.max(4096),
+  })
+  .strict();
+
+export const HarnessMemorySourceSchema = z
+  .object({
+    kind: z.literal('memory_source'),
+    recall_invocation_id: uuid,
+    memory_id: uuid,
+    conversation_id: uuid,
+    message_id: uuid,
+    role: z.enum(['user', 'assistant']),
+    content: z.string().max(8192),
+    offset: safe,
+    end: safe,
+    total: safe,
+    has_more: z.boolean(),
+  })
+  .strict()
+  .refine(
+    (source) => {
+      const length = Array.from(source.content).length;
+      return (
+        length <= 4096 &&
+        source.offset <= source.end &&
+        source.end <= source.total &&
+        source.end - source.offset === length &&
+        source.has_more === source.end < source.total
+      );
+    },
+    { message: 'invalid memory source slice' },
+  );
+
+const feishuDocxPayloadLimit = 240_000;
+export const FeishuDocxReadPayloadSchema = z
+  .object({
+    kind: z.literal('feishu_docx_read'),
+    source: z
+      .object({
+        type: z.literal('feishu_docx'),
+        url: z
+          .string()
+          .max(512)
+          .regex(/^https:\/\/[a-z0-9-]+\.feishu\.cn\/docx\/[A-Za-z0-9]{27}$/u),
+        title: z.string().max(8192),
+        // The omitted identity decodes historical receipts only; new reads require a bot.
+        identity: z.literal('bot').optional(),
+      })
+      .strict(),
+    revision: z.object({ before: positive, after: positive }).strict(),
+    fetched_at: z.string().datetime({ precision: 3 }),
+    content_hash: z.string().regex(/^[a-f0-9]{64}$/u),
+    representation: z.literal('plain_text'),
+    completeness: z.literal('complete_plain_text'),
+    content: z.string().max(feishuDocxPayloadLimit),
+  })
+  .strict()
+  .refine(
+    (read) =>
+      read.revision.before === read.revision.after &&
+      !unpairedSurrogate.test(read.source.title) &&
+      !unpairedSurrogate.test(read.content) &&
+      utf8.encode(read.source.title).byteLength <= 8192 &&
+      utf8.encode(JSON.stringify(read)).byteLength <= feishuDocxPayloadLimit,
+    { message: 'invalid Feishu Docx revision or text bounds' },
+  );
+
+const learnSourceUrl = boundedUtf8(2048).refine(
+  (value) => {
+    // Match the raw authority so normalization cannot hide empty userinfo.
+    if (!/^https:\/\/learn\.microsoft\.com(?::0*443)?(?=[/?#]|$)/i.test(value)) return false;
+    if (/[\\\s]/u.test(value)) return false;
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      if (code < 0x20 || code === 0x7f) return false;
+    }
+    return true;
+  },
+  { message: 'expected an official Microsoft Learn HTTPS source URL' },
+);
+
+export const LearnDocsQuerySchema = z.string().refine(
+  (value) => {
+    let length = 0;
+    for (const rune of value) {
+      if (unpairedSurrogate.test(rune) || ++length > 500) return false;
+    }
+    return /\S/u.test(value);
+  },
+  { message: 'expected a nonblank Unicode query of at most 500 code points' },
+);
+
+export const LearnDocsSearchPayloadSchema = z
+  .object({
+    kind: z.literal('learn_docs_search'),
+    query: LearnDocsQuerySchema,
+    fetched_at: z.string().length(24).datetime({ precision: 3 }),
+    representation: z.literal('search_excerpts'),
+    items: z
+      .array(
+        z
+          .object({
+            title: boundedUtf8(512),
+            url: learnSourceUrl,
+            content: boundedUtf8(4096),
+          })
+          .strict(),
+      )
+      .max(10),
+  })
+  .strict()
+  .refine((payload) => utf8.encode(JSON.stringify(payload)).byteLength <= 65536, {
+    message: 'Microsoft Learn search payload exceeds 65536 UTF-8 bytes',
+  });
+export type LearnDocsSearchPayload = z.infer<typeof LearnDocsSearchPayloadSchema>;
+
+export const REMOTE_MCP_MAX_TEXT_BYTES = 65_536;
+
+export const RemoteMcpResultPayloadSchema = z
+  .object({
+    kind: z.literal('remote_mcp_result'),
+    source: z
+      .object({
+        server_id: uuid,
+        server_slug: McpServerSlugSchema,
+        catalog_revision: positive,
+        tool_name: McpOriginalToolNameSchema,
+        model_name: McpModelToolNameSchema,
+      })
+      .strict(),
+    fetched_at: z.string().length(24).datetime({ precision: 3 }),
+    content: z
+      .array(
+        z
+          .object({
+            type: z.literal('text'),
+            text: boundedUtf8(REMOTE_MCP_MAX_TEXT_BYTES),
+          })
+          .strict(),
+      )
+      .max(64),
+  })
+  .strict()
+  .refine(
+    (payload) => {
+      let totalBytes = 0;
+      for (const block of payload.content) {
+        totalBytes += utf8.encode(block.text).byteLength;
+        if (totalBytes > REMOTE_MCP_MAX_TEXT_BYTES) return false;
+      }
+      return true;
+    },
+    { message: 'remote MCP text blocks exceed 65536 UTF-8 bytes' },
+  );
+export type RemoteMcpResultPayload = z.infer<typeof RemoteMcpResultPayloadSchema>;
+
+export const BrowserReadPublicPagePayloadSchema = PublicWebPageSchema.extend({
+  kind: z.literal('browser_read_public_page'),
+});
+export type BrowserReadPublicPagePayload = z.infer<typeof BrowserReadPublicPagePayloadSchema>;
+
+export const BrowserDownloadPublicCsvPayloadSchema = BrowserReportSchema.extend({
+  kind: z.literal('browser_download_public_csv'),
+  run_id: uuid,
+});
+export type BrowserDownloadPublicCsvPayload = z.infer<typeof BrowserDownloadPublicCsvPayloadSchema>;
+
+export const PublicWebSearchQuerySchema = z
+  .string()
+  .regex(
+    /^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]*$/u,
+  )
+  .trim()
+  .regex(/^.{1,128}$/u)
+  .refine(
+    (value) =>
+      !/(?:[a-z][a-z\d+.-]*:[\\/]{2}|\b(?:data|file|javascript|mailto):|\bwww\.)/i.test(value) &&
+      !/\b(?:[\w-]+\.)+[a-z]{2,}(?=[:/?#])/i.test(value) &&
+      !/^(?:[\w-]+\.)+(?:[a-z]{2,}|xn--[\w-]+)\.?$/i.test(value) &&
+      !/[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(value),
+  );
+
+export const BrowserSearchPublicWebPayloadSchema = z
+  .object({
+    kind: z.literal('browser_search_public_web'),
+    baidu_quota: z.enum(['personal_limit', 'platform_limit']).optional(),
+    items: z
+      .array(
+        z
+          .object({
+            url: PublicWebPageSchema.shape.url,
+            title: PublicWebPageSchema.shape.title,
+            snippet: boundedUtf8(1024),
+            page: PublicWebPageSchema.nullable(),
+          })
+          .strict(),
+      )
+      .max(3),
+  })
+  .strict();
+export type BrowserSearchPublicWebPayload = z.infer<typeof BrowserSearchPublicWebPayloadSchema>;
+
+export const ResearchSourceIdSchema = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(?:[1-9]|10)$/);
+export const WebResearchPurposeSchema = z.enum(['find_sources', 'verify_facts']);
+const researchSource = BrowserSearchPublicWebPayloadSchema.shape.items.element.extend({
+  source_id: ResearchSourceIdSchema,
+});
+export const BrowserResearchPublicWebPayloadSchema = z
+  .object({
+    kind: z.literal('browser_research_public_web'),
+    provider: z.literal('deepseek'),
+    action: z.enum(['search', 'read']),
+    purpose: WebResearchPurposeSchema.optional(),
+    items: z.array(researchSource).max(10),
+  })
+  .strict()
+  .refine(({ action, items, purpose }) =>
+    action === 'search'
+      ? items.every((item) => item.page === null)
+      : purpose === undefined &&
+        items.length > 0 &&
+        items.length <= 6 &&
+        new Set(items.map(({ source_id }) => source_id)).size === items.length &&
+        items.every(({ page }) => page === null || page.text.trim().length > 0),
+  );
+export type BrowserResearchPublicWebPayload = z.infer<typeof BrowserResearchPublicWebPayloadSchema>;
+
+const followupRegistered = z
+  .object({ kind: z.literal('followup_registered'), ...followupReceiptFields })
+  .strict();
+const followupCancelled = z
+  .object({
+    kind: z.literal('followup_cancelled'),
+    followup: FollowupBaseViewSchema.extend({
+      status: z.literal('cancelled'),
+      run_id: z.null(),
+      outcome: z.null(),
+      delivery_status: z.null(),
+      receipt_id: z.null(),
+    }),
+  })
+  .strict();
+export type FollowupRegisteredPayload = z.infer<typeof followupRegistered>;
+export type FollowupCancelledPayload = z.infer<typeof followupCancelled>;
+
+// Skill bodies are immutable revision snapshots, not additional tool grants.
+export const SkillLoadedPayloadSchema = z
+  .object({
+    kind: z.literal('skill_loaded'),
+    skill: SkillDetailSchema.pick({ id: true, revision: true, name: true, body: true }),
+  })
+  .strict();
+export type SkillLoadedPayload = z.infer<typeof SkillLoadedPayloadSchema>;
+
+export const ApprovalPayloadSchema = z
+  .object({
+    kind: z.literal('approval'),
+    approval: z
+      .object({
+        approvalId: uuid,
+        originalText: payloadText,
+        presentationHash: small,
+        presentationVersion: small,
+        expiresAt: small,
+        wallTime: small,
+        timezoneId: small,
+        fold: z.union([z.literal(0), z.literal(1)]),
+        offsetSeconds: z.number().int(),
+        fireAtUtc: small,
+      })
+      .strict(),
+    echo_text: payloadText,
+    card_id: small,
+    original_text: payloadText,
+  })
+  .strict();
+
+export const ClarifyPayloadSchema = z
+  .object({ kind: z.literal('clarify'), reason: small, phrase_key: small, text: payloadText })
+  .strict();
+
+export const TimeErrorPayloadSchema = z
+  .object({ kind: z.literal('time_error'), error: TimeFailureSchema })
+  .strict();
+
+export const ListTasksPayloadSchema = z
+  .object({
+    kind: z.literal('list_tasks'),
+    tasks: z
+      .array(
+        z
+          .object({
+            task_id: uuid,
+            note_preview: z.string().max(30),
+            fire_at_local_text: small,
+            timezone_id: small,
+            state: small,
+          })
+          .strict(),
+      )
+      .max(50),
+    has_more: z.boolean(),
+    next_cursor: uuid.nullable().optional(),
+  })
+  .strict();
+
+export const TaskDetailPayloadSchema = z
+  .object({
+    kind: z.literal('task_detail'),
+    task: z
+      .object({
+        task_id: uuid,
+        note: payloadText.nullable(),
+        fire_at_local_text: small,
+        timezone_id: small,
+        state: small,
+        series_id: uuid.optional(),
+        series_revision: z.number().int().positive().optional(),
+        series_slot_key: small.optional(),
+      })
+      .strict(),
+  })
+  .strict();
+
+export const ReminderCancelledPayloadSchema = z
+  .object({
+    kind: z.literal('reminder_cancelled'),
+    task_id: uuid,
+    state: z.enum(['cancel_pending', 'cancelled']),
+    duplicate: z.boolean(),
+  })
+  .strict();
+
+export const BriefPayloadSchema = z
+  .object({
+    kind: z.literal('brief'),
+    brief_id: small,
+    date: small,
+    timezone_id: small.optional(),
+    cards: z
+      .array(
+        z
+          .object({
+            card_id: small,
+            kind: small,
+            title: z.string().max(30),
+            body_text: payloadText,
+            source_refs: z.array(small).max(10),
+            presentation_version: small,
+            state: small.optional(),
+            series_id: uuid.optional(),
+            series_revision: z.number().int().positive().optional(),
+            series_slot_key: small.optional(),
+          })
+          .strict(),
+      )
+      .max(50),
+  })
+  .strict();
+
+export const PrefsPayloadSchema = z
+  .object({
+    kind: z.literal('prefs'),
+    timezone_id: small.nullable(),
+    alias_version: small,
+    quiet_hours: z.null(),
+    locale: z.null(),
+  })
+  .strict();
+
+export const TimezoneSettingPayloadSchema = z
+  .object({
+    kind: z.literal('timezone_setting'),
+    timezone_id: small.nullable(),
+    previous_timezone_id: small.nullable(),
+    alias_version: small,
+  })
+  .strict();
+
+export const MemorySavedPayloadSchema = z
+  .object({
+    kind: z.literal('memory_saved'),
+    memory_id: uuid,
+    content: z.string().min(1).max(12000),
+  })
+  .strict();
+
+export const EvidencePayloadSchema = z
+  .object({ kind: z.literal('effect_evidence'), evidence_ref: small })
+  .strict();
+
+export const DocumentApprovalPayloadSchema = z
+  .object({ kind: z.literal('document_approval'), approval: DocumentApprovalReceiptSchema })
+  .strict();
+
+export const HarnessToolPayloadSchema = z.union([
+  SkillLoadedPayloadSchema,
+  followupRegistered,
+  FollowupPageSchema,
+  followupCancelled,
+  z
+    .object({
+      kind: z.literal('recurring_reminders_listed'),
+      items: z.array(RecurringReminderSchema),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('recurring_reminder_changed'),
+      action: z.enum(['create', 'replace', 'pause', 'resume', 'stop', 'skip', 'override']),
+      reminder: RecurringReminderSchema,
+    })
+    .strict(),
+  ApprovalPayloadSchema,
+  ClarifyPayloadSchema,
+  TimeErrorPayloadSchema,
+  ListTasksPayloadSchema,
+  TaskDetailPayloadSchema,
+  ReminderCancelledPayloadSchema,
+  BriefPayloadSchema,
+  PrefsPayloadSchema,
+  TimezoneSettingPayloadSchema,
+  MemorySavedPayloadSchema,
+  z
+    .object({
+      kind: z.literal('memory_recall'),
+      items: z
+        .array(
+          z
+            .object({
+              memory_id: uuid,
+              content: z.string().min(1).max(12000),
+              match: z.enum(['literal', 'semantic', 'unfiltered']).optional(),
+              conversation_id: uuid.nullable(),
+              message_ids: z
+                .array(uuid)
+                .max(128)
+                .refine((ids) => new Set(ids).size === ids.length),
+              created_at: z.string().datetime({ offset: true }),
+              updated_at: z.string().datetime({ offset: true }),
+            })
+            .strict()
+            .refine((item) => (item.conversation_id === null) === (item.message_ids.length === 0)),
+        )
+        .max(50),
+      completeness: z.enum(['degraded', 'incomplete']),
+    })
+    .strict(),
+  HarnessMemorySourceSchema,
+  FeishuDocxReadPayloadSchema,
+  LearnDocsSearchPayloadSchema,
+  RemoteMcpResultPayloadSchema,
+  BrowserReadPublicPagePayloadSchema,
+  BrowserDownloadPublicCsvPayloadSchema,
+  BrowserUsePayloadSchema,
+  BrowserApprovalPayloadSchema,
+  DesktopUsePayloadSchema,
+  DesktopApprovalPayloadSchema,
+  BrowserSearchPublicWebPayloadSchema,
+  BrowserResearchPublicWebPayloadSchema,
+  AttachmentSlicePayloadSchema,
+  SandboxRunPayloadSchema,
+  TaskCreatedSchema,
+  EvidencePayloadSchema,
+  DocumentApprovalPayloadSchema,
+  EmailSearchReadPayloadSchema,
+  ExternalActionProposalReceiptSchema,
+  workspaceResultSchema,
+]);
+
+export const HarnessToolResultSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('ok'), result: HarnessToolPayloadSchema }).strict(),
+  z.object({ status: z.literal('denied'), error: toolFailure }).strict(),
+  z.object({ status: z.literal('failed'), error: toolFailure }).strict(),
+  z.object({ status: z.literal('unknown'), error: toolFailure }).strict(),
+]);
+
+const source = {
+  result_version: z.literal(1),
+  omitted: z.literal(true),
+  workspace_id: z.string().min(1).optional(),
+};
+const sourceVersion = z.string().regex(/^[a-f0-9]{64}$/);
+const projectedSource = z
+  .discriminatedUnion('kind', [
+    z
+      .object({
+        ...source,
+        kind: z.literal('read'),
+        path: z.string(),
+        version: sourceVersion,
+        byte_length: safe,
+        content_total: safe,
+      })
+      .strict(),
+    z
+      .object({
+        ...source,
+        kind: z.literal('list'),
+        path: z.string(),
+        entries_total: safe,
+        failures_total: safe,
+      })
+      .strict(),
+    z
+      .object({
+        ...source,
+        kind: z.literal('search'),
+        path: z.string(),
+        matches_total: safe,
+        failures_total: safe,
+      })
+      .strict(),
+    z
+      .object({
+        ...source,
+        kind: z.literal('context_slice'),
+        source_invocation_id: uuid,
+        source_tool_id: reference,
+        source_result_version: z.literal(1),
+        source_kind: z.enum(['read', 'list', 'search']),
+        field: z.enum(['content', 'matches', 'entries', 'failures']),
+        unit: z.enum(['unicode_scalar', 'items']),
+        offset: safe,
+        end: safe,
+        total: safe,
+        has_more: z.boolean(),
+        path: z.string().optional(),
+        version: sourceVersion.optional(),
+        byte_length: safe.optional(),
+      })
+      .strict(),
+    z
+      .object({
+        result_version: z.literal(1),
+        omitted: z.literal(true),
+        kind: z.literal('attachment_slice'),
+        attachment_id: uuid,
+        sha256: sourceVersion,
+        document_kind: DocumentAttachmentKindSchema,
+        parse_status: z.enum(['ready', 'no_extractable_text']),
+        coverage: AttachmentSliceCoverageSchema,
+        content_total: safe,
+        has_more: z.boolean(),
+        untrusted_source: z.literal('user_attachment'),
+        note: z.string().max(512).optional(),
+      })
+      .strict(),
+    z
+      .object({
+        result_version: z.literal(1),
+        omitted: z.literal(true),
+        kind: z.literal('browser_use'),
+        result_kind: z.enum(['snapshot', 'extract']),
+        url: z.string().max(2048),
+        title: z.string().max(1024),
+        summary: z.string().max(512),
+        elements_total: safe.optional(),
+        text_length: safe.optional(),
+        extract_kind: z.enum(['tables', 'links', 'lists']).optional(),
+        items_total: safe.optional(),
+        screenshot_captured: z.boolean().optional(),
+      })
+      .strict(),
+  ])
+  .refine(
+    (value) => {
+      if (value.kind !== 'context_slice') return true;
+      const read = value.source_kind === 'read';
+      const metadata = read
+        ? value.path !== undefined && value.version !== undefined && value.byte_length !== undefined
+        : value.path === undefined &&
+          value.version === undefined &&
+          value.byte_length === undefined;
+      const fieldValid = read
+        ? value.field === 'content'
+        : value.source_kind === 'search'
+          ? value.field === 'matches' || value.field === 'failures'
+          : value.field === 'entries' || value.field === 'failures';
+      return (
+        metadata &&
+        fieldValid &&
+        value.unit === (read ? 'unicode_scalar' : 'items') &&
+        value.end >= value.offset &&
+        (value.offset >= value.total ? value.end === value.offset : value.end <= value.total) &&
+        value.has_more === value.end < value.total
+      );
+    },
+    { message: 'invalid projected source range or provenance' },
+  );
+
+export const HarnessObservationSchema = z.discriminatedUnion('view', [
+  z
+    .object({
+      view: z.literal('full'),
+      invocation_id: uuid,
+      tool_id: reference,
+      result: HarnessToolResultSchema,
+    })
+    .strict(),
+  z
+    .object({
+      view: z.literal('projected'),
+      invocation_id: uuid,
+      tool_id: reference,
+      outcome: z.literal('ok'),
+      source: projectedSource,
+    })
+    .strict(),
+]);
+
+export const HarnessUsageSchema = z
+  .object({
+    iterations: z.number().int().nonnegative(),
+    tokens: z.number().int().nonnegative().nullable(),
+  })
+  .strict();
+
+const waitingReferenceSchema = z
+  .object({ invocation_id: uuid, approval_id: uuid })
+  .strict()
+  .nullable();
+
+export const HarnessToolSchema = z
+  .object({
+    name: reference,
+    description: z.string().max(8192),
+    parameters: args,
+    risk: z.enum(['low', 'medium', 'high']),
+  })
+  .strict();
+
+const modelToolCallSchema = z
+  .object({
+    id: reference,
+    type: z.literal('function'),
+    function: z.object({ name: reference, arguments: text }).strict(),
+  })
+  .strict();
+
+export const HarnessModelMessageSchema = z.union([
+  z.object({ role: z.enum(['system', 'user', 'assistant']), content: text }).strict(),
+  z
+    .object({
+      role: z.literal('assistant'),
+      content: text,
+      tool_calls: z.array(modelToolCallSchema).min(1).max(MAX_PARALLEL_READ_CALLS),
+    })
+    .strict(),
+  z.object({ role: z.literal('tool'), tool_call_id: reference, content: text }).strict(),
+]);
+
+const nativeStateSchema = z
+  .object({
+    protected_messages: z.array(HarnessModelMessageSchema).max(256),
+    history_index: safe,
+    units: z
+      .array(
+        z
+          .object({
+            entries: z.array(HarnessModelMessageSchema).max(256),
+            observation: HarnessObservationSchema,
+            seen: z.boolean(),
+            projected: z.boolean(),
+          })
+          .strict(),
+      )
+      .max(64),
+    hard_denied: z.string().max(128),
+    closing_goal: z.boolean(),
+    pending_model: z
+      .object({
+        content: text.nullable(),
+        tool_calls: z.array(modelToolCallSchema).max(MAX_PARALLEL_READ_CALLS),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+
+const r3Manifest = z.object({ message_ids: z.array(uuid).max(4096) }).strict();
+const r3SummaryRef = z
+  .object({
+    id: uuid,
+    revision: z
+      .string()
+      .regex(/^[1-9][0-9]*$/)
+      .max(128),
+  })
+  .strict();
+const r3Message = z
+  .object({
+    message_id: uuid,
+    role: z.enum(['user', 'assistant']),
+    content: text,
+    attachments: z.array(R3HistoryAttachmentSchema).max(5).optional(),
+  })
+  .strict();
+const r3Summary = r3SummaryRef.extend({ text, message_ids: z.array(uuid).max(4096) }).strict();
+
+export const HarnessR3ContextSchema = z
+  .object({
+    manifest: r3Manifest,
+    summary: r3Summary.nullable(),
+    messages: z.array(r3Message).max(4096),
+    input: z.discriminatedUnion('type', [
+      z
+        .object({
+          type: z.literal('user'),
+          message_id: uuid,
+          content: text,
+          attachments: z.array(R3InputAttachmentSchema).max(5).optional(),
+        })
+        .strict(),
+      z.object({ type: z.literal('compact_control') }).strict(),
+    ]),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const ids = value.manifest.message_ids;
+    const positions = new Map(ids.map((id, index) => [id, index]));
+    const seen = new Set<string>();
+    const check = (part: string[]) => {
+      let previous = -1;
+      for (const id of part) {
+        const index = positions.get(id);
+        if (index === undefined || index <= previous || seen.has(id)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'invalid ordered context partition',
+          });
+          return;
+        }
+        seen.add(id);
+        previous = index;
+      }
+    };
+    if (positions.size !== ids.length)
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'duplicate manifest ID' });
+    check(value.summary?.message_ids ?? []);
+    check(value.messages.map((message) => message.message_id));
+    if (seen.size !== ids.length)
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'incomplete context partition' });
+    if (value.input.type === 'user' && positions.has(value.input.message_id)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'current input is not history' });
+    }
+  });
+
+export const HarnessR3SnapshotSchema = z
+  .object({
+    version: z.literal(4),
+    original_manifest: r3Manifest,
+    original_summary: r3SummaryRef.nullable(),
+    context: HarnessR3ContextSchema,
+    tool_refs: z
+      .array(uuid)
+      .max(64)
+      .refine((ids) => new Set(ids).size === ids.length),
+    next_call_no: positive,
+    usage: z.object({ iterations: safe, tokens: safe.nullable() }).strict(),
+    waiting: waitingReferenceSchema,
+    native_state: nativeStateSchema,
+  })
+  .strict()
+  .superRefine((snapshot, ctx) => {
+    if (JSON.stringify(snapshot.original_manifest) !== JSON.stringify(snapshot.context.manifest)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'original manifest changed' });
+    }
+    if (snapshot.native_state.history_index > snapshot.native_state.protected_messages.length) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'invalid protected history boundary' });
+    }
+    const { units, pending_model, protected_messages, history_index } = snapshot.native_state;
+    // Goal corrections can also leave a complete control pair in protected
+    // messages. Neither the history insertion point nor the end may split it.
+    for (let i = 0; i < protected_messages.length; i++) {
+      const first = protected_messages[i]!;
+      if (first.role === 'assistant' && 'tool_calls' in first) {
+        const calls = first.tool_calls;
+        if (
+          (history_index > i && history_index <= i + calls.length) ||
+          new Set(calls.map((call) => call.id)).size !== calls.length ||
+          calls.some((call, j) => {
+            const entry = protected_messages[i + j + 1];
+            return entry?.role !== 'tool' || entry.tool_call_id !== call.id;
+          })
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'invalid protected function group',
+          });
+          return;
+        }
+        i += calls.length;
+      } else if (first.role === 'tool') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'orphan protected tool result' });
+        return;
+      }
+    }
+    if (
+      units.length !== snapshot.tool_refs.length ||
+      units.some(
+        (unit, index) =>
+          unit.observation.invocation_id !== snapshot.tool_refs[index] ||
+          unit.projected !== (unit.observation.view === 'projected'),
+      )
+    ) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'invalid observation partition' });
+      return;
+    }
+    // The assistant is stored once, in the first unit of its contiguous group.
+    // Data-only units remain readable after projection without inventing calls.
+    for (let i = 0; i < units.length;) {
+      const unit = units[i]!;
+      const first = unit.entries[0];
+      if (first?.role === 'user' && unit.entries.length === 1) {
+        i++;
+        continue;
+      }
+      if (first?.role !== 'assistant' || !('tool_calls' in first)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'missing function group' });
+        return;
+      }
+      const calls = first.tool_calls;
+      if (new Set(calls.map((call) => call.id)).size !== calls.length) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'duplicate function call ID' });
+        return;
+      }
+      for (let j = 0; j < calls.length; j++) {
+        const member = units[i + j];
+        const call = calls[j]!;
+        const offset = j === 0 ? 1 : 0;
+        const entry = member?.entries[offset];
+        if (
+          !member ||
+          member.projected ||
+          member.seen !== unit.seen ||
+          member.entries.length !== offset + 1 ||
+          member.observation.tool_id !== call.function.name ||
+          entry?.role !== 'tool' ||
+          entry.tool_call_id !== call.id
+        ) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'invalid function group member' });
+          return;
+        }
+      }
+      i += calls.length;
+    }
+    if (
+      pending_model &&
+      (snapshot.waiting ||
+        new Set(pending_model.tool_calls.map((call) => call.id)).size !==
+          pending_model.tool_calls.length)
+    ) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'invalid pending model' });
+    }
+  });
+
+export const HarnessModelReplySchema = z
+  .object({
+    message: z
+      .object({
+        content: text.nullable(),
+        tool_calls: z.array(modelToolCallSchema).max(64),
+      })
+      .strict(),
+    usage: z.object({ total_tokens: z.number().int().nonnegative() }).strict().nullable(),
+  })
+  .strict();
+
+export const HarnessModelStepSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('delta'), delta: z.string().min(1).max(4000) }).strict(),
+  z.object({ type: z.literal('complete'), reply: HarnessModelReplySchema }).strict(),
+  z
+    .object({
+      type: z.literal('failed'),
+      error: failure,
+      usage: z.object({ total_tokens: safe }).strict().nullable(),
+    })
+    .strict(),
+]);
+
+export type HarnessProtocolVersion = typeof HARNESS_CONTEXT_PROTOCOL_VERSION;
+
+export const HarnessModelInputSchema = z
+  .object({
+    messages: z.array(HarnessModelMessageSchema).min(1).max(256),
+    remaining_tokens: safe.nullable(),
+    max_output_tokens: positive,
+  })
+  .strict();
+
+export const HarnessTaskApprovalDecisionSchema = z
+  .object({
+    kind: z.literal('task'),
+    approval_id: uuid,
+    status: z.enum(['pending', 'consumed', 'rejected', 'expired', 'superseded']),
+    task_id: uuid.nullable(),
+    successor_id: uuid.nullable(),
+  })
+  .strict()
+  .refine((decision) => decision.status !== 'consumed' || decision.task_id !== null, {
+    message: 'consumed task approval requires its real task result',
+    path: ['task_id'],
+  });
+
+export const HarnessDocumentApprovalDecisionSchema = DocumentApprovalDecisionSchema.omit({
+  run_id: true,
+});
+
+export const HarnessApprovalDecisionSchema = z.union([
+  HarnessTaskApprovalDecisionSchema,
+  HarnessDocumentApprovalDecisionSchema,
+  BrowserApprovalDecisionSchema,
+  DesktopApprovalDecisionSchema,
+]);
+
+export const HarnessR3ContextStartSchema = z
+  .object({
+    protocol: z.literal(HARNESS_CONTEXT_PROTOCOL_VERSION),
+    type: z.literal('start'),
+    mode: z.literal('measure_only').optional(),
+    trusted_context: TrustedExecutionContextSchema.nullable(),
+    r3_context: z
+      .union([HarnessR3ContextSchema, z.object({ compact_summary: r3Summary }).strict()])
+      .nullable(),
+    compact_preview: z
+      .object({
+        summary: r3Summary,
+        used_tokens: safe,
+      })
+      .strict()
+      .optional(),
+    auto_compact: z
+      .object({
+        window_tokens: positive,
+        trigger_ratio: z.number().finite().positive().max(1),
+        input_reserve: positive,
+        output_reserve: positive,
+        continuation_tokens: positive,
+        continuation_iterations: positive,
+      })
+      .strict()
+      .optional(),
+    tools: z.array(HarnessToolSchema).max(64),
+    context_policy: ContextPolicySchema,
+    budget: z.object({ max_iterations: positive, max_tokens: positive }).strict(),
+    snapshot: HarnessR3SnapshotSchema.nullable(),
+    observations: z.array(HarnessObservationSchema).max(64),
+    approval: HarnessApprovalDecisionSchema.nullable(),
+    workspace: workspaceSummarySchema.nullable().optional(),
+  })
+  .strict()
+  .superRefine((start, ctx) => {
+    const supplied = start.r3_context;
+    const full = supplied && 'manifest' in supplied ? supplied : null;
+    const replacement = supplied !== null && full === null;
+    const current = full ?? start.snapshot?.context;
+    if (
+      replacement &&
+      (!start.snapshot || start.snapshot.waiting || start.approval || start.mode)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'compact summary requires an unblocked v4 continuation',
+      });
+    }
+    if (start.auto_compact && (start.mode || current?.input.type !== 'user')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'automatic compact requires an execution with user input',
+      });
+    }
+    if (
+      start.mode === 'measure_only' &&
+      (!start.snapshot || start.snapshot.waiting !== null || start.approval !== null)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'measurement requires an unblocked v4 snapshot',
+      });
+    }
+    if (start.compact_preview) {
+      if (start.mode !== 'measure_only' || start.r3_context !== null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            'compact preview requires measure_only and derives its context from the snapshot',
+        });
+      }
+    } else if (!start.r3_context && (!start.snapshot || start.mode)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'current context is required' });
+    }
+    if (!current) return;
+    if (current.input.type === 'compact_control') {
+      if (start.trusted_context !== null || start.tools.length > 0 || start.approval !== null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'compact_control start cannot hold trusted delegation authority or tools',
+        });
+      }
+    } else if (start.trusted_context === null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'user input start requires trusted_context',
+      });
+    }
+    if (
+      start.trusted_context &&
+      current.input.type === 'user' &&
+      start.trusted_context.input_message_id !== current.input.message_id
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'trusted input does not match current input',
+      });
+    }
+    if (
+      start.snapshot &&
+      (JSON.stringify(start.snapshot.original_manifest) !== JSON.stringify(current.manifest) ||
+        JSON.stringify(start.snapshot.context.input) !== JSON.stringify(current.input))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'resume must retain original manifest and input',
+      });
+    }
+    if (start.snapshot && full) {
+      const previous = start.snapshot.context;
+      const covered = new Set(current.summary?.message_ids ?? []);
+      if (previous.summary?.message_ids.some((id) => !covered.has(id))) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'summary coverage cannot retreat' });
+      }
+      const priorMessages = new Map(
+        previous.messages.map((message) => [message.message_id, message]),
+      );
+      for (const message of current.messages) {
+        const prior = priorMessages.get(message.message_id);
+        if (!prior || prior.role !== message.role || prior.content !== message.content) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'uncovered history changed' });
+        }
+      }
+      if (
+        previous.summary &&
+        current.summary &&
+        previous.summary.id === current.summary.id &&
+        JSON.stringify(previous.summary) !== JSON.stringify(current.summary)
+      ) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'immutable summary changed' });
+      }
+    }
+  });
+
+export type HarnessUsage = z.infer<typeof HarnessUsageSchema>;
+export type HarnessR3Context = z.infer<typeof HarnessR3ContextSchema>;
+export type HarnessR3Snapshot = z.infer<typeof HarnessR3SnapshotSchema>;
+export type HarnessR3ContextStart = z.infer<typeof HarnessR3ContextStartSchema>;
+export type HarnessTool = z.infer<typeof HarnessToolSchema>;
+export type HarnessModelMessage = z.infer<typeof HarnessModelMessageSchema>;
+export type HarnessModelInput = z.infer<typeof HarnessModelInputSchema>;
+export type HarnessModelReply = z.infer<typeof HarnessModelReplySchema>;
+export type HarnessApprovalDecision = z.infer<typeof HarnessApprovalDecisionSchema>;
+export type ContextPolicy = z.infer<typeof ContextPolicySchema>;
+export type HarnessContextMeasurement = z.infer<typeof HarnessContextMeasurementSchema>;
+export type HarnessModelStep = z.infer<typeof HarnessModelStepSchema>;
+export type HarnessObservation = z.infer<typeof HarnessObservationSchema>;

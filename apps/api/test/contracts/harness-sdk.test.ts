@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { allowsParallelReads } from '../../src/agent/tools/parallel-reads.js';
 import { createServer, type Server } from 'node:http';
 import { z } from 'zod';
-import { HarnessModelMessageSchema } from '@along/contracts';
+import { HarnessModelMessageSchema } from '../../src/platform/harness-contracts';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import {
   createUserModelTransport,

@@ -74,13 +74,7 @@ export const authAuthenticatedSchema = z
   })
   .strict();
 export const authSignedOutSchema = z.object({ signed_out: z.literal(true) }).strict();
-export type AuthInitializeInput = z.infer<typeof authInitializeSchema>;
-export type AuthClaimInput = z.infer<typeof authClaimSchema>;
-export type AuthSignInInput = z.infer<typeof authSignInSchema>;
-export type AuthSignOutInput = z.infer<typeof authSignOutSchema>;
 export type AuthStatus = z.infer<typeof authStatusSchema>;
-export type AuthAuthenticated = z.infer<typeof authAuthenticatedSchema>;
-export type AuthSignedOut = z.infer<typeof authSignedOutSchema>;
 
 const token = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const currentPassword = { current_password: password };
@@ -244,17 +238,3 @@ export type InvitationView = z.infer<typeof InvitationViewSchema>;
 export type AccountView = z.infer<typeof AccountViewSchema>;
 export type SessionView = z.infer<typeof SessionViewSchema>;
 export type ManagedAccountView = z.infer<typeof ManagedAccountViewSchema>;
-export type AuthContactRequestInput = z.infer<typeof authContactRequestSchema>;
-export type AuthContactVerifyInput = z.infer<typeof authContactVerifySchema>;
-export type AuthInvitationCreateInput = z.infer<typeof authInvitationCreateSchema>;
-export type AuthInvitationResendInput = z.infer<typeof authInvitationResendSchema>;
-export type AuthInvitationRevokeInput = z.infer<typeof authInvitationRevokeSchema>;
-export type AuthInvitationAcceptInput = z.infer<typeof authInvitationAcceptSchema>;
-export type AuthPasswordForgotInput = z.infer<typeof authPasswordForgotSchema>;
-export type AuthPasswordResetInput = z.infer<typeof authPasswordResetSchema>;
-export type AuthPasswordChangeInput = z.infer<typeof authPasswordChangeSchema>;
-export type AuthSessionRevokeInput = z.infer<typeof authSessionRevokeSchema>;
-export type AuthSessionsRevokeInput = z.infer<typeof authSessionsRevokeSchema>;
-export type AuthDisableUserInput = z.infer<typeof authDisableUserSchema>;
-export type AuthDeletionRequestInput = z.infer<typeof authDeletionRequestSchema>;
-export type AuthListQuery = z.infer<typeof authListQuerySchema>;

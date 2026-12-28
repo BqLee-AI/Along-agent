@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import type { HarnessApprovalDecision } from '@along/contracts';
+import type { HarnessApprovalDecision } from '../../platform/harness-contracts';
 import { stateConflict } from '../../platform/errors.js';
 import { readDocumentApprovalDecision } from '../../features/approvals/public.js';
 import { readBrowserApprovalDecision } from '../../features/conversations/public.js';

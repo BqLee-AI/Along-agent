@@ -1,5 +1,8 @@
 import type { Pool, PoolClient } from 'pg';
-import type { HarnessApprovalDecision, HarnessR3ContextStart } from '@along/contracts';
+import type {
+  HarnessApprovalDecision,
+  HarnessR3ContextStart,
+} from '../../platform/harness-contracts';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import type { LockedRun } from '../../features/conversations/public.js';
 import type {

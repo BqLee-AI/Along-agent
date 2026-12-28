@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type ServerResponse } from 'node:http';
-import type { HarnessModelMessage } from '@along/contracts';
+import type { HarnessModelMessage } from '../../src/platform/harness-contracts';
 import type { HarnessServices } from '../../src/agent/execution/contracts.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { executeRun } from '../../src/agent/run/execute-turn.js';

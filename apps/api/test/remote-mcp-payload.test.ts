@@ -3,7 +3,7 @@ import {
   HarnessToolPayloadSchema,
   LearnDocsSearchPayloadSchema,
   type LearnDocsSearchPayload,
-} from '../src/index.js';
+} from '../src/platform/harness-contracts';
 
 const url = 'https://learn.microsoft.com/en-us/azure/';
 const item = { title: 'Azure 数据库', url, content: 'Public search excerpt.' };

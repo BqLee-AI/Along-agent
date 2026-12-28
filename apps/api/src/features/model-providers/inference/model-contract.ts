@@ -4,7 +4,7 @@ import type {
   HarnessModelInput,
   HarnessModelStep,
   HarnessTool,
-} from '@along/contracts';
+} from '../../../platform/harness-contracts';
 import type { AuthorizeDispatch } from '../outbound/outbound.js';
 import type { ReportedModelUsage } from './model-stream.js';
 

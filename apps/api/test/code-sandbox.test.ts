@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
+import { SandboxRunInputSchema } from '@along/contracts';
 import {
   HARNESS_MAX_FRAME_BYTES,
   HARNESS_MAX_MULTIMODAL_HTTP_BYTES,
-  SandboxRunInputSchema,
   type ContextPolicy,
-} from '@along/contracts';
+} from '../src/platform/harness-contracts';
 import { PNG } from 'pngjs';
 import { validateSandboxArtifact } from '../src/features/conversations/artifacts/validate.js';
 import { uploadSchema } from '../src/features/storage/public.js';

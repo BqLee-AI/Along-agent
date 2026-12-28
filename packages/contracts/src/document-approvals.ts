@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 const Id = z.string().uuid();
 const Version = z.string().regex(/^[0-9a-f]{64}$/);
-export const DocumentApprovalStateSchema = z.enum(['pending', 'approved', 'rejected']);
+const DocumentApprovalStateSchema = z.enum(['pending', 'approved', 'rejected']);
 export const DocumentApprovalReceiptSchema = z
   .object({
     kind: z.literal('document_replace'),
@@ -34,7 +34,7 @@ export const DocumentApprovalDecisionSchema = z
   .strict();
 export type DocumentApprovalDecision = z.infer<typeof DocumentApprovalDecisionSchema>;
 
-export const DocumentApprovalEffectSchema = z
+const DocumentApprovalEffectSchema = z
   .object({
     status: z.enum([
       'not_started',

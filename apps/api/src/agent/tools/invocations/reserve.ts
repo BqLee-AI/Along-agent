@@ -1,9 +1,6 @@
-import {
-  DesktopUseActionSchema,
-  MAX_PARALLEL_READ_CALLS,
-  SandboxRunInputSchema,
-  type DesktopActionPayload,
-} from '@along/contracts';
+import { SandboxRunInputSchema, type DesktopActionPayload } from '@along/contracts';
+import { MAX_PARALLEL_READ_CALLS } from '../../../platform/harness-contracts';
+import { DesktopUseActionSchema } from '../../../platform/desktop-tool-contracts';
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import {

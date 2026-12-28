@@ -2,7 +2,7 @@ import {
   HARNESS_MAX_FRAME_BYTES,
   HarnessContextMeasurementSchema,
   type ContextPolicy,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import type {
   ModelStepTransport,
   ModelContextMeasurement,

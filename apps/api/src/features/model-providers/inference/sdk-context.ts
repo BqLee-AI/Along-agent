@@ -5,7 +5,7 @@ import {
   type ContextPolicy,
   type HarnessContextMeasurement,
   type HarnessTool,
-} from '@along/contracts';
+} from '../../../platform/harness-contracts';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { LanguageModelV2, LanguageModelV2CallOptions } from '@ai-sdk/provider';
 import type {

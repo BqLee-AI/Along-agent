@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test';
 import type { z } from 'zod';
-import { HarnessModelInputSchema, HarnessR3ContextStartSchema } from '../src/harness.js';
+import {
+  HarnessModelInputSchema,
+  HarnessR3ContextStartSchema,
+} from '../src/platform/harness-contracts';
 
 const input = {
   messages: [{ role: 'user', content: 'Full frozen input' }],

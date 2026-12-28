@@ -7,7 +7,7 @@ const wall = z
   .refine((v) => date.safeParse(v.slice(0, 10)).success);
 const positive = z.number().int().positive().safe();
 const fold = z.enum(['first', 'second']);
-export const RecurringRuleSchema = z
+const RecurringRuleSchema = z
   .strictObject({
     start_local_date: date,
     time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),

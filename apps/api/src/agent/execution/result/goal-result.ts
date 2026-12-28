@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
-import { GoalResultSchema, HarnessToolResultSchema, type GoalResult } from '@along/contracts';
+import { GoalResultSchema, type GoalResult } from '@along/contracts';
+import { HarnessToolResultSchema } from '../../../platform/harness-contracts';
 
 export type ExternalActionProposalKind = 'email_send' | 'feishu_calendar_upsert';
 

@@ -2,7 +2,7 @@ import {
   HARNESS_MAX_FRAME_BYTES,
   type HarnessModelReply,
   type HarnessModelStep,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import { ApplicationError } from '../../platform/errors.js';
 import type { HarnessSessionOperations } from './session.js';
 

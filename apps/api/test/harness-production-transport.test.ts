@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { createServer } from 'node:http';
-import type { HarnessModelInput } from '@along/contracts';
+import type { HarnessModelInput } from '../src/platform/harness-contracts';
 import { createContextPolicy } from '../src/features/conversations/public.js';
 import { loadHarnessServices } from '../src/bootstrap/harness-services.js';
 import { createUserModelTransport } from '../src/features/model-providers/public.js';

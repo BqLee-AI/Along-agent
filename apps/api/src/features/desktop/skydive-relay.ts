@@ -5,10 +5,10 @@ import {
   DesktopSkydiveStartSchema,
   type DesktopActionPayload,
   type DesktopAgentMessage,
-  type DesktopApprovalReason,
   type DesktopSessionEndResponse,
   type DesktopSkydiveSessionResponse,
 } from '@along/contracts';
+import { type DesktopApprovalReason } from '../../platform/desktop-tool-contracts';
 import { withOwnerTransaction } from '../../db/transaction.js';
 import {
   ApplicationError,

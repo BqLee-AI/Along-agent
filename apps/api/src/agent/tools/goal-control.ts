@@ -1,4 +1,4 @@
-import type { HarnessTool } from '@along/contracts';
+import type { HarnessTool } from '../../platform/harness-contracts';
 const text = { type: 'string', minLength: 1, maxLength: 8192 };
 const object = (properties: Record<string, unknown>, required: string[]) => ({
   type: 'object',

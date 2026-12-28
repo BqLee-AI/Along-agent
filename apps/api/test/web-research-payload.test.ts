@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { HarnessToolPayloadSchema } from '../src/harness.js';
+import { HarnessToolPayloadSchema } from '../src/platform/harness-contracts';
 
 const invocation = '325929e0-907f-4237-bc56-3a011e5fffad';
 const candidates = Array.from({ length: 10 }, (_, i) => ({

@@ -2,12 +2,14 @@
 // to the gateway in schemas.ts; shared tool IDs and enums belong to contracts.ts.
 import {
   CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
-  HarnessToolSchema,
   REMOTE_MCP_MAX_BOUND_TOOLS_PER_BOT,
-  WebResearchPurposeSchema,
   type FrozenMcpTool,
-  type HarnessTool,
 } from '@along/contracts';
+import {
+  HarnessToolSchema,
+  WebResearchPurposeSchema,
+  type HarnessTool,
+} from '../../platform/harness-contracts';
 import { ApplicationError } from '../../platform/errors.js';
 import { canPaginateTaskList, TASK_STATES } from './contracts.js';
 import { GOAL_CONTROL_TOOL } from './goal-control.js';

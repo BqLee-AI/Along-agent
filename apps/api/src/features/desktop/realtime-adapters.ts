@@ -1,9 +1,9 @@
 import {
   DesktopOverlayPrimitiveSchema,
-  DesktopUseActionSchema,
   type DesktopActionPayload,
   type DesktopOverlayPrimitive,
 } from '@along/contracts';
+import { DesktopUseActionSchema } from '../../platform/desktop-tool-contracts';
 import { extractDesktopStepHints, toDesktopActionPayload } from './sessions.js';
 
 export type RealtimeProtocolKind = 'openai_realtime_ws' | 'gemini_live_ws';

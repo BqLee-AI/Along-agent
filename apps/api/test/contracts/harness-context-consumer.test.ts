@@ -10,15 +10,17 @@ import {
   DocumentApprovalActionResultSchema,
   DocumentApprovalDetailSchema,
   EnvelopeSchema,
+  workspaceResultSchema,
+  type WorkspaceResult,
+} from '@along/contracts';
+import {
   HarnessApprovalDecisionSchema,
   HarnessModelMessageSchema,
   HarnessObservationSchema,
   HarnessR3SnapshotSchema,
-  workspaceResultSchema,
   HarnessToolResultSchema,
   type HarnessModelReply,
-  type WorkspaceResult,
-} from '@along/contracts';
+} from '../../src/platform/harness-contracts';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
 import {

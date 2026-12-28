@@ -9,7 +9,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { HarnessR3Snapshot } from '@along/contracts';
+import type { HarnessR3Snapshot } from '../../src/platform/harness-contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';

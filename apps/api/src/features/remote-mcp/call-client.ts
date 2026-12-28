@@ -2,7 +2,7 @@ import {
   REMOTE_MCP_MAX_TEXT_BYTES,
   RemoteMcpResultPayloadSchema,
   type RemoteMcpResultPayload,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import { Client, ProtocolError, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import {
   OutboundError,

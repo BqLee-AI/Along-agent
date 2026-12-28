@@ -9,19 +9,21 @@ import {
   DocumentApprovalDetailSchema,
   DocumentApprovalReceiptSchema,
   EnvelopeSchema,
-  HarnessApprovalDecisionSchema,
-  HarnessModelMessageSchema,
-  HarnessObservationSchema,
   RunViewSchema,
   TrustedExecutionContextSchema,
   workspaceResultSchema,
 } from '@along/contracts';
+import {
+  HarnessApprovalDecisionSchema,
+  HarnessModelMessageSchema,
+  HarnessObservationSchema,
+} from '../../src/platform/harness-contracts';
 import type {
   DocumentApprovalActionResult,
   DocumentApprovalDetail,
-  HarnessModelReply,
   RunView,
 } from '@along/contracts';
+import type { HarnessModelReply } from '../../src/platform/harness-contracts';
 import { ThreadEventSchema } from '@along/stream-protocol';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { handleRequest } from './http-app.js';

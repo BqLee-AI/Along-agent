@@ -5,7 +5,7 @@ import {
   type HarnessContextMeasurement,
   type HarnessObservation,
   type HarnessR3ContextStart,
-} from '@along/contracts';
+} from '../src/platform/harness-contracts';
 import {
   RuntimeContext,
   modelObservationView,

@@ -28,13 +28,13 @@ const boundedUtf8 = (max: number) =>
       message: `expected at most ${max} UTF-8 bytes of Unicode text`,
     });
 
-export const AttachmentKindSchema = z.enum(['image', 'pdf', 'xlsx', 'docx', 'csv']);
+const AttachmentKindSchema = z.enum(['image', 'pdf', 'xlsx', 'docx', 'csv']);
 export type AttachmentKind = z.infer<typeof AttachmentKindSchema>;
 
 export const DocumentAttachmentKindSchema = z.enum(['pdf', 'xlsx', 'docx', 'csv']);
 export type DocumentAttachmentKind = z.infer<typeof DocumentAttachmentKindSchema>;
 
-export const AttachmentParseStatusSchema = z.enum([
+const AttachmentParseStatusSchema = z.enum([
   'ready',
   'no_extractable_text',
   'failed',
@@ -42,7 +42,7 @@ export const AttachmentParseStatusSchema = z.enum([
 ]);
 export type AttachmentParseStatus = z.infer<typeof AttachmentParseStatusSchema>;
 
-export const AttachmentSheetSummarySchema = z
+const AttachmentSheetSummarySchema = z
   .object({
     name: boundedUtf8(256),
     rows: safe,
@@ -179,7 +179,6 @@ export const AttachmentSliceCoverageSchema = z.discriminatedUnion('unit', [
     .strict(),
   z.object({ unit: z.literal('none') }).strict(),
 ]);
-export type AttachmentSliceCoverage = z.infer<typeof AttachmentSliceCoverageSchema>;
 
 /**
  * Canonical UTF-8 byte length of an accepted `read_attachment_slice` tool result.
