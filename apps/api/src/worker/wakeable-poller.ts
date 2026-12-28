@@ -35,6 +35,8 @@ export interface WakeablePollerOptions {
   minDelayMs?: number;
   backlogDelayMs?: number;
   errorRetryMs?: number;
+  /** Delay before the first tick (default 0ms for immediate startup catch-up). */
+  initialDelayMs?: number;
   /** Keep Node/Bun event loop alive while timer is armed (true for worker-only processes). */
   keepAlive?: boolean;
   onError?: (error: unknown) => void;
@@ -159,8 +161,8 @@ export function startWakeablePoller(options: WakeablePollerOptions): WakeablePol
     }
   }
 
-  // Run an initial catch-up tick immediately on startup so pre-existing due work is not delayed.
-  scheduleIn(0);
+  // Run an initial catch-up tick immediately unless caller requested a deferred start.
+  scheduleIn(options.initialDelayMs ?? 0);
 
   return {
     wake,
@@ -178,6 +180,61 @@ export function startWakeablePoller(options: WakeablePollerOptions): WakeablePol
     },
     get completedTicks() {
       return completedTicks;
+    },
+  };
+}
+
+export interface PollerGroup {
+  add(handle: WakeablePollerHandle): WakeablePollerHandle;
+  addPoller(options: WakeablePollerOptions): WakeablePollerHandle;
+  stop(): Promise<void>;
+}
+
+/** Manages a set of background wakeable pollers with unified idempotent shutdown. */
+export function createPollerGroup(): PollerGroup {
+  const pollers: WakeablePollerHandle[] = [];
+  let stopping: Promise<void> | null = null;
+  return {
+    add(handle) {
+      pollers.push(handle);
+      return handle;
+    },
+    addPoller(options) {
+      const handle = startWakeablePoller(options);
+      pollers.push(handle);
+      return handle;
+    },
+    stop() {
+      stopping ??= Promise.all(pollers.map((poller) => poller.stop())).then(() => undefined);
+      return stopping;
+    },
+  };
+}
+
+export interface BackgroundTaskRunner {
+  trigger(): void;
+  drain(): Promise<void>;
+}
+
+/** Single-flight fire-and-forget runner for slow decoupled background execution (with drain on stop). */
+export function createBackgroundTaskRunner(
+  run: () => Promise<unknown>,
+  onError: (error: unknown) => void,
+): BackgroundTaskRunner {
+  let active: Promise<void> | undefined;
+  return {
+    trigger() {
+      active ??= runWithoutDbOwner(run)
+        .then(
+          () => undefined,
+          (error: unknown) => onError(error),
+        )
+        .finally(() => {
+          active = undefined;
+        });
+    },
+    async drain() {
+      await active;
     },
   };
 }

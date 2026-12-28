@@ -7,7 +7,7 @@ import type { AppDeps } from '../http/contracts.js';
 import { serve } from '../http/server.js';
 import { createRunDriver, type RunDriver } from '../agent/execution/driver/driver.js';
 import { runFollowupTick } from '../worker/followups.js';
-import { startWakeablePoller } from '../worker/wakeable-poller.js';
+import { createBackgroundTaskRunner, startWakeablePoller } from '../worker/wakeable-poller.js';
 import { loadHarnessServices } from './harness-services.js';
 import { processBotOpenings } from '../features/bots/opening.js';
 import { conversationMemorySources } from '../features/conversations/public.js';
@@ -240,27 +240,32 @@ export async function startApplication(
         subscribeFollowupWake: runDriver ? (onWake) => runDriver.onSlotReleased(onWake) : undefined,
       });
       if (pool && officeLearning) {
-        let standingExecution: Promise<void> | undefined;
-        let externalActionExecution: Promise<void> | undefined;
         const externalActions = createExternalActionWorker({
           pool,
           config: background.externalActionConfig,
         });
+        const externalActionRunner = createBackgroundTaskRunner(
+          () => externalActions.tick(),
+          (error) =>
+            console.error('[worker] external action execution failed', {
+              kind: error instanceof Error ? error.name : 'UNKNOWN',
+            }),
+        );
+        const standingExecutionRunner = standingTasks
+          ? createBackgroundTaskRunner(
+              () => standingTasks.tick(),
+              (error) =>
+                console.error('[worker] standing execution failed', {
+                  kind: error instanceof Error ? error.name : 'UNKNOWN',
+                }),
+            )
+          : null;
         const stopPhases = startAccountWork([
           {
             name: 'external-actions',
             async run() {
               // External I/O must not hold up unrelated account phases.
-              externalActionExecution ??= externalActions
-                .tick()
-                .catch((error: unknown) =>
-                  console.error('[worker] external action execution failed', {
-                    kind: error instanceof Error ? error.name : 'UNKNOWN',
-                  }),
-                )
-                .finally(() => {
-                  externalActionExecution = undefined;
-                });
+              externalActionRunner.trigger();
             },
           },
           { name: 'office-learning', run: () => officeLearning.runDue() },
@@ -271,7 +276,7 @@ export async function startApplication(
           ...(proactiveService
             ? [{ name: 'proactive-service', run: () => proactiveService.tick() }]
             : []),
-          ...(standingTasks
+          ...(standingTasks && standingExecutionRunner
             ? [
                 {
                   name: 'standing-tasks',
@@ -279,16 +284,7 @@ export async function startApplication(
                     await standingTasks.tickSchedule();
                     // Keep admitting on each poll while an earlier batch is in
                     // model I/O. Start execution only after this poll's admission.
-                    standingExecution ??= standingTasks
-                      .tick()
-                      .catch((error: unknown) =>
-                        console.error('[worker] standing execution failed', {
-                          kind: error instanceof Error ? error.name : 'UNKNOWN',
-                        }),
-                      )
-                      .finally(() => {
-                        standingExecution = undefined;
-                      });
+                    standingExecutionRunner.trigger();
                   },
                 },
                 { name: 'standing-task-delivery', run: () => standingTasks.tickDelivery() },
@@ -298,7 +294,7 @@ export async function startApplication(
         stopAccountWork = async () => {
           externalActions.stop();
           await stopPhases();
-          await Promise.all([standingExecution, externalActionExecution]);
+          await Promise.all([externalActionRunner.drain(), standingExecutionRunner?.drain()]);
         };
         // Event-driven bot openings: wakes immediately on Bot creation / immediate retry
         // via PG NOTIFY and tracks nearest lease/backoff `available_at` with 15s idle fallback.
