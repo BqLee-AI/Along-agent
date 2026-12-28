@@ -1,6 +1,12 @@
 import { Window } from 'happy-dom';
-import { act, type ReactElement } from 'react';
+import { act, createElement, type ReactElement, type ReactNode } from 'react';
 import type { Root } from 'react-dom/client';
+import { notifyManager, type QueryClient } from '@tanstack/react-query';
+import { AppQueryProvider, createAppQueryClient } from '../../src/shared/http/query-client';
+
+// Flush React Query notifications as microtasks in unit tests so `await act(...)`
+// deterministically observes settled query states without arbitrary macrotask sleeps.
+notifyManager.setScheduler((callback) => queueMicrotask(callback));
 
 export type TestFetch = (
   input: RequestInfo | URL,
@@ -75,6 +81,7 @@ export function createDomHarness(): TestDomHarness {
   const originalGlobals = new Map<string, PropertyDescriptor | undefined>();
   const windows: Window[] = [];
   const roots: Root[] = [];
+  const queryClients: QueryClient[] = [];
   let currentWindow: Window | undefined;
 
   function setGlobal(key: string, value: unknown) {
@@ -125,8 +132,20 @@ export function createDomHarness(): TestDomHarness {
     if (!existing && !container.isConnected) {
       globalThis.document.body.append(container);
     }
-    const root = createRoot(container);
+    const rawRoot = createRoot(container);
+    const queryClient = createAppQueryClient({ gcTime: 0 });
+    const wrap = (node: ReactNode) =>
+      createElement(AppQueryProvider, { client: queryClient }, node);
+    const root: Root = {
+      render(children) {
+        rawRoot.render(wrap(children));
+      },
+      unmount() {
+        rawRoot.unmount();
+      },
+    };
     roots.push(root);
+    queryClients.push(queryClient);
     await act(async () => {
       root.render(element);
     });
@@ -143,6 +162,9 @@ export function createDomHarness(): TestDomHarness {
       } catch (error) {
         if (firstError === undefined) firstError = error;
       }
+    }
+    for (const client of queryClients.splice(0).reverse()) {
+      client.clear();
     }
     if (firstError !== undefined) throw firstError;
   }

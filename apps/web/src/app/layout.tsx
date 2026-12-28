@@ -4,6 +4,7 @@ import { Suspense } from 'react';
 import type { ReactNode } from 'react';
 import './globals.css';
 import { AppShell } from '@/shell/view/app-shell';
+import { AppQueryProvider } from '@/shared/http/query-client';
 import { AppTheme } from '@/shared/ui/app-theme';
 import { parseThemeMode, THEME_COOKIE } from '@/shared/ui/theme-mode';
 import { apiGet } from '@/shared/http/server';
@@ -32,24 +33,26 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           >
             跳到主要内容
           </a>
-          <Suspense
-            fallback={
-              <div
-                className="flex min-h-dvh items-center justify-center text-sm text-secondary-foreground"
-                role="status"
-              >
-                正在读取工作区…
-              </div>
-            }
-          >
-            <AppShell
-              ownerId={identity.ok ? identity.data.user.id : null}
-              displayName={displayName}
-              userAvatar={avatar}
+          <AppQueryProvider ownerId={identity.ok ? identity.data.user.id : null}>
+            <Suspense
+              fallback={
+                <div
+                  className="flex min-h-dvh items-center justify-center text-sm text-secondary-foreground"
+                  role="status"
+                >
+                  正在读取工作区…
+                </div>
+              }
             >
-              {children}
-            </AppShell>
-          </Suspense>
+              <AppShell
+                ownerId={identity.ok ? identity.data.user.id : null}
+                displayName={displayName}
+                userAvatar={avatar}
+              >
+                {children}
+              </AppShell>
+            </Suspense>
+          </AppQueryProvider>
         </AppTheme>
       </body>
     </html>

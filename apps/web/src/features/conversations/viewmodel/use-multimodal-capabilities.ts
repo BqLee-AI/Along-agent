@@ -1,10 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { ProviderListSchema, type ModelSelection } from '@along/contracts';
-import { readEnvelope } from '@/shared/http/client';
-import { api } from '@/shared/http/eden';
-import { MeSchema } from '@/shared/session/identity';
+import type { ModelSelection } from '@along/contracts';
+import { queryKeys, useAppQuery } from '@/shared/http/query-client';
+import { readMeFlags, readModelProviders } from '@/shared/http/read-queries';
 import { resolveModelImageInput } from '@/features/model-settings/model/model-readiness';
 
 export interface MultimodalCapabilities {
@@ -21,46 +19,24 @@ export function useMultimodalCapabilities(
   botModelSelection: ModelSelection | null | undefined,
   enabled = true,
 ): MultimodalCapabilities {
-  const [storageEnabled, setStorageEnabled] = useState(false);
-  const [modelImageInput, setModelImageInput] = useState<boolean | null>(null);
-  const selectionKey = botModelSelection
-    ? `${botModelSelection.provider_id}:${botModelSelection.model_id}`
-    : '';
+  const meQuery = useAppQuery({
+    queryKey: queryKeys.meFlags,
+    queryFn: ({ signal }) => readMeFlags(signal),
+    enabled,
+    staleTime: 60_000,
+  });
+  const providersQuery = useAppQuery({
+    queryKey: queryKeys.modelProviders,
+    queryFn: ({ signal }) => readModelProviders(signal),
+    enabled,
+    staleTime: 60_000,
+  });
 
-  useEffect(() => {
-    if (!enabled) {
-      setStorageEnabled(false);
-      setModelImageInput(null);
-      return;
-    }
-    const controller = new AbortController();
-    async function read() {
-      const [meResult, providersResult] = await Promise.allSettled([
-        api.api.v1.me
-          .get({ fetch: { signal: controller.signal } })
-          .then(async (res) => MeSchema.parse(await readEnvelope(res))),
-        api.api.v1['model-providers']
-          .get({ fetch: { signal: controller.signal } })
-          .then(async (res) => ProviderListSchema.parse(await readEnvelope(res))),
-      ]);
-      if (controller.signal.aborted) return;
-      if (meResult.status === 'fulfilled') {
-        setStorageEnabled(meResult.value.storage_enabled === true);
-      } else {
-        setStorageEnabled(false);
-      }
-      if (providersResult.status === 'fulfilled') {
-        setModelImageInput(
-          resolveModelImageInput(providersResult.value, botModelSelection ?? null),
-        );
-      } else {
-        setModelImageInput(null);
-      }
-    }
-    void read();
-    return () => controller.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, selectionKey]);
-
-  return { storageEnabled: enabled && storageEnabled, modelImageInput };
+  return {
+    storageEnabled: enabled && meQuery.data?.storage_enabled === true,
+    modelImageInput:
+      enabled && providersQuery.data
+        ? resolveModelImageInput(providersQuery.data, botModelSelection ?? null)
+        : null,
+  };
 }

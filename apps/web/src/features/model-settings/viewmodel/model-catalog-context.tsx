@@ -1,7 +1,8 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext } from 'react';
 import type { ReactNode } from 'react';
+import { queryKeys, useAppQuery, useAppQueryClient } from '@/shared/http/query-client';
 import { listModelProviders } from '../model/http-gateway';
 import type { ModelCatalogSnapshot } from '../model/model-catalog';
 
@@ -17,43 +18,47 @@ const ModelCatalogContext = createContext<Catalog | null>(null);
 const emptySnapshot: ModelCatalogSnapshot = { items: [], default_selection: null };
 
 export function ModelCatalogProvider({ children }: { children: ReactNode }) {
-  const [snapshot, setSnapshot] = useState<ModelCatalogSnapshot>(emptySnapshot);
-  const [state, setState] = useState<Catalog['state']>('loading');
-  const [error, setError] = useState<string | null>(null);
-  const generation = useRef(0);
-  const mounted = useRef(false);
+  const queryClient = useAppQueryClient();
+  const query = useAppQuery(
+    {
+      queryKey: queryKeys.modelProviders,
+      queryFn: () => listModelProviders(),
+    },
+    queryClient,
+  );
+
   const refresh = useCallback(async () => {
-    if (!mounted.current) return;
-    const request = ++generation.current;
-    setState('loading');
-    setError(null);
-    try {
-      const data = await listModelProviders();
-      if (!mounted.current || request !== generation.current) return;
-      setSnapshot(data);
-      setState('ready');
-    } catch (failure) {
-      if (!mounted.current || request !== generation.current) return;
-      setState('error');
-      setError(failure instanceof Error ? failure.message : '模型列表读取失败。');
-    }
-  }, []);
-  const update = useCallback((change: (current: ModelCatalogSnapshot) => ModelCatalogSnapshot) => {
-    generation.current++;
-    setSnapshot(change);
-    setState('ready');
-    setError(null);
-  }, []);
-  useEffect(() => {
-    mounted.current = true;
-    void refresh();
-    return () => {
-      mounted.current = false;
-      generation.current++;
-    };
-  }, [refresh]);
+    await query.refetch();
+  }, [query.refetch]);
+
+  const update = useCallback(
+    (change: (current: ModelCatalogSnapshot) => ModelCatalogSnapshot) => {
+      void queryClient.cancelQueries({ queryKey: queryKeys.modelProviders });
+      queryClient.setQueryData<ModelCatalogSnapshot>(queryKeys.modelProviders, (prev) =>
+        change(prev ?? emptySnapshot),
+      );
+    },
+    [queryClient],
+  );
+
+  const state: Catalog['state'] =
+    query.isPending || query.isRefetching ? 'loading' : query.isError ? 'error' : 'ready';
+  const error = query.isError
+    ? query.error instanceof Error
+      ? query.error.message
+      : '模型列表读取失败。'
+    : null;
+
   return (
-    <ModelCatalogContext value={{ snapshot, state, error, refresh, update }}>
+    <ModelCatalogContext
+      value={{
+        snapshot: query.data ?? emptySnapshot,
+        state,
+        error,
+        refresh,
+        update,
+      }}
+    >
       {children}
     </ModelCatalogContext>
   );
