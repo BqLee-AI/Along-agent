@@ -670,11 +670,13 @@ defineNativeSuite('production native streaming, turns, and browser boundaries', 
           const releasing = post(browserPath, decision, headers);
           try {
             await releaseReceived.promise;
-            // Only the live private-release transaction in this isolated schema
+            // Only the live private-release transaction in this isolated database
             // holds the Run table's row-share lock. Kill exactly its backend.
             const { rows } = await ctx.database.pool.query<{ pid: number }>(
-              `SELECT DISTINCT pid FROM pg_locks WHERE relation='agent_runs'::regclass
-                 AND mode='RowShareLock' AND granted AND pid<>pg_backend_pid()`,
+              `SELECT DISTINCT pid FROM pg_locks
+                WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                  AND relation = 'agent_runs'::regclass
+                  AND mode = 'RowShareLock' AND granted AND pid <> pg_backend_pid()`,
             );
             expect(rows).toHaveLength(1);
             await ctx.database.pool.query('SELECT pg_terminate_backend($1)', [rows[0]!.pid]);

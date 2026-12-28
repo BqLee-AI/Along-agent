@@ -2079,7 +2079,11 @@ test('P1-6 & P2-02 #13: standing worker isolates standalone email, rolls back on
           approvalLocks = Number(
             (
               await db.pool.query<{ n: string }>(
-                `SELECT count(*)::text AS n FROM pg_locks l JOIN pg_class c ON c.oid=l.relation WHERE c.relname='external_action_approvals' AND l.mode IN ('RowShareLock','RowExclusiveLock','ForUpdate','ShareLock','ExclusiveLock')`,
+                `SELECT count(*)::text AS n FROM pg_locks l
+                  JOIN pg_class c ON c.oid = l.relation
+                 WHERE l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                   AND c.relname = 'external_action_approvals'
+                   AND l.mode IN ('RowShareLock','RowExclusiveLock','ForUpdate','ShareLock','ExclusiveLock')`,
               )
             ).rows[0]?.n ?? 0,
           );
