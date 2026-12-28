@@ -1,23 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { BrowserPipe, readProcessUsage } from './browser-pipe.mjs';
-import {
-  allowedModelKeys,
-  checkWait,
-  click,
-  clip,
-  extractFrame,
-  finishScreenshot,
-  hover,
-  mountScreenshotOverlay,
-  press,
-  resolveElement,
-  scroll,
-  snapshotFrame,
-  viewport,
-} from './browser-dom.mjs';
+import { readFile, stat } from 'node:fs/promises';
 import { HttpError, MAX_DOWNLOAD_BYTES } from './http.mjs';
 import {
   commandText,
@@ -32,12 +14,11 @@ import {
   safeMethods,
 } from './interactive-egress.mjs';
 import { publicUrl } from './public-page.mjs';
+import { launchChromium, readProcessUsage } from './render.mjs';
 
+export const viewport = { width: 1280, height: 800 };
 const leaseMs = 10 * 60_000;
-const defaultMaxSessions = 2;
 const maxProcesses = 32;
-// RssAnon counts the same zygote pages in multiple renderers; even a single
-// blank sandboxed tab can exceed 300 MiB by this measure.
 const maxMemoryKiB = 512 * 1024;
 const maxTabs = 4;
 const maxSites = 24;
@@ -51,58 +32,151 @@ const maxOutbound = 12;
 const maxOutboundQueue = 24;
 const maxModelImageBytes = 800 * 1024;
 const maxHumanImageBytes = 1024 * 1024;
+
+const allowedModelKeys = new Set(
+  'Enter Tab Escape Space ArrowDown ArrowUp ArrowLeft ArrowRight Backspace Delete Home End PageUp PageDown Control+a Meta+a Shift+Tab'.split(
+    ' ',
+  ),
+);
+const resourceTypes = Object.freeze({
+  document: 'Document',
+  stylesheet: 'Stylesheet',
+  image: 'Image',
+  media: 'Media',
+  font: 'Font',
+  script: 'Script',
+  texttrack: 'TextTrack',
+  xhr: 'XHR',
+  fetch: 'Fetch',
+  eventsource: 'EventSource',
+  websocket: 'WebSocket',
+  manifest: 'Manifest',
+  ping: 'Ping',
+  cspviolationreport: 'CSPViolationReport',
+  preflight: 'Preflight',
+});
 const telemetryTypes = new Set(['Ping', 'CSPViolationReport']);
-// Pure analytics/beacon ingestion hosts that must never consume the sole
-// approval slot or pollute user-facing blocked-origin/resource prompts.
 const telemetryHost =
   /(?:^|\.)(?:google-analytics\.com|googletagmanager\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com|clarity\.ms|hotjar\.io|nr-data\.net|browser-intake(?:-us5)?-datadoghq\.(?:com|eu)|ingest(?:\.[a-z0-9-]+)?\.sentry\.io)$|^(?:analytics\.google\.com|api\.segment\.io|cdn\.segment\.com|api2?\.amplitude\.com|api(?:-js)?\.mixpanel\.com|hm\.baidu\.com|bat\.bing\.com|analytics\.tiktok\.com|connect\.facebook\.net)$/iu;
-// Narrow path fallback to unambiguous browser telemetry endpoints on write-like
-// methods so business APIs (e.g. POST /api/collect, GET /analytics/data.json) are never dropped.
 const telemetryPath =
   /(?:^|\/)(?:telemetry|beacon|csp-report|report-uri|cdn-cgi\/rum|_vercel\/(?:insights|speed-insights)\/)(?:\/|$|\.)/iu;
-
-function isTelemetryRequest(url, type, method) {
-  if (telemetryTypes.has(type)) return true;
-  if (type === 'Document') return false;
-  if (telemetryHost.test(url.hostname)) return true;
-  return !safeMethods.has(method) && telemetryPath.test(url.pathname);
-}
+const redactSelector =
+  'input:not([type=button i]):not([type=submit i]):not([type=reset i]):not([type=image i]):not([type=checkbox i]):not([type=radio i]):not([type=hidden i]),textarea,select,[contenteditable]:not([contenteditable=false]),iframe,frame';
+const secretKey =
+  /(?:password|passcode|passwd|credential|csrf|xsrf|otp|token|secret|signature|api.?key|auth|session)/iu;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+const clip = (v, n) => String(v ?? '').slice(0, n);
 const invalid = () => new HttpError(400, 'invalid_request');
 const lost = () => new HttpError(410, 'browser_session_lost');
 const conflict = (code) => new HttpError(409, code);
 const denied = () => new HttpError(403, 'site_not_authorized');
-const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
-const isText = (value, length) => typeof value === 'string' && value.length <= length;
-const json = (value) => JSON.stringify(value);
-const autoAttach = {
-  autoAttach: true,
-  waitForDebuggerOnStart: true,
-  flatten: true,
-  filter: [{ type: 'browser', exclude: true }, { type: 'tab', exclude: true }, {}],
-};
-const attachPages = { ...autoAttach, filter: [{ type: 'page' }] };
-const secretKey =
-  /(?:password|passcode|passwd|credential|csrf|xsrf|otp|token|secret|signature|api.?key|auth|session)/iu;
-const downloadGuid = /^[0-9a-f-]{36}$/u;
+const isObject = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+const isText = (v, max, min = 0) => typeof v === 'string' && v.length >= min && v.length <= max;
+const isInt = (v, min, max) => Number.isSafeInteger(v) && v >= min && v <= max;
+
+const isTelemetryRequest = (url, type, method) =>
+  telemetryTypes.has(type) ||
+  (type !== 'Document' &&
+    (telemetryHost.test(url.hostname) ||
+      (!safeMethods.has(method) && telemetryPath.test(url.pathname))));
 
 function visibleUrl(value, effect = false) {
   try {
     const url = publicUrl(value);
     if (!effect) url.search = '';
-    else if ([...url.searchParams.keys()].some((key) => secretKey.test(key))) return null;
+    else if ([...url.searchParams.keys()].some((k) => secretKey.test(k))) return null;
     return url.href;
   } catch {
     return value === 'about:blank' ? value : null;
   }
 }
 
+function toPlaywrightHeaders(list) {
+  const headers = Object.create(null);
+  for (const { name, value } of list ?? []) {
+    const key = name.toLowerCase();
+    headers[key] =
+      key in headers
+        ? key === 'set-cookie'
+          ? `${headers[key]}\n${value}`
+          : `${headers[key]}, ${value}`
+        : value;
+  }
+  return headers;
+}
+
 function exactKeys(value, required, optional = []) {
   if (
     !isObject(value) ||
-    required.some((key) => !Object.hasOwn(value, key)) ||
-    Object.keys(value).some((key) => !required.includes(key) && !optional.includes(key))
+    required.some((k) => !Object.hasOwn(value, k)) ||
+    Object.keys(value).some((k) => !required.includes(k) && !optional.includes(k))
   )
+    throw invalid();
+}
+
+const batchStepFields = {
+  click: [['ref']],
+  hover: [['ref']],
+  fill: [['ref', 'value']],
+  select: [['ref', 'value']],
+  press: [['key'], ['ref']],
+  scroll: [['direction'], ['ref']],
+};
+const actionFields = {
+  observe: [[], ['screenshot', 'mode', 'max_elements', 'text_offset']],
+  navigate: [['url']],
+  back: [[]],
+  forward: [[]],
+  reload: [[]],
+  tabs: [[]],
+  new_tab: [[], ['url']],
+  switch_tab: [['tab']],
+  close_tab: [['tab']],
+  ...batchStepFields,
+  wait_for: [[], ['text', 'ref_gone', 'timeout_ms']],
+  dialog: [['accept'], ['prompt_text']],
+  extract: [['kind'], ['limit']],
+  batch: [['actions']],
+  wait_for_user: [[]],
+};
+const actionTextLimits = {
+  url: [0, 2048],
+  ref: [1, 80],
+  ref_gone: [1, 80],
+  tab: [1, 36],
+  value: [0, 2000],
+  key: [1, 30],
+  text: [1, 200],
+  prompt_text: [0, 500],
+};
+const actionIntLimits = {
+  max_elements: [1, 140],
+  text_offset: [0, 100_000],
+  timeout_ms: [100, 10_000],
+  limit: [1, 100],
+};
+const actionEnums = {
+  mode: ['full', 'interactive', 'text'],
+  kind: ['tables', 'links', 'lists'],
+  direction: ['up', 'down', 'left', 'right'],
+};
+
+function parseActionStep(action, table) {
+  const type = action?.type;
+  if (!Object.hasOwn(table, type)) throw invalid();
+  const [req, opt] = table[type];
+  exactKeys(action, ['type', ...req], opt);
+  for (const [k, [min, max]] of Object.entries(actionTextLimits))
+    if (Object.hasOwn(action, k) && !isText(action[k], max, min)) throw invalid();
+  for (const [k, [min, max]] of Object.entries(actionIntLimits))
+    if (Object.hasOwn(action, k) && !isInt(action[k], min, max)) throw invalid();
+  for (const [k, vals] of Object.entries(actionEnums))
+    if (Object.hasOwn(action, k) && !vals.includes(action[k])) throw invalid();
+  for (const k of ['screenshot', 'accept'])
+    if (Object.hasOwn(action, k) && typeof action[k] !== 'boolean') throw invalid();
+  if (type === 'press' && !allowedModelKeys.has(action.key)) throw invalid();
+  if (type === 'wait_for' && action.text === undefined && action.ref_gone === undefined)
     throw invalid();
 }
 
@@ -124,18 +198,14 @@ function parseOperation(input) {
   if (!Object.hasOwn(fields, op)) throw invalid();
   if (op === 'grant' && input.scope === 'resources') {
     exactKeys(input, ['sessionId', 'op', 'scope', 'resources']);
-    if (
-      !Array.isArray(input.resources) ||
-      input.resources.length < 1 ||
-      input.resources.length > maxBlockedResources
-    )
+    if (!Array.isArray(input.resources) || !isInt(input.resources.length, 1, maxBlockedResources))
       throw invalid();
     for (const item of input.resources) {
       exactKeys(item, ['origin', 'url']);
       if (!isText(item.origin, 2048) || !isText(item.url, 2048)) throw invalid();
     }
   } else {
-    const optional =
+    const opt =
       op === 'release'
         ? ['human']
         : op === 'deny'
@@ -143,16 +213,11 @@ function parseOperation(input) {
           : op === 'grant' && input.scope === 'resource'
             ? ['resourceUrl']
             : [];
-    exactKeys(input, ['sessionId', 'op', ...fields[op]], optional);
+    exactKeys(input, ['sessionId', 'op', ...fields[op]], opt);
   }
   if (typeof input.sessionId !== 'string' || !uuid.test(input.sessionId)) throw invalid();
   if (op === 'start' && !isText(input.url, 2048)) throw invalid();
-  if (
-    op === 'release' &&
-    (!Number.isSafeInteger(input.dispatchDeadline) ||
-      input.dispatchDeadline <= Date.now() ||
-      input.dispatchDeadline > Date.now() + 2_000)
-  )
+  if (op === 'release' && !isInt(input.dispatchDeadline, Date.now() + 1, Date.now() + 2_000))
     throw invalid();
   if (
     op === 'grant' &&
@@ -162,10 +227,7 @@ function parseOperation(input) {
       (input.scope === 'resource' && !isText(input.resourceUrl, 2048)))
   )
     throw invalid();
-  if (
-    (op === 'human' || op === 'return') &&
-    (!Number.isSafeInteger(input.generation) || input.generation <= 0)
-  )
+  if ((op === 'human' || op === 'return') && !isInt(input.generation, 1, Number.MAX_SAFE_INTEGER))
     throw invalid();
   if (op === 'release' || op === 'deny') {
     if (typeof input.requestId !== 'string' || !uuid.test(input.requestId)) throw invalid();
@@ -175,132 +237,33 @@ function parseOperation(input) {
         throw invalid();
     } else if (input.digest !== undefined) throw invalid();
   }
-  if (op === 'act') parseAction(input.action);
+  if (op === 'act') {
+    parseActionStep(input.action, actionFields);
+    if (input.action.type === 'batch') {
+      if (!Array.isArray(input.action.actions) || !isInt(input.action.actions.length, 1, 4))
+        throw invalid();
+      for (const step of input.action.actions) parseActionStep(step, batchStepFields);
+    }
+  }
   if (op === 'human') {
     if (!isText(input.origin, 2048) || publicUrl(input.origin).origin !== input.origin)
       throw invalid();
-    parseHuman(input.input);
+    const h = input.input;
+    if (h?.type === 'click') {
+      exactKeys(h, ['type', 'x', 'y']);
+      if (![h.x, h.y].every((v) => Number.isFinite(v) && v >= 0 && v <= 1)) throw invalid();
+    } else if (h?.type === 'text') {
+      exactKeys(h, ['type', 'text']);
+      if (!isText(h.text, 2000)) throw invalid();
+    } else if (h?.type === 'key') {
+      exactKeys(h, ['type', 'key']);
+      if (!isText(h.key, 30) || !allowedModelKeys.has(h.key)) throw invalid();
+    } else if (h?.type === 'scroll') {
+      exactKeys(h, ['type', 'delta']);
+      if (!Number.isFinite(h.delta) || Math.abs(h.delta) > 1500) throw invalid();
+    } else throw invalid();
   }
   return input;
-}
-
-const batchStepFields = {
-  click: [['ref']],
-  hover: [['ref']],
-  fill: [['ref', 'value']],
-  select: [['ref', 'value']],
-  press: [['key'], ['ref']],
-  scroll: [['direction'], ['ref']],
-};
-
-function parseActionStep(action, table) {
-  const type = action?.type;
-  if (!Object.hasOwn(table, type)) throw invalid();
-  const [required, optional] = table[type];
-  exactKeys(action, ['type', ...required], optional);
-  for (const [key, length] of Object.entries({
-    url: 2048,
-    ref: 80,
-    ref_gone: 80,
-    tab: 36,
-    value: 2000,
-    key: 30,
-    text: 200,
-    prompt_text: 500,
-  })) {
-    if (Object.hasOwn(action, key) && !isText(action[key], length)) throw invalid();
-  }
-  if (Object.hasOwn(action, 'screenshot') && typeof action.screenshot !== 'boolean')
-    throw invalid();
-  if (Object.hasOwn(action, 'accept') && typeof action.accept !== 'boolean') throw invalid();
-  if (Object.hasOwn(action, 'mode') && !['full', 'interactive', 'text'].includes(action.mode))
-    throw invalid();
-  if (
-    Object.hasOwn(action, 'max_elements') &&
-    (!Number.isSafeInteger(action.max_elements) ||
-      action.max_elements < 1 ||
-      action.max_elements > 140)
-  )
-    throw invalid();
-  if (
-    Object.hasOwn(action, 'text_offset') &&
-    (!Number.isSafeInteger(action.text_offset) ||
-      action.text_offset < 0 ||
-      action.text_offset > 100_000)
-  )
-    throw invalid();
-  if (
-    Object.hasOwn(action, 'timeout_ms') &&
-    (!Number.isSafeInteger(action.timeout_ms) ||
-      action.timeout_ms < 100 ||
-      action.timeout_ms > 10_000)
-  )
-    throw invalid();
-  if (Object.hasOwn(action, 'kind') && !['tables', 'links', 'lists'].includes(action.kind))
-    throw invalid();
-  if (
-    Object.hasOwn(action, 'limit') &&
-    (!Number.isSafeInteger(action.limit) || action.limit < 1 || action.limit > 100)
-  )
-    throw invalid();
-  if (type === 'scroll' && !['up', 'down', 'left', 'right'].includes(action.direction))
-    throw invalid();
-  if (type === 'press' && !allowedModelKeys.has(action.key)) throw invalid();
-  if (type === 'wait_for' && action.text === undefined && action.ref_gone === undefined)
-    throw invalid();
-  if (type === 'wait_for' && action.text !== undefined && action.text.length < 1) throw invalid();
-  if (type === 'wait_for' && action.ref_gone !== undefined && action.ref_gone.length < 1)
-    throw invalid();
-}
-
-function parseAction(action) {
-  const fields = {
-    observe: [[], ['screenshot', 'mode', 'max_elements', 'text_offset']],
-    navigate: [['url']],
-    back: [[]],
-    forward: [[]],
-    reload: [[]],
-    tabs: [[]],
-    new_tab: [[], ['url']],
-    switch_tab: [['tab']],
-    close_tab: [['tab']],
-    ...batchStepFields,
-    wait_for: [[], ['text', 'ref_gone', 'timeout_ms']],
-    dialog: [['accept'], ['prompt_text']],
-    extract: [['kind'], ['limit']],
-    batch: [['actions']],
-    wait_for_user: [[]],
-  };
-  parseActionStep(action, fields);
-  if (action.type === 'batch') {
-    if (!Array.isArray(action.actions) || action.actions.length < 1 || action.actions.length > 4)
-      throw invalid();
-    for (const step of action.actions) parseActionStep(step, batchStepFields);
-  }
-}
-
-function parseHuman(input) {
-  switch (input?.type) {
-    case 'click':
-      exactKeys(input, ['type', 'x', 'y']);
-      if (![input.x, input.y].every((value) => Number.isFinite(value) && value >= 0 && value <= 1))
-        throw invalid();
-      break;
-    case 'text':
-      exactKeys(input, ['type', 'text']);
-      if (!isText(input.text, 2000)) throw invalid();
-      break;
-    case 'key':
-      exactKeys(input, ['type', 'key']);
-      if (!isText(input.key, 30)) throw invalid();
-      break;
-    case 'scroll':
-      exactKeys(input, ['type', 'delta']);
-      if (!Number.isFinite(input.delta) || Math.abs(input.delta) > 1500) throw invalid();
-      break;
-    default:
-      throw invalid();
-  }
 }
 
 function raceSignal(promise, signal) {
@@ -308,22 +271,298 @@ function raceSignal(promise, signal) {
     if (signal.aborted) return reject(signal.reason);
     const stop = () => reject(signal.reason);
     signal.addEventListener('abort', stop, { once: true });
-    const finish = (done, value) => {
-      signal.removeEventListener('abort', stop);
-      done(value);
-    };
     promise.then(
-      (value) => finish(resolve, value),
-      (error) => finish(reject, error),
+      (v) => (signal.removeEventListener('abort', stop), resolve(v)),
+      (e) => (signal.removeEventListener('abort', stop), reject(e)),
     );
   });
+}
+
+// Concise page-side scanner: zero .value reads on editable controls, open Shadow DOM traversal,
+// challenge/OTP detection.
+function scanFrameDom({ version, mode, maxElements, textOffset, textLimit }) {
+  const editable = '[contenteditable]:not([contenteditable=false])';
+  const priv = `input,textarea,select,${editable},iframe,frame`;
+  const skip = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|IFRAME|FRAME|SVG)$/u;
+  const challenge =
+    /(?:recaptcha|hcaptcha|turnstile|captcha|verify (?:you are|that you are) human)/i;
+  const clean = (s, n) =>
+    String(s ?? '')
+      .slice(0, n * 2)
+      .replace(/\s+/gu, ' ')
+      .trim()
+      .slice(0, n);
+  const parentOf = (n) => n?.parentElement ?? n?.getRootNode?.()?.host ?? null;
+  const closestOf = (el, sel) => {
+    for (let c = el, i = 0; c && i < 48; c = parentOf(c), i++)
+      if (c.nodeType === 1 && c.matches?.(sel)) return c;
+    return null;
+  };
+  const vis = (el) => {
+    if (!el?.getClientRects?.().length || closestOf(el, '[hidden],[inert],[aria-hidden=true]'))
+      return false;
+    const s = getComputedStyle(el);
+    return s.display !== 'none' && s.visibility === 'visible' && s.opacity !== '0';
+  };
+  const title = clean(document.title, 160);
+  const privateView =
+    challenge.test(`${title} ${clean(document.body?.textContent, 900)}`) ||
+    Boolean(
+      document.querySelector(
+        'iframe[src*="captcha" i],iframe[src*="turnstile" i],input[autocomplete="one-time-code" i]',
+      ),
+    );
+  if (privateView || !document.body)
+    return { title: '', text: '', textTotal: 0, elements: [], omittedElements: 0, privateView };
+  document
+    .querySelectorAll('[data-along-ref]')
+    .forEach((el) => el.removeAttribute('data-along-ref'));
+  const safeText = (root, max) => {
+    if (!root || closestOf(root, priv)) return '';
+    let out = '';
+    const w = (n, d) => {
+      if (!n || out.length >= max * 2 || d > 4) return;
+      if (n.nodeType === 3) {
+        out += String(n.data ?? '');
+        return;
+      }
+      if (n.nodeType === 1) {
+        if (
+          skip.test(n.tagName) ||
+          n.matches?.(priv) ||
+          n.matches?.('[hidden],[inert],[aria-hidden=true]')
+        )
+          return;
+        if (n.shadowRoot) w(n.shadowRoot, d + 1);
+      }
+      for (const c of n.childNodes ?? []) w(c, d);
+    };
+    w(root, 0);
+    return clean(out, max);
+  };
+  const tagRole = {
+    A: 'link',
+    BUTTON: 'button',
+    INPUT: 'textbox',
+    TEXTAREA: 'textbox',
+    SELECT: 'combobox',
+    SUMMARY: 'button',
+    H1: 'heading',
+    H2: 'heading',
+    H3: 'heading',
+    H4: 'heading',
+    H5: 'heading',
+    H6: 'heading',
+  };
+  const roles = new Set(
+    'button link textbox checkbox radio combobox option tab switch menuitem slider spinbutton searchbox heading'.split(
+      ' ',
+    ),
+  );
+  const words = [];
+  const elements = [];
+  let buf = 0;
+  let visited = 0;
+  let omitted = 0;
+  const visit = (node, d) => {
+    if (!node || visited++ >= 12000 || d > 4) return;
+    if (node.nodeType === 3) {
+      if (mode !== 'interactive' && buf < 60000) {
+        const p = parentOf(node);
+        if (p && !closestOf(p, priv) && vis(p)) {
+          const w = clean(node.textContent, 1000);
+          if (w) {
+            words.push(w);
+            buf += w.length + 1;
+          }
+        }
+      }
+      return;
+    }
+    if (node.nodeType === 1) {
+      if (skip.test(node.tagName) || node.matches?.('[hidden],[inert],[aria-hidden=true]')) return;
+      if (mode !== 'text' && vis(node) && !closestOf(parentOf(node), editable)) {
+        const t = node.getAttribute('type')?.toLowerCase() ?? '';
+        const ac = node.getAttribute('autocomplete')?.toLowerCase() ?? '';
+        const secret =
+          node.tagName === 'INPUT' &&
+          (['hidden', 'password', 'file'].includes(t) ||
+            ac.includes('password') ||
+            ac === 'one-time-code');
+        if (!secret && !(node.tagName === 'A' && !node.hasAttribute('href'))) {
+          let role =
+            node.getAttribute('role') ||
+            tagRole[node.tagName] ||
+            (node.isContentEditable ? 'textbox' : '');
+          if (node.tagName === 'INPUT') {
+            if (['button', 'submit', 'reset', 'image'].includes(t)) role = 'button';
+            else if (t === 'checkbox' || t === 'radio') role = t;
+          }
+          if (!role && (node.hasAttribute('onclick') || Number(node.getAttribute('tabindex')) >= 0))
+            role = 'button';
+          if (roles.has(role)) {
+            const rootDoc = node.getRootNode?.() ?? document;
+            const labelledBy = (node.getAttribute('aria-labelledby') ?? '')
+              .split(/\s+/u)
+              .filter(Boolean)
+              .slice(0, 4)
+              .map((id) =>
+                safeText(rootDoc.getElementById?.(id) ?? document.getElementById(id), 120),
+              )
+              .join(' ')
+              .trim();
+            const labelText = Array.from(node.labels ?? [])
+              .slice(0, 3)
+              .map((l) => safeText(l, 120))
+              .join(' ')
+              .trim();
+            const btnVal =
+              node.tagName === 'INPUT' && role === 'button' ? node.getAttribute('value') : null;
+            const name = clean(
+              node.getAttribute('aria-label') ||
+                labelledBy ||
+                labelText ||
+                btnVal ||
+                node.getAttribute('placeholder') ||
+                node.getAttribute('title') ||
+                safeText(node, 120),
+              120,
+            );
+            if (name || role === 'textbox' || role === 'combobox') {
+              if (elements.length < maxElements) {
+                const attrValue = `${version}:${elements.length + 1}`;
+                node.setAttribute('data-along-ref', attrValue);
+                const options =
+                  node.tagName === 'SELECT'
+                    ? Array.from(node.options ?? [])
+                        .filter((o) => !o.disabled && !o.closest?.('optgroup:disabled'))
+                        .slice(0, 24)
+                        .map((o) => clean(o.label || o.textContent, 120))
+                    : undefined;
+                elements.push({ attrValue, role, name, ...(options?.length ? { options } : {}) });
+              } else omitted++;
+            }
+          }
+        }
+      }
+      if (node.shadowRoot) visit(node.shadowRoot, d + 1);
+    }
+    for (const c of node.childNodes ?? []) visit(c, d);
+  };
+  visit(document.body, 0);
+  const fullText = mode === 'interactive' ? '' : words.join(' ').trim();
+  return {
+    title,
+    text: fullText.slice(textOffset, textOffset + textLimit),
+    textTotal: fullText.length,
+    elements,
+    omittedElements: omitted,
+    privateView: false,
+  };
+}
+
+function extractFrameDom({ kind, limit }) {
+  const priv = 'input,textarea,select,[contenteditable]:not([contenteditable=false]),iframe,frame';
+  const skip = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|IFRAME|FRAME|SVG)$/u;
+  const secret =
+    /(?:password|passcode|passwd|credential|csrf|xsrf|otp|token|secret|signature|api.?key|auth|session)/iu;
+  const clean = (s, n) =>
+    String(s ?? '')
+      .slice(0, n * 2)
+      .replace(/\s+/gu, ' ')
+      .trim()
+      .slice(0, n);
+  const vis = (el) => {
+    if (!el?.getClientRects?.().length || el.closest?.('[hidden],[inert],[aria-hidden=true]'))
+      return false;
+    const s = getComputedStyle(el);
+    return s.display !== 'none' && s.visibility === 'visible' && s.opacity !== '0';
+  };
+  const safeText = (root, max) => {
+    if (!root || root.closest?.(priv)) return '';
+    let out = '';
+    const w = (n) => {
+      if (!n || out.length >= max * 2) return;
+      if (n.nodeType === 3) return void (out += String(n.data ?? ''));
+      if (n.nodeType === 1 && (skip.test(n.tagName) || n.matches(priv))) return;
+      for (const c of n.childNodes ?? []) w(c);
+    };
+    w(root);
+    return clean(out, max);
+  };
+  const title = clean(document.title, 160);
+  if (!document.body) return { extract_kind: kind, title, truncated: false, total: 0 };
+  if (kind === 'tables') {
+    const cap = Math.min(Math.max(1, limit ?? 10), 12);
+    const nodes = Array.from(document.querySelectorAll('table')).filter(
+      (t) => vis(t) && !t.closest(priv),
+    );
+    let truncated = nodes.length > cap;
+    const tables = nodes.slice(0, cap).map((table) => {
+      let headers;
+      const rows = [];
+      for (const tr of Array.from(table.querySelectorAll('tr')).filter(vis)) {
+        const ch = Array.from(tr.children);
+        const ths = ch.filter((c) => c.tagName === 'TH');
+        const tds = ch.filter((c) => c.tagName === 'TD');
+        if (!headers && ths.length && !tds.length) {
+          headers = ths.slice(0, 32).map((c) => safeText(c, 256));
+          continue;
+        }
+        if (rows.length >= 60) {
+          truncated = true;
+          break;
+        }
+        const cells = ch
+          .filter((c) => c.tagName === 'TD' || c.tagName === 'TH')
+          .slice(0, 32)
+          .map((c) => safeText(c, 512));
+        if (cells.length) rows.push(cells);
+      }
+      return { ...(headers ? { headers } : {}), rows };
+    });
+    return { extract_kind: 'tables', title, tables, truncated, total: nodes.length };
+  }
+  if (kind === 'links') {
+    const cap = Math.min(Math.max(1, limit ?? 50), 100);
+    const links = [];
+    let total = 0;
+    for (const a of Array.from(document.querySelectorAll('a[href]')).filter(
+      (el) => vis(el) && !el.closest(priv),
+    )) {
+      let parsed;
+      try {
+        parsed = new URL(a.href || a.getAttribute('href'), location.href);
+      } catch {
+        continue;
+      }
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+      if ([...parsed.searchParams.keys()].some((k) => secret.test(k))) parsed.search = '';
+      if (total++ < cap) links.push({ text: safeText(a, 256), href: parsed.href.slice(0, 2048) });
+    }
+    return { extract_kind: 'links', title, links, truncated: total > links.length, total };
+  }
+  const cap = Math.min(Math.max(1, limit ?? 15), 20);
+  const nodes = Array.from(document.querySelectorAll('ul,ol')).filter(
+    (el) => vis(el) && !el.closest(priv),
+  );
+  let truncated = nodes.length > cap;
+  const lists = nodes.slice(0, cap).map((list) => {
+    const items = Array.from(list.children)
+      .filter((c) => c.tagName === 'LI' && vis(c))
+      .map((li) => safeText(li, 512))
+      .filter(Boolean);
+    if (items.length > 60) truncated = true;
+    return items.slice(0, 60);
+  });
+  return { extract_kind: 'lists', title, lists, truncated, total: nodes.length };
 }
 
 export class InteractiveBrowser {
   constructor(
     exchange,
     {
-      launch = BrowserPipe.launch,
+      launch = (signal) => launchChromium({ signal }),
       sampleUsage = process.platform === 'linux' ? readProcessUsage : undefined,
       maxSessions = process.env.BROWSER_MAX_SESSIONS,
       leaseMs: sessionLeaseMs = leaseMs,
@@ -334,9 +573,7 @@ export class InteractiveBrowser {
     this.sampleUsage = sampleUsage;
     const limit =
       typeof maxSessions === 'string' && !maxSessions.trim() ? NaN : Number(maxSessions);
-    this.maxSessions = Number.isFinite(limit)
-      ? Math.max(1, Math.min(16, Math.trunc(limit)))
-      : defaultMaxSessions;
+    this.maxSessions = Number.isFinite(limit) ? Math.max(1, Math.min(16, Math.trunc(limit))) : 2;
     this.leaseMs = sessionLeaseMs;
     this.sessions = new Map();
     this.recentlyClosed = new Map();
@@ -344,16 +581,12 @@ export class InteractiveBrowser {
   }
 
   async qualify(signal) {
-    // An initialized session already proves this executable passed the sandbox
-    // diagnostic. Otherwise reserve a slot for a disposable, shared probe.
     if (!this.qualifying) {
-      const sessions = [...this.sessions.values()].filter(
-        (session) => !session.ended.signal.aborted,
-      );
-      if (!sessions.some((session) => session.initialized)) {
+      const live = [...this.sessions.values()].filter((s) => !s.ended.signal.aborted);
+      if (!live.some((s) => s.initialized)) {
         if (this.sessions.size >= this.maxSessions) {
-          if (!sessions.length) throw new HttpError(503, 'busy');
-          await raceSignal(Promise.any(sessions.map((session) => session.starting)), signal);
+          if (!live.length) throw new HttpError(503, 'busy');
+          await raceSignal(Promise.any(live.map((s) => s.starting)), signal);
         } else {
           const probeSignal = AbortSignal.any([
             signal,
@@ -361,8 +594,8 @@ export class InteractiveBrowser {
             AbortSignal.timeout(15_000),
           ]);
           this.qualifying = (async () => {
-            const pipe = await this.launch(probeSignal);
-            await pipe.close();
+            const pw = await this.launch(probeSignal);
+            await pw.close();
             probeSignal.throwIfAborted();
           })().finally(() => {
             this.qualifying = undefined;
@@ -373,8 +606,7 @@ export class InteractiveBrowser {
     await this.qualifying;
     this.ended.signal.throwIfAborted();
     signal.throwIfAborted();
-    const exit = await this.exchange({ control: 'qualify' }, signal);
-    return { qualified: exit?.qualified === true };
+    return { qualified: (await this.exchange({ control: 'qualify' }, signal))?.qualified === true };
   }
 
   async handle(raw, signal, ownerId) {
@@ -384,18 +616,18 @@ export class InteractiveBrowser {
     const { sessionId, op } = request;
     let session = this.sessions.get(sessionId);
     if (session && session.ownerId !== ownerId) throw new HttpError(401, 'unauthorized');
-    if (op === 'retire') {
+    if (op === 'retire' || op === 'close') {
       this.rememberClosed(sessionId);
       const retired = session
         ? await session.close()
-        : (await this.exchange({ control: 'retire', sessionId }, signal))?.retired === sessionId;
+        : op === 'close' ||
+          (await this.exchange({ control: 'retire', sessionId }, signal))?.retired === sessionId;
       if (!retired) throw conflict('retirement_unconfirmed');
-      return { state: 'model', origin: null, result: { retired: sessionId } };
-    }
-    if (op === 'close') {
-      this.rememberClosed(sessionId);
-      if (session && !(await session.close())) throw conflict('retirement_unconfirmed');
-      return { state: 'model', origin: null };
+      return {
+        state: 'model',
+        origin: null,
+        ...(op === 'retire' ? { result: { retired: sessionId } } : {}),
+      };
     }
     if (op === 'start') {
       if (session || this.recentlyClosed.has(sessionId)) throw conflict('browser_already_started');
@@ -404,7 +636,10 @@ export class InteractiveBrowser {
       const url = publicUrl(request.url);
       session = new BrowserSession(this, sessionId, url.origin, ownerId);
       this.sessions.set(sessionId, session);
-      this.startMonitor();
+      if (this.sampleUsage && !this.monitorTimer) {
+        this.monitorTimer = setInterval(() => void this.monitorProcesses(), 1000);
+        this.monitorTimer.unref();
+      }
       try {
         return await session.start(url, signal);
       } catch (error) {
@@ -412,33 +647,21 @@ export class InteractiveBrowser {
         throw error;
       }
     }
-    if (!session) throw lost();
-    if (session.ended.signal.aborted) {
-      await session.close();
+    if (!session || session.ended.signal.aborted) {
+      await session?.close();
       throw lost();
     }
     if (op === 'act' && request.action.type === 'wait_for_user')
       return session.waitForHuman(signal);
-    // Private viewport refresh/input may own the session lock. Never expose
-    // its response to a model action or confuse private control with a failure.
     if (op === 'act' && session.mode === 'human') throw conflict('human_control_active');
     return session.run(request, signal);
   }
 
-  startMonitor() {
-    if (!this.sampleUsage || this.monitorTimer) return;
-    this.monitorTimer = setInterval(() => void this.monitorProcesses(), 1000);
-    this.monitorTimer.unref();
-  }
-
   async monitorProcesses() {
-    // Never overlap scans, including when the last session closed and another
-    // started while the previous tick was reading /proc.
     if (this.monitoring) return;
     const active = new Map();
-    for (const session of this.sessions.values()) {
-      const pid = session.pipe?.pid;
-      if (pid && !session.ended.signal.aborted) active.set(pid, session);
+    for (const s of this.sessions.values()) {
+      if (s.pwBrowser?.pid && !s.ended.signal.aborted) active.set(s.pwBrowser.pid, s);
     }
     if (!active.size) return;
     this.monitoring = true;
@@ -446,12 +669,10 @@ export class InteractiveBrowser {
     try {
       usage = await this.sampleUsage(active.keys());
     } catch {
-      // If the snapshot cannot identify process trees at all, fail closed.
+      // Fail closed if process accounting is unavailable.
     } finally {
       this.monitoring = false;
     }
-    // Apply the sample only to the sessions that were active at its start,
-    // never to a later session even if its PID was reused.
     for (const [pid, session] of active) {
       const tree = usage?.get(pid);
       if (!tree || tree.count > maxProcesses || tree.memoryKiB > maxMemoryKiB) void session.close();
@@ -467,12 +688,10 @@ export class InteractiveBrowser {
   }
 
   rememberClosed(id) {
-    // The controller also records Run admission across process restarts. Keep
-    // locally expired/closed contexts non-restartable throughout the Run lease.
     const now = Date.now();
-    for (const [key, expires] of this.recentlyClosed) {
-      if (expires > now) break;
-      this.recentlyClosed.delete(key);
+    for (const [k, exp] of this.recentlyClosed) {
+      if (exp > now) break;
+      this.recentlyClosed.delete(k);
     }
     this.recentlyClosed.delete(id);
     this.recentlyClosed.set(id, now + leaseMs);
@@ -481,370 +700,75 @@ export class InteractiveBrowser {
   async close() {
     this.ended.abort(lost());
     const results = await Promise.allSettled([
-      ...[...this.sessions.values()].map((session) => session.close()),
+      ...[...this.sessions.values()].map((s) => s.close()),
       this.qualifying?.catch(() => {}),
     ]);
-    // The caller may exit as soon as close settles. Join every process and
-    // directory cleanup even if an earlier session failed.
-    const errors = results
-      .filter((result) => result.status === 'rejected')
-      .map((result) => result.reason);
+    const errors = results.filter((r) => r.status === 'rejected').map((r) => r.reason);
     if (errors.length) throw new AggregateError(errors, 'browser session cleanup failed');
   }
 }
 
 class BrowserSession {
   constructor(browser, id, origin, ownerId) {
-    this.browser = browser;
-    this.id = id;
-    this.ownerId = ownerId;
-    this.sites = new Map([[origin, 'site']]);
-    this.resourceUrls = new Set();
-    this.blockedResources = new Map();
-    this.mode = 'model';
-    this.ended = new AbortController();
-    this.activity = new AbortController();
-    this.targets = new Map();
-    this.bySource = new Map();
-    this.tabs = new Map();
-    this.frames = new Map();
-    this.refs = new Map();
-    this.downloads = new Map();
-    this.dialog = undefined;
-    this.requests = 0;
-    this.sentBytes = 0;
-    this.actions = 0;
-    this.outbound = 0;
-    this.outboundQueue = [];
-    this.executing = 0;
-    this.epoch = 0;
-    this.humanReturned = 0;
-    this.modelSeenReturn = 0;
-    this.busy = true;
+    Object.assign(this, {
+      browser,
+      id,
+      ownerId,
+      sites: new Map([[origin, 'site']]),
+      resourceUrls: new Set(),
+      blockedResources: new Map(),
+      mode: 'model',
+      ended: new AbortController(),
+      activity: new AbortController(),
+      tabs: new Map(),
+      byPage: new Map(),
+      refs: new Map(),
+      dialog: undefined,
+      requests: 0,
+      sentBytes: 0,
+      actions: 0,
+      outbound: 0,
+      outboundQueue: [],
+      executing: 0,
+      epoch: 0,
+      humanReturned: 0,
+      modelSeenReturn: 0,
+      busy: true,
+    });
     this.timer = setTimeout(() => void this.close(), browser.leaseMs);
     this.timer.unref();
   }
 
-  root(method, params, signal) {
-    return this.pipe.send(method, params, undefined, signal);
+  signal(s) {
+    return AbortSignal.any([this.ended.signal, s]);
   }
-  signal(signal) {
-    return AbortSignal.any([this.ended.signal, signal]);
-  }
-
-  async start(url, inputSignal) {
-    const signal = this.signal(inputSignal);
-    this.starting = this.initialize(signal);
-    try {
-      await this.starting;
-      signal.throwIfAborted();
-      const tab = await this.newTab(signal);
-      return await this.perform(tab, (execution) => this.navigate(tab, url, execution), signal);
-    } finally {
-      this.busy = false;
-    }
-  }
-
-  async initialize(signal) {
-    signal.throwIfAborted();
-    // Even if input is cancelled, settle open before issuing retirement.
-    // The egress lease also fences an open delayed beyond its transport timeout.
-    const { generation } = await this.browser.exchange(
-      { control: 'open', sessionId: this.id },
-      AbortSignal.timeout(2000),
-    );
-    if (typeof generation !== 'string' || !uuid.test(generation)) throw lost();
-    this.egressGeneration = generation;
-    signal.throwIfAborted();
-    // Register the process before sandbox qualification completes so startup
-    // is also covered by the resource monitor.
-    this.pipe = await this.browser.launch(signal, (pipe) => {
-      this.pipe = pipe;
-    });
-    this.pipe.on('event', (method, params, source) => this.pipeEvent(method, params, source));
-    this.pipe.once('disconnect', () => void this.close());
-    signal.throwIfAborted();
-    if (this.pipe.closed) throw lost();
-    const { browserContextId } = await this.root('Target.createBrowserContext', {}, signal);
-    this.context = browserContextId;
-    this.directory = await mkdtemp(join(tmpdir(), 'along-browser-files-'));
-    signal.throwIfAborted();
-    await this.root(
-      'Browser.setDownloadBehavior',
-      {
-        behavior: 'allowAndName',
-        downloadPath: this.directory,
-        browserContextId: this.context,
-        eventsEnabled: true,
-      },
-      signal,
-    );
-    await this.root('Target.setAutoAttach', attachPages, signal);
-    this.initialized = true;
-  }
-
-  close() {
-    if (!this.closing) {
-      // Publish the shared cleanup promise before any disconnect/abort callback
-      // can re-enter close. Admission holds the slot until cleanup finishes.
-      this.closing = Promise.resolve().then(() => this.finishClose());
-      // A background crash/lease callback has no caller to catch a filesystem
-      // error. Keep the failed slot quarantined without killing other tenants.
-      void this.closing.catch(() => console.error('browser_session_cleanup_failed'));
-      this.ended.abort(lost());
-      clearTimeout(this.timer);
-      this.activity.abort();
-      this.browser.rememberClosed(this.id);
-    }
-    return this.closing;
-  }
-
-  async finishClose() {
-    await this.starting?.catch(() => {});
-    this.targets.clear();
-    this.bySource.clear();
-    this.tabs.clear();
-    this.frames.clear();
-    this.refs.clear();
-    this.blockedResources.clear();
-    this.pending = undefined;
-    this.dismissDialogSync();
-    this.downloads.clear();
-    const retirement = Promise.resolve()
-      .then(() =>
-        this.browser.exchange({ control: 'retire', sessionId: this.id }, AbortSignal.timeout(2000)),
-      )
-      .then(
-        (receipt) => receipt?.retired === this.id,
-        () => false,
-      );
-    // Wait for the process tree before touching the download directory.
-    const stopped = Promise.resolve().then(async () => {
-      await this.pipe?.close();
-      if (this.directory) await rm(this.directory, { recursive: true, force: true });
-    });
-    const [retired] = await Promise.all([retirement, stopped]);
-    this.browser.removeSession(this.id);
-    return retired;
-  }
-
-  pipeEvent(method, params, source) {
-    if (this.ended.signal.aborted) return;
-    const target = this.bySource.get(source);
-    if (method === 'Target.attachedToTarget') {
-      if (params.targetInfo.browserContextId === this.context || target)
-        this.attach(params, target);
-      else
-        void this.root('Target.closeTarget', { targetId: params.targetInfo.targetId }).catch(
-          () => {},
-        );
-      return;
-    }
-    if (method === 'Target.detachedFromTarget') {
-      const detached = this.bySource.get(params.sessionId);
-      if (detached) this.detach(detached);
-      return;
-    }
-    if (method.startsWith('Browser.download')) {
-      this.download(method, params);
-      return;
-    }
-    if (target) this.event(method, params, target);
-  }
-
   bump() {
     this.lastActivity = Date.now();
     this.activity.abort();
     this.activity = new AbortController();
   }
-
   invalidate() {
     this.refs.clear();
   }
-
-  attach({ sessionId: source, targetInfo: info, waitingForDebugger }, parent) {
-    if (
-      this.ended.signal.aborted ||
-      !waitingForDebugger ||
-      (info.type !== 'page' && info.type !== 'iframe') ||
-      (info.type === 'page' && this.tabs.size >= maxTabs) ||
-      this.targets.size >= maxTabs + maxFrames
-    ) {
-      void this.root('Target.closeTarget', { targetId: info.targetId }).catch(() => {});
-      return;
-    }
-    const target = {
-      id: info.targetId,
-      source,
-      parent,
-      initializing: true,
-      url: 'about:blank',
-      title: '',
-      send: (method, params, signal) => this.pipe.send(method, params, source, signal),
-    };
-    target.tab = info.type === 'page' ? target : parent?.tab;
-    if (!target.tab) {
-      void this.root('Target.closeTarget', { targetId: info.targetId }).catch(() => {});
-      return;
-    }
-    this.targets.set(target.id, target);
-    this.bySource.set(source, target);
-    if (target.tab === target) this.tabs.set(target.id, target);
-    target.ready = (async () => {
-      const armed = Promise.all([
-        target.send('Target.setAutoAttach', autoAttach),
-        target.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }),
-      ]);
-      const setup = Promise.all([
-        target.send('Page.enable'),
-        target.send('Network.enable', { maxPostDataSize: MAX_EFFECT_BYTES }),
-        target.send('Network.setBypassServiceWorker', { bypass: true }),
-        target.send('Network.setCacheDisabled', { cacheDisabled: true }),
-        ...(target.tab === target
-          ? [
-              target.send('Emulation.setDeviceMetricsOverride', {
-                ...viewport,
-                deviceScaleFactor: 1,
-                mobile: false,
-              }),
-              target.send('Page.setInterceptFileChooserDialog', { enabled: true }),
-            ]
-          : []),
-      ]);
-      // Chromium applies the browser-side network settings as these ordered
-      // commands arrive, but holds their renderer replies until the original
-      // navigation has loaded in a new noopener tab. Acknowledge Fetch and
-      // child auto-attach before resuming it, then join the deferred replies.
-      await Promise.all([setup, armed.then(() => target.send('Runtime.runIfWaitingForDebugger'))]);
-      target.initializing = false;
-      this.bump();
-      return target;
-    })().catch((error) => {
-      void this.root('Target.closeTarget', { targetId: target.id }).catch(() => {});
-      this.detach(target);
-      throw error;
-    });
-    void target.ready.catch(() => {});
-    this.bump();
-  }
-
-  detach(target) {
-    this.bySource.delete(target.source);
-    this.targets.delete(target.id);
-    this.tabs.delete(target.id);
-    for (const [id, frame] of this.frames) if (frame.target === target) this.frames.delete(id);
-    if (this.pending?.target === target || this.pending?.target.tab === target)
-      this.pending = undefined;
-    if (this.dialog?.target === target || this.dialog?.target.tab === target)
-      this.dialog = undefined;
-    if (this.active === target) {
-      this.active = this.tabs.values().next().value;
-      this.blockedResources.clear();
-    }
-    this.invalidate();
-    this.bump();
-  }
-
-  event(method, event, target) {
-    if (method === 'Fetch.requestPaused') {
-      void this.request(event, target).catch(() => this.fail(target, event.requestId));
-      return;
-    }
-    if (method === 'Page.frameStartedLoading' || method === 'Page.frameStoppedLoading') {
-      // Input acknowledgements precede interception, especially in fresh
-      // renderer processes. Keep the operation bound to its navigation.
-      if (event.frameId === target.id || event.frameId === target.frame) {
-        target.loading = method === 'Page.frameStartedLoading';
-        this.bump();
-      }
-    } else if (method === 'Page.frameNavigated') {
-      const { frame } = event;
-      this.frames.set(frame.id, {
-        target,
-        parentId: frame.parentId ?? this.frames.get(frame.id)?.parentId,
-        url: frame.url,
-      });
-      if (!frame.parentId) {
-        target.frame = frame.id;
-        target.url = frame.url;
-        if (target === target.tab && target.loaderId !== frame.loaderId) {
-          target.loaderId = frame.loaderId;
-          target.privateView = this.mode === 'human';
-          target.title = '';
-          if (target === this.active) this.blockedResources.clear();
-        }
-      }
-      if (this.pending?.target === target) void this.dropPending();
-      this.invalidate();
-      this.bump();
-    } else if (method === 'Page.frameAttached') {
-      if (!this.frames.has(event.frameId))
-        this.frames.set(event.frameId, { target, parentId: event.parentFrameId });
-    } else if (method === 'Page.frameDetached') {
-      const frame = this.frames.get(event.frameId);
-      if (frame?.target === target && event.reason !== 'swap') this.frames.delete(event.frameId);
-      this.invalidate();
-    } else if (method === 'Page.navigatedWithinDocument') {
-      if (target.frame === event.frameId) target.url = event.url;
-      this.invalidate();
-      this.bump();
-    } else if (method === 'Page.loadEventFired' || method === 'Page.domContentEventFired') {
-      this.bump();
-    } else if (method === 'Page.javascriptDialogOpening') {
-      if (this.mode === 'human' || this.ended.signal.aborted) {
-        void target.send('Page.handleJavaScriptDialog', { accept: false }).catch(() => {});
-      } else {
-        const dialogType = ['alert', 'confirm', 'prompt', 'beforeunload'].includes(event.type)
-          ? event.type
-          : 'alert';
-        this.dialog = { target, type: dialogType, message: clip(event.message, 500) };
-        this.bump();
-      }
-    } else if (method === 'Page.javascriptDialogClosed') {
-      if (this.dialog?.target === target) {
-        this.dialog = undefined;
-        this.bump();
-      }
-    } else if (method === 'Inspector.targetCrashed') {
-      void this.close();
-    }
-  }
-
-  async newTab(signal) {
-    if (this.tabs.size >= maxTabs) throw conflict('tab_limit');
-    const { targetId } = await this.root(
-      'Target.createTarget',
-      { browserContextId: this.context, url: 'about:blank' },
-      signal,
-    );
-    while (!this.tabs.has(targetId)) await this.waitActivity(signal);
-    const tab = await raceSignal(this.tabs.get(targetId).ready, signal);
-    this.active = tab;
-    this.blockedResources.clear();
-    this.invalidate();
-    return tab;
-  }
-
   origin(tab = this.active) {
     try {
-      const origin = publicUrl(tab?.url ?? '').origin;
-      return this.sites.get(origin) === 'site' ? origin : null;
+      const o = publicUrl(tab?.page.url() ?? '').origin;
+      return this.sites.get(o) === 'site' ? o : null;
     } catch {
       return null;
     }
   }
-
   privateDocument(tab) {
-    return tab.privateDocuments?.has(tab.loaderId) === true;
+    return tab.privateDocSeq !== undefined && tab.privateDocSeq === tab.docSeq;
   }
-
   markPrivate(tab) {
-    if (!tab.loaderId) throw conflict('page_changed');
-    (tab.privateDocuments ??= new Set()).add(tab.loaderId);
+    tab.privateDocSeq = tab.docSeq;
     tab.privateView = true;
     tab.title = '';
   }
-
+  dialogView() {
+    return this.dialog ? { type: this.dialog.type, message: this.dialog.message } : undefined;
+  }
   state(extra) {
     return {
       state: this.mode,
@@ -859,6 +783,160 @@ class BrowserSession {
     };
   }
 
+  async start(url, inputSignal) {
+    const signal = this.signal(inputSignal);
+    this.starting = this.initialize(signal);
+    try {
+      await this.starting;
+      signal.throwIfAborted();
+      const tab = await this.newTab(signal);
+      return await this.perform(tab, () => this.navigate(tab, url), signal);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async initialize(signal) {
+    signal.throwIfAborted();
+    const { generation } = await this.browser.exchange(
+      { control: 'open', sessionId: this.id },
+      AbortSignal.timeout(2000),
+    );
+    if (typeof generation !== 'string' || !uuid.test(generation)) throw lost();
+    this.egressGeneration = generation;
+    signal.throwIfAborted();
+    this.pwBrowser = await this.browser.launch(signal, (pw) => {
+      this.pwBrowser = pw;
+    });
+    this.pwBrowser.once('disconnected', () => void this.close());
+    signal.throwIfAborted();
+    this.context = await this.pwBrowser.newContext({
+      viewport,
+      deviceScaleFactor: 1,
+      isMobile: false,
+      serviceWorkers: 'block',
+      acceptDownloads: true,
+    });
+    await this.context.route('**/*', (route) => this.handleRoute(route));
+    this.context.on('page', (page) => this.attachPage(page, true));
+    this.initialized = true;
+  }
+
+  close() {
+    if (!this.closing) {
+      this.closing = Promise.resolve().then(() => this.finishClose());
+      void this.closing.catch(() => console.error('browser_session_cleanup_failed'));
+      this.ended.abort(lost());
+      clearTimeout(this.timer);
+      this.activity.abort();
+      this.browser.rememberClosed(this.id);
+    }
+    return this.closing;
+  }
+
+  async finishClose() {
+    await this.starting?.catch(() => {});
+    await this.dropPending();
+    this.dismissDialogSync();
+    this.tabs.clear();
+    this.byPage.clear();
+    this.refs.clear();
+    this.blockedResources.clear();
+    const retirement = Promise.resolve()
+      .then(() =>
+        this.browser.exchange({ control: 'retire', sessionId: this.id }, AbortSignal.timeout(2000)),
+      )
+      .then(
+        (r) => r?.retired === this.id,
+        () => false,
+      );
+    const stopped = Promise.resolve().then(async () => {
+      await this.context?.close().catch(() => {});
+      await this.pwBrowser?.close();
+    });
+    const [retired] = await Promise.all([retirement, stopped]);
+    this.browser.removeSession(this.id);
+    return retired;
+  }
+
+  attachPage(page, isPopup = false) {
+    if (this.byPage.has(page)) return this.byPage.get(page);
+    if (this.ended.signal.aborted || this.tabs.size >= maxTabs) {
+      void page.close().catch(() => {});
+      return undefined;
+    }
+    const tab = {
+      id: randomUUID(),
+      page,
+      docSeq: 1,
+      privateDocSeq: undefined,
+      privateView: this.mode === 'human',
+      title: '',
+      loading: isPopup,
+    };
+    this.tabs.set(tab.id, tab);
+    this.byPage.set(page, tab);
+    page.on('domcontentloaded', () => {
+      tab.docSeq++;
+      tab.loading = false;
+      tab.privateView = this.mode === 'human';
+      tab.title = '';
+      if (tab === this.active) this.blockedResources.clear();
+      if (this.pending?.tab === tab) void this.dropPending();
+      this.invalidate();
+      this.bump();
+    });
+    page.on('load', () => {
+      tab.loading = false;
+      this.bump();
+    });
+    page.on('framenavigated', (f) => {
+      if (f === page.mainFrame()) {
+        this.invalidate();
+        this.bump();
+      }
+    });
+    page.on('dialog', (dialog) => {
+      if (this.mode === 'human' || this.ended.signal.aborted)
+        return void dialog.dismiss().catch(() => {});
+      const type = ['alert', 'confirm', 'prompt', 'beforeunload'].includes(dialog.type())
+        ? dialog.type()
+        : 'alert';
+      this.dialog = { tab, dialog, type, message: clip(dialog.message(), 500) };
+      this.bump();
+    });
+    page.on('download', (d) => this.handleDownload(tab, d));
+    page.on('filechooser', () => {});
+    page.on('close', () => this.detachPage(tab));
+    page.on('crash', () => void this.close());
+    this.bump();
+    return tab;
+  }
+
+  detachPage(tab) {
+    this.tabs.delete(tab.id);
+    this.byPage.delete(tab.page);
+    if (this.pending?.tab === tab) void this.dropPending();
+    if (this.dialog?.tab === tab) this.dialog = undefined;
+    if (this.active === tab) {
+      this.active = this.tabs.values().next().value;
+      this.blockedResources.clear();
+    }
+    this.invalidate();
+    this.bump();
+  }
+
+  async newTab(signal) {
+    if (this.tabs.size >= maxTabs) throw conflict('tab_limit');
+    const tab = this.attachPage(await raceSignal(this.context.newPage(), signal), false);
+    if (!tab) throw conflict('tab_limit');
+    tab.loading = false;
+    this.active = tab;
+    this.blockedResources.clear();
+    this.invalidate();
+    return tab;
+  }
+
   async run(request, inputSignal) {
     if (this.busy) throw conflict('browser_busy');
     if (this.ended.signal.aborted) throw lost();
@@ -868,19 +946,20 @@ class BrowserSession {
       switch (request.op) {
         case 'state':
           return await this.withImage(signal);
-        case 'act': {
+        case 'act':
           if (this.pending) throw conflict('request_pending');
-          if (this.executing) throw conflict('browser_busy');
-          this.countAction();
+          if (this.executing && !(request.action.type === 'dialog' && this.dialog))
+            throw conflict('browser_busy');
+          if (++this.actions > maxActions) {
+            void this.close();
+            throw new HttpError(429, 'browser_budget_exhausted');
+          }
           return await this.act(request.action, signal);
-        }
         case 'takeover':
         case 'return': {
           const next = request.op === 'takeover' ? 'human' : 'model';
           if (next === 'model') this.requireHumanGeneration(request.generation);
           else if (this.mode === 'human') return await this.withImage(signal);
-          // Keep the prior generation active until prior input is quiescent
-          // and the pending request and element references are invalidated.
           await this.dropPending();
           this.dismissDialogSync();
           if (this.executing || this.outbound || this.outboundQueue.length)
@@ -890,15 +969,7 @@ class BrowserSession {
             if (!this.origin()) throw denied();
             this.markPrivate(this.active);
           } else if (this.active && this.origin()) {
-            const { executionContextId } = await this.world(this.active, this.active.frame, signal);
-            await this.active.send(
-              'Runtime.evaluate',
-              {
-                contextId: executionContextId,
-                expression: 'document.activeElement?.blur()',
-              },
-              signal,
-            );
+            await this.active.page.evaluate(() => document.activeElement?.blur()).catch(() => {});
           }
           this.epoch++;
           this.mode = next;
@@ -906,67 +977,18 @@ class BrowserSession {
           this.bump();
           return await this.withImage(signal);
         }
-        case 'grant': {
-          if (request.scope === 'resources') {
-            // Validate every resource entry and budget before mutating session state.
-            const parsed = [];
-            const newSites = new Set();
-            const newUrls = new Set();
-            for (const item of request.resources) {
-              const itemOrigin = publicUrl(item.origin).origin;
-              const itemUrl = publicUrl(item.url);
-              if (item.origin !== itemOrigin || itemUrl.origin !== itemOrigin) throw invalid();
-              if (!this.sites.has(itemOrigin)) newSites.add(itemOrigin);
-              if (!this.resourceUrls.has(itemUrl.href)) newUrls.add(itemUrl.href);
-              parsed.push({ origin: itemOrigin, href: itemUrl.href });
-            }
-            if (
-              this.sites.size + newSites.size > maxSites ||
-              this.resourceUrls.size + newUrls.size > maxResourceUrls
-            )
-              throw invalid();
-            const grantedOrigins = new Set();
-            for (const { origin: itemOrigin, href } of parsed) {
-              this.resourceUrls.add(href);
-              if (!this.sites.has(itemOrigin)) this.sites.set(itemOrigin, 'resource');
-              this.blockedResources.delete(href);
-              grantedOrigins.add(itemOrigin);
-            }
-            if (this.blockedOrigin && grantedOrigins.has(this.blockedOrigin))
-              this.blockedOrigin = undefined;
-            return this.state();
-          }
-          const origin = publicUrl(request.origin).origin;
-          if (request.origin !== origin || (!this.sites.has(origin) && this.sites.size >= maxSites))
-            throw invalid();
-          if (request.scope === 'resource') {
-            const url = publicUrl(request.resourceUrl);
-            if (
-              url.origin !== origin ||
-              (!this.resourceUrls.has(url.href) && this.resourceUrls.size >= maxResourceUrls)
-            )
-              throw invalid();
-            // An origin alone cannot authorize a page-controlled path/query to carry data there.
-            this.resourceUrls.add(url.href);
-            if (!this.sites.has(origin)) this.sites.set(origin, 'resource');
-            this.blockedResources.delete(url.href);
-          } else {
-            this.sites.set(origin, 'site');
-            for (const [href, item] of this.blockedResources) {
-              if (item.origin === origin) this.blockedResources.delete(href);
-            }
-          }
-          if (this.blockedOrigin === origin) this.blockedOrigin = undefined;
-          return this.state();
-        }
-        case 'human': {
+        case 'grant':
+          return this.grant(request);
+        case 'human':
           this.requireHumanGeneration(request.generation);
           if (this.origin() !== request.origin) throw conflict('stale_human_origin');
           if (this.pending) throw conflict('request_pending');
           if (this.executing) throw conflict('browser_busy');
-          this.countAction();
+          if (++this.actions > maxActions) {
+            void this.close();
+            throw new HttpError(429, 'browser_budget_exhausted');
+          }
           return await this.human(request.input, request.origin, signal);
-        }
         case 'deny':
           this.requirePending(request);
           await this.dropPending();
@@ -984,6 +1006,46 @@ class BrowserSession {
     }
   }
 
+  grant(request) {
+    if (request.scope === 'site') {
+      const origin = publicUrl(request.origin).origin;
+      if (request.origin !== origin || (!this.sites.has(origin) && this.sites.size >= maxSites))
+        throw invalid();
+      this.sites.set(origin, 'site');
+      for (const [href, item] of this.blockedResources)
+        if (item.origin === origin) this.blockedResources.delete(href);
+      if (this.blockedOrigin === origin) this.blockedOrigin = undefined;
+      return this.state();
+    }
+    const items =
+      request.scope === 'resources'
+        ? request.resources
+        : [{ origin: request.origin, url: request.resourceUrl }];
+    const parsed = [];
+    const newSites = new Set();
+    const newUrls = new Set();
+    for (const item of items) {
+      const origin = publicUrl(item.origin).origin;
+      const url = publicUrl(item.url);
+      if (item.origin !== origin || url.origin !== origin) throw invalid();
+      if (!this.sites.has(origin)) newSites.add(origin);
+      if (!this.resourceUrls.has(url.href)) newUrls.add(url.href);
+      parsed.push({ origin, href: url.href });
+    }
+    if (
+      this.sites.size + newSites.size > maxSites ||
+      this.resourceUrls.size + newUrls.size > maxResourceUrls
+    )
+      throw invalid();
+    for (const { origin, href } of parsed) {
+      this.resourceUrls.add(href);
+      if (!this.sites.has(origin)) this.sites.set(origin, 'resource');
+      this.blockedResources.delete(href);
+      if (this.blockedOrigin === origin) this.blockedOrigin = undefined;
+    }
+    return this.state();
+  }
+
   requireHumanGeneration(generation) {
     if (this.mode !== 'human') throw conflict('human_control_inactive');
     if (generation !== this.epoch) throw conflict('stale_human_generation');
@@ -998,114 +1060,111 @@ class BrowserSession {
     return this.state({ result: { kind: 'action' } });
   }
 
-  countAction() {
-    if (++this.actions > maxActions) {
-      void this.close();
-      throw new HttpError(429, 'browser_budget_exhausted');
-    }
-  }
-
-  async fail(target, requestId) {
-    await target
-      .send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' })
-      .catch(() => {});
-  }
-
   async dropPending() {
-    const pending = this.pending;
+    const p = this.pending;
     this.pending = undefined;
-    if (pending) await this.fail(pending.target, pending.requestId);
+    if (p) await p.route.abort('blockedbyclient').catch(() => {});
   }
 
   dismissDialogSync() {
-    const dialog = this.dialog;
+    const d = this.dialog;
     this.dialog = undefined;
-    if (dialog) {
-      void dialog.target.send('Page.handleJavaScriptDialog', { accept: false }).catch(() => {});
-    }
+    if (d) void d.dialog.dismiss().catch(() => {});
   }
 
-  dialogView() {
-    return this.dialog ? { type: this.dialog.type, message: this.dialog.message } : undefined;
-  }
-
-  async request(event, target) {
-    const { requestId, resourceType: type, request } = event;
+  async handleRoute(route) {
+    const fail = () => route.abort('blockedbyclient').catch(() => {});
     if (this.ended.signal.aborted || ++this.requests > maxRequests || this.sentBytes > maxTransfer)
-      return this.fail(target, requestId);
+      return fail();
+    const request = route.request();
     let url;
     try {
-      url = publicUrl(request.url);
+      url = publicUrl(request.url());
     } catch {
-      return this.fail(target, requestId);
+      return fail();
     }
+    const type = resourceTypes[request.resourceType()] ?? 'Other';
+    const method = request.method().toUpperCase();
+    if (isTelemetryRequest(url, type, method)) return fail();
     const scope =
       this.sites.get(url.origin) === 'site'
         ? 'site'
         : this.resourceUrls.has(url.href)
           ? 'resource'
           : undefined;
-    const method = request.method;
-    if (isTelemetryRequest(url, type, method)) return this.fail(target, requestId);
+    let frame = null;
+    try {
+      frame = request.frame();
+    } catch {}
+    const tab = frame?.page?.() ? this.byPage.get(frame.page()) : undefined;
+    const isMain = Boolean(tab && frame === tab.page.mainFrame());
     if (!scope || (scope === 'resource' && !resourceAllowed(method, type))) {
       if (
         !scope &&
-        target.tab === this.active &&
+        tab === this.active &&
         resourceAllowed(method, type) &&
-        ![...url.searchParams.keys()].some((key) => secretKey.test(key)) &&
+        ![...url.searchParams.keys()].some((k) => secretKey.test(k)) &&
         !this.blockedResources.has(url.href) &&
         this.blockedResources.size < maxBlockedResources
       ) {
         this.blockedResources.set(url.href, { origin: url.origin, url: url.href, type });
       }
       if (!this.blockedOrigin || type === 'Document') this.blockedOrigin = url.origin;
+      if (isMain && type === 'Document') tab.loading = false;
       this.bump();
-      return this.fail(target, requestId);
+      return fail();
     }
-    const headers = outboundHeaders(request.headers, scope);
+    if (isMain && type === 'Document') tab.loading = true;
+    const rawHeaders = { ...request.headers() };
+    if (scope === 'site' && !rawHeaders.cookie) {
+      try {
+        const cookies = await this.context.cookies?.(url.href);
+        if (cookies?.length)
+          rawHeaders.cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+      } catch {}
+    }
+    let headers;
+    try {
+      headers = outboundHeaders(rawHeaders, scope);
+    } catch {
+      return fail();
+    }
     const input = { url: url.href, origin: url.origin, scope, method, type, headers };
     const readMethod = safeMethods.has(method);
-    const hasBody = Boolean(
-      request.hasPostData || request.postData || request.postDataEntries?.length,
-    );
-    const preflight = isSafeCorsPreflight(method, scope, headers, hasBody);
-    if (preflight || (readMethod && !this.operation?.commandControl && !commandUrl(url))) {
-      return this.forward(target, requestId, input, this.signal(AbortSignal.timeout(8000))).catch(
-        () => this.fail(target, requestId),
-      );
+    const postBuffer = request.postDataBuffer?.() ?? null;
+    if (
+      isSafeCorsPreflight(method, scope, headers, Boolean(postBuffer?.length)) ||
+      (readMethod && !this.operation?.commandControl && !commandUrl(url))
+    ) {
+      return this.forward(route, input, this.signal(AbortSignal.timeout(8000))).catch(fail);
     }
-    // Freeze only one original request generated on the currently driven page.
-    // Later/background requests cannot consume the resulting one-use decision.
     if (
       (!readMethod && !effectMethods.has(method)) ||
       scope !== 'site' ||
       !this.operation ||
       this.pending ||
-      target.tab !== this.operation.tab ||
-      target.tab !== this.active ||
+      tab !== this.operation.tab ||
+      tab !== this.active ||
       this.operation.releasing ||
-      (this.mode === 'human' && (target !== this.active || url.origin !== this.origin()))
+      (this.mode === 'human' && (!isMain || url.origin !== this.origin()))
     )
-      return this.fail(target, requestId);
-    const body = this.effectBody(request, headers);
-    if (!body || !hasPresentableEffectHeaders(headers)) {
-      this.operation.blockedEffect = true;
-      this.bump();
-      return this.fail(target, requestId);
-    }
-    const { bytes, display } = body;
-    // Only the owner-only, ephemeral private view may see sensitive fields.
-    // Do not omit query parameters or hidden form fields from its approval.
+      return fail();
+    const body = this.effectBody(postBuffer, headers);
     const previewUrl = this.mode === 'human' ? url.href : visibleUrl(url.href, true);
-    if (!previewUrl || (this.mode === 'model' && display.sensitive)) {
+    if (
+      !body ||
+      !hasPresentableEffectHeaders(headers) ||
+      !previewUrl ||
+      (this.mode === 'model' && body.display.sensitive)
+    ) {
       this.operation.blockedEffect = true;
       this.bump();
-      return this.fail(target, requestId);
+      return fail();
     }
-    if (!readMethod) input.body = bytes.toString('base64');
+    if (!readMethod) input.body = body.bytes.toString('base64');
     const digest = createHash('sha256')
       .update(
-        json({
+        JSON.stringify({
           method,
           url: input.url,
           body: input.body,
@@ -1119,10 +1178,10 @@ class BrowserSession {
         digest,
         method,
         url: previewUrl,
-        body: display.text,
+        body: body.display.text,
       },
-      requestId,
-      target,
+      route,
+      tab,
       input,
       epoch: this.epoch,
       mode: this.mode,
@@ -1130,37 +1189,13 @@ class BrowserSession {
     this.bump();
   }
 
-  effectBody(request, headers) {
-    let bytes = Buffer.alloc(0);
-    if (request.hasPostData || request.postData || request.postDataEntries?.length) {
-      const entries = request.postDataEntries;
-      if (
-        Array.isArray(entries) &&
-        entries.length &&
-        entries.every(
-          (entry) =>
-            typeof entry.bytes === 'string' &&
-            entry.bytes.length <= 4 * Math.ceil(MAX_EFFECT_BYTES / 3),
-        )
-      ) {
-        const parts = entries.map((entry) => Buffer.from(entry.bytes, 'base64'));
-        if (parts.reduce((sum, part) => sum + part.length, 0) > MAX_EFFECT_BYTES) return;
-        bytes = Buffer.concat(parts);
-      } else if (
-        typeof request.postData === 'string' &&
-        Buffer.byteLength(request.postData) <= MAX_EFFECT_BYTES
-      ) {
-        // CDP exposes form text directly for some frame/request combinations.
-        // Do not use this fallback for encodings that are not defined as UTF-8.
-        bytes = Buffer.from(request.postData, 'utf8');
-      } else return;
-    }
+  effectBody(postBuffer, headers) {
+    const bytes = postBuffer ?? Buffer.alloc(0);
+    if (bytes.length > MAX_EFFECT_BYTES) return;
     if (!bytes.length) return { bytes, display: { text: '', sensitive: false } };
-    const contentType = headers['content-type']?.toLowerCase().split(';', 1)[0];
+    const ct = headers['content-type']?.toLowerCase().split(';', 1)[0];
     if (
-      !['application/json', 'text/plain', 'application/x-www-form-urlencoded'].includes(
-        contentType,
-      ) ||
+      !['application/json', 'text/plain', 'application/x-www-form-urlencoded'].includes(ct) ||
       /charset\s*=\s*(?!utf-8\b)/iu.test(headers['content-type'])
     )
       return;
@@ -1170,35 +1205,28 @@ class BrowserSession {
     } catch {
       return;
     }
-    if (contentType === 'application/x-www-form-urlencoded') {
+    if (ct === 'application/x-www-form-urlencoded') {
       const display = formPreview(text, secretKey);
       return display && { bytes, display };
     }
-    if (text.length > MAX_EFFECT_BYTES) return;
-    return { bytes, display: { text, sensitive: secretKey.test(text) } };
+    return text.length <= MAX_EFFECT_BYTES
+      ? { bytes, display: { text, sensitive: secretKey.test(text) } }
+      : undefined;
   }
 
   acquireOutbound(signal) {
     signal.throwIfAborted();
     if (this.sentBytes > maxTransfer) throw new HttpError(429, 'network_budget_exhausted');
-    if (this.outbound < maxOutbound) {
-      this.outbound++;
-      this.bump();
-      return Promise.resolve();
-    }
+    if (this.outbound < maxOutbound) return (this.outbound++, this.bump(), Promise.resolve());
     if (this.outboundQueue.length >= maxOutboundQueue)
       throw new HttpError(429, 'network_budget_exhausted');
     return new Promise((resolve, reject) => {
       const waiter = {
-        resolve: () => {
-          signal.removeEventListener('abort', onAbort);
-          resolve();
-        },
-        reject,
+        resolve: () => (signal.removeEventListener('abort', onAbort), resolve()),
       };
       const onAbort = () => {
-        const index = this.outboundQueue.indexOf(waiter);
-        if (index !== -1) this.outboundQueue.splice(index, 1);
+        const i = this.outboundQueue.indexOf(waiter);
+        if (i !== -1) this.outboundQueue.splice(i, 1);
         reject(signal.reason);
       };
       signal.addEventListener('abort', onAbort, { once: true });
@@ -1207,68 +1235,71 @@ class BrowserSession {
     });
   }
 
-  releaseOutbound() {
-    const next = this.outboundQueue.shift();
-    if (next) {
-      // Hand the slot directly to the next queued request so this.outbound stays
-      // non-zero without a quiet-window gap while queued work is still pending.
-      next.resolve();
-      this.bump();
-      return;
-    }
-    this.outbound--;
-    this.bump();
-  }
-
-  async forward(target, requestId, input, signal) {
+  async forward(route, input, signal) {
     await this.acquireOutbound(signal);
     try {
       signal.throwIfAborted();
       if (this.sentBytes > maxTransfer) throw new HttpError(429, 'network_budget_exhausted');
       const result = await this.browser.exchange(input, signal);
-      this.sentBytes += Buffer.byteLength(result.body, 'base64');
+      const body = Buffer.from(result.body, 'base64');
+      this.sentBytes += body.byteLength;
       signal.throwIfAborted();
-      await target.send(
-        'Fetch.fulfillRequest',
-        {
-          requestId,
-          responseCode: result.status,
-          responseHeaders: result.headers,
-          body: result.body,
-        },
-        signal,
-      );
+      const headers = toPlaywrightHeaders(result.headers);
+      if (result.status >= 300 && result.status < 400 && headers.location) {
+        try {
+          const next = publicUrl(headers.location, input.url);
+          const allowed =
+            this.sites.get(next.origin) === 'site' ||
+            (this.resourceUrls.has(next.href) && resourceAllowed('GET', input.type));
+          if (!allowed) {
+            if (!this.blockedOrigin || input.type === 'Document') this.blockedOrigin = next.origin;
+            this.bump();
+            await route.abort('blockedbyclient').catch(() => {});
+            return result.status;
+          }
+        } catch {
+          await route.abort('blockedbyclient').catch(() => {});
+          return result.status;
+        }
+      }
+      await route.fulfill({
+        status: result.status,
+        headers,
+        body: body.byteLength ? body : undefined,
+      });
       return result.status;
     } finally {
-      this.releaseOutbound();
+      const next = this.outboundQueue.shift();
+      if (next) next.resolve();
+      else this.outbound--;
+      this.bump();
     }
   }
 
-  requirePending(request) {
-    const pending = this.pending;
+  requirePending(req) {
+    const p = this.pending;
     const human = this.mode === 'human';
     if (
-      !pending ||
-      pending.preview.requestId !== request.requestId ||
-      pending.mode !== this.mode ||
-      pending.epoch !== this.epoch ||
-      (request.human === true) !== human ||
-      ((request.op === 'release' || human) && pending.preview.digest !== request.digest)
+      !p ||
+      p.preview.requestId !== req.requestId ||
+      p.mode !== this.mode ||
+      p.epoch !== this.epoch ||
+      (req.human === true) !== human ||
+      ((req.op === 'release' || human) && p.preview.digest !== req.digest)
     )
       throw conflict('request_not_pending');
-    return pending;
+    return p;
   }
 
   async release(request, signal) {
     const pending = this.requirePending(request);
-    this.pending = undefined; // consumed synchronously, before awaiting dispatch
+    this.pending = undefined;
     const result = await this.perform(
-      pending.target.tab,
+      pending.tab,
       async () => {
         try {
           const status = await this.forward(
-            pending.target,
-            pending.requestId,
+            pending.route,
             {
               ...pending.input,
               authorized: true,
@@ -1280,7 +1311,7 @@ class BrowserSession {
           );
           return { kind: 'released', status };
         } catch {
-          await this.fail(pending.target, pending.requestId);
+          await pending.route.abort('blockedbyclient').catch(() => {});
           throw new HttpError(502, 'dispatch_unknown');
         }
       },
@@ -1291,281 +1322,149 @@ class BrowserSession {
   }
 
   async waitActivity(signal, quietMs) {
-    const event = this.activity.signal;
-    if (event.aborted) return;
+    const ev = this.activity.signal;
+    if (ev.aborted) return;
     await new Promise((resolve, reject) => {
-      const onActivity = () => finish(resolve);
-      const onAbort = () => finish(reject, signal.reason);
-      const timer = quietMs === undefined ? undefined : setTimeout(onActivity, quietMs);
-      const finish = (done, value) => {
+      const onAct = () => done(resolve);
+      const onAbort = () => done(reject, signal.reason);
+      const timer = quietMs === undefined ? undefined : setTimeout(onAct, quietMs);
+      const done = (fn, v) => {
         clearTimeout(timer);
-        event.removeEventListener('abort', onActivity);
+        ev.removeEventListener('abort', onAct);
         signal.removeEventListener('abort', onAbort);
-        done(value);
+        fn(v);
       };
       if (signal.aborted) return onAbort();
-      event.addEventListener('abort', onActivity, { once: true });
+      ev.addEventListener('abort', onAct, { once: true });
       signal.addEventListener('abort', onAbort, { once: true });
     });
   }
 
   async perform(tab, executable, signal, releasing = false) {
-    const operation = { tab, releasing, acceptsDownload: this.mode === 'model' };
-    this.operation = operation;
+    const op = { tab, releasing, acceptsDownload: this.mode === 'model' };
+    this.operation = op;
     this.blockedOrigin = undefined;
     this.bump();
     let done = false;
     let result;
     let failed;
-    // Returning a frozen request closes the caller's HTTP socket, not the
-    // already-issued CDP command. Keep tracking it on the session signal until
-    // Chromium acknowledges it; callers cannot hand over a still-running input.
     this.executing++;
-    const executing = Promise.resolve()
+    const running = Promise.resolve()
       .then(() => executable(this.ended.signal))
       .then(
-        (value) => {
-          result = value;
-        },
-        (error) => {
-          failed = error;
-        },
+        (v) => (result = v),
+        (e) => (failed = e),
       )
-      .finally(() => {
-        done = true;
-        this.executing--;
-        this.bump();
-      });
+      .finally(() => ((done = true), this.executing--, this.bump()));
     try {
-      // Wait on browser activity, not a guessed page-load delay. A quiet window
-      // coalesces immediately triggered subrequests and download event delivery.
       for (;;) {
         signal.throwIfAborted();
         if (this.pending) return this.state({ result: { kind: 'action' } });
-        if (this.dialog) {
+        if (this.dialog)
           return this.state({ result: { kind: 'action', dialog: this.dialogView() } });
-        }
-        if (done && !this.outbound && !operation.download) {
-          // An in-flight popup or document is not quiet just because no
-          // bytes are currently crossing egress. Bound stalled loads too.
-          let quietMs = 130;
-          for (const target of this.targets.values()) {
-            if (target.initializing || target.loading) {
-              quietMs = 1500;
-              break;
-            }
-          }
+        if (done && !this.outbound && !op.download) {
+          const quietMs = [...this.tabs.values()].some((t) => t.loading) ? 1500 : 130;
           const remaining = quietMs - (Date.now() - this.lastActivity);
           if (remaining <= 0) break;
           await this.waitActivity(signal, remaining);
-        } else if (done && !this.outbound && operation.download?.done) break;
+        } else if (done && !this.outbound && op.download?.done) break;
         else await this.waitActivity(signal);
       }
-      await executing;
+      await running;
       signal.throwIfAborted();
       if (failed) throw failed;
-      if (operation.blockedEffect) throw new HttpError(403, 'request_not_presentable');
-      const artifact = operation.download && (await this.artifact(operation.download));
+      if (op.blockedEffect) throw new HttpError(403, 'request_not_presentable');
+      if (op.download?.error)
+        throw new HttpError(
+          op.download.error === 'download_too_large' ? 413 : 502,
+          op.download.error,
+        );
       return this.state({
         result: result ?? { kind: 'action' },
-        ...(artifact ? { artifact } : {}),
+        ...(op.download?.artifact ? { artifact: op.download.artifact } : {}),
       });
     } finally {
-      if (operation.download && this.downloads.has(operation.download.guid))
-        this.cancelDownload(operation.download);
-      if (this.operation === operation) this.operation = undefined;
+      if (op.download && !op.download.done) void op.download.download.cancel().catch(() => {});
+      if (this.operation === op) this.operation = undefined;
     }
   }
 
-  download(method, event) {
-    const { guid } = event;
-    if (!downloadGuid.test(guid)) return;
-    if (method === 'Browser.downloadWillBegin') {
-      const frame = this.frames.get(event.frameId);
-      const tab = frame?.target.tab ?? this.tabs.get(event.frameId);
-      if (!tab) return;
-      const item = { guid, name: clip(event.suggestedFilename, 160) };
-      if (
-        !this.operation?.acceptsDownload ||
-        this.operation.tab !== tab ||
-        this.operation.download
-      ) {
-        this.cancelDownload(item);
-        return;
+  handleDownload(tab, download) {
+    if (!this.operation?.acceptsDownload || this.operation.tab !== tab || this.operation.download)
+      return void download.cancel().catch(() => {});
+    const item = { download, done: false };
+    this.operation.download = item;
+    this.bump();
+    void (async () => {
+      try {
+        if (await download.failure()) return void (item.error = 'download_failed');
+        const filePath = await download.path();
+        if (!filePath) return void (item.error = 'download_failed');
+        const info = await stat(filePath);
+        if (!info.isFile() || info.size > MAX_DOWNLOAD_BYTES)
+          return void (item.error = 'download_too_large');
+        const bytes = await readFile(filePath);
+        if (bytes.length !== info.size) return void (item.error = 'download_failed');
+        const rawName = clip(download.suggestedFilename(), 160);
+        // eslint-disable-next-line no-control-regex -- Strip unsafe filename delimiters and control characters.
+        const name = rawName.replace(/[\\/\u0000-\u001f\u007f]/gu, '_').trim();
+        item.artifact = {
+          name: !name || name === '.' || name === '..' ? 'download' : name,
+          bytesBase64: bytes.toString('base64'),
+        };
+      } catch {
+        item.error = 'download_failed';
+      } finally {
+        await download.delete().catch(() => {});
+        item.done = true;
+        this.bump();
       }
-      this.operation.download = item;
-      this.downloads.set(guid, item);
-      this.bump();
-    } else {
-      const download = this.downloads.get(guid);
-      if (!download) return;
-      if (event.receivedBytes > MAX_DOWNLOAD_BYTES || event.totalBytes > MAX_DOWNLOAD_BYTES) {
-        download.error = 'download_too_large';
-        download.done = true;
-        this.cancelDownload(download);
-      } else if (event.state !== 'inProgress') {
-        download.done = true;
-        if (event.state !== 'completed') download.error = 'download_failed';
-      }
-      this.bump();
-    }
+    })();
   }
 
-  cancelDownload(item) {
-    this.downloads.delete(item.guid);
-    void this.root('Browser.cancelDownload', {
-      guid: item.guid,
-      browserContextId: this.context,
-    }).catch(() => {});
-  }
-
-  async artifact(item) {
-    if (item.error)
-      throw new HttpError(item.error === 'download_too_large' ? 413 : 502, item.error);
-    const file = join(this.directory, item.guid);
+  async navigate(tab, url) {
+    if (this.sites.get(url.origin) !== 'site') return void (this.blockedOrigin = url.origin);
+    tab.loading = true;
     try {
-      const info = await stat(file);
-      if (!info.isFile() || info.size > MAX_DOWNLOAD_BYTES)
-        throw new HttpError(413, 'download_too_large');
-      const bytes = await readFile(file);
-      if (bytes.length !== info.size) throw new HttpError(502, 'download_failed');
-      // eslint-disable-next-line no-control-regex -- Strip unsafe filename delimiters and control characters.
-      const name = item.name.replace(/[\\/\u0000-\u001f\u007f]/gu, '_').trim();
-      return {
-        name: !name || name === '.' || name === '..' ? 'download' : name,
-        bytesBase64: bytes.toString('base64'),
-      };
+      await tab.page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 8000 });
+    } catch (error) {
+      if (
+        !this.blockedOrigin &&
+        !this.pending &&
+        !this.dialog &&
+        !this.operation?.download &&
+        !/Download is starting/iu.test(String(error?.message ?? ''))
+      )
+        throw new HttpError(502, 'navigation_failed');
     } finally {
-      this.downloads.delete(item.guid);
-      await rm(file, { force: true }).catch(() => {});
+      tab.loading = false;
     }
-  }
-
-  async navigate(tab, url, signal) {
-    if (this.sites.get(url.origin) !== 'site') {
-      this.blockedOrigin = url.origin;
-      return;
-    }
-    const result = await tab.send('Page.navigate', { url: url.href }, signal);
-    if (result.errorText && !result.isDownload && !this.blockedOrigin)
-      throw new HttpError(502, 'navigation_failed');
-  }
-
-  world(target, frameId, signal) {
-    return target.send('Page.createIsolatedWorld', { frameId, worldName: 'along-observe' }, signal);
-  }
-
-  async screenshot(tab, signal) {
-    const { data } = await tab.send(
-      'Page.captureScreenshot',
-      { format: 'png', captureBeyondViewport: false },
-      signal,
-    );
-    return Buffer.byteLength(data, 'base64') <= maxHumanImageBytes ? data : undefined;
-  }
-
-  async captureModelScreenshot(tab, signal) {
-    const png = await tab.send(
-      'Page.captureScreenshot',
-      { format: 'png', captureBeyondViewport: false },
-      signal,
-    );
-    if (png?.data && Buffer.byteLength(png.data, 'base64') <= maxModelImageBytes) {
-      return { data: png.data, mediaType: 'image/png' };
-    }
-    const jpeg = await tab.send(
-      'Page.captureScreenshot',
-      { format: 'jpeg', quality: 80, captureBeyondViewport: false },
-      signal,
-    );
-    if (jpeg?.data && Buffer.byteLength(jpeg.data, 'base64') <= maxModelImageBytes) {
-      return { data: jpeg.data, mediaType: 'image/jpeg' };
-    }
-    return undefined;
   }
 
   async withImage(signal) {
     const tab = this.active;
     if (this.mode !== 'human' || !this.origin(tab) || this.pending) return this.state();
-    const url = tab.url;
-    const image = await this.screenshot(tab, signal);
-    return this.state(image && this.active === tab && tab.url === url ? { image } : undefined);
-  }
-
-  async frameList(target, signal) {
-    const { frameTree } = await target.send('Page.getFrameTree', {}, signal);
-    const frames = [];
-    const visit = (tree) => {
-      const frame = tree.frame;
-      const info = this.frames.get(frame.id);
-      const owner = info?.target ?? target;
-      frames.push({ ...frame, target: owner, parentId: frame.parentId ?? info?.parentId });
-      for (const child of tree.childFrames ?? []) if (frames.length < maxFrames) visit(child);
-    };
-    visit(frameTree);
-    for (const [id, frame] of this.frames) {
-      if (frames.length >= maxFrames) break;
-      if (frame.target.tab === target && !frames.some((item) => item.id === id))
-        frames.push({ id, ...frame });
-    }
-    for (const frame of frames) {
-      this.frames.set(frame.id, { target: frame.target, parentId: frame.parentId, url: frame.url });
-    }
-    target.frame ??= frameTree.frame.id;
-    return frames;
-  }
-
-  async childFrameRects(tab, frames, signal) {
-    const rects = [];
-    let resolvedAll = true;
-    for (const frame of frames) {
-      if (frame.id === tab.frame) continue;
-      try {
-        const parent = frame.parentId ? this.frames.get(frame.parentId) : undefined;
-        const ownerTarget = parent?.target ?? tab;
-        const { backendNodeId } = await ownerTarget.send(
-          'DOM.getFrameOwner',
-          { frameId: frame.id },
-          signal,
-        );
-        if (!backendNodeId) {
-          resolvedAll = false;
-          continue;
-        }
-        const { model } = await ownerTarget.send('DOM.getBoxModel', { backendNodeId }, signal);
-        const quad = model?.border ?? model?.content;
-        if (!Array.isArray(quad) || quad.length < 8) {
-          resolvedAll = false;
-          continue;
-        }
-        const xs = [quad[0], quad[2], quad[4], quad[6]];
-        const ys = [quad[1], quad[3], quad[5], quad[7]];
-        const left = Math.min(...xs);
-        const top = Math.min(...ys);
-        const width = Math.max(...xs) - left;
-        const height = Math.max(...ys) - top;
-        if (width > 0 && height > 0) rects.push({ left, top, width, height });
-      } catch {
-        resolvedAll = false;
-      }
-    }
-    return { rects, resolvedAll };
+    const url = tab.page.url();
+    const png = await raceSignal(
+      tab.page.screenshot({ type: 'png', fullPage: false, timeout: 5000 }),
+      signal,
+    );
+    const image = png.byteLength <= maxHumanImageBytes ? png.toString('base64') : undefined;
+    return this.state(
+      image && this.active === tab && tab.page.url() === url ? { image } : undefined,
+    );
   }
 
   async snapshot(tab, options, signal) {
     if (!this.origin(tab)) throw denied();
     const opt = typeof options === 'boolean' ? { screenshot: options } : (options ?? {});
-    const wantImage = opt.screenshot === true;
     const mode = opt.mode ?? 'full';
-    const maxTotalElements = Math.min(Math.max(1, opt.max_elements ?? 140), 140);
-    const perFrameLimit = Math.min(maxTotalElements, 120);
+    const maxTotal = Math.min(Math.max(1, opt.max_elements ?? 140), 140);
     const textOffset = Math.max(0, opt.text_offset ?? 0);
-    const textLimit = 12000;
-
-    const navigatedUrl = tab.url;
-    const loaderId = tab.loaderId;
+    const navigatedUrl = tab.page.url();
+    const docSeq = tab.docSeq;
     const url = visibleUrl(navigatedUrl);
-    if (this.dialog) {
+    if (this.dialog)
       return {
         kind: 'snapshot',
         url,
@@ -1574,217 +1473,204 @@ class BrowserSession {
         elements: [],
         dialog: this.dialogView(),
       };
-    }
-
     this.invalidate();
     const version = randomUUID();
     const unchanged = () =>
       this.active === tab &&
-      navigatedUrl === tab.url &&
-      loaderId === tab.loaderId &&
+      navigatedUrl === tab.page.url() &&
+      docSeq === tab.docSeq &&
       !this.privateDocument(tab) &&
       !this.dialog;
-    const frames = await this.frameList(tab, signal);
     const data = { kind: 'snapshot', url, title: '', text: '', elements: [] };
     let screenshotBlocked = Boolean(tab.privateView || this.privateDocument(tab));
-    let mainWorld;
-    let mainIframeCount = 0;
-    let omittedElements = 0;
+    let omitted = 0;
     let textTotal = 0;
-    const mainMarkItems = [];
-
-    for (const frame of frames) {
+    const mainFrame = tab.page.mainFrame();
+    for (const frame of tab.page.frames().slice(0, maxFrames)) {
       try {
-        const origin = publicUrl(frame.url).origin;
-        if (this.sites.get(origin) !== 'site') continue;
-        const { executionContextId: contextId } = await this.world(frame.target, frame.id, signal);
-        const send = (method, params) => frame.target.send(method, params, signal);
-        const isMain = frame.id === tab.frame;
-        const view = await snapshotFrame(send, contextId, version, {
-          mode,
-          maxElements: perFrameLimit,
-          textOffset: isMain ? textOffset : 0,
-          textLimit,
-        });
+        if (this.sites.get(publicUrl(frame.url()).origin) !== 'site') continue;
+        const isMain = frame === mainFrame;
+        const view = await raceSignal(
+          frame.evaluate(scanFrameDom, {
+            version,
+            mode,
+            maxElements: Math.min(maxTotal, 120),
+            textOffset: isMain ? textOffset : 0,
+            textLimit: 12000,
+          }),
+          signal,
+        );
         if (isMain) {
           data.title = view.title ?? '';
-          mainIframeCount = view.iframeCount ?? 0;
           textTotal = view.textTotal ?? view.text?.length ?? 0;
-          if (!view.privateView && !view.screenshotBlocked) mainWorld = { send, contextId };
         }
-        if (view.privateView || view.screenshotBlocked) screenshotBlocked = true;
-        if (mode !== 'interactive' && view.text) {
-          data.text = clip(`${data.text} ${view.text}`.trim(), textLimit);
-        }
-        omittedElements += view.omittedElements ?? 0;
-
-        for (const element of view.elements) {
-          if (data.elements.length >= maxTotalElements) {
-            omittedElements++;
+        if (view.privateView) screenshotBlocked = true;
+        if (mode !== 'interactive' && view.text)
+          data.text = clip(`${data.text} ${view.text}`.trim(), 12000);
+        omitted += view.omittedElements ?? 0;
+        for (const el of view.elements) {
+          if (data.elements.length >= maxTotal) {
+            omitted++;
             continue;
           }
           const mark = data.elements.length + 1;
           const ref = `${version}:${mark}`;
-          const name = element.name ?? '';
           this.refs.set(ref, {
             tab,
             frame,
-            loaderId,
-            id: element.id,
-            version,
-            contextId,
-            commandControl: commandText(name),
+            docSeq,
+            attrValue: el.attrValue,
+            commandControl: commandText(el.name ?? ''),
           });
-          if (isMain) mainMarkItems.push({ id: element.id, mark });
-          const { role, options: selectOptions } = element;
           data.elements.push({
             ref,
-            role,
-            name,
+            role: el.role,
+            name: el.name ?? '',
             mark,
-            ...(selectOptions ? { options: selectOptions } : {}),
+            ...(el.options ? { options: el.options } : {}),
           });
         }
       } catch (error) {
-        if (signal.aborted || frame.id === tab.frame) throw error;
+        if (signal.aborted || frame === mainFrame) throw error;
       }
     }
     if (!unchanged()) throw conflict('page_changed');
     tab.title = data.title;
-
-    const textTruncated = mode !== 'interactive' && textOffset + data.text.length < textTotal;
-    const truncated = omittedElements > 0 || textTruncated;
-    if (truncated || omittedElements > 0 || textOffset > 0) {
+    const truncated =
+      omitted > 0 || (mode !== 'interactive' && textOffset + data.text.length < textTotal);
+    if (truncated || omitted > 0 || textOffset > 0) {
       data.truncated = truncated;
-      if (omittedElements > 0) data.omitted_elements = omittedElements;
+      if (omitted > 0) data.omitted_elements = omitted;
       if (mode !== 'interactive') {
         data.text_offset = textOffset;
         data.text_total = textTotal;
       }
     }
-
-    if (wantImage && !screenshotBlocked && mainWorld) {
-      // Verify every child frame can be deterministically covered by a redaction box.
-      // If any uninspectable/cross-origin frame cannot be localized, fail closed to no-image.
-      const subFrameCount = Math.max(0, frames.length - 1);
-      let extraRects = [];
-      let canSafelyCapture = true;
-      if (subFrameCount > 0) {
-        const { rects, resolvedAll } = await this.childFrameRects(tab, frames, signal);
-        extraRects = rects;
-        if (!resolvedAll && mainIframeCount < subFrameCount) canSafelyCapture = false;
-      }
-      if (canSafelyCapture) {
-        const overlay = await mountScreenshotOverlay(
-          mainWorld.send,
-          mainWorld.contextId,
-          version,
-          extraRects,
-          mainMarkItems,
-        ).catch(() => ({ ok: false, redactedCount: 0, somCount: 0 }));
-        if (overlay?.ok) {
-          let captured;
-          let intact = false;
-          try {
-            captured = await this.captureModelScreenshot(tab, signal);
-          } finally {
-            intact = await finishScreenshot(mainWorld.send, mainWorld.contextId, version).catch(
-              (error) => {
-                if (signal.aborted) throw error;
-                return false;
-              },
-            );
-          }
-          if (!unchanged()) throw conflict('page_changed');
-          if (captured && intact && unchanged() && !tab.privateView && !this.dialog) {
-            data.screenshot = captured.data;
-            data.screenshot_media_type = captured.mediaType;
-            if (overlay.redactedCount > 0) data.screenshot_redacted = true;
-            if (overlay.somCount > 0) data.screenshot_som = true;
-          }
+    if (opt.screenshot === true && !screenshotBlocked) {
+      const fp = () =>
+        tab.page
+          .evaluate(() => ({
+            len: document.body?.innerHTML.length ?? 0,
+            kids: document.body?.childElementCount ?? 0,
+            challenge:
+              /(?:recaptcha|hcaptcha|turnstile|captcha|verify (?:you are|that you are) human)/i.test(
+                document.body?.textContent?.slice(0, 900) ?? '',
+              ),
+          }))
+          .catch(() => null);
+      const before = await fp();
+      const mask = [tab.page.locator(redactSelector)];
+      const redactedCount = await mask[0].count().catch(() => 0);
+      let captured;
+      if (before && !before.challenge) {
+        const png = await raceSignal(
+          tab.page.screenshot({
+            type: 'png',
+            fullPage: false,
+            mask,
+            maskColor: '#000000',
+            timeout: 5000,
+          }),
+          signal,
+        );
+        if (png.byteLength <= maxModelImageBytes)
+          captured = { data: png.toString('base64'), mediaType: 'image/png' };
+        else {
+          const jpg = await raceSignal(
+            tab.page.screenshot({
+              type: 'jpeg',
+              quality: 80,
+              fullPage: false,
+              mask,
+              maskColor: '#000000',
+              timeout: 5000,
+            }),
+            signal,
+          );
+          if (jpg.byteLength <= maxModelImageBytes)
+            captured = { data: jpg.toString('base64'), mediaType: 'image/jpeg' };
         }
+      }
+      const after = captured ? await fp() : null;
+      if (!unchanged()) throw conflict('page_changed');
+      if (
+        captured &&
+        after &&
+        !after.challenge &&
+        before.len === after.len &&
+        before.kids === after.kids &&
+        !tab.privateView
+      ) {
+        data.screenshot = captured.data;
+        data.screenshot_media_type = captured.mediaType;
+        if (redactedCount > 0) data.screenshot_redacted = true;
       }
     }
     return data;
   }
 
-  async frameOffset(ref, signal) {
-    let frame = ref.frame;
-    let x = 0;
-    let y = 0;
-    for (let i = 0; frame.parentId && i < maxFrames; i++) {
-      const parentId = frame.parentId;
-      const parent = this.frames.get(parentId);
-      if (!parent) throw conflict('stale_element');
-      const { backendNodeId } = await parent.target.send(
-        'DOM.getFrameOwner',
-        { frameId: frame.id },
-        signal,
-      );
-      await parent.target.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }, signal);
-      const { model } = await parent.target.send('DOM.getBoxModel', { backendNodeId }, signal);
-      x += model.content[0];
-      y += model.content[1];
-      // In-process frame owner quads are already expressed in their target's
-      // viewport, so only add offsets across distinct renderer targets.
-      if (parent.target === ref.tab) return { x, y };
-      frame = { id: parent.target.frame ?? parentId, ...parent };
-    }
-    return { x, y };
-  }
-
-  async executeDomStep(tab, action, ref, execution) {
-    const send = (method, params) => tab.send(method, params, execution);
+  async executeDomStep(tab, action, ref) {
+    const wheel = (dir) => [
+      dir === 'right' ? 500 : dir === 'left' ? -500 : 0,
+      dir === 'down' ? 500 : dir === 'up' ? -500 : 0,
+    ];
     if (action.type === 'scroll' && !ref) {
-      const deltaY = action.direction === 'down' ? 500 : action.direction === 'up' ? -500 : 0;
-      const deltaX = action.direction === 'right' ? 500 : action.direction === 'left' ? -500 : 0;
-      return scroll(send, deltaY, deltaX);
+      await tab.page.mouse.move(viewport.width / 2, viewport.height / 2);
+      await tab.page.mouse.wheel(...wheel(action.direction));
+      return;
     }
-    const resolved =
-      ref &&
-      (await resolveElement(
-        (method, params) => ref.frame.target.send(method, params, execution),
-        ref,
-        action,
-      ));
-    // An opaque URL doesn't erase the visible meaning of the activated control.
-    // Only retain the classification, not another copy of page text.
     if (
       ref?.commandControl &&
       (action.type === 'click' ||
         (action.type === 'press' && ['Enter', 'Space'].includes(action.key)))
-    ) {
+    )
       this.operation.commandControl = true;
+    if (!ref && action.type === 'press') {
+      await tab.page.keyboard.press(action.key);
+      return;
     }
-    if (action.type === 'click' || action.type === 'hover' || action.type === 'scroll') {
-      const offset = await this.frameOffset(ref, execution);
-      const x = resolved.x + offset.x;
-      const y = resolved.y + offset.y;
-      if (x < 0 || y < 0 || x >= viewport.width || y >= viewport.height)
-        throw conflict('stale_element');
-      if (action.type === 'click') await click(send, x, y);
-      else if (action.type === 'hover') await hover(send, x, y);
-      else {
-        const deltaY = action.direction === 'down' ? 500 : action.direction === 'up' ? -500 : 0;
-        const deltaX = action.direction === 'right' ? 500 : action.direction === 'left' ? -500 : 0;
-        await scroll(send, deltaY, deltaX, { x, y });
+    if (!ref || ref.tab !== tab || ref.docSeq !== tab.docSeq) throw conflict('stale_element');
+    const locator = ref.frame.locator(`[data-along-ref="${ref.attrValue}"]`);
+    try {
+      if (action.type === 'click') await locator.click({ timeout: 5000, noWaitAfter: true });
+      else if (action.type === 'hover') await locator.hover({ timeout: 5000 });
+      else if (action.type === 'select')
+        await locator.selectOption(action.value, { timeout: 5000 });
+      else if (action.type === 'press') await locator.press(action.key, { timeout: 5000 });
+      else if (action.type === 'fill') {
+        const ok = await locator.evaluate(
+          (el) =>
+            !el.matches(
+              'input[type=password i],input[type=file i],input[autocomplete*=password i],input[autocomplete=one-time-code i],:disabled,[aria-disabled=true]',
+            ) &&
+            (el.isContentEditable ||
+              (!el.matches(':read-only') &&
+                el.matches(
+                  'textarea,input:not([type]),input[type=text i],input[type=search i],input[type=url i],input[type=email i],input[type=tel i],input[type=number i]',
+                ))),
+        );
+        if (!ok) throw conflict('stale_element');
+        await locator.fill(action.value, { timeout: 5000 });
+      } else if (action.type === 'scroll') {
+        await locator.scrollIntoViewIfNeeded({ timeout: 5000 });
+        const box = await locator.boundingBox();
+        if (!box) throw conflict('stale_element');
+        await tab.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await tab.page.mouse.wheel(...wheel(action.direction));
       }
-    } else if (action.type === 'fill') {
-      if (action.value) await send('Input.insertText', { text: action.value });
-      else await press(send, 'Backspace');
-    } else if (action.type === 'press') {
-      await press(send, action.key);
+    } catch (error) {
+      if (error instanceof HttpError || this.ended.signal.aborted) throw error;
+      if (this.pending || this.dialog) return;
+      throw conflict('stale_element');
     }
   }
 
   async waitForCondition(tab, action, signal) {
-    const timeoutMs = Math.min(Math.max(100, action.timeout_ms ?? 5000), 10_000);
-    const deadline = Date.now() + timeoutMs;
-    const waitSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs + 500)]);
+    const deadline = Date.now() + Math.min(Math.max(100, action.timeout_ms ?? 5000), 10_000);
     const targetRef = action.ref_gone ? this.refs.get(action.ref_gone) : undefined;
     for (;;) {
       signal.throwIfAborted();
-      if (this.pending || this.dialog || this.privateDocument(tab) || this.active !== tab) {
+      if (this.pending || this.dialog || this.privateDocument(tab) || this.active !== tab)
         return this.state({
           result: {
             kind: 'action',
@@ -1792,117 +1678,81 @@ class BrowserSession {
             ...(this.dialog ? { dialog: this.dialogView() } : {}),
           },
         });
-      }
       let matched = true;
-      if (action.ref_gone !== undefined && targetRef && targetRef.tab === tab) {
+      if (action.ref_gone !== undefined && targetRef?.tab === tab) {
         try {
-          const gone = await checkWait(
-            (method, params) => targetRef.frame.target.send(method, params, waitSignal),
-            targetRef.contextId,
-            targetRef.version,
-            null,
-            targetRef.id,
-          );
-          if (!gone) matched = false;
-        } catch {
-          // Stale context or detached frame implies the ref is gone.
-        }
+          if (
+            await targetRef.frame.locator(`[data-along-ref="${targetRef.attrValue}"]`).isVisible()
+          )
+            matched = false;
+        } catch {}
       }
       if (matched && action.text !== undefined) {
-        try {
-          const { executionContextId: contextId } = await this.world(tab, tab.frame, waitSignal);
-          const found = await checkWait(
-            (method, params) => tab.send(method, params, waitSignal),
-            contextId,
-            null,
-            action.text,
-            null,
-          );
-          if (!found) matched = false;
-        } catch {
-          matched = false;
-        }
+        matched = await tab.page
+          .evaluate((needle) => {
+            const priv =
+              'input,textarea,select,[contenteditable]:not([contenteditable=false]),iframe,frame';
+            const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            for (let n; (n = w.nextNode());) {
+              const p = n.parentElement;
+              if (
+                p &&
+                !p.closest(priv) &&
+                !p.closest('[hidden],[inert],[aria-hidden=true]') &&
+                p.getClientRects().length &&
+                String(n.textContent ?? '').includes(needle)
+              )
+                return true;
+            }
+            return false;
+          }, action.text)
+          .catch(() => false);
       }
-      if (matched) {
-        return this.state({ result: { kind: 'action', matched: true } });
-      }
+      if (matched) return this.state({ result: { kind: 'action', matched: true } });
       const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        return this.state({ result: { kind: 'action', matched: false } });
-      }
+      if (remaining <= 0) return this.state({ result: { kind: 'action', matched: false } });
       await this.waitActivity(signal, Math.min(150, remaining));
     }
   }
 
   async executeBatch(tab, steps, signal) {
-    const startLoaderId = tab.loaderId;
-    const startUrl = tab.url;
+    const startDocSeq = tab.docSeq;
+    const startUrl = tab.page.url();
     let completed = 0;
     let stoppedReason;
+    const checkStop = () =>
+      this.pending
+        ? 'pending'
+        : this.dialog
+          ? 'dialog'
+          : this.privateDocument(tab)
+            ? 'private_document'
+            : this.active !== tab || tab.docSeq !== startDocSeq || tab.page.url() !== startUrl
+              ? 'navigation'
+              : this.blockedOrigin
+                ? 'blocked_origin'
+                : undefined;
     try {
       for (const step of steps) {
         signal.throwIfAborted();
-        if (this.active !== tab || tab.loaderId !== startLoaderId || tab.url !== startUrl) {
-          stoppedReason = 'navigation';
-          break;
-        }
-        if (this.privateDocument(tab)) {
-          stoppedReason = 'private_document';
-          break;
-        }
-        if (this.pending) {
-          stoppedReason = 'pending';
-          break;
-        }
-        if (this.dialog) {
-          stoppedReason = 'dialog';
-          break;
-        }
-        if (this.blockedOrigin) {
-          stoppedReason = 'blocked_origin';
-          break;
-        }
+        if ((stoppedReason = checkStop())) break;
         const ref = step.ref !== undefined ? this.refs.get(step.ref) : undefined;
-        if (step.ref !== undefined && (!ref || ref.tab !== tab || ref.loaderId !== tab.loaderId)) {
+        if (step.ref !== undefined && (!ref || ref.tab !== tab || ref.docSeq !== tab.docSeq)) {
           stoppedReason = 'stale_element';
           break;
         }
         try {
-          await this.perform(
-            tab,
-            (execution) => this.executeDomStep(tab, step, ref, execution),
-            signal,
-          );
+          await this.perform(tab, () => this.executeDomStep(tab, step, ref), signal);
         } catch (error) {
           if (signal.aborted || this.ended.signal.aborted) throw error;
-          if (error instanceof HttpError && error.message === 'stale_element') {
-            stoppedReason = 'stale_element';
-          } else {
-            stoppedReason = 'error';
-          }
+          stoppedReason =
+            error instanceof HttpError && error.message === 'stale_element'
+              ? 'stale_element'
+              : 'error';
           break;
         }
         completed++;
-        if (this.pending) {
-          stoppedReason = 'pending';
-          break;
-        }
-        if (this.dialog) {
-          stoppedReason = 'dialog';
-          break;
-        }
-        if (this.privateDocument(tab)) {
-          stoppedReason = 'private_document';
-          break;
-        }
-        if (this.active !== tab || tab.loaderId !== startLoaderId || tab.url !== startUrl) {
-          stoppedReason = 'navigation';
-          break;
-        }
-        if (this.blockedOrigin) {
-          stoppedReason = 'blocked_origin';
-          break;
-        }
+        if ((stoppedReason = checkStop())) break;
       }
     } finally {
       this.invalidate();
@@ -1925,11 +1775,11 @@ class BrowserSession {
         result: {
           kind: 'tabs',
           tabs: [...this.tabs.values()].map((item) => {
-            const privateDocument = this.privateDocument(item);
+            const p = this.privateDocument(item);
             return {
               tab: item.id,
-              url: (privateDocument ? this.origin(item) : visibleUrl(item.url)) ?? 'about:blank',
-              title: privateDocument ? '' : item.title,
+              url: (p ? this.origin(item) : visibleUrl(item.page.url())) ?? 'about:blank',
+              title: p ? '' : item.title,
               active: item === tab,
             };
           }),
@@ -1939,52 +1789,39 @@ class BrowserSession {
     if (action.type === 'new_tab') {
       const url = action.url === undefined ? undefined : publicUrl(action.url);
       tab = await this.newTab(signal);
-      return this.perform(tab, (execution) => url && this.navigate(tab, url, execution), signal);
+      return this.perform(tab, () => url && this.navigate(tab, url), signal);
     }
     if (action.type === 'switch_tab' || action.type === 'close_tab') {
       const selected = this.tabs.get(action.tab);
       if (!selected) throw conflict('tab_not_found');
       this.invalidate();
       if (action.type === 'switch_tab') {
-        this.active = await raceSignal(selected.ready, signal);
+        this.active = selected;
         this.blockedResources.clear();
-        await this.root('Target.activateTarget', { targetId: selected.id }, signal);
+        await selected.page.bringToFront();
       } else {
-        await this.root('Target.closeTarget', { targetId: selected.id }, signal);
-        this.detach(selected);
+        await selected.page.close();
+        this.detachPage(selected);
       }
       return this.state({ result: { kind: 'action' } });
     }
     if (!tab) throw conflict('tab_not_found');
-    await raceSignal(tab.ready, signal);
     if (action.type === 'navigate') {
       this.dismissDialogSync();
       this.invalidate();
       const nextUrl = publicUrl(action.url);
       if (this.sites.get(nextUrl.origin) === 'site') this.blockedResources.clear();
-      return this.perform(tab, (execution) => this.navigate(tab, nextUrl, execution), signal);
+      return this.perform(tab, () => this.navigate(tab, nextUrl), signal);
     }
-    // A document used for credential entry stays private across same-document
-    // routing and history restoration. Explicit new navigation remains allowed.
     if (this.privateDocument(tab)) throw conflict('private_view_active');
     if (action.type === 'dialog') {
-      const dialog = this.dialog;
-      if (!dialog) throw conflict('no_dialog');
+      const current = this.dialog;
+      if (!current) throw conflict('no_dialog');
       this.dialog = undefined;
       return this.perform(
         tab,
-        async (execution) => {
-          await dialog.target.send(
-            'Page.handleJavaScriptDialog',
-            {
-              accept: action.accept,
-              ...(action.accept && action.prompt_text !== undefined
-                ? { promptText: action.prompt_text }
-                : {}),
-            },
-            execution,
-          );
-        },
+        () =>
+          action.accept ? current.dialog.accept(action.prompt_text) : current.dialog.dismiss(),
         signal,
       );
     }
@@ -1992,25 +1829,14 @@ class BrowserSession {
       this.dismissDialogSync();
       this.invalidate();
       this.blockedResources.clear();
-      const delta = action.type === 'back' ? -1 : 1;
       return this.perform(
         tab,
-        async (execution) => {
-          const { currentIndex, entries } = await tab.send(
-            'Page.getNavigationHistory',
-            {},
-            execution,
-          );
-          const targetEntry = entries[currentIndex + delta];
-          if (!targetEntry) throw conflict('no_history');
-          if (targetEntry.url !== 'about:blank') {
-            const url = publicUrl(targetEntry.url);
-            if (this.sites.get(url.origin) !== 'site') {
-              this.blockedOrigin = url.origin;
-              return;
-            }
-          }
-          await tab.send('Page.navigateToHistoryEntry', { entryId: targetEntry.id }, execution);
+        async () => {
+          const res =
+            action.type === 'back'
+              ? await tab.page.goBack({ waitUntil: 'domcontentloaded', timeout: 8000 })
+              : await tab.page.goForward({ waitUntil: 'domcontentloaded', timeout: 8000 });
+          if (res === null && !this.blockedOrigin) throw conflict('no_history');
         },
         signal,
       );
@@ -2020,95 +1846,81 @@ class BrowserSession {
       this.dismissDialogSync();
       this.invalidate();
       this.blockedResources.clear();
-      // Always issue an explicit GET navigation rather than Page.reload so a prior
-      // non-GET form submission can never be silently replayed.
-      const currentUrl = publicUrl(tab.url);
-      return this.perform(tab, (execution) => this.navigate(tab, currentUrl, execution), signal);
+      return this.perform(tab, () => this.navigate(tab, publicUrl(tab.page.url())), signal);
     }
     if (action.type === 'observe') {
       const snapshot = await this.snapshot(tab, action, signal);
       this.modelSeenReturn = this.humanReturned;
       return this.state({ result: snapshot });
     }
-    if (this.dialog) {
-      return this.state({ result: { kind: 'action', dialog: this.dialogView() } });
-    }
-    if (action.type === 'wait_for') {
-      return this.waitForCondition(tab, action, signal);
-    }
+    if (this.dialog) return this.state({ result: { kind: 'action', dialog: this.dialogView() } });
+    if (action.type === 'wait_for') return this.waitForCondition(tab, action, signal);
     if (action.type === 'extract') {
-      const { executionContextId: contextId } = await this.world(tab, tab.frame, signal);
-      const extracted = await extractFrame(
-        (method, params) => tab.send(method, params, signal),
-        contextId,
-        action.kind,
-        action.limit,
+      const extracted = await raceSignal(
+        tab.page.evaluate(extractFrameDom, { kind: action.kind, limit: action.limit ?? null }),
+        signal,
       );
       return this.state({
-        result: {
-          kind: 'extract',
-          url: visibleUrl(tab.url),
-          ...extracted,
-        },
+        result: { kind: 'extract', url: visibleUrl(tab.page.url()), ...extracted },
       });
     }
-    if (action.type === 'batch') {
-      return this.executeBatch(tab, action.actions, signal);
-    }
+    if (action.type === 'batch') return this.executeBatch(tab, action.actions, signal);
     const ref = action.ref && this.refs.get(action.ref);
     if (action.ref !== undefined && (!ref || ref.tab !== tab)) throw conflict('stale_element');
     this.invalidate();
-    return this.perform(
-      tab,
-      (execution) => this.executeDomStep(tab, action, ref, execution),
-      signal,
-    );
+    return this.perform(tab, () => this.executeDomStep(tab, action, ref), signal);
   }
 
   async human(input, origin, signal) {
     const tab = this.active;
-    const loaderId = tab.loaderId;
+    const docSeq = tab.docSeq;
+    const guard = () => {
+      if (this.active !== tab || this.origin(tab) !== origin) throw conflict('stale_human_origin');
+      if (tab.docSeq !== docSeq) throw conflict('page_changed');
+      this.markPrivate(tab);
+    };
     await this.perform(
       tab,
-      async (execution) => {
-        const send = (method, params) => {
-          if (method.startsWith('Input.')) {
-            if (this.active !== tab || this.origin(tab) !== origin)
-              throw conflict('stale_human_origin');
-            if (tab.loaderId !== loaderId) throw conflict('page_changed');
-            this.markPrivate(tab);
-          }
-          return tab.send(method, params, execution);
-        };
+      async () => {
         if (input.type === 'click') {
           const x = input.x * (viewport.width - 1);
           const y = input.y * (viewport.height - 1);
-          const hit = await send('DOM.getNodeForLocation', { x: Math.floor(x), y: Math.floor(y) });
-          if (hit.frameId !== tab.frame) {
-            const hitFrame = this.frames.get(hit.frameId);
-            if (!hitFrame?.url || publicUrl(hitFrame.url).origin !== origin) throw denied();
-          }
-          return click(send, x, y);
+          const ok = await tab.page.evaluate(
+            ([cx, cy]) => {
+              const el = document.elementFromPoint(cx, cy);
+              if (!el?.matches('iframe,frame')) return true;
+              try {
+                return el.contentDocument?.location?.origin === location.origin;
+              } catch {
+                return false;
+              }
+            },
+            [x, y],
+          );
+          if (!ok) throw denied();
+          guard();
+          await tab.page.mouse.click(x, y);
+          return;
         }
         if (input.type === 'text' || input.type === 'key') {
-          const { executionContextId: contextId } = await this.world(tab, tab.frame, execution);
-          const { result } = await send('Runtime.evaluate', {
-            contextId,
-            returnByValue: true,
-            expression: `(() => {
-            let node = document.activeElement;
-            for (let i = 0; i < 8 && node?.matches('iframe,frame'); i++) {
-              if (!node.contentDocument || node.contentDocument.location.origin !== location.origin) return false;
-              node = node.contentDocument.activeElement;
+          const ok = await tab.page.evaluate(() => {
+            let n = document.activeElement;
+            for (let i = 0; i < 8 && n?.matches('iframe,frame'); i++) {
+              if (!n.contentDocument || n.contentDocument.location.origin !== location.origin)
+                return false;
+              n = n.contentDocument.activeElement;
             }
-            return !node?.matches('iframe,frame');
-          })()`,
+            return !n?.matches('iframe,frame');
           });
-          if (result?.value !== true) throw denied();
-          if (input.type === 'text') return send('Input.insertText', { text: input.text });
-          return press(send, input.key, true);
+          if (!ok) throw denied();
+          guard();
+          if (input.type === 'text') await tab.page.keyboard.insertText(input.text);
+          else await tab.page.keyboard.press(input.key);
+          return;
         }
-        return scroll(send, input.delta);
+        guard();
+        await tab.page.mouse.move(viewport.width / 2, viewport.height / 2);
+        await tab.page.mouse.wheel(0, input.delta);
       },
       signal,
     );

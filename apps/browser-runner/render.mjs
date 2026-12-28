@@ -1,6 +1,59 @@
-import { chromiumEnvironment } from './browser-pipe.mjs';
+import { readdir, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { HttpError } from './http.mjs';
 import { publicUrl } from './public-page.mjs';
+
+export function chromiumEnvironment(home = tmpdir()) {
+  // Never inherit runner authentication keys, tokens, or unrelated app config.
+  return {
+    PATH: process.env.PATH ?? '/usr/bin:/bin',
+    LANG: process.env.LANG ?? 'C.UTF-8',
+    HOME: home,
+    TMPDIR: home,
+  };
+}
+
+async function readProc(pid, name) {
+  try {
+    return await readFile(`/proc/${pid}/${name}`, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+  }
+}
+
+// Each detached Chromium owns a Linux session. Scan /proc once for all live
+// session IDs, including descendants that have changed process groups.
+export async function readProcessUsage(leaders) {
+  const trees = new Map();
+  for (const leader of leaders) trees.set(leader, []);
+  for (const pid of await readdir('/proc')) {
+    if (!/^\d+$/u.test(pid)) continue;
+    const stat = await readProc(pid, 'stat');
+    if (!stat) continue;
+    const [state, , , session] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    const tree = trees.get(Number(session));
+    if (tree && state !== 'Z' && state !== 'X') tree.push(Number(pid));
+  }
+  const usage = new Map();
+  for (const [leader, pids] of trees) {
+    let memoryKiB = 0;
+    try {
+      for (const pid of pids) {
+        const status = await readProc(pid, 'status');
+        if (!status) continue;
+        // Anonymous resident + swapped pages approximate private pressure
+        // without counting shared Chromium libraries against every renderer.
+        memoryKiB += Number(/^RssAnon:\s+(\d+)/mu.exec(status)?.[1] ?? 0);
+        memoryKiB += Number(/^VmSwap:\s+(\d+)/mu.exec(status)?.[1] ?? 0);
+      }
+    } catch {
+      // An unreadable tree fails closed without losing accounting for its peers.
+      continue;
+    }
+    usage.set(leader, { count: pids.length, memoryKiB });
+  }
+  return usage;
+}
 
 const documentUrl = 'https://static.invalid/';
 const renderMs = 5_000;
@@ -9,9 +62,11 @@ const cleanupMs = 1_000;
 const cleanupFailures = new WeakMap();
 const fatalCleanup = () => process.exit(1);
 
-export async function launchChromium({ onCleanupFailure = fatalCleanup } = {}) {
+export async function launchChromium({ onCleanupFailure = fatalCleanup, signal } = {}) {
+  signal?.throwIfAborted();
   // Validate transport before loading the container-only Chromium runtime.
   const { chromium } = await import('playwright-core');
+  signal?.throwIfAborted();
   const browser = await chromium.launch({
     channel: 'chromium',
     chromiumSandbox: true,
@@ -24,16 +79,29 @@ export async function launchChromium({ onCleanupFailure = fatalCleanup } = {}) {
   // Check Chromium's own renderer sandbox verdict before accepting input.
   // This separate boot-only context visits a trusted browser diagnostic page.
   try {
+    signal?.throwIfAborted();
     const probe = await browser.newPage();
     await probe.goto('chrome://sandbox/', { waitUntil: 'load', timeout: startupMs });
     const verdict = await probe.locator('#evaluation').innerText({ timeout: startupMs });
     if (verdict !== 'You are adequately sandboxed.')
       throw new Error('Chromium renderer sandbox is not active');
     await probe.context().close();
+    try {
+      const cdp = await browser.newBrowserCDPSession();
+      try {
+        const { processInfo } = await cdp.send('SystemInfo.getProcessInfo');
+        const pid = processInfo?.find((item) => item.type === 'browser')?.id;
+        if (Number.isSafeInteger(pid) && pid > 0) browser.pid = pid;
+      } finally {
+        await cdp.detach().catch(() => {});
+      }
+    } catch {}
+    signal?.throwIfAborted();
     cleanupFailures.set(browser, onCleanupFailure);
     return browser;
   } catch (cause) {
     await browser.close();
+    if (signal?.aborted) throw signal.reason;
     throw new Error('Chromium sandbox check failed; enable unprivileged user namespaces', {
       cause,
     });

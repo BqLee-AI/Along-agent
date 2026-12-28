@@ -152,8 +152,7 @@ describe('affected CI selection', () => {
 
   it('routes browser, host and contracts changes to their consumers', () => {
     expect(select(['apps/browser-runner/render.mjs'])).toEqual(plan([]));
-    expect(select(['apps/browser-runner/dom-core.mjs'])).toEqual(plan([]));
-    expect(select(['apps/browser-runner/dom-core.d.mts'])).toEqual(plan([]));
+    expect(select(['apps/browser-runner/interactive.mjs'])).toEqual(plan([]));
     for (const path of [
       'apps/web/src/shared/http/eden.ts',
       'apps/web/src/app/api/[...path]/route.ts',
