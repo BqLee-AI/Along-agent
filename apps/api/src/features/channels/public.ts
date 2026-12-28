@@ -37,6 +37,7 @@ export {
   listChannelDeliveryStatuses,
   listReminderChannelActivity,
   readChannelDeliveryStatus,
+  recordUnboundChannelDelivery,
   recoverTimedOutChannelDeliveries,
   runChannelDeliveryTick,
   type ChannelDeliveryCandidate,

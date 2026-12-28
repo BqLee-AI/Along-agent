@@ -7,10 +7,7 @@ import { reserveToolInvocation } from '../../src/agent/tools/gateway.js';
 import { deriveRunTaint, permitsRunTool } from '../../src/agent/tools/run-policy.js';
 import { withOwnerTransaction } from '../../src/db/transaction.js';
 import { getPersonalBot, updatePersonalBot } from '../../src/features/bots/public.js';
-import {
-  conversationMemorySources,
-  createContextPolicy,
-} from '../../src/features/conversations/public.js';
+import { createContextPolicy } from '../../src/features/conversations/public.js';
 import {
   assertAccountMemoryScopeForRun,
   createMemoryService,
@@ -21,10 +18,8 @@ import {
   readSharedMemory,
   runAccountMemoryLearning,
   syncDefaultAccountMemoryGrant,
-  validateMemoryRevisions,
   verifyAccountMemoryForRun,
 } from '../../src/features/memory/public.js';
-import { readUnifiedMemoryCandidates } from '../../src/features/memory/unified-recall.js';
 import type { RecallOffice } from '../../src/features/memory/account-evidence.js';
 import {
   addModel,
@@ -37,9 +32,7 @@ import {
   type ModelTransportFactory,
 } from '../../src/features/model-providers/public.js';
 import { loadTimeContext } from '../../src/features/time/public.js';
-import { createApp } from '../../src/http/app.js';
 import { createFixtureConversation, seedPersonalBot } from '../helpers/bot-conversation.js';
-import { httpTestDeps } from '../helpers/http-app.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -111,7 +104,7 @@ import {
       { name: 'mixed recent background', disclosureScope: undefined, mixed: 'background' },
       { name: 'mixed catalog', disclosureScope: undefined, mixed: 'catalog' },
     ] as const)('locked memory authority projection: $name', async ({ disclosureScope, mixed }) => {
-      const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+      const memory = createMemoryService({ pool: db.pool });
       const { owner, botId, binding, epochs, model } = await seedAccountFixture(memory, {
         label: 'Projection',
         office: true,
@@ -237,7 +230,7 @@ import {
         'cancel_reminder',
         'cancel_followup',
         'set_user_timezone',
-        'remember_memory',
+
         'register_followup',
       ]) {
         expect(permitsRunTool(name, withPage)).toBe(false);
@@ -264,9 +257,9 @@ import {
         );
         expect(rows[0]!.count).toBe(0);
       }
-      for (const toolId of ['create_reminder', 'remember_memory']) {
+      for (const toolId of ['create_reminder', 'set_user_timezone']) {
         const slot = reserveToolInvocation(db.pool, context, { toolId, callKey: toolId, args: {} });
-        if (mixed || (!disclosureScope && toolId === 'remember_memory'))
+        if (mixed || (!disclosureScope && toolId === 'set_user_timezone'))
           await expect(slot).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
         else await expect(slot).resolves.toMatchObject({ invocationId: expect.any(String) });
       }
@@ -296,7 +289,7 @@ import {
     });
 
     test('a frozen work_preference reservation waits behind Bot revocation without a deadlock', async () => {
-      const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+      const memory = createMemoryService({ pool: db.pool });
       const { owner, botId, model } = await seedAccountFixture(memory, { label: 'LockOrder' });
       const { userId: ownerId, sessionId } = owner;
       const bot = await getPersonalBot(db.pool, ownerId, botId);
@@ -396,241 +389,6 @@ import {
       ).toBe(0);
     });
 
-    test('unified recall merges both stores, deduplicates refs, separates recent background, and isolates owners', async () => {
-      const owner = await seedAdmittedSession(db.pool);
-      const foreign = await seedAdmittedSession(db.pool);
-      const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
-
-      const noteOnly = await memory.createManual(owner.userId, {
-        category: 'project',
-        content: 'UNIFIED-NOTE-4101 合同条款核对完成。',
-        idempotencyKey: randomUUID(),
-      });
-      const accOnly = await memory.account.create(
-        owner.userId,
-        randomUUID(),
-        {
-          category: 'preference',
-          title: 'UNIFIED-ACC-4202',
-          scope: '研发协作规范',
-          summary: 'UNIFIED-ACC-4202 代码评审默认先看安全边界。',
-        },
-        { disclosureScope: 'work_preference' },
-      );
-
-      // Same exact factual text in both stores -> single display item carrying both authoritative refs
-      const sharedText = 'UNIFIED-DUP-4303 每周五下午同步周报。';
-      const dupNote = await memory.createManual(owner.userId, {
-        category: 'project',
-        content: sharedText,
-        idempotencyKey: randomUUID(),
-      });
-      const dupAcc = await memory.account.create(owner.userId, randomUUID(), {
-        category: 'responsibility',
-        title: '周报同步',
-        scope: 'UNIFIED-DUP-4303',
-        summary: sharedText,
-      });
-
-      // Foreign owner entry with identical identifier must never leak
-      await memory.createManual(foreign.userId, {
-        category: 'project',
-        content: 'UNIFIED-NOTE-4101 跨租户机密不应出现。',
-        idempotencyKey: randomUUID(),
-      });
-
-      // Stopped note & forgotten account memory must never appear
-      const stopped = await memory.createManual(owner.userId, {
-        category: 'preference',
-        content: 'UNIFIED-STOPPED-4404 不应被召回。',
-        idempotencyKey: randomUUID(),
-      });
-      await memory.stopRecall(owner.userId, stopped.id, stopped.revision);
-      const forgotten = await memory.account.create(owner.userId, randomUUID(), {
-        category: 'preference',
-        title: 'UNIFIED-FORGOTTEN-4405',
-        scope: '已遗忘',
-        summary: 'UNIFIED-FORGOTTEN-4405 不应被召回。',
-      });
-      await memory.account.change(owner.userId, forgotten, null);
-
-      // 1. Cross-store hits via service
-      const resNote = await memory.searchUnified(owner.userId, { query: 'UNIFIED-NOTE-4101' });
-      expect(resNote.items).toHaveLength(1);
-      expect(resNote.items[0]?.ref).toEqual({
-        store: 'note',
-        id: noteOnly.id,
-        revision: noteOnly.revision,
-      });
-      expect(resNote.items[0]?.matchKind).toBe('exact_id');
-
-      const resAcc = await memory.searchUnified(owner.userId, { query: 'UNIFIED-ACC-4202' });
-      expect(resAcc.items).toHaveLength(1);
-      expect(resAcc.items[0]?.ref).toEqual({
-        store: 'account',
-        id: accOnly.id,
-        revision: accOnly.revision,
-      });
-      expect(resAcc.items[0]?.disclosureScope).toBe('work_preference');
-
-      // 2. Deduplication preserves both authoritative refs even when limit=1 AND the note
-      //    duplicate is buried behind 6 newer same-identifier notes outside fetchLimit (P1-1).
-      await db.pool.query('UPDATE r3_memories SET updated_at=$1 WHERE id=$2', [
-        '2026-01-01T00:00:00Z',
-        dupNote.id,
-      ]);
-      for (let i = 0; i < 6; i++) {
-        const competitor = await memory.createManual(owner.userId, {
-          category: 'project',
-          content: `UNIFIED-DUP-4303 干扰说明 #${i + 1}`,
-          idempotencyKey: randomUUID(),
-        });
-        await db.pool.query('UPDATE r3_memories SET updated_at=$1 WHERE id=$2', [
-          new Date(Date.parse('2026-12-01T00:00:00Z') + i * 60_000).toISOString(),
-          competitor.id,
-        ]);
-      }
-      await db.pool.query(
-        'UPDATE account_memory_revisions SET created_at=$1 WHERE owner_id=$2 AND item_id=$3 AND revision=$4',
-        ['2026-12-15T00:00:00Z', owner.userId, dupAcc.id, dupAcc.revision],
-      );
-      const resDup = await memory.searchUnified(owner.userId, {
-        query: 'UNIFIED-DUP-4303',
-        limit: 1,
-      });
-      expect(resDup.items).toHaveLength(1);
-      expect(resDup.items[0]?.refs).toHaveLength(2);
-      expect(resDup.items[0]?.refs).toContainEqual({
-        store: 'note',
-        id: dupNote.id,
-        revision: dupNote.revision,
-      });
-      expect(resDup.items[0]?.refs).toContainEqual({
-        store: 'account',
-        id: dupAcc.id,
-        revision: dupAcc.revision,
-      });
-
-      // 3. No-answer query returns empty `items` (never pollutes `items` with recent fallback)
-      const noHit = await memory.searchUnified(owner.userId, { query: '完全不存在的宇宙飞船型号' });
-      expect(noHit.items).toEqual([]);
-      expect(noHit.recentBackground).toEqual([]);
-
-      // 4. Explicit `includeRecentBackground` keeps recent context strictly separated from `items`
-      const withBg = await memory.searchUnified(owner.userId, {
-        query: '完全不存在的宇宙飞船型号',
-        includeRecentBackground: true,
-      });
-      expect(withBg.items).toEqual([]);
-      expect(withBg.recentBackground.length).toBeGreaterThan(0);
-      expect(withBg.recentBackground.every((item) => item.matchKind === 'recent_context')).toBe(
-        true,
-      );
-
-      // 5. Stopped & forgotten entries stay strictly excluded
-      expect(
-        (await memory.searchUnified(owner.userId, { query: 'UNIFIED-STOPPED-4404' })).items,
-      ).toEqual([]);
-      expect(
-        (await memory.searchUnified(owner.userId, { query: 'UNIFIED-FORGOTTEN-4405' })).items,
-      ).toEqual([]);
-
-      // 6. HTTP GET /api/v1/memories/search respects stores & disclosureScope filters
-      const app = createApp(httpTestDeps({ pool: db.pool, tzdbVersion: 'fixture-v1' }));
-      const httpRes = await app.handle(
-        new Request(
-          'http://local.test/api/v1/memories/search?q=UNIFIED-ACC-4202&stores=account&disclosureScope=work_preference',
-          { headers: { cookie: `better-auth.session_token=${owner.token}` } },
-        ),
-      );
-      expect(httpRes.status).toBe(200);
-      const json = (await httpRes.json()) as {
-        data: {
-          items: Array<{ ref: { store: string; id: string }; disclosureScope: string }>;
-          omittedStores: Array<{ store: string; reason: string }>;
-        };
-      };
-      expect(json.data.items).toHaveLength(1);
-      expect(json.data.items[0]).toMatchObject({
-        ref: { store: 'account', id: accOnly.id },
-        disclosureScope: 'work_preference',
-      });
-      expect(json.data.omittedStores).toEqual([{ store: 'note', reason: 'policy_blocked' }]);
-
-      // Reject duplicate query params consistently with GET /api/v1/memories
-      const dupParamRes = await app.handle(
-        new Request('http://local.test/api/v1/memories/search?q=a&q=b', {
-          headers: { cookie: `better-auth.session_token=${owner.token}` },
-        }),
-      );
-      expect(dupParamRes.status).toBe(400);
-
-      // 7. Unified recentBackground enforces live office verification (NEW-P1-1)
-      const officeOwner = await seedAdmittedSession(db.pool);
-      const { id: offProv } = await createProvider(db.pool, officeOwner.userId, 'Office Bg Prov');
-      await updateProvider(db.pool, officeOwner.userId, offProv, {
-        base_url: 'https://bg.test/v1',
-      });
-      await addModel(db.pool, officeOwner.userId, offProv, 'bg-model');
-      await memory.account.saveSettings(officeOwner.userId, {
-        expectedRevision: 0,
-        chat: false,
-        office: true,
-        model: { provider_id: offProv, model_id: 'bg-model' },
-      });
-      const {
-        rows: [officeSet],
-      } = await db.pool.query<{ office_epoch: string }>(
-        'SELECT office_epoch FROM account_memory_settings WHERE owner_id=$1',
-        [officeOwner.userId],
-      );
-      const officeItemId = randomUUID();
-      await db.pool.query(
-        `INSERT INTO account_memory_items(id, owner_id, topic_key, current_revision, forgotten)
-       VALUES ($1, $2, 'office:bg-test', 1, false)`,
-        [officeItemId, officeOwner.userId],
-      );
-      await db.pool.query(
-        `INSERT INTO account_memory_revisions(owner_id, item_id, revision, category, title, summary, scope, disclosure_scope, evidence)
-       VALUES ($1, $2, 1, 'project', '机密办公纪要', '机密办公结论不应绕过实时核验', '项目背景', 'private_readonly', $3)`,
-        [
-          officeOwner.userId,
-          officeItemId,
-          JSON.stringify([
-            {
-              kind: 'office',
-              sourceId: 'doc-bg-1',
-              version: 'v1',
-              permissionVersion: 'p1',
-              epoch: officeSet!.office_epoch,
-              sourceKey: 'office:doc-bg-1:v1:p1',
-              observedAt: new Date().toISOString(),
-            },
-          ]),
-        ],
-      );
-      const makeMockOffice = (status: 'eligible' | 'ineligible' | 'unavailable'): RecallOffice => ({
-        eligibleLocalEvidence: async (_client, _owner, docs) => [...docs],
-        verifyLocalEvidence: async () => true,
-        verifyEvidence: async () => status,
-      });
-      const bgIneligible = await memory.searchUnified(officeOwner.userId, {
-        query: '不存在的词',
-        allowedStores: ['account'],
-        includeRecentBackground: true,
-        office: makeMockOffice('ineligible'),
-      });
-      expect(bgIneligible.recentBackground).toEqual([]);
-      const bgUnavailable = await memory.searchUnified(officeOwner.userId, {
-        query: '不存在的词',
-        allowedStores: ['account'],
-        includeRecentBackground: true,
-        office: makeMockOffice('unavailable'),
-      });
-      expect(bgUnavailable.recentBackground).toEqual([]);
-      expect(bgUnavailable.completeness).toBe('incomplete');
-    });
-
     test('tool-capable runs receive work_preference without stripping tools while isolating private_readonly and enforcing downgrade revocation', async () => {
       const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
       const { id: provider_id } = await createProvider(db.pool, ownerId, 'Phase 2A Provider');
@@ -640,7 +398,7 @@ import {
       const model = { provider_id, model_id: 'p2a-model' };
       await addModel(db.pool, ownerId, provider_id, model.model_id);
 
-      const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+      const memory = createMemoryService({ pool: db.pool });
       await memory.account.saveSettings(ownerId, {
         expectedRevision: 0,
         chat: false,
@@ -756,7 +514,7 @@ import {
         expect(seenWorkPrefMessage).not.toContain(privateMarker);
         expect(seenAccountMessage).toBe('');
         expect(seenTools).toContain('learn_docs_search');
-        expect(seenTools).toContain('remember_memory');
+        expect(seenTools).toContain('set_user_timezone');
 
         // Verify scope before downgrade
         const beforeDowngrade = await withOwnerTransaction(db.pool, ownerId, (client) =>
@@ -803,119 +561,6 @@ import {
       }
     });
 
-    test('validateMemoryRevisions enforces post-lock expiry and case-insensitive UUID matching', async () => {
-      const { userId: ownerId } = await seedAdmittedSession(db.pool);
-      const botId = await seedPersonalBot(db.pool, ownerId);
-      const { rows: conv } = await db.pool.query<{ id: string }>(
-        `INSERT INTO conversations (id, owner_id, bot_id, title) VALUES (gen_random_uuid(), $1, $2, '') RETURNING id`,
-        [ownerId, botId],
-      );
-      const msgId = randomUUID();
-      await db.pool.query(
-        `INSERT INTO messages (id, conversation_id, owner_id, role, content) VALUES ($1, $2, $3, 'user', 'expiring note')`,
-        [msgId, conv[0]!.id, ownerId],
-      );
-      const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
-      const active = await memory.createManual(ownerId, {
-        category: 'project',
-        content: 'UPPERCASE-UUID-CHECK',
-        idempotencyKey: randomUUID(),
-      });
-      // Uppercase UUID input must still validate cleanly after normalization.
-      await withOwnerTransaction(db.pool, ownerId, (client) =>
-        validateMemoryRevisions(client, conversationMemorySources, ownerId, [
-          { id: active.id.toUpperCase(), revision: active.revision },
-        ]),
-      );
-      // Already-expired revision must fail post-lock expiry check.
-      const expired = await memory.remember(ownerId, {
-        conversationId: conv[0]!.id,
-        messageIds: [msgId],
-        content: 'expired note',
-        idempotencyKey: randomUUID(),
-        expiresAt: '2025-01-01T00:00:00Z',
-      });
-      await expect(
-        withOwnerTransaction(db.pool, ownerId, (client) =>
-          validateMemoryRevisions(client, conversationMemorySources, ownerId, [
-            { id: expired.id, revision: expired.revision },
-          ]),
-        ),
-      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
-
-      // Real concurrency with exact per-PID DB lock-wait barrier (P1-4):
-      // Tx A holds FOR UPDATE while Postgres clock is strictly BEFORE expires_at, proves via
-      // `pg_blocking_pids(waiter_pid)` that THIS exact waiter backend is blocked on THIS exact
-      // holder backend BEFORE expiry, waits until Postgres `clock_timestamp() > expires_at`,
-      // then commits unmodified.
-      const {
-        rows: [{ expires_at: expiresAt }],
-      } = await db.pool.query<{ expires_at: string }>(
-        `SELECT (clock_timestamp() + interval '700 milliseconds')::text AS expires_at`,
-      );
-      const soon = await memory.remember(ownerId, {
-        conversationId: conv[0]!.id,
-        messageIds: [msgId],
-        content: 'expires while waiting on lock',
-        idempotencyKey: randomUUID(),
-        expiresAt,
-      });
-      const lockAcquired = Promise.withResolvers<void>();
-      const waiterPidReady = Promise.withResolvers<number>();
-      let waiterBlockedOnHolderBeforeExpiry = false;
-      const holder = withOwnerTransaction(db.pool, ownerId, async (client) => {
-        const {
-          rows: [{ pid: holderPid }],
-        } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-        await client.query('SELECT id FROM r3_memories WHERE owner_id=$1 AND id=$2 FOR UPDATE', [
-          ownerId,
-          soon.id,
-        ]);
-        lockAcquired.resolve();
-        const waiterPid = await waiterPidReady.promise;
-        const waitDeadline = Date.now() + 2_000;
-        while (Date.now() < waitDeadline) {
-          const {
-            rows: [probe],
-          } = await client.query<{ blocked_by_holder: boolean; still_unexpired: boolean }>(
-            `SELECT (array_position(pg_blocking_pids($1::int), $2::int) IS NOT NULL) AS blocked_by_holder,
-                  (clock_timestamp() < $3::timestamptz) AS still_unexpired`,
-            [waiterPid, holderPid, expiresAt],
-          );
-          if (probe?.blocked_by_holder) {
-            waiterBlockedOnHolderBeforeExpiry = probe.still_unexpired;
-            break;
-          }
-          await delay(15);
-        }
-        // Hold lock until PostgreSQL's own clock has crossed expires_at.
-        while (true) {
-          const {
-            rows: [{ past }],
-          } = await client.query<{ past: boolean }>(
-            'SELECT clock_timestamp() > $1::timestamptz AS past',
-            [expiresAt],
-          );
-          if (past) break;
-          await delay(25);
-        }
-      });
-      await lockAcquired.promise;
-      const waiter = expect(
-        withOwnerTransaction(db.pool, ownerId, async (client) => {
-          const {
-            rows: [{ pid: waiterPid }],
-          } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-          waiterPidReady.resolve(waiterPid);
-          await validateMemoryRevisions(client, conversationMemorySources, ownerId, [
-            { id: soon.id, revision: soon.revision },
-          ]);
-        }),
-      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
-      await Promise.all([holder, waiter]);
-      expect(waiterBlockedOnHolderBeforeExpiry).toBe(true);
-    });
-
     test('mid-run work_preference downgrade blocks active provider handoff, legacy snapshots fail closed, and fallback default binding epoch stays stable', async () => {
       const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
       const { id: provider_id } = await createProvider(db.pool, ownerId, 'Default Epoch Provider');
@@ -928,7 +573,7 @@ import {
         resolveSelection(client, ownerId, model),
       );
       const botId = await seedPersonalBot(db.pool, ownerId, { modelSelection: model });
-      const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+      const memory = createMemoryService({ pool: db.pool });
 
       const wp = await memory.account.create(
         ownerId,
@@ -1152,374 +797,6 @@ import {
       }
     });
 
-    test('unified recall closes cross-store lock window (F1), U+FEFF normalization (F2), revoked-hit promotion (F3), post-revalidation sorting/limit (F4), and note-only completeness (F5)', async () => {
-      const owner = await seedAdmittedSession(db.pool);
-      const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
-
-      const { id: provId } = await createProvider(db.pool, owner.userId, 'Unified CR Prov');
-      await updateProvider(db.pool, owner.userId, provId, { base_url: 'https://ucr.test/v1' });
-      await addModel(db.pool, owner.userId, provId, 'ucr-model');
-      await memory.account.saveSettings(owner.userId, {
-        expectedRevision: 0,
-        chat: false,
-        office: true,
-        model: { provider_id: provId, model_id: 'ucr-model' },
-      });
-      const {
-        rows: [settingsRow],
-      } = await db.pool.query<{ office_epoch: string }>(
-        'SELECT office_epoch FROM account_memory_settings WHERE owner_id=$1',
-        [owner.userId],
-      );
-      const officeEpoch = settingsRow!.office_epoch;
-
-      async function insertOfficeAccountMemory(args: {
-        topicKey: string;
-        title: string;
-        summary: string;
-        scope: string;
-        sourceId: string;
-      }) {
-        const id = randomUUID();
-        await db.pool.query(
-          `INSERT INTO account_memory_items(id, owner_id, topic_key, current_revision, forgotten)
-         VALUES ($1, $2, $3, 1, false)`,
-          [id, owner.userId, args.topicKey],
-        );
-        await db.pool.query(
-          `INSERT INTO account_memory_revisions(owner_id, item_id, revision, category, title, summary, scope, disclosure_scope, evidence)
-         VALUES ($1, $2, 1, 'project', $3, $4, $5, 'private_readonly', $6)`,
-          [
-            owner.userId,
-            id,
-            args.title,
-            args.summary,
-            args.scope,
-            JSON.stringify([
-              {
-                kind: 'office',
-                sourceId: args.sourceId,
-                version: 'v1',
-                permissionVersion: 'p1',
-                epoch: officeEpoch,
-                sourceKey: `office:${args.sourceId}:v1:p1`,
-                observedAt: new Date().toISOString(),
-              },
-            ]),
-          ],
-        );
-        return { id, revision: 1 };
-      }
-
-      // F2: U+FEFF (BOM) and fullwidth ASCII normalize identically in SQL backfill and JS dedup
-      const feffAcc = await memory.account.create(owner.userId, randomUUID(), {
-        category: 'project',
-        title: 'FEFF-4792',
-        scope: 'unicode',
-        summary: '项目 进度 ABC',
-      });
-      const feffNote = await memory.createManual(owner.userId, {
-        category: 'project',
-        content: '项目\uFEFF进度\u3000ＡＢＣ',
-        idempotencyKey: randomUUID(),
-      });
-      const resFeff = await memory.searchUnified(owner.userId, { query: 'FEFF-4792', limit: 1 });
-      expect(resFeff.items).toHaveLength(1);
-      expect(resFeff.items[0]?.refs).toContainEqual({
-        store: 'account',
-        id: feffAcc.id,
-        revision: feffAcc.revision,
-      });
-      expect(resFeff.items[0]?.refs).toContainEqual({
-        store: 'note',
-        id: feffNote.id,
-        revision: feffNote.revision,
-      });
-
-      // F3: Revoking an account direct hit between Phase 1a and Phase 2 MUST NOT promote an
-      //     unrelated backfill-only note (matching only normalized summary) into a literal hit.
-      const secretAcc = await insertOfficeAccountMemory({
-        topicKey: 'f3:secret',
-        title: 'SECRET-4792',
-        summary: '每周五提交周报F3',
-        scope: '秘密范围',
-        sourceId: 'doc-f3',
-      });
-      await memory.createManual(owner.userId, {
-        category: 'project',
-        content: '每周五提交周报F3',
-        idempotencyKey: randomUUID(),
-      });
-      const f3Office: RecallOffice = {
-        eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
-        verifyLocalEvidence: async () => true,
-        verifyEvidence: async () => {
-          // Forget account A during Phase 1a remote verification so it is gone by Phase 2.
-          await memory.account.change(owner.userId, secretAcc, null);
-          return 'eligible';
-        },
-      };
-      const resF3 = await memory.searchUnified(owner.userId, {
-        query: 'SECRET-4792',
-        office: f3Office,
-      });
-      expect(resF3.items).toEqual([]);
-      expect(resF3.completeness).toBe('incomplete');
-
-      // F4a: Revoking rank-0 account A mid-recall re-sorts surviving rank-0 note B ahead of rank-1 note A.
-      const f4Acc = await insertOfficeAccountMemory({
-        topicKey: 'f4:rank',
-        title: 'XQ-4792',
-        summary: 'weeklyf4 report',
-        scope: '排期',
-        sourceId: 'doc-f4',
-      });
-      const f4NoteA = await memory.createManual(owner.userId, {
-        category: 'project',
-        content: 'weeklyf4 report',
-        idempotencyKey: randomUUID(),
-      });
-      const f4NoteB = await memory.createManual(owner.userId, {
-        category: 'project',
-        content: 'XQ-4792 roadmapf4',
-        idempotencyKey: randomUUID(),
-      });
-      const f4Office: RecallOffice = {
-        eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
-        verifyLocalEvidence: async () => true,
-        verifyEvidence: async () => {
-          await memory.account.change(owner.userId, f4Acc, null);
-          return 'eligible';
-        },
-      };
-      const resF4Order = await memory.searchUnified(owner.userId, {
-        query: 'XQ-4792 weeklyf4',
-        limit: 2,
-        office: f4Office,
-      });
-      expect(resF4Order.items).toHaveLength(2);
-      expect(resF4Order.items[0]?.ref.id).toBe(f4NoteB.id);
-      expect(resF4Order.items[0]?.rankTier).toBe(0);
-      expect(resF4Order.items[1]?.ref.id).toBe(f4NoteA.id);
-      expect(resF4Order.items[1]?.rankTier).toBe(1);
-
-      // F4b: With limit=1, revoking #1 account candidate promotes surviving #2 note instead of returning empty.
-      const f4TopAcc = await insertOfficeAccountMemory({
-        topicKey: 'f4:top',
-        title: 'PROMOTE-4792',
-        summary: 'PROMOTE-4792 top account',
-        scope: 'PROMOTE-4792',
-        sourceId: 'doc-f4-top',
-      });
-      const f4BackupNote = await memory.createManual(owner.userId, {
-        category: 'project',
-        content: 'PROMOTE-4792 backup note',
-        idempotencyKey: randomUUID(),
-      });
-      await db.pool.query('UPDATE r3_memories SET updated_at=$1 WHERE id=$2', [
-        '2026-01-01T00:00:00Z',
-        f4BackupNote.id,
-      ]);
-      const f4LimitOffice: RecallOffice = {
-        eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
-        verifyLocalEvidence: async () => true,
-        verifyEvidence: async () => {
-          await memory.account.change(owner.userId, f4TopAcc, null);
-          return 'eligible';
-        },
-      };
-      const resF4Limit = await memory.searchUnified(owner.userId, {
-        query: 'PROMOTE-4792',
-        limit: 1,
-        office: f4LimitOffice,
-      });
-      expect(resF4Limit.items).toHaveLength(1);
-      expect(resF4Limit.items[0]?.ref.id).toBe(f4BackupNote.id);
-
-      // F5: Note-only search (`allowedStores: ['note']`) marks `completeness: 'incomplete'`
-      //     when its discovered note disappears before Phase 2.
-      const f5Note = await memory.createManual(owner.userId, {
-        category: 'project',
-        content: 'NOTEONLY-4792 ephemeral',
-        idempotencyKey: randomUUID(),
-      });
-      const resF5 = await readUnifiedMemoryCandidates(
-        db.pool,
-        conversationMemorySources,
-        async (uid, args, sig) => {
-          const res = await memory.recall(uid, args, sig);
-          await memory.stopRecall(owner.userId, f5Note.id, f5Note.revision);
-          return res;
-        },
-        {
-          ownerId: owner.userId,
-          query: 'NOTEONLY-4792',
-          allowedStores: ['note'],
-        },
-      );
-      expect(resF5.items).toEqual([]);
-      expect(resF5.completeness).toBe('incomplete');
-      expect(resF5.omittedStores).toEqual([{ store: 'account', reason: 'policy_blocked' }]);
-
-      // F1: Real DB concurrency — while unified recall's Phase 2 is blocked on Note N's
-      //     FOR SHARE lock, another transaction forgets Account A and commits. Phase 2's
-      //     single transaction MUST observe the forget and exclude Account A.
-      const f1Acc = await insertOfficeAccountMemory({
-        topicKey: 'f1:lock',
-        title: 'LOCKWIN-4792',
-        summary: 'LOCKWIN-4792 account item',
-        scope: '并发',
-        sourceId: 'doc-f1',
-      });
-      const f1Note = await memory.createManual(owner.userId, {
-        category: 'project',
-        content: 'LOCKWIN-4792 note item',
-        idempotencyKey: randomUUID(),
-      });
-      const startLockingNote = Promise.withResolvers<void>();
-      const f1NoteLocked = Promise.withResolvers<void>();
-      let observedWaiterBlockedOnNote = false;
-      const f1Holder = (async () => {
-        await startLockingNote.promise;
-        await withOwnerTransaction(db.pool, owner.userId, async (client) => {
-          const {
-            rows: [{ pid: holderPid }],
-          } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-          await client.query('SELECT id FROM r3_memories WHERE owner_id=$1 AND id=$2 FOR UPDATE', [
-            owner.userId,
-            f1Note.id,
-          ]);
-          f1NoteLocked.resolve();
-          const deadline = Date.now() + 3_000;
-          while (Date.now() < deadline) {
-            const { rows } = await client.query<{ pid: number }>(
-              `SELECT pid FROM pg_stat_activity
-             WHERE datname = current_database()
-               AND pid <> $1::int
-               AND array_position(pg_blocking_pids(pid), $1::int) IS NOT NULL`,
-              [holderPid],
-            );
-            if (rows.length > 0) {
-              observedWaiterBlockedOnNote = true;
-              // Forget account A on a separate connection WHILE unified recall Phase 2 is blocked on Note N.
-              await memory.account.change(owner.userId, f1Acc, null);
-              break;
-            }
-            await delay(15);
-          }
-        });
-      })();
-      const f1Office: RecallOffice = {
-        eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
-        verifyLocalEvidence: async () => true,
-        verifyEvidence: async () => {
-          // Lock Note N AFTER Phase 1a recallNotes has completed, right before Phase 2 starts.
-          startLockingNote.resolve();
-          await f1NoteLocked.promise;
-          return 'eligible';
-        },
-      };
-      const [resF1] = await Promise.all([
-        memory.searchUnified(owner.userId, {
-          query: 'LOCKWIN-4792',
-          office: f1Office,
-        }),
-        f1Holder,
-      ]);
-      expect(observedWaiterBlockedOnNote).toBe(true);
-      expect(resF1.items).toHaveLength(1);
-      expect(resF1.items[0]?.ref.id).toBe(f1Note.id);
-      expect(resF1.items.some((i) => i.ref.id === f1Acc.id)).toBe(false);
-
-      // R1: Bot-scoped unified recall acquires `lockOwner` BEFORE `r3_memories FOR SHARE`,
-      //     matching `resume-run.ts` / `runtime-compact.ts` (`lockOwner` -> `validateMemoryRevisions`
-      //     `r3_memories FOR UPDATE`). Prove under real PostgreSQL contention that a concurrent
-      //     resume-style tx holding `lockOwner` can still acquire `validateMemoryRevisions` on the
-      //     same note without deadlocking (`40P01`).
-      const botModel = { provider_id: provId, model_id: 'ucr-model' };
-      const botBinding = await withOwnerTransaction(db.pool, owner.userId, (client) =>
-        resolveSelection(client, owner.userId, botModel),
-      );
-      const botId = await seedPersonalBot(db.pool, owner.userId, { modelSelection: botModel });
-      const r1Acc = await memory.account.create(owner.userId, randomUUID(), {
-        category: 'project',
-        title: 'BOTLOCK-4792',
-        scope: '机器人并发',
-        summary: 'BOTLOCK-4792 bot account',
-      });
-      const r1Note = await memory.createManual(owner.userId, {
-        category: 'project',
-        content: 'BOTLOCK-4792 bot note',
-        idempotencyKey: randomUUID(),
-      });
-      // Office-backed recent background row triggers `verifyEvidence` in Phase 1c, strictly
-      // AFTER Phase 1b backfill completes and immediately BEFORE Phase 2 enters its single tx.
-      await insertOfficeAccountMemory({
-        topicKey: 'r1:bg-trigger',
-        title: '无关近期背景',
-        summary: 'Phase1c 触发器背景条目',
-        scope: '背景',
-        sourceId: 'doc-r1-bg',
-      });
-      const startResumeTx = Promise.withResolvers<void>();
-      const resumeHoldsOwnerLock = Promise.withResolvers<void>();
-      let observedBotRecallBlockedOnOwnerLock = false;
-      let triggerCount = 0;
-      const resumeSim = (async () => {
-        await startResumeTx.promise;
-        await withOwnerTransaction(db.pool, owner.userId, async (client) => {
-          const {
-            rows: [{ pid: resumePid }],
-          } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-          await lockOwner(client, owner.userId);
-          resumeHoldsOwnerLock.resolve();
-          const deadline = Date.now() + 3_000;
-          while (Date.now() < deadline) {
-            const { rows } = await client.query<{ pid: number }>(
-              `SELECT pid FROM pg_stat_activity
-             WHERE datname = current_database()
-               AND pid <> $1::int
-               AND array_position(pg_blocking_pids(pid), $1::int) IS NOT NULL`,
-              [resumePid],
-            );
-            if (rows.length > 0) {
-              observedBotRecallBlockedOnOwnerLock = true;
-              // Acquire FOR UPDATE on the exact same note while Bot unified recall Phase 2 is queued on lockOwner.
-              await validateMemoryRevisions(client, conversationMemorySources, owner.userId, [
-                { id: r1Note.id, revision: r1Note.revision },
-              ]);
-              break;
-            }
-            await delay(15);
-          }
-        });
-      })();
-      const r1Office: RecallOffice = {
-        eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
-        verifyLocalEvidence: async () => true,
-        verifyEvidence: async () => {
-          if (triggerCount++ === 0) {
-            startResumeTx.resolve();
-            await resumeHoldsOwnerLock.promise;
-          }
-          return 'eligible';
-        },
-      };
-      const [resR1] = await Promise.all([
-        memory.searchUnified(owner.userId, {
-          query: 'BOTLOCK-4792',
-          botScope: { botId, binding: botBinding },
-          includeRecentBackground: true,
-          office: r1Office,
-        }),
-        resumeSim,
-      ]);
-      expect(triggerCount).toBeGreaterThan(0);
-      expect(observedBotRecallBlockedOnOwnerLock).toBe(true);
-      expect(resR1.items.map((i) => i.ref.id)).toContain(r1Acc.id);
-      expect(resR1.items.map((i) => i.ref.id)).toContain(r1Note.id);
-    });
-
     test('Gen-3 pure-PG retrieval: trigger_hints task-card hits & rewrite reset, dynamic IDF ranking, R9 hard-negative rejection, and scoped memory_catalog', async () => {
       const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
       const { id: provId } = await createProvider(db.pool, ownerId, 'Gen3 Prov');
@@ -1528,7 +805,7 @@ import {
       await addModel(db.pool, ownerId, provId, model.model_id);
       await setDefault(db.pool, ownerId, model);
 
-      const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+      const memory = createMemoryService({ pool: db.pool });
       await memory.account.saveSettings(ownerId, {
         expectedRevision: 0,
         chat: false,
@@ -1538,11 +815,6 @@ import {
 
       // Seed ubiquitous "sand" rows sharing high-DF words ("家里", "评审", "个人")
       for (let i = 0; i < 8; i++) {
-        await memory.createManual(ownerId, {
-          category: 'project',
-          content: `家里日常维护与个人例行评审记录 #${i + 1}`,
-          idempotencyKey: randomUUID(),
-        });
         await memory.account.create(ownerId, randomUUID(), {
           category: 'project',
           title: `日常事项 #${i + 1}`,
@@ -1563,12 +835,6 @@ import {
         },
         { triggerHints: ['聚餐点菜', '饮食忌口', '外卖过敏'] },
       );
-      const allergyNote = await memory.createManual(ownerId, {
-        category: 'preference',
-        content: '对花生和海鲜严重过敏，不能碰虾蟹贝类。',
-        triggerHints: ['聚餐点菜', '饮食忌口'],
-        idempotencyKey: randomUUID(),
-      });
 
       const hintHit = await memory.searchUnified(ownerId, { query: '今晚聚餐点菜有什么饮食忌口' });
       expect(hintHit.items).toHaveLength(1);
@@ -1576,11 +842,6 @@ import {
         store: 'account',
         id: allergyAcc.id,
         revision: allergyAcc.revision,
-      });
-      expect(hintHit.items[0]?.refs).toContainEqual({
-        store: 'note',
-        id: allergyNote.id,
-        revision: allergyNote.revision,
       });
 
       // Rewriting account memory WITHOUT triggerHints resets stale cues (fail-closed)
@@ -1597,11 +858,6 @@ import {
       expect(afterReset.items).toEqual([]);
 
       // 2. Dynamic IDF + coverage floor rejects R9-style single stray sand-word false positives
-      await memory.createManual(ownerId, {
-        category: 'preference',
-        content: '家里养了两只布偶猫叫年糕和团子，出差要约上门喂猫。',
-        idempotencyKey: randomUUID(),
-      });
       await memory.account.create(ownerId, randomUUID(), {
         category: 'person',
         title: '家里两只猫',
@@ -1616,15 +872,6 @@ import {
       // Dynamic IDF ranks rare "gold" term ("税号") above high-DF "sand" terms ("家里")
       // EVEN WHEN the rare record is OLDER than the common records (F3 reverse-timestamp proof)
       // across both note-only and Bot-scoped account unified search!
-      const rareGoldNote = await memory.createManual(ownerId, {
-        category: 'project',
-        content: '星河智算科技税号 91310115MA1K49882X',
-        idempotencyKey: randomUUID(),
-      });
-      await db.pool.query('UPDATE r3_memories SET updated_at=$1 WHERE id=$2', [
-        '2025-01-01T00:00:00Z',
-        rareGoldNote.id,
-      ]);
       const rareGoldAcc = await memory.account.create(ownerId, randomUUID(), {
         category: 'project',
         title: '开票信息',
@@ -1635,11 +882,6 @@ import {
         'UPDATE account_memory_revisions SET created_at=$1 WHERE owner_id=$2 AND item_id=$3 AND revision=$4',
         ['2025-01-01T00:00:00Z', ownerId, rareGoldAcc.id, rareGoldAcc.revision],
       );
-      const idfNoteRes = await memory.searchUnified(ownerId, {
-        query: '家里 税号',
-        allowedStores: ['note'],
-      });
-      expect(idfNoteRes.items[0]?.ref.id).toBe(rareGoldNote.id);
       const gen3BotId = await seedPersonalBot(db.pool, ownerId, { modelSelection: model });
       const gen3Binding = await withOwnerTransaction(db.pool, ownerId, (client) =>
         resolveSelection(client, ownerId, model),
@@ -1652,12 +894,6 @@ import {
       expect(idfBotRes.items[0]?.ref.id).toBe(rareGoldAcc.id);
 
       // F4: Boundary-safe trigger hints must NOT bypass identifier/short-token boundaries
-      await memory.createManual(ownerId, {
-        category: 'project',
-        content: '边界提示词测试条目',
-        triggerHints: ['XQ-4792', 'PR', 'Go'],
-        idempotencyKey: randomUUID(),
-      });
       await memory.account.create(
         ownerId,
         randomUUID(),
@@ -1675,12 +911,6 @@ import {
 
       // F8 & trigger-only dual-store parity (verified separately per store with distinct
       // contents so cross-store dedup cannot mask a miss in either store)
-      const followNote = await memory.createManual(ownerId, {
-        category: 'project',
-        content: '客户合同事项待处理',
-        triggerHints: ['跟进'],
-        idempotencyKey: randomUUID(),
-      });
       const followAcc = await memory.account.create(
         ownerId,
         randomUUID(),
@@ -1692,11 +922,6 @@ import {
         },
         { triggerHints: ['跟进'] },
       );
-      const followNoteOnly = await memory.searchUnified(ownerId, {
-        query: '跟进',
-        allowedStores: ['note'],
-      });
-      expect(followNoteOnly.items.map((item) => item.ref.id)).toContain(followNote.id);
       const followAccOnly = await memory.searchUnified(ownerId, {
         query: '跟进',
         allowedStores: ['account'],
@@ -1704,12 +929,6 @@ import {
       expect(followAccOnly.items.map((item) => item.ref.id)).toContain(followAcc.id);
 
       // Stop-filtered trigger-only query ("什么时候" -> 0 lexical terms) must still hit both stores independently
-      const triggerOnlyNote = await memory.createManual(ownerId, {
-        category: 'preference',
-        content: '工作日晨会固定十点半开始',
-        triggerHints: ['什么时候'],
-        idempotencyKey: randomUUID(),
-      });
       const triggerOnlyAcc = await memory.account.create(
         ownerId,
         randomUUID(),
@@ -1721,14 +940,6 @@ import {
         },
         { triggerHints: ['什么时候'] },
       );
-      expect(
-        (
-          await memory.searchUnified(ownerId, {
-            query: '什么时候',
-            allowedStores: ['note'],
-          })
-        ).items.map((item) => item.ref.id),
-      ).toContain(triggerOnlyNote.id);
       expect(
         (
           await memory.searchUnified(ownerId, {
@@ -1745,16 +956,6 @@ import {
         botId: r3BotId,
         binding: r3Binding,
       } = await seedAccountFixture(memory, { label: 'R3' });
-      const budgetNote = await memory.createManual(r3Owner.userId, {
-        category: 'project',
-        content: '年度预算为 50 万元。',
-        idempotencyKey: randomUUID(),
-      });
-      const taxNote = await memory.createManual(r3Owner.userId, {
-        category: 'project',
-        content: '公司税号为指定编号。',
-        idempotencyKey: randomUUID(),
-      });
       const budgetAcc = await memory.account.create(r3Owner.userId, randomUUID(), {
         category: 'project',
         title: '年度预算',
@@ -1767,13 +968,6 @@ import {
         scope: '财务',
         summary: '公司税号为指定编号。',
       });
-      const r3NoteIds = (
-        await memory.searchUnified(r3Owner.userId, {
-          query: '预算或税号',
-          allowedStores: ['note'],
-        })
-      ).items.map((item) => item.ref.id);
-      expect(r3NoteIds).toEqual(expect.arrayContaining([budgetNote.id, taxNote.id]));
       const r3OwnerAccIds = (
         await memory.searchUnified(r3Owner.userId, {
           query: '预算或税号',
@@ -2543,106 +1737,6 @@ import {
           query: '精微时间测试',
         });
         expect(subMsRes.entries.map((e) => e.id).slice(0, 2)).toEqual([subNewer.id, subOlder.id]);
-
-        // (3) P2: Backfill `refs[]` ordering preserves exact-ID relevance over plain timestamp
-        // when BOTH account refs enter via Phase 1b backfill (`directHit: false`).
-        const bf = await seedAccountFixture(memory, { label: 'BackfillRef' });
-        const bfSharedSummary = '季度合同交付节点为周五下午三点。';
-        const bfNote = await memory.createManual(bf.owner.userId, {
-          category: 'project',
-          content: bfSharedSummary,
-          triggerHints: ['XQ-4792'],
-          idempotencyKey: randomUUID(),
-        });
-        // Seed 5 higher-scoring `XQ-4792` account rows so `limit=1` (`fetchLimit=5`) fills
-        // Phase 1a Account direct hits and pushes `bfAccWithId` strictly into Phase 1b backfill.
-        for (let i = 1; i <= 5; i++) {
-          await memory.account.create(
-            bf.owner.userId,
-            randomUUID(),
-            {
-              category: 'project',
-              title: `XQ-4792 优先事项 #${i}`,
-              scope: '项目',
-              summary: `XQ-4792 独立高优事项 #${i}`,
-            },
-            { triggerHints: ['XQ-4792'] },
-          );
-        }
-        const bfAccWithId = await memory.account.create(bf.owner.userId, randomUUID(), {
-          category: 'project',
-          title: 'XQ-4792 交付',
-          scope: '项目',
-          summary: bfSharedSummary,
-        });
-        const bfAccNoId = await memory.account.create(bf.owner.userId, randomUUID(), {
-          category: 'project',
-          title: '普通交付',
-          scope: '项目',
-          summary: bfSharedSummary,
-        });
-        await db.pool.query(
-          `UPDATE account_memory_revisions SET created_at='2025-01-01T00:00:00Z' WHERE owner_id=$1 AND item_id=$2`,
-          [bf.owner.userId, bfAccWithId.id],
-        );
-        await db.pool.query(
-          `UPDATE account_memory_revisions SET created_at='2026-07-01T00:00:00Z' WHERE owner_id=$1 AND item_id=$2`,
-          [bf.owner.userId, bfAccNoId.id],
-        );
-        const bfRes = await readUnifiedMemoryCandidates(
-          db.pool,
-          conversationMemorySources,
-          async () => ({
-            completeness: 'degraded' as const,
-            candidateOnly: true as const,
-            items: [
-              {
-                ...bfNote,
-                match: 'literal' as const,
-                idHits: 1,
-                lexicalScore: 500,
-              },
-            ],
-          }),
-          {
-            ownerId: bf.owner.userId,
-            query: 'XQ-4792',
-            allowedStores: ['note', 'account'],
-            limit: 1,
-          },
-        );
-        expect(bfRes.items[0]?.ref.id).toBe(bfNote.id);
-        const accRefs = bfRes.items[0]?.refs.filter((r) => r.store === 'account') ?? [];
-        expect(accRefs.map((r) => r.id)).toEqual([bfAccWithId.id, bfAccNoId.id]);
-
-        // (4) P2: Optional semantic direct hit without SQL score still receives local fallback score (> 1)
-        const semNote = await memory.createManual(bf.owner.userId, {
-          category: 'project',
-          content: 'Alpha beta checklist item for quarterly review.',
-          idempotencyKey: randomUUID(),
-        });
-        const semRes = await readUnifiedMemoryCandidates(
-          db.pool,
-          conversationMemorySources,
-          async () => ({
-            completeness: 'degraded' as const,
-            candidateOnly: true as const,
-            items: [
-              {
-                ...semNote,
-                match: 'semantic' as const,
-              },
-            ],
-          }),
-          {
-            ownerId: bf.owner.userId,
-            query: 'alpha beta gamma delta epsilon zeta omega theta iota kappa lambda',
-            allowedStores: ['note'],
-          },
-        );
-        expect(semRes.items).toHaveLength(1);
-        expect(semRes.items[0]?.matchKind).toBe('semantic');
-        expect(semRes.items[0]?.score).toBe(40);
       } finally {
         await driver.shutdown();
       }

@@ -98,9 +98,8 @@ test('unified memory view groups account and legacy memories by semantic dimensi
         createElement(ModelCatalogProvider, null, createElement(MemoriesScreen)),
       );
 
-      expect(container.textContent).toContain('2 条长期认识');
+      expect(container.textContent).toContain('1 条长期认识');
       expect(container.textContent).toContain('Q4 客户端体验改版');
-      expect(container.textContent).toContain('周报尽量先写结论再附细节');
       expect(container.textContent).not.toContain('原有记忆');
       expect(container.textContent).not.toContain('账号共享记忆');
       expect(container.textContent).not.toContain('学习与模型授权');
@@ -114,7 +113,6 @@ test('unified memory view groups account and legacy memories by semantic dimensi
       expect(projectTile).toBeDefined();
       await act(async () => projectTile!.click());
       expect(container.textContent).toContain('Q4 客户端体验改版');
-      expect(container.textContent).not.toContain('周报尽量先写结论再附细节');
 
       // Clicking 新建记忆 opens the floating creation dialog cleanly.
       const createButton = [...container.querySelectorAll('button')].find(

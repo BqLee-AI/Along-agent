@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test';
 import { withTransaction } from '../../src/db/transaction.js';
-import { conversationMemorySources } from '../../src/features/conversations/public.js';
 import { createMemoryService } from '../../src/features/memory/public.js';
 import {
   addModel,
@@ -37,15 +36,12 @@ run(
       });
       const model_id = 'standing-model';
       await addModel(pool, owner, provider_id, model_id);
-      await createMemoryService({ pool, sources: conversationMemorySources }).account.saveSettings(
-        owner,
-        {
-          expectedRevision: 0,
-          chat: false,
-          office: false,
-          model: { provider_id, model_id },
-        },
-      );
+      await createMemoryService({ pool }).account.saveSettings(owner, {
+        expectedRevision: 0,
+        chat: false,
+        office: false,
+        model: { provider_id, model_id },
+      });
 
       let version = 1;
       let visible = true;

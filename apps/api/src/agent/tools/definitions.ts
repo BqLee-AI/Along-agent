@@ -28,7 +28,6 @@ const localWrite: ResolvedToolPolicy = {
   parallelSafe: false,
   createsPersistentCopy: true,
 };
-const localRecall = { ...localRead, parallelSafe: false };
 const workspaceEdit = { ...localWrite, localDelivery: 'workspace-edit' } as const;
 // The original receipt is already in the whole-Run union. Paging adds no new source.
 const inherited = new Set<RunTaint>();
@@ -68,8 +67,6 @@ const definitions: Record<ToolId, ResolvedToolPolicy> = {
     createsPersistentCopy: true,
     contextOnly: false,
   },
-  read_memory_source: { ...localRead, parallelSafe: false, executionKind: 'local' },
-  recall_memories: { ...localRecall, freeFormEgress: true },
   browser_search_public_web: { ...publicRead, freeFormEgress: true, oncePerRun: true },
   browser_research_public_web: { ...publicRead, freeFormEgress: true },
   browser_read_public_page: publicRead,
@@ -84,7 +81,6 @@ const definitions: Record<ToolId, ResolvedToolPolicy> = {
   set_user_timezone: localWrite,
   register_followup: localWrite,
   cancel_followup: { ...localWrite, createsPersistentCopy: false },
-  remember_memory: localWrite,
   workspace_create: {
     ...localWrite,
     localDelivery: 'workspace-create',
@@ -205,13 +201,10 @@ export function toolDefinition(toolId: ToolId): ResolvedToolPolicy {
 export function resolveRunToolPolicy(
   context: RunToolPolicyContext | null | undefined,
   toolId: string,
-  memoryEncoderEnabled = true,
 ): ResolvedToolPolicy | null {
   const mapping = context?.frozenToolPolicies;
   if (isToolId(toolId)) {
     if (mapping?.has(toolId)) return null;
-    // Only a proven literal-only path may use the non-egress policy.
-    if (toolId === 'recall_memories' && !memoryEncoderEnabled) return localRecall;
     return toolDefinition(toolId);
   }
   const bound = mapping?.get(toolId);

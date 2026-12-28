@@ -1178,7 +1178,7 @@ describe('#408 taint integration for multimodal attachments ({E, P})', () => {
     expect(permitsRunTool('browser_search_public_web', runPolicy)).toBe(false);
     expect(permitsRunTool('cancel_reminder', runPolicy)).toBe(false);
     expect(permitsRunTool('set_user_timezone', runPolicy)).toBe(false);
-    expect(permitsRunTool('remember_memory', runPolicy)).toBe(false);
+    expect(permitsRunTool('set_user_timezone', runPolicy)).toBe(false);
     expect(permitsRunTool('workspace_replace', runPolicy)).toBe(false);
   });
 });

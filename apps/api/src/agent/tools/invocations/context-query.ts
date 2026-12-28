@@ -10,10 +10,7 @@ import type { ToolContext } from '../contracts.js';
 import { resultKind } from '../result-schema.js';
 import { readRunSkillScope } from '../skill-scope.js';
 import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
-import {
-  readAcceptedInvocationResult,
-  validateAcceptedMemoryObservation,
-} from './accepted-result.js';
+import { readAcceptedInvocationResult } from './accepted-result.js';
 import {
   authorizeSliceOrigin,
   authorizeContextSource,
@@ -75,7 +72,6 @@ export async function readRunContextObservations(
         const result = await readAcceptedInvocationResult(client, ctx, { ...row, ...accepted });
         if (result.status === 'unknown' || resultKind(result) !== row.outcome_kind)
           throw contextSourceCorrupt();
-        await validateAcceptedMemoryObservation(client, ctx, invocationId, result);
         observations.push(
           HarnessObservationSchema.parse({
             view: 'full',

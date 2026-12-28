@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { BackgroundPauseStateSchema, EnvelopeSchema } from '@along/contracts';
 import { createApp, type App } from '../../src/http/app.js';
 import type { SeededSession } from '../../src/features/identity/session/seed.js';
-import { conversationMemorySources } from '../../src/features/conversations/public.js';
 import { createMemoryService } from '../../src/features/memory/public.js';
 import {
   addModel,
@@ -163,7 +162,7 @@ const origin = process.env.APP_ORIGIN ?? 'http://localhost:3000';
 
   test('distinguishes an unavailable prior model authorization from no background authorization', async () => {
     const owner = await seedAdmittedSession(db.pool);
-    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    const memory = createMemoryService({ pool: db.pool });
     const proactive = createProactiveService(db.pool);
     async function expectModelStates(state: string) {
       const response = await request(owner);

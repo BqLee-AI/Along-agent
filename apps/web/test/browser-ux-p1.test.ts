@@ -47,7 +47,7 @@ describe('P1-4 new Bot default permissions (Task 4.2)', () => {
     expect(withoutBrowser).toContain('create_reminder');
     expect(withoutBrowser).toContain('list_tasks');
     expect(withoutBrowser).toContain('get_user_prefs');
-    expect(withoutBrowser).toContain('recall_memories');
+    expect(withoutBrowser).toContain('read_run_observation');
     expect(withoutBrowser).toContain(CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT);
     expect(withoutBrowser).toContain('browser_read_public_page');
     expect(withoutBrowser).not.toContain('browser_use');

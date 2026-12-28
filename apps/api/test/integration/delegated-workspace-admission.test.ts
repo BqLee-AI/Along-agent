@@ -15,7 +15,7 @@ import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import { configuredStorage } from '../../src/platform/object-storage/index.js';
 import { withOwnerRead } from '../../src/db/transaction.js';
-import { DELEGATION_TOOL_IDS, R3_MEMORY_TOOL_IDS } from '../../src/agent/tools/contracts.js';
+import { DELEGATION_TOOL_IDS } from '../../src/agent/tools/contracts.js';
 import {
   assertCurrentWorkspaceGrant,
   configureWorkspaceRegistry,
@@ -340,12 +340,7 @@ maybe('delegated conversation workspace admission against PostgreSQL', () => {
     const row = await stored(run.runId);
     expect(row.frozen_context.workspaceGrants).toEqual([]);
     expect(row.frozen_context.trustedExecutionContext.workspaces).toEqual([]);
-    expect(row.tools_allowlist).toEqual([
-      ...DELEGATION_TOOL_IDS,
-      ...R3_MEMORY_TOOL_IDS,
-      'learn_docs_search',
-      'read_memory_source',
-    ]);
+    expect(row.tools_allowlist).toEqual([...DELEGATION_TOOL_IDS, 'learn_docs_search']);
     expect(row.tools_allowlist).not.toContain('workspace_read');
   });
 

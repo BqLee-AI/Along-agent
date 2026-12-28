@@ -95,7 +95,7 @@ test('the same P does not imply private account memory or authorize a second cop
     'work_preference',
     'private_readonly',
   ]);
-  for (const id of ['remember_memory', 'register_followup', 'export']) {
+  for (const id of ['set_user_timezone', 'register_followup', 'export']) {
     expect(permitsRunTool(id, file)).toBe(true);
     expect(permitsRunTool(id, pref)).toBe(true);
     expect(permitsRunTool(id, personal)).toBe(false);
@@ -195,7 +195,6 @@ test('E limits silent actions without turning local creation into a blanket writ
     'cancel_reminder',
     'cancel_followup',
     'register_followup',
-    'remember_memory',
     'set_user_timezone',
   ]) {
     expect(permitsRunTool(id, policy)).toBe(false);

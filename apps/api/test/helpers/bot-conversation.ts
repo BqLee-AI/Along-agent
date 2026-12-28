@@ -5,8 +5,6 @@ import {
   DELEGATION_WORKSPACE_READ_TOOL_IDS,
   DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
   DELEGATION_WORKSPACE_CREATE_TOOL_IDS,
-  R3_MEMORY_TOOL_IDS,
-  R3_MEMORY_SOURCE_TOOL_ID,
 } from '../../src/agent/tools/contracts.js';
 import type { PersonalBotConfig } from '../../src/features/bots/public.js';
 import { resolveWorkspaceGrants } from '../../src/features/workspaces/public.js';
@@ -17,8 +15,6 @@ const fixtureToolIds = [
     ...DELEGATION_WORKSPACE_READ_TOOL_IDS,
     ...DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
     ...DELEGATION_WORKSPACE_CREATE_TOOL_IDS,
-    ...R3_MEMORY_TOOL_IDS,
-    R3_MEMORY_SOURCE_TOOL_ID,
     'feishu_docx_read',
     'learn_docs_search',
   ]),

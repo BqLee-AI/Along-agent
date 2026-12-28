@@ -13,8 +13,6 @@ import {
   DELEGATION_WORKSPACE_READ_TOOL_IDS,
   DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
   DELEGATION_WORKSPACE_CREATE_TOOL_IDS,
-  MEMORY_TOOL_IDS,
-  MEMORY_SOURCE_TOOL_ID,
 } from '../tools/contracts.js';
 import { isToolId } from '../tools/definitions.js';
 
@@ -133,8 +131,6 @@ export function supportsFrozenTools(run: RunRow): boolean {
       ((EXTERNAL_ACTION_TOOL_IDS as readonly string[]).includes(name) &&
         !frozen.browserUse &&
         !frozen.desktopUse) ||
-      delegationTools.includes(name) ||
-      (MEMORY_TOOL_IDS as readonly string[]).includes(name) ||
-      name === MEMORY_SOURCE_TOOL_ID,
+      delegationTools.includes(name),
   );
 }

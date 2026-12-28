@@ -14,8 +14,6 @@ import {
   DELEGATION_WORKSPACE_READ_TOOL_IDS,
   DELEGATION_WORKSPACE_WRITE_TOOL_IDS,
   FOLLOWUP_TOOL_IDS,
-  MEMORY_SOURCE_TOOL_ID,
-  MEMORY_TOOL_IDS,
 } from '../../tools/contracts.js';
 import { webSearchBackend } from '../../tools/web-search-client.js';
 import { browserRunnerConfigured } from '../../../platform/browser-runner-client.js';
@@ -120,7 +118,6 @@ export function appendDelegationAndMemoryTools(
         options.allowedTools.has(tool) &&
         (tool !== 'register_followup' || next.includes('workspace_read')),
     ),
-    ...MEMORY_TOOL_IDS.filter((tool) => options.allowedTools.has(tool)),
   ];
   if (options.allowedTools.has('learn_docs_search')) next = [...next, 'learn_docs_search'];
   return next;
@@ -195,7 +192,6 @@ export function resolveBrowserAndSearchAllowlist(
   const browserUse = options.browserUse ?? input.browser_use;
   const interactiveBrowser = Boolean(browserUse);
   const desktopUse = options.desktopUse ?? input.desktop_use;
-  if (allowedTools.has(MEMORY_SOURCE_TOOL_ID)) allowlist = [...allowlist, MEMORY_SOURCE_TOOL_ID];
   const hasBrowserLink =
     !interactiveBrowser && !desktopUse && serverOwned && !browserLinks(text).next().done;
   const downloadRequested =

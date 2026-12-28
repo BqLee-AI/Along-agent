@@ -8,7 +8,6 @@ import { cancelConversationRun } from '../../src/agent/run/run-actions.js';
 import { executeCompact } from '../../src/agent/compact/execute-compact.js';
 import type { CompactModelTransport } from '../../src/agent/compact/compact-model.js';
 import type { CompactBinding } from '../../src/features/conversations/compact/compact-eligibility.js';
-import { conversationMemorySources } from '../../src/features/conversations/history/memory-sources.js';
 import { freezeR3Context } from '../../src/features/conversations/compact/r3-context.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
 import {
@@ -138,13 +137,14 @@ interface Fixture {
       signal: new AbortController().signal,
       // This controlled seam exercises orchestration, not native continuation measurement.
       validateContinuation: async () => {},
-      guard: (client: PoolClient, messageIds: readonly string[]) =>
-        conversationMemorySources.validate(client, {
-          ownerId: f.binding.ownerId,
-          conversationId: f.binding.conversationId,
-          messageIds: [...messageIds],
-          purpose: 'read',
-        }),
+      guard: async (client: PoolClient, messageIds: readonly string[]) => {
+        if (!messageIds.length) return;
+        const { rows } = await client.query<{ id: string }>(
+          'SELECT id FROM messages WHERE owner_id=$1 AND conversation_id=$2 AND id=ANY($3::uuid[])',
+          [f.binding.ownerId, f.binding.conversationId, [...messageIds]],
+        );
+        if (rows.length !== new Set(messageIds).size) throw new Error('missing source message');
+      },
     };
   }
 
@@ -190,27 +190,12 @@ interface Fixture {
     );
   }
 
-  test('publishes a sourced candidate and records actual usage once', async () => {
+  test('publishes a summary and records actual usage once', async () => {
     const f = await fixture();
     const m = model(f, [{ content: 'Prefers tea.', messageIds: [f.first] }], 42);
     const result = await executeCompact(args(f, m.transport));
-    expect(result).toMatchObject({ status: 'published', candidates: { saved: 1, failed: 0 } });
+    expect(result).toMatchObject({ status: 'published', candidates: { saved: 0, failed: 0 } });
     if (result.status !== 'published') throw new Error('summary not published');
-    const rows = await db.pool.query(
-      `SELECT r.owner_id,r.conversation_id,r.message_ids,r.content,r.source_kind,r.summary_id
-      FROM r3_memory_revisions r WHERE r.owner_id=$1`,
-      [f.binding.ownerId],
-    );
-    expect(rows.rows).toEqual([
-      {
-        owner_id: f.binding.ownerId,
-        conversation_id: f.binding.conversationId,
-        message_ids: [f.first],
-        content: 'Prefers tea.',
-        source_kind: 'compact',
-        summary_id: result.summaryId,
-      },
-    ]);
     const op = (
       await db.pool.query(
         `SELECT status,call_started,usage_recorded,usage_tokens::text,candidate_status,candidate_saved_count,candidate_failed_count
@@ -224,19 +209,19 @@ interface Fixture {
       usage_recorded: true,
       usage_tokens: '42',
       candidate_status: 'saved',
-      candidate_saved_count: 1,
+      candidate_saved_count: 0,
       candidate_failed_count: 0,
     });
     expect(m.calls()).toBe(1);
   });
 
-  test('invalid candidate preserves summary, reports failure and records unknown usage', async () => {
+  test('publishes summary and records unknown usage when model omits token counts', async () => {
     const f = await fixture();
     const m = model(f, [{ content: 'Invented', messageIds: [randomUUID()] }], null);
     const result = await executeCompact(args(f, m.transport));
     expect(result).toMatchObject({
       status: 'published',
-      candidates: { saved: 0, failed: 1, code: 'COMPACT_INVALID_CANDIDATES' },
+      candidates: { saved: 0, failed: 0 },
     });
     expect(
       (
@@ -245,21 +230,16 @@ interface Fixture {
         ])
       ).rowCount,
     ).toBe(1);
-    expect(
-      (await db.pool.query('SELECT id FROM r3_memories WHERE owner_id=$1', [f.binding.ownerId]))
-        .rowCount,
-    ).toBe(0);
     const op = (
       await db.pool.query(
-        `SELECT usage_recorded,usage_tokens::text,candidate_status,candidate_error_code FROM compact_operations WHERE pause_id=$1`,
+        `SELECT usage_recorded,usage_tokens::text,candidate_status FROM compact_operations WHERE pause_id=$1`,
         [f.binding.pauseId],
       )
     ).rows[0];
     expect(op).toEqual({
       usage_recorded: true,
       usage_tokens: null,
-      candidate_status: 'failed',
-      candidate_error_code: 'COMPACT_INVALID_CANDIDATES',
+      candidate_status: 'saved',
     });
     expect(m.calls()).toBe(1);
   });
@@ -298,10 +278,6 @@ interface Fixture {
           ])
         ).rowCount,
       ).toBe(0);
-      expect(
-        (await db.pool.query('SELECT id FROM r3_memories WHERE owner_id=$1', [f.binding.ownerId]))
-          .rowCount,
-      ).toBe(0);
       const operation = (
         await db.pool.query(
           'SELECT status,error_code,usage_recorded,usage_tokens::text FROM compact_operations WHERE pause_id=$1',
@@ -334,10 +310,6 @@ interface Fixture {
           f.binding.ownerId,
         ])
       ).rowCount,
-    ).toBe(0);
-    expect(
-      (await db.pool.query('SELECT id FROM r3_memories WHERE owner_id=$1', [f.binding.ownerId]))
-        .rowCount,
     ).toBe(0);
     expect(
       (
@@ -415,10 +387,6 @@ interface Fixture {
         ])
       ).rowCount,
     ).toBe(1);
-    expect(
-      (await db.pool.query('SELECT id FROM r3_memories WHERE owner_id=$1', [f.binding.ownerId]))
-        .rowCount,
-    ).toBe(0);
     expect(
       (
         await db.pool.query(

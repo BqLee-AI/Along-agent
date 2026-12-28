@@ -77,21 +77,14 @@ function CandidateList({
               className="along-card-interactive group flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-separator/90 bg-surface px-4 py-3 text-left shadow-2xs focus-visible:outline-2 focus-visible:outline-ring"
             >
               <span className="min-w-0 flex-1 space-y-1.5">
-                {matchLabel ||
-                item.ref.store === 'note' ||
-                (item.ref.store === 'account' && item.disclosureScope === 'work_preference') ? (
+                {matchLabel || item.disclosureScope === 'work_preference' ? (
                   <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                     {matchLabel ? (
                       <span className="rounded-full bg-(--along-selection) px-2 py-0.5 font-medium text-brand-ink">
                         {matchLabel}
                       </span>
                     ) : null}
-                    {item.ref.store === 'note' ? (
-                      <span className="rounded-full bg-muted px-2 py-0.5 font-medium text-secondary-foreground">
-                        对话便签
-                      </span>
-                    ) : null}
-                    {item.ref.store === 'account' && item.disclosureScope === 'work_preference' ? (
+                    {item.disclosureScope === 'work_preference' ? (
                       <DisclosureBadge disclosureScope={item.disclosureScope} />
                     ) : null}
                   </span>

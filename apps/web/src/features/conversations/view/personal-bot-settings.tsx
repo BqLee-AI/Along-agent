@@ -156,9 +156,6 @@ const toolGroups = [
     Icon: Brain,
     tools: {
       read_run_observation: '回读运行观察',
-      recall_memories: '召回记忆',
-      read_memory_source: '读取记忆来源',
-      remember_memory: '保存记忆',
     },
   },
 ].map(({ title, Icon, tools }) => ({
@@ -267,9 +264,6 @@ export const DEFAULT_NEW_BOT_CORE_TOOL_IDS = [
   'get_user_prefs',
   'set_user_timezone',
   'read_brief_cards',
-  'recall_memories',
-  'read_memory_source',
-  'remember_memory',
   'read_run_observation',
   CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
   'browser_read_public_page',

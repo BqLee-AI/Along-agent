@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { withTransaction } from '../../src/db/transaction.js';
 import { createApp } from '../../src/http/app.js';
 import { httpTestDeps } from '../helpers/http-app.js';
-import { conversationMemorySources } from '../../src/features/conversations/public.js';
 import {
   createProactiveService,
   readProactiveBoundary,
@@ -75,7 +74,7 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
     });
     await addModel(db.pool, ownerId, provider_id, 'test');
     const model = { provider_id, model_id: 'test' };
-    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    const memory = createMemoryService({ pool: db.pool });
     return { ownerId, sessionId, botId, conversationId, model, memory };
   }
 
@@ -376,13 +375,8 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
     });
   });
 
-  test('uses exact shared revisions for new Runs without promoting private manual entries', async () => {
+  test('uses exact shared revisions for new Runs', async () => {
     const { memory, ownerId, botId, model } = await fixture();
-    await memory.createManual(ownerId, {
-      category: 'preference',
-      content: '客户演示私有资料',
-      idempotencyKey: randomUUID(),
-    });
     expect(
       (await readSharedMemoryOverview(db.pool, { ownerId, botId, binding: null })).topics,
     ).toEqual([]);

@@ -200,14 +200,11 @@ test('failed searches never substitute loaded rows or zero hits; clearing restor
     async ({ page, dom }) => {
       const Screen = await loadScreen();
       const { container } = await dom.mount(createElement(Screen));
-      const noteTile = [...container.querySelectorAll<HTMLButtonElement>('button')].find((item) =>
-        item.textContent?.includes('对话便签'),
+      const prefTile = [...container.querySelectorAll<HTMLButtonElement>('button')].find((item) =>
+        item.textContent?.includes('偏好'),
       )!;
-      await act(async () => noteTile.click());
-      expect(container.textContent).not.toContain('排版');
-      expect(container.querySelector('section[aria-label="对话便签"]')?.textContent).toContain(
-        note.content,
-      );
+      await act(async () => prefTile.click());
+      expect(container.querySelector('section[aria-label="偏好"]')?.textContent).toContain('排版');
       await clickButtonByText(container, '查看全部');
       const input = container.querySelector<HTMLInputElement>('input[type="search"]')!;
       for (const term of ['便签', '失败']) {
@@ -215,12 +212,11 @@ test('failed searches never substitute loaded rows or zero hits; clearing restor
         await enter(input);
         expect(container.textContent).toContain('暂时无法完成搜索');
         expect(container.textContent).not.toContain('没有直接匹配的记忆');
-        expect(container.textContent).not.toContain(note.content);
+        expect(container.textContent).not.toContain('排版');
       }
       await act(async () =>
         container.querySelector<HTMLButtonElement>('[aria-label="清空搜索"]')!.click(),
       );
-      expect(container.textContent).toContain(note.content);
       expect(container.textContent).toContain('排版');
       expect(container.textContent).not.toContain('暂时无法完成搜索');
     },
@@ -278,10 +274,6 @@ test('debounce cancels stale requests; Enter searches immediately; incomplete ze
       expect(relevant.textContent).not.toContain(background.content);
       const recent = container.querySelector('section[aria-label="最近记录（仅供参考）"]')!;
       expect(recent.textContent).toContain(background.content);
-      await act(async () => recent.querySelector('button')!.click());
-      expect(document.querySelector('[data-testid="memory-detail-dialog"]')?.textContent).toContain(
-        note.content,
-      );
     },
   );
 });
@@ -428,33 +420,6 @@ test('withdrawn details stay redacted through page appends and failed resets unt
       expect(container.textContent).toContain('新修订');
       expect(container.textContent).not.toContain('来源已撤回或改版');
       expect(container.textContent).not.toContain('第二页');
-    },
-  );
-});
-
-test('stopped notes stay hidden when the refreshed page still contains the old note', async () => {
-  await withTestDom(
-    {
-      fetch: screenFetch((input) => {
-        if (String(input) === `/api/v1/memories/${noteId}/actions/stop-recall`)
-          return okEnvelope({ id: noteId, status: 'stopped' });
-        throw new Error(`Unexpected request: ${input}`);
-      }, true),
-    },
-    async ({ dom }) => {
-      const Screen = await loadScreen();
-      const { container } = await dom.mount(createElement(Screen));
-      const row = container.querySelector<HTMLButtonElement>(
-        'section[aria-label="对话便签"] button',
-      )!;
-      await act(async () => row.click());
-      const dialog = document.querySelector('[data-testid="memory-detail-dialog"]')!;
-      await clickButtonByText(dialog, '停止使用');
-      await clickButtonByText(dialog, '确认停用');
-      expect(container.textContent).toContain('已停止使用该条记忆');
-      expect(container.textContent).not.toContain(note.content);
-      expect(container.textContent).toContain('1 条长期认识');
-      expect(container.textContent).toContain(fields.title);
     },
   );
 });

@@ -199,6 +199,42 @@ export async function enqueueChannelDelivery(
   return { ...existing[0], inserted: false };
 }
 
+/**
+ * Record an immutable 'unbound' delivery fact (binding_id = NULL) without waking workers.
+ */
+export async function recordUnboundChannelDelivery(
+  client: PoolClient,
+  input: {
+    ownerId: string;
+    channelKind: ChannelKind;
+    sourceKind: DeliverySourceKind;
+    sourceId: string;
+    idempotencyKey: string;
+    metadata?: Record<string, unknown>;
+  },
+): Promise<void> {
+  const id = randomUUID();
+  const clientId = deriveClientId(id);
+  await client.query(
+    `INSERT INTO channel_deliveries (
+       id, owner_id, channel_kind, binding_id, source_kind, source_id,
+       idempotency_key, client_id, status, payload_text, metadata_json, eligible_at
+     )
+     VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, 'unbound', '', $8::jsonb, clock_timestamp())
+     ON CONFLICT (idempotency_key) DO NOTHING`,
+    [
+      id,
+      input.ownerId,
+      input.channelKind,
+      input.sourceKind,
+      input.sourceId,
+      input.idempotencyKey,
+      clientId,
+      JSON.stringify(input.metadata ?? {}),
+    ],
+  );
+}
+
 export async function readChannelDeliveryStatus(
   db: Pool | PoolClient,
   ownerId: string,

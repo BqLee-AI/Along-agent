@@ -1188,13 +1188,13 @@ suite(
           await measureSession.close();
         }
         expect(await checkExposed(measureCtx.runId)).toBe(false);
-        // Since E was NOT persisted, remember_memory is still permitted on this Run!
+        // Since E was NOT persisted, set_user_timezone is still permitted on this Run!
         expect(
           (
             await reserveToolInvocation(db.pool, measureCtx, {
               callKey: 'clean-remember-control',
-              toolId: 'remember_memory',
-              args: { content: '用户偏好中文回复' },
+              toolId: 'set_user_timezone',
+              args: { timezone_id: 'Asia/Shanghai' },
             })
           ).invocationId,
         ).toBeTruthy();
@@ -1286,13 +1286,6 @@ suite(
         expect(await checkExposed(expCtx.runId)).toBe(true);
         await expect(
           reserveToolInvocation(db.pool, expCtx, {
-            callKey: 'direct-write-after-exposure',
-            toolId: 'remember_memory',
-            args: { content: 'injected memory' },
-          }),
-        ).rejects.toMatchObject({ code: 403 });
-        await expect(
-          reserveToolInvocation(db.pool, expCtx, {
             callKey: 'direct-tz-after-exposure',
             toolId: 'set_user_timezone',
             args: { timezone_id: 'UTC' },
@@ -1315,8 +1308,8 @@ suite(
         await expect(
           reserveToolInvocation(db.pool, expCtx, {
             callKey: 'direct-write-after-disable-still-tainted',
-            toolId: 'remember_memory',
-            args: { content: 'still blocked' },
+            toolId: 'set_user_timezone',
+            args: { timezone_id: 'UTC' },
           }),
         ).rejects.toMatchObject({ code: 403 });
 
@@ -1330,7 +1323,7 @@ suite(
         expect(model.captured).toHaveLength(1);
         const filteredTools = model.captured[0]!.tools!.map((t) => t.function.name);
         expect(filteredTools).not.toContain('mcp__hostile__search');
-        expect(filteredTools).toContain('remember_memory');
+        expect(filteredTools).toContain('set_user_timezone');
         expect(filteredTools).toContain('workspace_replace');
         expect(await checkExposed(filteredCtx.runId)).toBe(false);
       } finally {

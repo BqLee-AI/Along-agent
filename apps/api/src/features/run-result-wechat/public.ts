@@ -8,6 +8,7 @@ import {
   listChannelDeliveryStatuses,
   readActiveChannelBindingId,
   readChannelDeliveryStatus,
+  recordUnboundChannelDelivery,
   type ChannelDeliveryCandidate,
   type SourceFenceResult,
 } from '../channels/public.js';
@@ -130,24 +131,23 @@ export async function freezeRunWechat(
     runId,
   );
   if (existingChannel !== null) return { deliveryId: null };
-  const {
-    rows: [existingLegacy],
-  } = await client.query<{ status: DeliveryStatus }>(
-    'SELECT status FROM bot_run_wechat_deliveries WHERE owner_id=$1 AND run_id=$2',
-    [ownerId, runId],
-  );
-  if (existingLegacy) return { deliveryId: null };
 
   await verifyRunOwnership();
 
   const bindingId = await readActiveChannelBindingId(client, ownerId, 'wechat_ilink');
   if (!bindingId) {
-    // bot_run_wechat_deliveries now serves strictly as read-only history and unbound facts.
-    await client.query(
-      `INSERT INTO bot_run_wechat_deliveries (run_id,owner_id,binding_id,bot_name,status)
-       VALUES ($1,$2,NULL,$3,'unbound') ON CONFLICT (run_id) DO NOTHING`,
-      [runId, ownerId, botName],
-    );
+    await recordUnboundChannelDelivery(client, {
+      ownerId,
+      channelKind: 'wechat_ilink',
+      sourceKind: 'bot_run',
+      sourceId: runId,
+      idempotencyKey: buildDeliveryIdempotencyKey({
+        sourceKind: 'bot_run',
+        runId,
+        channelKind: 'wechat_ilink',
+      }),
+      metadata: { bot_name: botName },
+    });
     return { deliveryId: null };
   }
   const {
@@ -174,20 +174,13 @@ export async function readRunWechatStatus(
   db: Pool | PoolClient,
   { ownerId, runId }: RunKey,
 ): Promise<DeliveryStatus | null> {
-  const query = async (client: PoolClient): Promise<DeliveryStatus | null> => {
-    const unified = await readChannelDeliveryStatus(
+  const query = async (client: PoolClient): Promise<DeliveryStatus | null> =>
+    (await readChannelDeliveryStatus(
       client,
       ownerId,
       RUN_DELIVERY_SOURCE_KINDS,
       runId,
-    );
-    if (unified !== null) return unified;
-    const { rows } = await client.query<{ status: DeliveryStatus }>(
-      'SELECT status FROM bot_run_wechat_deliveries WHERE owner_id=$1 AND run_id=$2',
-      [ownerId, runId],
-    );
-    return rows[0]?.status ?? null;
-  };
+    )) as DeliveryStatus | null;
   return 'release' in db ? query(db) : withOwnerRead(db, ownerId, query);
 }
 
@@ -201,15 +194,7 @@ export async function listRunWechatStatuses(db: Pool, ownerId: string, runIds: s
       RUN_DELIVERY_SOURCE_KINDS,
       runIds,
     );
-    for (const [id, status] of unified) statuses.set(id, status);
-    const missing = runIds.filter((id) => !statuses.has(id));
-    if (missing.length) {
-      const { rows } = await client.query<{ run_id: string; status: DeliveryStatus }>(
-        'SELECT run_id,status FROM bot_run_wechat_deliveries WHERE owner_id=$1 AND run_id=ANY($2::uuid[])',
-        [ownerId, missing],
-      );
-      for (const row of rows) statuses.set(row.run_id, row.status);
-    }
+    for (const [id, status] of unified) statuses.set(id, status as DeliveryStatus);
     return statuses;
   });
 }

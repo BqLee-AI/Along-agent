@@ -31,6 +31,7 @@ export const DELIVERY_STATUSES = [
   'skipped',
 ] as const;
 export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
+export type ChannelDeliveryRecordStatus = DeliveryStatus | 'unbound';
 
 export const INBOUND_STATUSES = [
   'received',

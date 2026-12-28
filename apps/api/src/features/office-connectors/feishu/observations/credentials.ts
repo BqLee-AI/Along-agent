@@ -1,21 +1,6 @@
 import { openEnvelope, sealEnvelope } from '../../../../platform/crypto/index.js';
 import type { FeishuBotDocxGrant } from '../docx/grant.js';
 
-/** Decrypt historical user-identity receipts without supporting new v1 writes. */
-export function openFeishuObservation(
-  key: Buffer,
-  ownerId: string,
-  invocationId: string,
-  ciphertext: string,
-): unknown {
-  return JSON.parse(
-    openEnvelope('feishu-observation/1', [ownerId, invocationId], ciphertext, {
-      key,
-      layout: 'trailing-tag',
-    }),
-  );
-}
-
 interface BotObservationBinding {
   ownerId: string;
   runId: string;

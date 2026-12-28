@@ -56,7 +56,7 @@ export async function seedContext(
     runId,
     attemptId,
     requestId: randomUUID(),
-    allowlist: [toolId, 'remember_memory'],
+    allowlist: [toolId, 'set_user_timezone'],
     authorizationRevision: 'delegation/1',
     confirmedTimezone: 'Asia/Shanghai',
     anchorReceivedAtUtc: '2026-10-17T00:00:00Z',

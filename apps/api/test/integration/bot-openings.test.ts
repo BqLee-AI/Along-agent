@@ -8,11 +8,7 @@ import {
   readBotOpening,
 } from '../../src/features/bots/opening.js';
 import { withTransaction } from '../../src/db/transaction.js';
-import {
-  conversationMemorySources,
-  createContextPolicy,
-  readR3Context,
-} from '../../src/features/conversations/public.js';
+import { createContextPolicy, readR3Context } from '../../src/features/conversations/public.js';
 import type { HarnessServices } from '../../src/agent/execution/contracts.js';
 import { configureTestModel } from '../helpers/model-selection.js';
 import { createMemoryService } from '../../src/features/memory/public.js';
@@ -257,14 +253,9 @@ const memoryFields = {
     });
   });
 
-  test('locally personalizes from the current shared revision, but never turns it or private notes into prompt history', async () => {
+  test('locally personalizes from the current shared revision, without turning it into prompt history', async () => {
     const owner = await seedAdmittedSession(db.pool);
-    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
-    await memory.createManual(owner.userId, {
-      category: 'preference',
-      content: '客户演示私有密码学话题',
-      idempotencyKey: randomUUID(),
-    });
+    const memory = createMemoryService({ pool: db.pool });
     const shared = await memory.account.create(owner.userId, randomUUID(), memoryFields);
     const first = await create(owner, config);
     await ensureBotOpening(db.pool, owner.userId, first.opening_conversation_id);
@@ -292,7 +283,7 @@ const memoryFields = {
 
   test('selects the Chinese role topic without personalizing from generic role words', async () => {
     const owner = await seedAdmittedSession(db.pool);
-    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    const memory = createMemoryService({ pool: db.pool });
     const role = { ...config, name: '周报助理', role: '帮助整理内部周报。' };
     const unrelated = {
       ...memoryFields,
@@ -318,13 +309,8 @@ const memoryFields = {
   test('honors the selected model and only sends shared facts to the exact approved destination', async () => {
     const { userId, ...session } = await seedAdmittedSession(db.pool);
     const owner = { userId, ...session };
-    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    const memory = createMemoryService({ pool: db.pool });
     await memory.account.create(userId, randomUUID(), memoryFields);
-    await memory.createManual(userId, {
-      category: 'preference',
-      content: '客户演示私有暗号',
-      idempotencyKey: randomUUID(),
-    });
     const approved = await modelFor(userId, 'Approved');
     const unapproved = await modelFor(userId, 'Different');
     await memory.account.saveSettings(userId, {
@@ -416,7 +402,7 @@ const memoryFields = {
 
   test('cancels a claimed opening without publishing or leaking instructions', async () => {
     const owner = await seedAdmittedSession(db.pool);
-    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    const memory = createMemoryService({ pool: db.pool });
     const model = await modelFor(owner.userId, 'Cancelled opening');
     const enabled = await memory.account.saveSettings(owner.userId, {
       expectedRevision: 0,
@@ -471,7 +457,7 @@ const memoryFields = {
 
   test('preserves FORBIDDEN when the owner is disabled during generation', async () => {
     const owner = await seedAdmittedSession(db.pool);
-    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    const memory = createMemoryService({ pool: db.pool });
     const model = await modelFor(owner.userId, 'Revoked opening');
     await memory.account.saveSettings(owner.userId, {
       expectedRevision: 0,
@@ -514,7 +500,7 @@ const memoryFields = {
 
   test('does not report an unreadable office-backed overview as empty or use its unverified fact', async () => {
     const owner = await seedAdmittedSession(db.pool);
-    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    const memory = createMemoryService({ pool: db.pool });
     const model = await modelFor(owner.userId, 'Learning only');
     await memory.account.saveSettings(owner.userId, {
       expectedRevision: 0,

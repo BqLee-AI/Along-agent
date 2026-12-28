@@ -3,7 +3,6 @@ import type { PoolClient } from 'pg';
 import { hasRunExternalToolExposure } from '../../features/conversations/public.js';
 import {
   assertAccountMemoryScopeForRun,
-  loadMemorySemanticConfig,
   type AccountMemoryRunScope,
 } from '../../features/memory/public.js';
 import { forbidden } from '../../platform/errors.js';
@@ -182,11 +181,7 @@ export async function readRunPolicy(client: PoolClient, context: ToolContext): P
 
 /** Only narrows permission. Bot grants and argument/target checks remain mandatory. */
 export function permitsRunTool(name: string, run: RunPolicy, invocationId?: string): boolean {
-  const policy = resolveRunToolPolicy(
-    run.context,
-    name,
-    name !== 'recall_memories' || !!loadMemorySemanticConfig(process.env),
-  );
+  const policy = resolveRunToolPolicy(run.context, name);
   if (!policy) return false;
   const { taint, memoryDisclosureScope, hasOfficeEvidence, states, hasRestrictedEgressSource } =
     run;
