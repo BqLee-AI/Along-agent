@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
+import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { Client, type PoolClient } from 'pg';
 import type { ExternalAction } from '@along/contracts';
@@ -711,6 +712,10 @@ test('0096 standing_task_action_blocks enforces least-privilege roles, RLS, appe
   let workerClient: Client | undefined;
   const errors: unknown[] = [];
   try {
+    // Ensure cluster roles & least-privilege grants exist when this test runs standalone (`api-tests` CI).
+    await admin.query(
+      await readFile(new URL('../../../../infra/db/init-roles.sql', import.meta.url), 'utf8'),
+    );
     await admin.query(`CREATE ROLE ${appRole} LOGIN PASSWORD 'pw' IN ROLE along_app`);
     await admin.query(`CREATE ROLE ${workerRole} LOGIN PASSWORD 'pw' IN ROLE along_worker`);
     const urlFor = (role: string) => {
