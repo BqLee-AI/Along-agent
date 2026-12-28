@@ -54,9 +54,9 @@ integration('simplified single-table conversation compaction on PG16', () => {
 
     await withOwnerTransaction(db.pool, session.userId, async (client) => {
       await client.query(
-        `INSERT INTO messages(id, owner_id, conversation_id, role, content)
-         VALUES ($1, $2, $3, 'user', 'First question'),
-                ($4, $2, $3, 'assistant', 'First answer')`,
+        `INSERT INTO messages(id, owner_id, conversation_id, role, content, created_at)
+         VALUES ($1, $2, $3, 'user', 'First question', now() - interval '2 seconds'),
+                ($4, $2, $3, 'assistant', 'First answer', now() - interval '1 second')`,
         [m1, session.userId, conversationId, m2],
       );
     });

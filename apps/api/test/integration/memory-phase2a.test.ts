@@ -709,6 +709,7 @@ import {
 
       // 2. Legacy pre-Phase-2A snapshot (omitting disclosureScope) must fail-closed to private_readonly
       const legacyRunId = randomUUID();
+      await seedFreezeRun(ownerId, legacyRunId);
       await withOwnerTransaction(db.pool, ownerId, async (client) => {
         await client.query(`UPDATE agent_runs SET memory_context=$3 WHERE id=$1 AND owner_id=$2`, [
           legacyRunId,
