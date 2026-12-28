@@ -153,7 +153,7 @@ import {
             [messageId],
             JSON.stringify({
               summary_text: 'summary',
-              sources: [{ message_id: messageId, source_hash: hash }],
+              sources: [{ id: messageId, source_hash: hash }],
             }),
           ],
         );

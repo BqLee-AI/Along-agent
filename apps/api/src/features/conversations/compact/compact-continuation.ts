@@ -365,7 +365,7 @@ export async function readCompactContinuation(
       throw stateConflict('compact continuation coverage conflict');
     context = HarnessR3ContextSchema.parse({
       ...snapshot.context,
-      summary: { ...summary, message_ids: ids },
+      summary: { id: summary.id, revision: summary.revision, text: summary.text, message_ids: ids },
       messages: snapshot.context.messages.filter((message) => !coverage.has(message.message_id)),
     });
   }
