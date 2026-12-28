@@ -2,11 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { Pool } from 'pg';
-import {
-  createIsolatedSchemaDatabase,
-  setupProviderSchema,
-  type IsolatedSchemaDatabase,
-} from '../helpers/pg.js';
+import { createIsolatedSchemaDatabase, type IsolatedSchemaDatabase } from '../helpers/pg.js';
 import type { ConversationDeps, HarnessServices } from '../../src/agent/execution/contracts.js';
 import {
   createProvider,
@@ -41,9 +37,9 @@ suite('draft model provider probe', () => {
     isolated = await createIsolatedSchemaDatabase(url!, {
       prefix: 'probe_test',
       includePgCatalog: false,
+      applyMigrations: true,
     });
     pool = isolated.pool;
-    await setupProviderSchema(pool);
   });
   afterAll(async () => {
     delete process.env.MODEL_PROVIDER_ENCRYPTION_KEY;

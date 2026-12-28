@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Pool, type PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { createPool } from '../../src/db/pool.js';
+import { closeSignalHub } from '../../src/db/signal-hub.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import { computePresentationHash } from '../../src/features/approvals/reminder/presentation.js';
 import {
@@ -12,6 +13,7 @@ import {
   type SeedSessionOptions,
 } from '../../src/features/identity/session/seed.js';
 import { identityKeyfileFixture } from '../helpers/identity-security.js';
+import { createClonedTestDatabase, createIsolatedSchemaDatabase } from '../helpers/pg.js';
 
 const originalKeyfile = process.env.IDENTITY_KEYRING_FILE;
 const activeKeyfiles = new Map<string, string>();
@@ -62,57 +64,42 @@ export interface IntegrationDatabase {
 export async function createIntegrationDatabase(): Promise<IntegrationDatabase> {
   if (!databaseUrl) throw new Error('DATABASE_URL is required for integration tests');
 
-  const schema = `integration_${randomUUID().replaceAll('-', '')}`;
-  const url = new URL(databaseUrl);
-  // Keep connection options (for example statement_timeout), but override any
-  // inherited search_path. Never fall back to public business tables/functions.
-  const options = url.searchParams.getAll('options').join(' ');
-  url.searchParams.set(
-    'options',
-    `${options ? `${options} ` : ''}-csearch_path=${schema},pg_catalog`,
-  );
-  const connectionString = url.toString();
-  const managementPool = new Pool({ connectionString: databaseUrl, max: 1 });
-  let pool: Pool | undefined;
-  let schemaCreated = false;
-  let closing: Promise<void> | undefined;
   const releaseKeys = await acquireTestKeys();
+  let backing: { connectionString: string; close(): Promise<void> } | undefined;
+  let pool: Pool | undefined;
+  let closing: Promise<void> | undefined;
 
   async function cleanup(): Promise<void> {
     try {
+      if (pool) await closeSignalHub(pool).catch(() => {});
       await pool?.end();
     } finally {
       try {
-        if (schemaCreated) await managementPool.query(`DROP SCHEMA "${schema}" CASCADE`);
+        await backing?.close();
       } finally {
-        try {
-          await managementPool.end();
-        } finally {
-          await releaseKeys();
-        }
+        await releaseKeys();
       }
     }
   }
 
   try {
-    await managementPool.query(`CREATE SCHEMA "${schema}"`);
-    schemaCreated = true;
+    // Prefer PG16 template DB cloning (fast WAL_LOG copy, zero lock-table pressure);
+    // fall back to schema isolation when the connected role lacks CREATEDB.
+    const cloned = await createClonedTestDatabase(databaseUrl);
+    if (cloned) {
+      backing = cloned;
+    } else {
+      const schemaDb = await createIsolatedSchemaDatabase(databaseUrl, {
+        applyMigrations: true,
+        max: 1,
+      });
+      backing = schemaDb;
+    }
+
+    const connectionString = backing.connectionString;
     const fixturePool = createPool(connectionString);
     if (!fixturePool) throw new Error('Integration database pool was not created');
     pool = fixturePool;
-
-    // Run the original files, including their transaction boundaries, on one
-    // schema-bound connection. PG16 provides gen_random_uuid in pg_catalog.
-    const migrations = new URL('../../../../infra/migrations/', import.meta.url);
-    const filenames = (await readdir(migrations)).filter((name) => name.endsWith('.sql')).sort();
-    const client = await pool.connect();
-    try {
-      for (const filename of filenames) {
-        await client.query(await readFile(new URL(filename, migrations), 'utf8'));
-      }
-    } finally {
-      client.release();
-    }
 
     return {
       pool: fixturePool,
