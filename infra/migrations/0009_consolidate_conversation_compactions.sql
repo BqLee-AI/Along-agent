@@ -206,20 +206,20 @@ BEGIN
   END IF;
 END $grants$;
 --> statement-breakpoint
-DROP TABLE IF EXISTS "compact_continuations";
+DROP TABLE IF EXISTS "compact_continuations" CASCADE;
 --> statement-breakpoint
-DROP TABLE IF EXISTS "compact_operations";
+DROP TABLE IF EXISTS "compact_operations" CASCADE;
 --> statement-breakpoint
-DROP TABLE IF EXISTS "compact_heads";
+DROP TABLE IF EXISTS "compact_heads" CASCADE;
 --> statement-breakpoint
-DROP TABLE IF EXISTS "compact_summary_sources";
+DROP TABLE IF EXISTS "compact_summary_sources" CASCADE;
 --> statement-breakpoint
-DROP TABLE IF EXISTS "compact_freeze_sources";
+DROP TABLE IF EXISTS "compact_freeze_sources" CASCADE;
 --> statement-breakpoint
-DROP TABLE IF EXISTS "compact_summaries";
+DROP TABLE IF EXISTS "compact_summaries" CASCADE;
 --> statement-breakpoint
-DROP TABLE IF EXISTS "compact_freezes";
+DROP TABLE IF EXISTS "compact_freezes" CASCADE;
 --> statement-breakpoint
-DROP TABLE IF EXISTS "r3_context_freezes";
+DROP TABLE IF EXISTS "r3_context_freezes" CASCADE;
 --> statement-breakpoint
-DROP TABLE IF EXISTS "idle_compact_requests";
+DROP TABLE IF EXISTS "idle_compact_requests" CASCADE;
