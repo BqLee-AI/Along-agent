@@ -5,7 +5,6 @@ import Image from 'next/image';
 import {
   Brain,
   CalendarDays,
-  Check,
   CheckCircle2,
   ChevronRight,
   ExternalLink,
@@ -22,66 +21,16 @@ import { ErrorNotice } from '@/shared/ui/page';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import {
   changeFeishuBotConnection,
-  readFeishuBotStatus,
   type FeishuBotAction,
   type FeishuBotStatus,
 } from '../model/feishu-connection';
+import { useFeishuBotStatus } from '../viewmodel/use-feishu-bot-status';
+import { StepBar, WIZARD_BRAND_CTA_CLASS as brandCta } from './onboarding-wizard';
 
-const brandCta =
-  'along-brand-action min-h-11! h-11! w-full rounded-control! type-label-md justify-center';
-
-function UnifiedStepHeader({ step }: { step: 1 | 2 | 3 }) {
-  const items = [
-    { num: 1, label: '扫码绑定飞书' },
-    { num: 2, label: '授权读取云盘与知识库' },
-  ] as const;
-  return (
-    <ol
-      aria-label="飞书连接步骤"
-      className="grid grid-cols-2 gap-2.5 border-b border-separator pb-3.5"
-    >
-      {items.map((item) => {
-        const done = step > item.num;
-        const active = step === item.num;
-        return (
-          <li key={item.num} className="space-y-1.5">
-            <div className="h-1 overflow-hidden rounded-full bg-separator">
-              <div
-                className={`h-full rounded-full bg-(--brand) transition-all duration-300 ${
-                  done || active ? 'w-full' : 'w-0'
-                }`}
-              />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span
-                className={`grid size-4 shrink-0 place-items-center rounded-full text-[10px] font-semibold transition-colors ${
-                  done
-                    ? 'bg-(--brand) text-(--primary-foreground)'
-                    : active
-                      ? 'bg-(--along-selection) text-brand-ink'
-                      : 'bg-muted text-muted-foreground'
-                }`}
-              >
-                {done ? (
-                  <Check className="size-2.5" strokeWidth={3} aria-hidden="true" />
-                ) : (
-                  item.num
-                )}
-              </span>
-              <span
-                className={`truncate text-xs transition-colors ${
-                  active || done ? 'font-medium text-foreground' : 'text-muted-foreground'
-                }`}
-              >
-                {item.label}
-              </span>
-            </div>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
+const FEISHU_STEPS = [
+  { id: 1, num: 1, label: '扫码绑定飞书' },
+  { id: 2, num: 2, label: '授权读取云盘与知识库' },
+] as const;
 
 function UnifiedFeishuFlow({
   onBotConnected,
@@ -94,15 +43,6 @@ function UnifiedFeishuFlow({
 }) {
   const officeVm = useOfficeLearning();
   const { status: officeStatus } = officeVm;
-  const [bot, setBot] = useState<FeishuBotStatus>();
-  const [botError, setBotError] = useState('');
-  const [botBusy, setBotBusy] = useState(false);
-  const [botRevision, setBotRevision] = useState(0);
-  const flowBusy = botBusy || officeVm.busy;
-  useEffect(() => {
-    onBusyChange?.(flowBusy);
-    return () => onBusyChange?.(false);
-  }, [flowBusy, onBusyChange]);
   const [confirmUpgrade, setConfirmUpgrade] = useState(false);
   const [minOfficeEpoch, setMinOfficeEpoch] = useState(0);
   const refreshedAfterBotRef = useRef(false);
@@ -113,59 +53,40 @@ function UnifiedFeishuFlow({
   const officeEpochRef = useRef(officeVm.statusEpoch);
   officeEpochRef.current = officeVm.statusEpoch;
 
-  // Poll Feishu bot pairing status while dialog is open; stop immediately once connected
-  // and keep callbacks in refs so parent rerenders never trigger an unbounded request loop.
-  useEffect(() => {
-    if (botBusy) return;
-    const abort = new AbortController();
-    let next: ReturnType<typeof setTimeout>;
-    async function load() {
-      try {
-        const data = await readFeishuBotStatus(abort.signal);
-        if (abort.signal.aborted) return;
-        setBot(data);
-        if (data.state === 'connected') {
-          onBotConnectedRef.current?.(data);
-          if (!refreshedAfterBotRef.current) {
-            refreshedAfterBotRef.current = true;
-            setMinOfficeEpoch(officeEpochRef.current + 1);
-            officeRefreshRef.current();
-          }
-          return;
-        }
-        if (data.state === 'preparing' || data.state === 'waiting') next = setTimeout(load, 2_000);
-      } catch {
-        if (!abort.signal.aborted) {
-          setBot(undefined);
-          setBotError('无法检查飞书连接状态，请重试。');
-        }
-      }
-    }
-    void load();
-    return () => {
-      abort.abort();
-      clearTimeout(next);
-    };
-  }, [botBusy, botRevision]);
-
-  async function actBot(action: FeishuBotAction) {
-    setBotBusy(true);
-    setBotError('');
-    try {
-      const next = await changeFeishuBotConnection(action);
-      setBot(next);
-      if (next.state === 'connected') {
-        onBotConnected?.(next);
+  const {
+    bot,
+    error: botError,
+    busy: botBusy,
+    setBusy: setBotBusy,
+    setError: setBotError,
+    setBot,
+    act: runBotAction,
+    refresh: refreshBot,
+  } = useFeishuBotStatus({
+    readErrorMessage: '无法检查飞书连接状态，请重试。',
+    onConnected(data) {
+      onBotConnectedRef.current?.(data);
+      if (!refreshedAfterBotRef.current) {
         refreshedAfterBotRef.current = true;
         setMinOfficeEpoch(officeEpochRef.current + 1);
-        officeVm.refresh();
+        officeRefreshRef.current();
       }
-    } catch (cause) {
-      setBotError(
-        cause instanceof Error && cause.name !== 'ZodError' ? cause.message : '操作失败，请重试。',
-      );
-    } finally {
-      setBotBusy(false);
+    },
+  });
+
+  const flowBusy = botBusy || officeVm.busy;
+  useEffect(() => {
+    onBusyChange?.(flowBusy);
+    return () => onBusyChange?.(false);
+  }, [flowBusy, onBusyChange]);
+
+  async function actBot(action: FeishuBotAction) {
+    const next = await runBotAction(action);
+    if (next?.state === 'connected') {
+      onBotConnected?.(next);
+      refreshedAfterBotRef.current = true;
+      setMinOfficeEpoch(officeEpochRef.current + 1);
+      officeVm.refresh();
     }
   }
 
@@ -184,7 +105,7 @@ function UnifiedFeishuFlow({
           ? cause.message
           : '重新扫码失败，请重试。',
       );
-      setBotRevision((n) => n + 1);
+      refreshBot();
     } finally {
       setBotBusy(false);
     }
@@ -238,7 +159,7 @@ function UnifiedFeishuFlow({
 
   return (
     <div className="space-y-4">
-      <UnifiedStepHeader step={currentStep} />
+      <StepBar steps={FEISHU_STEPS} activeIndex={currentStep - 1} ariaLabel="飞书连接步骤" />
 
       {officeVm.notice && (
         <p
@@ -465,16 +386,7 @@ function UnifiedFeishuFlow({
           )}
 
           {botError && (
-            <Button
-              type="button"
-              variant="glass"
-              size="sm"
-              disabled={botBusy}
-              onClick={() => {
-                setBotError('');
-                setBotRevision((n) => n + 1);
-              }}
-            >
+            <Button type="button" variant="glass" size="sm" disabled={botBusy} onClick={refreshBot}>
               重新检查
             </Button>
           )}

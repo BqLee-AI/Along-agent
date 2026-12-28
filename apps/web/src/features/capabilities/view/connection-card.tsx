@@ -4,6 +4,18 @@ import type { LucideIcon } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Tooltip } from '@lorelum/lumen-ui/components/tooltip';
 
+export const CONNECTOR_TILE_CLASS =
+  'along-card-interactive flex items-center gap-3.5 rounded-2xl border border-separator bg-surface px-4 py-3.5 hover:bg-(--along-sidebar)/60';
+
+export const CONNECTOR_BOUNDARY_TAG_CLASS =
+  'inline-flex shrink-0 items-center rounded-md bg-(--along-selection) px-1.5 py-0.5 text-[11px] font-medium text-brand-ink';
+
+export const CONNECTOR_CONNECT_CHIP_CLASS =
+  'along-control grid size-9 shrink-0 cursor-pointer place-items-center rounded-control bg-(--along-selection) text-brand-ink hover:bg-(--brand) hover:text-(--primary-foreground) focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-40';
+
+export const CONNECTOR_MANAGE_CHIP_CLASS =
+  'along-control inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-control border border-brand/35 bg-surface px-3 text-xs font-medium text-brand-ink hover:bg-(--along-selection)/60 focus-visible:outline-2 focus-visible:outline-ring';
+
 export function ConnectionCard({
   name,
   logo,

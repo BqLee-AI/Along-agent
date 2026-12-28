@@ -6,11 +6,18 @@ import { motion } from 'motion/react';
 import { AlertCircle, ChevronRight, Monitor, Plus, ShieldCheck } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { instant, pillSpring, useReducedContentMotion } from '@/shared/ui/content-motion';
+import {
+  CONNECTOR_BOUNDARY_TAG_CLASS as boundaryTagClass,
+  CONNECTOR_CONNECT_CHIP_CLASS as connectChipClass,
+  CONNECTOR_MANAGE_CHIP_CLASS as manageChipClass,
+  CONNECTOR_TILE_CLASS as tileClass,
+} from './connection-card';
 import { EmailOnboardingDialog } from './email-onboarding-dialog';
 import { EmailProviderIcon } from './email-provider-icon';
 import { FeishuOnboardingDialog } from './feishu-onboarding-dialog';
 import { TencentDocsOnboardingDialog } from './tencent-docs-onboarding-dialog';
 import WorkspaceLink from '@/shell/view/workspace-link';
+import { queryKeys, useAppQuery, useAppQueryClient } from '@/shared/http/query-client';
 import { PageHeading } from '@/shared/ui/page';
 import { useOfficeLearningStatus } from '@/features/office-learning/viewmodel/use-office-learning-status';
 import {
@@ -20,9 +27,9 @@ import {
   type EmailProviderPreset,
   type EmailProviderPresetId,
 } from '../model/email-connector';
-import { readFeishuBotStatus, type FeishuBotStatus } from '../model/feishu-connection';
 import { tencentDocs, type TencentDocsConnection } from '../model/tencent-docs';
 import { useEmailConnector } from '../viewmodel/use-email-connector';
+import { useFeishuBotStatus } from '../viewmodel/use-feishu-bot-status';
 
 type DirectoryFilter = 'all' | 'email' | 'office';
 
@@ -32,25 +39,24 @@ const FILTERS: ReadonlyArray<{ id: DirectoryFilter; label: string }> = [
   { id: 'office', label: '办公应用' },
 ];
 
-const tileClass =
-  'along-card-interactive flex items-center gap-3.5 rounded-2xl border border-separator bg-surface px-4 py-3.5 hover:bg-(--along-sidebar)/60';
-
-const boundaryTagClass =
-  'inline-flex shrink-0 items-center rounded-md bg-(--along-selection) px-1.5 py-0.5 text-[11px] font-medium text-brand-ink';
-
-const connectChipClass =
-  'along-control grid size-9 shrink-0 place-items-center rounded-control bg-(--along-selection) text-brand-ink hover:bg-(--brand) hover:text-(--primary-foreground) focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-40';
-
-const manageChipClass =
-  'along-control inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control border border-brand/35 bg-surface px-3 text-xs font-medium text-brand-ink hover:bg-(--along-selection)/60 focus-visible:outline-2 focus-visible:outline-ring';
-
 export function ConnectorListScreen({
   initialOpen,
 }: {
   initialOpen?: 'feishu' | 'tencent-docs';
 } = {}) {
+  const queryClient = useAppQueryClient();
   const { status, error: officeError, refresh: refreshOffice } = useOfficeLearningStatus();
-  const [feishuBotRefreshSeq, setFeishuBotRefreshSeq] = useState(0);
+  const feishuBotVm = useFeishuBotStatus({ poll: false });
+  const feishuBot = feishuBotVm.bot ?? null;
+  const tencentStatusQuery = useAppQuery(
+    {
+      queryKey: queryKeys.tencentDocsStatus,
+      queryFn: ({ signal }) => tencentDocs.status(signal),
+    },
+    queryClient,
+  );
+  const tencentConnection: TencentDocsConnection | null =
+    tencentStatusQuery.data?.connection ?? null;
   const emailVm = useEmailConnector();
   const [filter, setFilter] = useState<DirectoryFilter>('all');
   const [dialogMounted, setDialogMounted] = useState(false);
@@ -59,33 +65,10 @@ export function ConnectorListScreen({
   const [feishuDialogOpen, setFeishuDialogOpen] = useState(false);
   const [tencentDialogMounted, setTencentDialogMounted] = useState(false);
   const [tencentDialogOpen, setTencentDialogOpen] = useState(false);
-  const [feishuBot, setFeishuBot] = useState<FeishuBotStatus | null>(null);
-  const [tencentConnection, setTencentConnection] = useState<TencentDocsConnection | null>(null);
   const feishuTriggerRef = useRef<HTMLElement | null>(null);
   const tencentTriggerRef = useRef<HTMLElement | null>(null);
   const triggerRefs = useRef<Partial<Record<EmailProviderPresetId, HTMLElement | null>>>({});
   const lastOpenedPresetRef = useRef<EmailProviderPresetId>('qq');
-
-  useEffect(() => {
-    const controller = new AbortController();
-    readFeishuBotStatus(controller.signal)
-      .then((data) => {
-        if (!controller.signal.aborted) setFeishuBot(data);
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [feishuBotRefreshSeq]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    tencentDocs
-      .status(controller.signal)
-      .then((data) => {
-        if (!controller.signal.aborted) setTencentConnection(data.connection);
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, []);
 
   // Support deep links from Activity boundaries (?open=feishu | ?open=tencent-docs)
   // opening the 3-step onboarding modal post-mount so SettingsPanel registers first.
@@ -450,10 +433,10 @@ export function ConnectorListScreen({
             // completed personal auth or abandoned legacy upgrades never leave stale state.
             if (!next) {
               refreshOffice();
-              setFeishuBotRefreshSeq((seq) => seq + 1);
+              feishuBotVm.refresh();
             }
           }}
-          onBotConnected={(bot) => setFeishuBot(bot)}
+          onBotConnected={(bot) => feishuBotVm.setBot(bot)}
         />
       )}
 
@@ -462,7 +445,9 @@ export function ConnectorListScreen({
           open={tencentDialogOpen}
           finalFocus={() => tencentTriggerRef.current ?? undefined}
           onOpenChange={setTencentDialogOpen}
-          onConnected={(connection) => setTencentConnection(connection)}
+          onConnected={(connection) => {
+            queryClient.setQueryData(queryKeys.tencentDocsStatus, { connection });
+          }}
         />
       )}
     </div>

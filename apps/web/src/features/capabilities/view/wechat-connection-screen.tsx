@@ -19,7 +19,7 @@ import {
   ShieldCheck,
   Unlink2,
 } from 'lucide-react';
-import { AnimatePresence, motion, useIsPresent, usePresenceData } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { Select } from '@lorelum/lumen-ui/components/select';
@@ -27,6 +27,18 @@ import { Switch } from '@lorelum/lumen-ui/components/switch';
 import { ApiReadError } from '@/shared/http/client';
 import { instant, softSpring, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { ErrorNotice, PageHeading } from '@/shared/ui/page';
+import {
+  CONNECTOR_BOUNDARY_TAG_CLASS as boundaryTagClass,
+  CONNECTOR_CONNECT_CHIP_CLASS as connectChipClass,
+  CONNECTOR_MANAGE_CHIP_CLASS as manageChipClass,
+  CONNECTOR_TILE_CLASS as tileClass,
+} from './connection-card';
+import {
+  StepBar,
+  StepStage,
+  WIZARD_BRAND_CTA_CLASS as brandCta,
+  WIZARD_INPUT_CLASS as alongInput,
+} from './onboarding-wizard';
 import {
   listWechatBots,
   pairWechat,
@@ -68,27 +80,6 @@ const STEP_INDEX: Record<WechatStep, number> = {
   done: 3,
 };
 
-const stepArrive = [0.22, 0.75, 0.25, 1] as const;
-const stepDepart = [0.32, 0, 0.67, 0] as const;
-
-const tileClass =
-  'along-card-interactive flex items-center gap-3.5 rounded-2xl border border-separator bg-surface px-4 py-3.5 hover:bg-(--along-sidebar)/60';
-
-const boundaryTagClass =
-  'inline-flex shrink-0 items-center rounded-md bg-(--along-selection) px-1.5 py-0.5 text-[11px] font-medium text-brand-ink';
-
-const connectChipClass =
-  'along-control grid size-9 shrink-0 cursor-pointer place-items-center rounded-control bg-(--along-selection) text-brand-ink hover:bg-(--brand) hover:text-(--primary-foreground) focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-40';
-
-const manageChipClass =
-  'along-control inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-control border border-brand/35 bg-surface px-3 text-xs font-medium text-brand-ink hover:bg-(--along-selection)/60 focus-visible:outline-2 focus-visible:outline-ring';
-
-const alongInput =
-  'h-11 w-full rounded-control border border-border bg-surface px-3.5 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50';
-
-const brandCta =
-  'along-brand-action min-h-11! h-11! w-full rounded-control! type-label-md justify-center';
-
 const pairLabels: Record<PairStatus, string> = {
   waiting: '请用微信扫描下方二维码。',
   scanned: '已扫码，请在微信中确认绑定。',
@@ -105,97 +96,6 @@ const testLabels: Record<WechatTestStatus, string> = {
 
 const failureMessage = (failure: unknown) =>
   failure instanceof Error ? failure.message : '操作失败，请重新读取连接状态。';
-
-function StepStage({ reduced, children }: { reduced: boolean; children: React.ReactNode }) {
-  const present = useIsPresent();
-  const customDirection = usePresenceData();
-  const direction = typeof customDirection === 'number' ? customDirection : 1;
-  const enterX = direction >= 0 ? 24 : -24;
-  const exitX = direction >= 0 ? -18 : 18;
-
-  return (
-    <motion.div
-      inert={!present}
-      aria-hidden={!present || undefined}
-      className={
-        present ? 'relative z-[1] min-w-0' : 'pointer-events-none absolute inset-x-0 top-0 min-w-0'
-      }
-      initial={reduced ? false : { opacity: 0, x: enterX }}
-      animate={{
-        opacity: 1,
-        x: 0,
-        transition: reduced ? instant : { duration: 0.22, ease: stepArrive },
-      }}
-      exit={
-        reduced
-          ? undefined
-          : {
-              opacity: 0,
-              x: exitX,
-              transition: { duration: 0.14, ease: stepDepart },
-            }
-      }
-    >
-      {children}
-    </motion.div>
-  );
-}
-
-function StepBar({ step, reduced }: { step: Exclude<WechatStep, 'done'>; reduced: boolean }) {
-  const activeIdx = STEP_ORDER.findIndex((item) => item.id === step);
-  return (
-    <ol
-      aria-label="微信绑定步骤"
-      className="grid grid-cols-3 gap-2 border-b border-separator pr-7 pb-3.5"
-    >
-      {STEP_ORDER.map((item, idx) => {
-        const done = idx < activeIdx;
-        const active = idx === activeIdx;
-        const filled = done || active;
-        return (
-          <li key={item.id} className="space-y-1.5">
-            <div className="h-1 overflow-hidden rounded-full bg-separator">
-              <motion.div
-                className="h-full w-full origin-left rounded-full bg-(--brand)"
-                initial={false}
-                animate={{ scaleX: filled ? 1 : 0 }}
-                transition={reduced ? instant : { duration: 0.26, ease: stepArrive }}
-              />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <motion.span
-                key={done ? 'done' : 'pending'}
-                initial={done && !reduced ? { scale: 0.82 } : false}
-                animate={{ scale: 1 }}
-                transition={reduced ? instant : { duration: 0.2, ease: stepArrive }}
-                className={`grid size-4 shrink-0 place-items-center rounded-full text-[10px] font-semibold transition-colors ${
-                  done
-                    ? 'bg-(--brand) text-(--primary-foreground)'
-                    : active
-                      ? 'bg-(--along-selection) text-brand-ink'
-                      : 'bg-muted text-muted-foreground'
-                }`}
-              >
-                {done ? (
-                  <Check className="size-2.5" strokeWidth={3} aria-hidden="true" />
-                ) : (
-                  item.num
-                )}
-              </motion.span>
-              <span
-                className={`truncate text-xs transition-colors ${
-                  active ? 'font-semibold text-foreground' : 'text-muted-foreground'
-                }`}
-              >
-                {item.label}
-              </span>
-            </div>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
 
 function WechatLogo() {
   return (
@@ -960,7 +860,14 @@ export function WechatConnectionScreen() {
             </div>
           ) : (
             <>
-              {step !== 'done' && <StepBar step={step} reduced={reduced} />}
+              {step !== 'done' && (
+                <StepBar
+                  steps={STEP_ORDER}
+                  activeIndex={STEP_ORDER.findIndex((item) => item.id === step)}
+                  ariaLabel="微信绑定步骤"
+                  reduced={reduced}
+                />
+              )}
 
               <div className={`relative overflow-hidden ${step !== 'done' ? 'pt-4' : ''}`}>
                 <AnimatePresence initial={false} custom={stepDirection}>

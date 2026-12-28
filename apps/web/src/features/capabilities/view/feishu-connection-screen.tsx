@@ -1,64 +1,24 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import Image from 'next/image';
 import { LoaderCircle, Plus, Unlink2 } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { ConnectionAction, ConnectionCard, DisconnectConfirmation } from './connection-card';
 import WorkspaceLink from '@/shell/view/workspace-link';
-import {
-  changeFeishuBotConnection,
-  readFeishuBotStatus,
-  type FeishuBotAction,
-  type FeishuBotStatus,
-} from '../model/feishu-connection';
+import { type FeishuBotAction } from '../model/feishu-connection';
+import { useFeishuBotStatus } from '../viewmodel/use-feishu-bot-status';
 import { PageHeading } from '@/shared/ui/page';
 import { OfficeLearningPanel } from '@/features/office-learning/view/office-learning-panel';
 import { FeishuWritePanel } from './feishu-write-panel';
 
 export function FeishuBotConnection({ layout = 'row' }: { layout?: 'row' | 'tile' }) {
-  const [bot, setBot] = useState<FeishuBotStatus>();
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [revision, setRevision] = useState(0);
+  const { bot, error, busy, act: runBotAction, refresh } = useFeishuBotStatus();
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
-  useEffect(() => {
-    if (busy) return;
-    const abort = new AbortController();
-    let next: ReturnType<typeof setTimeout>;
-    async function load() {
-      try {
-        const data = await readFeishuBotStatus(abort.signal);
-        if (abort.signal.aborted) return;
-        setBot(data);
-        if (data.state === 'preparing' || data.state === 'waiting') next = setTimeout(load, 2_000);
-      } catch {
-        if (!abort.signal.aborted) {
-          setBot(undefined);
-          setError('无法查看机器人连接，请重试。');
-        }
-      }
-    }
-    void load();
-    return () => {
-      abort.abort();
-      clearTimeout(next);
-    };
-  }, [busy, revision]);
 
   async function act(action: FeishuBotAction) {
-    setBusy(true);
-    setError('');
-    try {
-      setBot(await changeFeishuBotConnection(action));
-      setConfirmDisconnect(false);
-    } catch (cause) {
-      setError(
-        cause instanceof Error && cause.name !== 'ZodError' ? cause.message : '操作失败，请重试。',
-      );
-    } finally {
-      setBusy(false);
-    }
+    const next = await runBotAction(action);
+    if (next) setConfirmDisconnect(false);
   }
 
   const expandedTile =
@@ -198,16 +158,7 @@ export function FeishuBotConnection({ layout = 'row' }: { layout?: 'row' | 'tile
               </Button>
             )}
             {error && (
-              <Button
-                type="button"
-                variant="glass"
-                size="sm"
-                disabled={busy}
-                onClick={() => {
-                  setError('');
-                  setRevision((n) => n + 1);
-                }}
-              >
+              <Button type="button" variant="glass" size="sm" disabled={busy} onClick={refresh}>
                 重新检查
               </Button>
             )}
@@ -302,16 +253,7 @@ export function FeishuBotConnection({ layout = 'row' }: { layout?: 'row' | 'tile
         </Button>
       )}
       {error && (
-        <Button
-          type="button"
-          variant="glass"
-          size="sm"
-          disabled={busy}
-          onClick={() => {
-            setError('');
-            setRevision((n) => n + 1);
-          }}
-        >
+        <Button type="button" variant="glass" size="sm" disabled={busy} onClick={refresh}>
           重新检查
         </Button>
       )}

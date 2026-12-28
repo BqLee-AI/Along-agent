@@ -26,6 +26,10 @@ export const queryKeys = {
   billingUsage: ['billing', 'usage'] as const,
   workspaces: ['workspaces'] as const,
   officeLearningStatus: ['office-learning', 'status'] as const,
+  feishuBotStatus: ['feishu', 'bot-status'] as const,
+  tencentDocsStatus: ['tencent-docs', 'status'] as const,
+  desktopPairing: ['desktop', 'pairing'] as const,
+  desktopSessionEvents: (sessionId: string) => ['desktop', 'session-events', sessionId] as const,
   accountCollection: (path: string) => ['account', 'collection', path] as const,
 } as const;
 
