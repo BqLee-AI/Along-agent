@@ -1,21 +1,12 @@
 // Admission owns the complete transaction and execution bindings for new runs.
 import { randomUUID } from 'node:crypto';
-import { runWithDbOwner } from '../../db/rls-context.js';
 import type { PoolClient } from 'pg';
-import {
-  CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT,
-  chatMessageLimit,
-  encodeChatMessage,
-  TrustedExecutionContextSchema,
-} from '@along/contracts';
+import { chatMessageLimit, encodeChatMessage } from '@along/contracts';
+import { runWithDbOwner } from '../../db/rls-context.js';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
-import { findOnlineDesktopDeviceId } from '../../features/desktop/public.js';
 import { lockPersonalBot } from '../../features/bots/public.js';
-import { ensureBotOpening } from '../../features/bots/opening.js';
 import {
-  AutoCompactPolicySchema,
   CANCEL_INTENT,
-  createAutoCompactPolicy,
   deleteExpiredIdempotency,
   findIdempotency,
   getConversation,
@@ -26,58 +17,31 @@ import {
   isDocumentAttachmentKind,
   listRunEvents,
   materializeClaimedAttachments,
-  prepareAttachmentsForAdmission,
   requireOwnerRunCapacity,
-  requirePool,
-  SendMessageBodySchema,
-  type IdempotencyRow,
-  type PreparedAttachment,
 } from '../../features/conversations/public.js';
-import { claimAttachmentObjects, storageEnabled } from '../../features/storage/public.js';
-import {
-  isActiveOwner,
-  lockViewerAccess,
-  readUserPreferences,
-  type ViewerAuthKind,
-} from '../../features/identity/public.js';
-import { enqueueLearningMessage, freezeAccountMemoryForRun } from '../../features/memory/public.js';
+import { claimAttachmentObjects } from '../../features/storage/public.js';
+import { isActiveOwner, readUserPreferences } from '../../features/identity/public.js';
+import { freezeAccountMemoryForRun } from '../../features/memory/public.js';
 import { lockOwner, resolveSelection } from '../../features/model-providers/public.js';
 import { backgroundPauseGate, BackgroundPausedError } from '../../features/oversight/public.js';
 import { readEdition } from '../../features/news-briefings/public.js';
-import {
-  freezeFeishuBotDocxGrant,
-  loadFeishuBotDocxConfiguration,
-  readActiveCalendarWriteGrant,
-  readFeishuBotObservationKey,
-  suppliedFeishuDocxUrl,
-  type ActiveCalendarWriteGrantOption,
-} from '../../features/office-connectors/public.js';
-import {
-  listActiveEmailWriteGrants,
-  type ActiveEmailWriteGrantOption,
-  type FrozenEmailReadScopeEntry,
-} from '../../features/email-connectors/public.js';
+import { suppliedFeishuDocxUrl } from '../../features/office-connectors/public.js';
 import { freezeRunWechat } from '../../features/run-result-wechat/public.js';
-import { freezeBotMcpToolsForRun } from '../../features/remote-mcp/public.js';
-import { freezeAssignedSkillCatalog, lockAdmittedSkill } from '../../features/skills/public.js';
+import { lockAdmittedSkill } from '../../features/skills/public.js';
 import { utcSecondIso } from '../../features/time/public.js';
 import { resolveAvailableWorkspaceGrants } from '../../features/workspaces/public.js';
-import { browserRunnerConfigured } from '../../platform/browser-runner-client.js';
 import { interactiveBrowserQualified } from '../../platform/browser-qualification.js';
 import {
   ApplicationError,
   forbidden,
   notFound,
-  notReady,
   stateConflict,
   validationError,
 } from '../../platform/errors.js';
 import { executeRuntimeCompact } from '../compact/runtime-compact.js';
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
-import { withRunTransaction, type RunOwnership } from '../execution/driver/ownership.js';
+import { withRunTransaction } from '../execution/driver/ownership.js';
 import { buildHarnessStart, unavailable } from '../runtime/context.js';
-import { buildFrozenMcpToolPolicies } from '../tools/definitions.js';
-import { codeRunnerConfigured } from '../../platform/code-runner-client.js';
 import {
   isAccountMemoryAdvice,
   isBlockingReminderDirective,
@@ -87,28 +51,25 @@ import {
   appendDelegationAndMemoryTools,
   buildInitialAllowlist,
   hasExplicitPositiveReminderDirective,
-  narrowImAllowlist,
-  narrowPrivateSourceAllowlist,
-  resolveBrowserAndSearchAllowlist,
   IM_MINIMAL_TOOL_ALLOWLIST,
+  narrowImAllowlist,
 } from './admission/allowlist.js';
+import { buildAdmissionContexts } from './admission/build-context.js';
 import { resolveAdmissionContinuation } from './admission/continuation.js';
-import { resolveNaturalBrowserUse } from './admission/browser-trigger.js';
 import {
   hasDesktopControlIntent,
   shouldContinueDesktopConversation,
 } from './admission/desktop-trigger.js';
-import { detectMissingBotPermissions } from './admission/missing-permissions.js';
-import { requestsBrowserDownload } from '../tools/browser-download-grant.js';
-import { payloadHashOf, pgErrorOf, requestHashOf, textOf } from './admission/request-hash.js';
+import { freezeAdmissionGrants } from './admission/freeze-grants.js';
 import {
-  findBlockingRun,
-  handOffEvent,
-  insertChatEvent,
-  readChatEventHash,
-} from './event-inbox.js';
+  finalizeAdmissionReplay,
+  prepareAdmissionPreflight,
+  type AdmitChannelSource,
+  type AdmitViewer,
+} from './admission/preflight.js';
+import { pgErrorOf } from './admission/request-hash.js';
+import { findBlockingRun, handOffEvent, insertChatEvent } from './event-inbox.js';
 import { initializeRun, policyForSelectedModel } from './initialize-run.js';
-import { readWechatResultTask } from './wechat-result-request.js';
 
 export const DEFAULT_BROWSER_MAX_ITERATIONS = 40;
 export const DEFAULT_VISUAL_RUN_MAX_TOKENS = 256_000;
@@ -140,32 +101,12 @@ export function resolveVisualRunMaxTokens(
   return Math.max(defaultMaxTokens, DEFAULT_VISUAL_RUN_MAX_TOKENS);
 }
 
-export { hasExplicitPositiveReminderDirective, IM_MINIMAL_TOOL_ALLOWLIST, narrowImAllowlist };
-
-export interface AdmitChannelSource {
-  channelKind: 'wechat_ilink';
-  bindingId: string;
-  authEnabledAt: string;
-  inboundMessageId: string;
-  expectedBotId: string;
-  /** When true, inserts the conversation with input.conversation_id inside the tx and sets route atomically. */
-  createConversationIfMissing?: boolean;
-  /**
-   * Shared finalizer executed inside all 3 branches (create, replay, 23505 recovery).
-   * Must follow Layer-2 (channel_inbound_messages FOR UPDATE) -> Layer-3 (bindings -> auth).
-   */
-  finalize: (
-    client: PoolClient,
-    facts: {
-      branch: 'create' | 'replay' | 'conflict_recovery';
-      conversationId: string;
-      runId: string;
-      botId: string;
-      replyDeliveryId: string;
-      createdConversation: boolean;
-    },
-  ) => Promise<void>;
-}
+export {
+  hasExplicitPositiveReminderDirective,
+  IM_MINIMAL_TOOL_ALLOWLIST,
+  narrowImAllowlist,
+  type AdmitChannelSource,
+};
 
 // Runs before any SSE byte is written, so validation/idempotency failures can
 // still use the JSON envelope.
@@ -177,142 +118,48 @@ export async function startConversationRun(
   idempotencyKeyHeader: string | null,
   sessionId: string | null = null,
   signal?: AbortSignal,
-  viewer?: {
-    authKind?: ViewerAuthKind;
-    /** Optional IM admission origin so WeChat-admitted Runs merge into im_run_reply (#401). */
-    channelOrigin?: {
-      authKind: string;
-      channelKind?: string;
-      bindingId?: string;
-      authEnabledAt?: string;
-      inboundMessageId?: string;
-    };
-    channelSource?: AdmitChannelSource;
-  },
+  viewer?: AdmitViewer,
 ): Promise<StartResult> {
-  const channelSource = viewer?.channelSource;
-  const isImOrigin =
-    Boolean(channelSource) ||
-    (viewer?.channelOrigin?.authKind === 'channel_im' &&
-      viewer?.channelOrigin?.channelKind === 'wechat_ilink');
-  if (channelSource && !deps.runDriver) {
-    throw notReady('IM inbound requires server-owned Run driver');
-  }
-  const parsed = SendMessageBodySchema.safeParse(body);
-  if (!parsed.success) throw validationError('invalid message body');
-  const input = parsed.data;
-  const text = textOf(input);
-  const requestContent = encodeChatMessage(text, input.files ?? []);
-  const timezone = input.confirmed_timezone_id ?? input.confirmed_timezone ?? null;
-  const key = idempotencyKeyHeader ?? input.idempotency_key ?? requestId;
-  const requestHash = requestHashOf({
-    conversationId: input.conversation_id,
-    text: input.files ? requestContent : text,
-    ...(input.files ? { hasFiles: true } : {}),
-    ...(input.attachment_ids ? { attachmentIds: input.attachment_ids } : {}),
-    timezone,
-    fold: input.fold_choice,
-    ...(input.model_selection !== undefined ? { modelSelection: input.model_selection } : {}),
-    ...(input.workspace_ids !== undefined ? { workspaceIds: input.workspace_ids } : {}),
-    ...(input.news_edition_id ? { newsEditionId: input.news_edition_id } : {}),
-    ...(input.skill ? { skill: input.skill } : {}),
-    ...(input.browser_use ? { browserUse: input.browser_use } : {}),
-    ...(input.desktop_use ? { desktopUse: input.desktop_use } : {}),
-    ...(input.clarification_of_run_id
-      ? { clarificationOfRunId: input.clarification_of_run_id }
-      : {}),
+  const preflight = await prepareAdmissionPreflight({
+    deps,
+    ownerId,
+    requestId,
+    body,
+    idempotencyKeyHeader,
+    signal,
+    viewer,
   });
-  const payloadHash = payloadHashOf(requestHash, input.card_ref);
-  const pool = requirePool(deps);
-  if (input.attachment_ids?.length) {
-    if (isImOrigin) {
-      throw forbidden('this channel cannot submit binary attachments');
-    }
-    if (!storageEnabled()) {
-      throw notReady('object storage unavailable');
-    }
-  }
-  if (
-    isImOrigin &&
-    (input.files ||
-      input.workspace_ids ||
-      input.browser_use ||
-      input.desktop_use ||
-      input.skill ||
-      input.news_edition_id)
-  ) {
-    throw forbidden('unsupported input fields for IM channel');
-  }
-  // Opening reads may need live source checks. Finish those before holding admission locks
-  // so the first user reply sees the assistant message in its frozen conversation history.
-  if (!(isImOrigin && channelSource?.createConversationIfMissing)) {
-    await ensureBotOpening(pool, ownerId, input.conversation_id, {
-      office: deps.officeLearning,
-      factory: deps.modelTransport,
-      signal,
-    });
-  }
-  if (await deps.proactiveService?.isMatterConversation(ownerId, input.conversation_id))
-    throw stateConflict('请在此事项会话中提交反馈。');
-  const existingBeforePrepare = await withOwnerRead(pool, ownerId, (client) =>
-    findIdempotency(client, ownerId, key),
-  );
-  // Pre-validate image headers & parse office documents outside DB write locks so S3 IO
-  // and bounded parsing never hold conversation/owner/bot locks during admission.
-  let preparedAttachments = new Map<string, PreparedAttachment>();
-  if (input.attachment_ids?.length && !existingBeforePrepare) {
-    preparedAttachments = await prepareAttachmentsForAdmission(pool, ownerId, input.attachment_ids);
-  }
-  const candidateRunId = randomUUID();
-  const serverOwnedEligible = !!deps.runDriver;
-  let ownership: RunOwnership | undefined;
-  if (serverOwnedEligible && !existingBeforePrepare) {
-    try {
-      ownership = await runWithDbOwner(ownerId, () => deps.runDriver!.acquire(candidateRunId));
-    } catch (error) {
-      // A duplicate may have committed while capacity was being acquired.
-      // Check replay, busy conversation and owner quota before reporting driver exhaustion.
-      if (
-        !(error instanceof ApplicationError && error.errorCode === 'STATE_CONFLICT') &&
-        !(await withOwnerRead(pool, ownerId, (client) => findIdempotency(client, ownerId, key)))
-      )
-        throw error;
-    }
-  }
+  const {
+    pool,
+    input,
+    text,
+    requestContent,
+    timezone,
+    key,
+    requestHash,
+    payloadHash,
+    channelSource,
+    isImOrigin,
+    preparedAttachments,
+    candidateRunId,
+    serverOwnedEligible,
+  } = preflight;
+  let ownership = preflight.ownership;
 
-  const finalizeReplay = async (
+  const finalizeReplay = (
     client: PoolClient,
-    existing: IdempotencyRow,
+    existing: Awaited<ReturnType<typeof findIdempotency>> & {},
     branch: 'replay' | 'conflict_recovery',
-  ) => {
-    const eventHash = await readChatEventHash(client, ownerId, existing.run_id);
-    if (eventHash === undefined ? existing.request_hash !== requestHash : eventHash !== payloadHash)
-      throw stateConflict('idempotency key reused with a different body');
-    if (channelSource) {
-      const { deliveryId } = await freezeRunWechat(client, {
-        ownerId,
-        runId: existing.run_id,
-        botName: '',
-        channelOrigin: {
-          authKind: 'channel_im',
-          channelKind: channelSource.channelKind,
-          bindingId: channelSource.bindingId,
-          authEnabledAt: channelSource.authEnabledAt,
-          inboundMessageId: channelSource.inboundMessageId,
-        },
-      });
-      if (!deliveryId) throw stateConflict('IM reply delivery missing on replay');
-      await channelSource.finalize(client, {
-        branch,
-        conversationId: existing.conversation_id,
-        runId: existing.run_id,
-        botId: channelSource.expectedBotId,
-        replyDeliveryId: deliveryId,
-        createdConversation: false,
-      });
-    }
-    return { conversationId: existing.conversation_id, runId: existing.run_id, context: null };
-  };
+  ) =>
+    finalizeAdmissionReplay(client, {
+      ownerId,
+      requestHash,
+      payloadHash,
+      channelSource,
+      existing,
+      branch,
+    });
+
   let started: { conversationId: string; runId: string; context: RunContext | null };
   try {
     started = await runWithDbOwner(ownerId, () =>
@@ -347,9 +194,7 @@ export async function startConversationRun(
           conversation = await getConversation(client, input.conversation_id);
         }
         if (!conversation) throw notFound('conversation not found');
-        if (conversation.owner_id !== ownerId) {
-          throw forbidden('conversation not found');
-        }
+        if (conversation.owner_id !== ownerId) throw forbidden('conversation not found');
         if (ownership) await ownership.assert(client, candidateRunId);
         if (!deps.harness)
           throw new ApplicationError(503, 'HARNESS_UNAVAILABLE', '原生 Agent 暂不可用。');
@@ -377,8 +222,7 @@ export async function startConversationRun(
           : undefined;
         const allowedWorkspaces = new Set(bot.config.workspace_ids);
         const allowedTools = new Set(bot.config.tool_ids);
-        const requestedWorkspaces = input.workspace_ids ?? [];
-        if (requestedWorkspaces.some((id) => !allowedWorkspaces.has(id)))
+        if ((input.workspace_ids ?? []).some((id) => !allowedWorkspaces.has(id)))
           throw forbidden('workspace outside Bot scope');
         // IM-originated runs never implicitly inherit Bot workspace grants.
         let workspaceSet = !isImOrigin
@@ -390,10 +234,7 @@ export async function startConversationRun(
             allowedWorkspaces.has(item.workspace_id),
           ),
         };
-        let allowlist: readonly string[] = buildInitialAllowlist({
-          workspaceSet,
-          allowedTools,
-        });
+        let allowlist: readonly string[] = buildInitialAllowlist({ workspaceSet, allowedTools });
 
         const acceptedClock = (await client.query<{ now: Date }>('SELECT clock_timestamp() AS now'))
           .rows[0]?.now;
@@ -404,6 +245,7 @@ export async function startConversationRun(
           [conversation.id],
         );
         if (locked.rows[0]?.status !== 'open') throw stateConflict('conversation closed');
+
         let content = requestContent;
         if (input.news_edition_id) {
           if (input.files || input.clarification_of_run_id)
@@ -437,6 +279,7 @@ export async function startConversationRun(
         await requireOwnerRunCapacity(client, ownerId);
         if (serverOwnedEligible && !ownership)
           throw stateConflict('server-owned execution capacity unavailable');
+
         // A reused idempotency key gets a new durable source identity after expiry.
         const sourceKey = JSON.stringify([key, candidateRunId]);
         const eventId = await insertChatEvent(
@@ -447,8 +290,11 @@ export async function startConversationRun(
           payloadHash,
         );
 
-        const configuredModel = bot.config.model_selection;
-        const selected = await resolveSelection(client, ownerId, configuredModel ?? undefined);
+        const selected = await resolveSelection(
+          client,
+          ownerId,
+          bot.config.model_selection ?? undefined,
+        );
         const modelContextPolicy = policyForSelectedModel(deps.harness.contextPolicy, selected);
         const compactCompletionCap = Math.min(
           deps.harness.compactCompletionCap ?? modelContextPolicy.completion_cap,
@@ -472,7 +318,6 @@ export async function startConversationRun(
           isDocumentAttachmentKind(item.kind),
         );
         if (hasImageAttachments && selected.image_input !== true) {
-          // Reject before creating any message, Run, or model dispatch — never drop images silently.
           throw new ApplicationError(
             422,
             'UNSUPPORTED_MODALITY',
@@ -537,10 +382,10 @@ export async function startConversationRun(
               channelSource.authEnabledAt,
             ],
           );
-          if (!safeSource) {
+          if (!safeSource)
             throw forbidden('clarification source is outside IM authorization scope');
-          }
         }
+
         const serverOwned = !!ownership;
         const explicitBrowserUse = input.browser_use;
         const explicitDesktopUse = input.desktop_use;
@@ -580,8 +425,6 @@ export async function startConversationRun(
           continuedDesktopConversation = prevRuns[0]?.used_desktop === true;
         }
         const naturalDesktopRequested = explicitDesktopIntent || continuedDesktopConversation;
-        // When the user explicitly requests desktop control or continues an active desktop
-        // conversation, do not let a stale auto-attached `clarification_of_run_id` hijack the turn.
         const desktopTopicSwitch =
           Boolean(input.clarification_of_run_id) &&
           naturalDesktopRequested &&
@@ -591,6 +434,7 @@ export async function startConversationRun(
         const effectiveInput = desktopTopicSwitch
           ? { ...input, clarification_of_run_id: undefined }
           : input;
+
         const continuation = await resolveAdmissionContinuation(client, {
           ownerId,
           conversationId: conversation.id,
@@ -607,9 +451,7 @@ export async function startConversationRun(
         });
         const { targetContinuation, reminderDate } = continuation;
         workspaceSet = continuation.workspaceSet;
-        allowlist = appendDelegationAndMemoryTools(continuation.allowlist, {
-          allowedTools,
-        });
+        allowlist = appendDelegationAndMemoryTools(continuation.allowlist, { allowedTools });
 
         const suppliedFeishuUrl =
           !input.files && !input.attachment_ids?.length ? suppliedFeishuDocxUrl(text) : null;
@@ -634,425 +476,81 @@ export async function startConversationRun(
             });
           if (!(await interactiveBrowserQualified({ ownerId, runId }))) throw unavailable();
         }
-        const preliminaryWechatTask =
-          serverOwned &&
-          !explicitBrowserUse &&
-          !explicitDesktopUse &&
-          !input.news_edition_id &&
-          !input.card_ref &&
-          !effectiveInput.clarification_of_run_id &&
-          !targetContinuation &&
-          reminderDate.source.kind !== 'clarification'
-            ? readWechatResultTask(text)
-            : null;
-        const preliminaryDownloadRequested =
-          serverOwned &&
-          !explicitBrowserUse &&
-          !explicitDesktopUse &&
-          !suppliedFeishuUrl &&
-          !input.files &&
-          !input.attachment_ids?.length &&
-          !input.workspace_ids &&
-          !input.news_edition_id &&
-          !input.card_ref &&
-          !effectiveInput.clarification_of_run_id &&
-          !targetContinuation &&
-          reminderDate.source.kind !== 'clarification' &&
-          !skill &&
-          preliminaryWechatTask === null &&
-          requestsBrowserDownload(text);
-        const browserConfigured = isImOrigin ? false : browserRunnerConfigured();
-        const naturalBrowserMatch =
-          isImOrigin || explicitDesktopUse
-            ? null
-            : resolveNaturalBrowserUse({
-                text,
-                hasExplicitBrowserUse: Boolean(explicitBrowserUse),
-                hasFiles: Boolean(input.files),
-                hasAttachments: claimedAttachments.length > 0,
-                hasNewsEdition: Boolean(input.news_edition_id),
-                hasCardRef: Boolean(input.card_ref),
-                hasClarification: Boolean(effectiveInput.clarification_of_run_id),
-                hasTargetContinuation: Boolean(targetContinuation),
-                hasWorkspaceIds: Boolean(input.workspace_ids?.length),
-                suppliedFeishuUrl,
-                downloadRequested: preliminaryDownloadRequested,
-                hasSkill: Boolean(skill),
-                hasWechatTask: preliminaryWechatTask !== null,
-                serverOwned,
-                allowedTools,
-              });
-        // Naturally triggered interactive browsing only engages when the isolated runner is
-        // configured and qualified; otherwise ordinary chat proceeds without a 503 failure.
-        const effectiveBrowserUse =
-          explicitBrowserUse ??
-          (naturalBrowserMatch &&
-          browserConfigured &&
-          (await interactiveBrowserQualified({ ownerId, runId }))
-            ? { url: naturalBrowserMatch.url }
-            : undefined);
-        // Naturally attach the owner's online Windows desktop companion when the Bot has
-        // `desktop_use` enabled, the bound model supports image input, and the user requests
-        // or continues local desktop control. When enabled on the Bot but blocked by modality
-        // or offline companion, record a structured diagnostic so the model tells the truth.
-        const desktopNaturalCandidate =
-          naturalDesktopRequested &&
-          !effectiveBrowserUse &&
-          !effectiveInput.clarification_of_run_id &&
-          !targetContinuation &&
-          !suppliedFeishuUrl &&
-          preliminaryWechatTask === null &&
-          !preliminaryDownloadRequested;
-        let naturalDesktopDeviceId: string | null = null;
-        let desktopUnavailableReason: 'device_offline' | 'unsupported_modality' | undefined;
-        if (desktopNaturalCandidate && allowedTools.has('desktop_use')) {
-          if (selected.image_input !== true) {
-            desktopUnavailableReason = 'unsupported_modality';
-          } else if (deps.desktopHub) {
-            naturalDesktopDeviceId = await findOnlineDesktopDeviceId(
-              client,
-              ownerId,
-              deps.desktopHub,
-            );
-            if (!naturalDesktopDeviceId) {
-              desktopUnavailableReason = 'device_offline';
-            }
-          } else {
-            desktopUnavailableReason = 'device_offline';
-          }
-        }
-        const desktopUse =
-          explicitDesktopUse ??
-          (naturalDesktopDeviceId ? { device_id: naturalDesktopDeviceId } : undefined);
-        // Only an actual new user utterance can become learning evidence. Structured
-        // inputs, binary attachments, and interactive browser runs may contain private or untrusted material.
-        if (
-          !isImOrigin &&
-          !suppliedFeishuUrl &&
-          !input.files &&
-          !input.attachment_ids?.length &&
-          !input.news_edition_id &&
-          !effectiveBrowserUse &&
-          !desktopUse &&
-          !input.card_ref &&
-          !input.skill &&
-          !effectiveInput.clarification_of_run_id
-        ) {
-          await enqueueLearningMessage(client, {
-            ownerId,
-            conversationId: conversation.id,
-            messageId: userMessageId,
-          });
-        }
-        const feishuUrl =
-          !isImOrigin &&
-          !effectiveBrowserUse &&
-          !desktopUse &&
-          allowedTools.has('feishu_docx_read') &&
-          sessionId
-            ? suppliedFeishuUrl
-            : null;
-        const feishuConfig = feishuUrl ? loadFeishuBotDocxConfiguration() : null;
-        const feishuDocx =
-          feishuConfig &&
-          feishuUrl &&
-          sessionId &&
-          readFeishuBotObservationKey(feishuConfig) &&
-          (await lockViewerAccess(client, ownerId, sessionId))
-            ? await freezeFeishuBotDocxGrant(
-                client,
-                feishuConfig,
-                { ownerId, sessionId },
-                feishuUrl,
-              )
-            : null;
-        const allowSandboxRun =
-          !isImOrigin &&
-          Boolean(ownership) &&
-          !feishuDocx &&
-          allowedTools.has('sandbox_run') &&
-          codeRunnerConfigured() &&
-          storageEnabled();
-        allowlist = narrowPrivateSourceAllowlist(allowlist, {
-          hasFeishuDocx: Boolean(feishuDocx),
-          hasFiles: Boolean(input.files),
-          hasAttachments: claimedAttachments.length > 0,
+
+        const grants = await freezeAdmissionGrants(client, {
+          deps,
+          ownerId,
+          conversationId: conversation.id,
+          runId,
+          userMessageId,
+          sessionId,
+          text,
+          input,
+          effectiveInput,
+          isImOrigin,
+          serverOwned,
+          hasOwnership: Boolean(ownership),
+          claimedAttachmentsCount: claimedAttachments.length,
           hasDocumentAttachments,
-          allowSandboxRun,
+          selectedImageInput: selected.image_input,
+          suppliedFeishuUrl,
+          hasTargetContinuation: Boolean(targetContinuation),
+          reminderSourceKind: reminderDate.source.kind,
+          explicitBrowserUse,
+          explicitDesktopUse,
+          naturalDesktopRequested,
+          allowedTools,
+          allowedWorkspaces,
+          botConfig: bot.config,
+          skill,
+          initialAllowlist: allowlist,
         });
-        const browserUse = effectiveBrowserUse;
-        const interactiveBrowser = Boolean(browserUse);
-        const maxIterations =
-          interactiveBrowser || desktopUse
-            ? resolveBrowserMaxIterations(deps.harness.maxIterations)
-            : deps.harness.maxIterations;
-        const maxTokens =
-          interactiveBrowser || desktopUse
-            ? resolveVisualRunMaxTokens(deps.harness.maxTokens)
-            : deps.harness.maxTokens;
-        const wechatTask = interactiveBrowser || desktopUse ? null : preliminaryWechatTask;
+        allowlist = grants.allowlist;
+
+        const interactiveVisual = Boolean(grants.browserUse || grants.desktopUse);
+        const maxIterations = interactiveVisual
+          ? resolveBrowserMaxIterations(deps.harness.maxIterations)
+          : deps.harness.maxIterations;
+        const maxTokens = interactiveVisual
+          ? resolveVisualRunMaxTokens(deps.harness.maxTokens)
+          : deps.harness.maxTokens;
         // Keep the submitted message/key intact. Only this Run's execution view
         // loses the delivery clause, and attached data remains in its envelope.
         const executionInputText =
-          wechatTask === null ? content : encodeChatMessage(wechatTask, input.files ?? []);
-        const browserAndSearch = resolveBrowserAndSearchAllowlist(allowlist, {
-          text,
-          input: effectiveInput,
-          ...(browserUse ? { browserUse } : {}),
-          ...(desktopUse ? { desktopUse } : {}),
-          serverOwned,
-          suppliedFeishuUrl,
-          hasFeishuDocx: Boolean(feishuDocx),
-          hasTargetContinuation: Boolean(targetContinuation),
-          reminderSourceKind: reminderDate.source.kind,
-          hasSkill: Boolean(skill),
-          hasWechatTask: wechatTask !== null,
-          allowedTools,
-          botConfig: bot.config,
-        });
-        allowlist = isImOrigin
-          ? narrowImAllowlist(browserAndSearch.allowlist)
-          : browserAndSearch.allowlist;
-        const {
-          hasBrowserLink,
-          downloadRequested,
-          browserDownload,
-          browserDownloadBlock,
-          browserSearch,
-        } = browserAndSearch;
-        const missingPermissions = detectMissingBotPermissions({
-          text,
-          hasFiles: Boolean(input.files),
-          hasAttachments: claimedAttachments.length > 0,
-          hasNewsEdition: Boolean(input.news_edition_id),
-          hasCardRef: Boolean(input.card_ref),
-          hasClarification: Boolean(effectiveInput.clarification_of_run_id),
-          hasTargetContinuation: Boolean(targetContinuation),
-          suppliedFeishuUrl,
-          hasSkill: Boolean(skill),
-          hasWechatTask: wechatTask !== null,
-          downloadRequested,
-          explicitBrowserUse: Boolean(explicitBrowserUse),
-          effectiveBrowserUse: Boolean(browserUse),
-          allowedTools,
-          allowedWorkspaces,
-          browserEnabled: browserConfigured,
-        });
+          grants.wechatTask === null
+            ? content
+            : encodeChatMessage(grants.wechatTask, input.files ?? []);
 
-        // Eligible ordinary turns discover skill metadata only. Parent skill locks
-        // precede all MCP locks; no selection is restored from a later live revision.
-        const skillCatalog =
-          !isImOrigin &&
-          !skill &&
-          !suppliedFeishuUrl &&
-          !feishuDocx &&
-          !input.files &&
-          !input.attachment_ids?.length &&
-          !input.news_edition_id &&
-          !input.card_ref &&
-          !effectiveInput.clarification_of_run_id &&
-          !targetContinuation &&
-          !interactiveBrowser &&
-          !desktopUse &&
-          !downloadRequested &&
-          wechatTask === null
-            ? await freezeAssignedSkillCatalog(client, ownerId, bot.config.skill_ids ?? [])
-            : [];
-        if (skillCatalog.length) allowlist = [...allowlist, 'load_skill'];
-        const skillProfile = skillCatalog.length > 0 || Boolean(skill?.allowed_tools?.length);
-        const executionProfile = skillProfile
-          ? ('compact-memory/skills/1' as const)
-          : ('compact-memory/1' as const);
-
-        // Freeze eligible managed MCP bindings under the already-held Bot FOR SHARE lock
-        // (locking mcp_servers in sorted id order). Hard-exclude IM,
-        // feishuDocx, attached files/binary attachments, browser_use, and browser_download runs.
-        const mcpEligible =
-          !isImOrigin &&
-          !feishuDocx &&
-          !input.files &&
-          !input.attachment_ids?.length &&
-          !interactiveBrowser &&
-          !desktopUse &&
-          !downloadRequested &&
-          Boolean(bot.config.mcp_bindings?.length);
-        let frozenMcpTools = mcpEligible
-          ? await freezeBotMcpToolsForRun(client, ownerId, bot.config.mcp_bindings ?? [])
-          : [];
-        if (frozenMcpTools.length > 0) {
-          allowlist = [...allowlist, ...frozenMcpTools.map((tool) => tool.model_name)];
-        }
-        // Dynamic PG grant gate for external action tools: zero bytes added to Runs
-        // without matching active grants, Bot tool_ids, and !isImOrigin/!browser_use.
-        // Freeze exact active read folders/revisions/caps and write targets (P0-02, P1-03).
-        // Placed before explicit skill narrowing and insertRun so it freezes accurately.
-        let emailReadScope: FrozenEmailReadScopeEntry[] | undefined;
-        let frozenMaxLookbackDays: number | undefined;
-        let frozenMaxMessages: number | undefined;
-        let emailWriteTargets: ActiveEmailWriteGrantOption[] | undefined;
-        let calendarWriteTarget: ActiveCalendarWriteGrantOption | undefined;
-        if (!isImOrigin && !browserUse && !desktopUse && !downloadRequested) {
-          const emailStanding = deps.emailConnector?.standing;
-          if (emailStanding && allowedTools.has('email_search_read')) {
-            const frozen = await emailStanding.freezeActiveReadScope(client, ownerId);
-            if (frozen.length > 0) {
-              emailReadScope = frozen;
-              frozenMaxLookbackDays = Math.max(...frozen.map((entry) => entry.lookbackDays));
-              frozenMaxMessages = Math.max(...frozen.map((entry) => entry.maxMessages));
-              allowlist = [...allowlist, 'email_search_read'];
-            }
-          }
-          if (allowedTools.has('propose_email_send')) {
-            const targets = await listActiveEmailWriteGrants(client, ownerId);
-            if (targets.length > 0) {
-              emailWriteTargets = targets;
-              allowlist = [...allowlist, 'propose_email_send'];
-            }
-          }
-          if (allowedTools.has('propose_feishu_calendar_event')) {
-            const target = await readActiveCalendarWriteGrant(client, ownerId);
-            if (target) {
-              calendarWriteTarget = target;
-              allowlist = [...allowlist, 'propose_feishu_calendar_event'];
-            }
-          }
-        }
-        // Explicit skill restrictions apply to the completed static + MCP + external union.
-        // Freeze descriptors/policies from the identical narrowed dynamic basis.
-        if (skill?.allowed_tools?.length) {
-          const restriction = new Set(skill.allowed_tools);
-          allowlist = allowlist.filter((tool) => restriction.has(tool));
-          frozenMcpTools = frozenMcpTools.filter((tool) => restriction.has(tool.model_name));
-        }
-        const frozenToolPolicies = buildFrozenMcpToolPolicies(frozenMcpTools);
-        // Decouple R3 context freezing (enabled for all ordinary runs) from auto-compact
-        // execution eligibility (strictly gated on server-owned driver supervision so
-        // request-bound runs never enter an unrecoverable runtime paused state).
-        const autoCompactPolicy = serverOwned
-          ? deps.harness.autoCompactPolicy
-            ? AutoCompactPolicySchema.parse(deps.harness.autoCompactPolicy)
-            : (createAutoCompactPolicy(
-                modelContextPolicy,
-                deps.harness.autoCompactPlanningTokens,
-              ) ?? undefined)
-          : undefined;
-        const trustedExecutionContext = TrustedExecutionContextSchema.parse({
-          version: 1,
-          authorization_revision: 'delegation/1',
-          execution_lifecycle: serverOwned ? 'server-owned' : 'request-bound',
-          ...(allowlist.includes('workspace_create') && allowlist.includes('workspace_read')
-            ? { create_resolution_revision: 'create-resolution/2' as const }
-            : {}),
-          input_message_id: userMessageId,
-          received_at_utc: receivedAtUtc,
-          request_anchor_utc: targetContinuation?.anchor ?? reminderDate.anchor,
-          continuation:
-            targetContinuation?.continuation ??
-            (reminderDate.source.kind === 'clarification'
-              ? {
-                  run_id: reminderDate.source.sourceRunId,
-                  invocation_id: reminderDate.source.sourceInvocationId ?? null,
-                }
-              : null),
-          timezone: confirmedTimezone
-            ? {
-                timezone_id: confirmedTimezone,
-                source: timezone ? 'explicit' : 'preference',
-                reference: timezone ? userMessageId : ownerId,
-              }
-            : null,
-          time_capabilities: {
-            elapsed_revision:
-              allowlist.includes('create_reminder') || allowlist.includes('register_followup')
-                ? 'elapsed/1'
-                : null,
-            wall_rules: deps.timeContext.available
-              ? {
-                  ruleset_id: deps.timeContext.ruleset_id,
-                  tzdb_version: deps.timeContext.tzdb_version,
-                  alias_version: deps.timeContext.aliases.version,
-                }
-              : null,
-          },
-          workspaces: workspaceSet.summaries,
-          ...(missingPermissions.length ? { missing_permissions: missingPermissions } : {}),
-          ...(desktopUnavailableReason
-            ? { desktop_unavailable_reason: desktopUnavailableReason }
-            : {}),
-        });
-        const frozenContext = {
-          ...(wechatTask === null ? {} : { executionInputText }),
-          personalBot: {
-            id: bot.id,
-            revision: bot.revision,
-            role: bot.config.role,
-            instructions: bot.config.instructions,
-            ...(skill ? { skill } : {}),
-          },
-          execution_profile: executionProfile,
-          ...(skillCatalog.length ? { skillCatalog } : {}),
-          ...(autoCompactPolicy ? { autoCompactPolicy } : {}),
-          compactCompletionCap,
-          confirmedTimezone,
-          anchorReceivedAtUtc: targetContinuation?.anchor ?? reminderDate.anchor,
+        const { frozenContext, buildRunContext } = buildAdmissionContexts({
+          deps,
+          ownerId,
+          conversationId: conversation.id,
+          runId,
+          attemptId,
+          requestId,
+          userMessageId,
           receivedAtUtc,
-          foldChoice: input.fold_choice,
-          rulesetId: deps.timeContext.ruleset_id,
-          tzdbVersion: deps.timeContext.tzdb_version,
-          aliasVersion: deps.timeContext.available ? deps.timeContext.aliases.version : null,
-          reminderDateSource: reminderDate.source,
-          ...(allowlist.includes('cancel_reminder')
-            ? { cancellationScopeRevision: 'scope/1' as const }
-            : {}),
-          workspaceGrants: workspaceSet.grants,
-          ...(feishuDocx ? { feishuDocx } : {}),
-          ...(browserSearch ? { publicWebSearchGrant: CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT } : {}),
-          ...(browserDownload
-            ? { browserDownload: { input_message_id: userMessageId, args: browserDownload } }
-            : {}),
-          ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
-          ...(browserUse ? { browserUse } : {}),
-          ...(desktopUse ? { desktopUse } : {}),
-          ...(missingPermissions.length ? { missingPermissions } : {}),
-          ...(frozenMcpTools.length > 0 ? { mcpTools: frozenMcpTools } : {}),
-          ...((!targetContinuation || targetContinuation.createdArtifactReadAllowed) &&
-          workspaceSet.grants.some((grant) => (grant.output_directories?.length ?? 0) > 0)
-            ? { createdArtifactReadRevision: 'owner-created/1' as const }
-            : {}),
-          ...(allowlist.includes('workspace_create') && allowlist.includes('workspace_read')
-            ? { createResolutionRevision: 'create-resolution/2' as const }
-            : {}),
-          authorization_revision: 'delegation/1' as const,
-          // Old orphan scanners select only the original server-owned lifecycle.
-          execution_lifecycle: serverOwned
-            ? skillProfile
-              ? ('server-owned-skills/1' as const)
-              : ('server-owned' as const)
-            : ('request-bound' as const),
-          trustedExecutionContext,
-          modelImageInput: selected.image_input,
-          ...(hasDocumentAttachments ? { hasDocumentAttachments: true } : {}),
-          ...(allowlist.includes('sandbox_run') ? { sandboxEnabled: true } : {}),
-          ...(channelSource
-            ? {
-                channelOrigin: {
-                  authKind: 'channel_im' as const,
-                  channelKind: channelSource.channelKind,
-                  bindingId: channelSource.bindingId,
-                  authEnabledAt: channelSource.authEnabledAt,
-                },
-              }
-            : {}),
-          ...(emailReadScope && allowlist.includes('email_search_read')
-            ? { emailReadScope, frozenMaxLookbackDays, frozenMaxMessages }
-            : {}),
-          ...(emailWriteTargets && allowlist.includes('propose_email_send')
-            ? { emailWriteTargets }
-            : {}),
-          ...(calendarWriteTarget && allowlist.includes('propose_feishu_calendar_event')
-            ? { calendarWriteTarget }
-            : {}),
-        };
+          timezone,
+          confirmedTimezone,
+          input,
+          executionInputText,
+          maxIterations,
+          maxTokens,
+          serverOwned,
+          ownership,
+          modelContextPolicy,
+          compactCompletionCap,
+          selectedImageInput: selected.image_input,
+          hasDocumentAttachments,
+          bot,
+          skill,
+          workspaceSet,
+          targetContinuation,
+          reminderDate,
+          grants,
+          channelSource,
+        });
+
         const { r3Context, contextPolicy } = await initializeRun(
           client,
           {
@@ -1081,19 +579,15 @@ export async function startConversationRun(
                   },
                 }
               : { freezeChatHistory: true }),
-            ...(wechatTask === null ? {} : { executionInputText }),
+            ...(grants.wechatTask === null ? {} : { executionInputText }),
           },
         );
-        // Route from the accepted request, before consulting memory. A Bot-role
-        // match must never suppress actionable grants. A read-only Bot already has
-        // a compatible tool set. On a tool-capable Bot, full private account memory
-        // requires an advice-only request; actionable tool tasks may consult ONLY
-        // user-confirmed `work_preference` entries so business tools stay available
-        // while `private_readonly` facts remain isolated from external tool channels.
+
+        // Route from the accepted request, before consulting memory.
         if (
           sessionId !== null &&
           !suppliedFeishuUrl &&
-          wechatTask === null &&
+          grants.wechatTask === null &&
           !input.files &&
           !input.attachment_ids?.length &&
           !input.card_ref &&
@@ -1103,41 +597,31 @@ export async function startConversationRun(
           reminderDate.source.kind === 'new' &&
           !input.workspace_ids &&
           !skill &&
-          !interactiveBrowser &&
-          !desktopUse &&
-          !hasBrowserLink &&
-          !downloadRequested &&
+          !grants.browserUse &&
+          !grants.desktopUse &&
+          !grants.hasBrowserLink &&
+          !grants.downloadRequested &&
           !isBlockingReminderDirective(text) &&
           !CANCEL_INTENT.test(text)
         ) {
-          if (
+          const fullMemory =
             allowlist.every((tool) => tool === 'load_skill' || permitsMemoryContextTool(tool)) ||
-            isAccountMemoryAdvice(text)
-          ) {
-            await freezeAccountMemoryForRun(
-              client,
-              { ownerId, runId, botId: bot.id, query: text, binding: selected },
-              deps.officeLearning,
-            );
-          } else {
-            await freezeAccountMemoryForRun(
-              client,
-              {
-                ownerId,
-                runId,
-                botId: bot.id,
-                query: text,
-                binding: selected,
-                disclosureScope: 'work_preference',
-              },
-              deps.officeLearning,
-            );
-          }
+            isAccountMemoryAdvice(text);
+          await freezeAccountMemoryForRun(
+            client,
+            {
+              ownerId,
+              runId,
+              botId: bot.id,
+              query: text,
+              binding: selected,
+              ...(fullMemory ? {} : { disclosureScope: 'work_preference' as const }),
+            },
+            deps.officeLearning,
+          );
         }
+
         if (channelSource) {
-          // Always enqueue the single canonical im_run_reply:<run_id>:wechat_ilink delivery
-          // for IM-admitted Runs (merging any "查完发我微信" clause) and execute the final
-          // Layer-2 -> Layer-3 authorization, Bot, and route fence before commit.
           const { deliveryId } = await freezeRunWechat(client, {
             ownerId,
             runId,
@@ -1159,7 +643,7 @@ export async function startConversationRun(
             replyDeliveryId: deliveryId,
             createdConversation,
           });
-        } else if (wechatTask !== null) {
+        } else if (grants.wechatTask !== null) {
           await freezeRunWechat(client, {
             ownerId,
             runId,
@@ -1167,6 +651,7 @@ export async function startConversationRun(
             ...(viewer?.channelOrigin ? { channelOrigin: viewer.channelOrigin } : {}),
           });
         }
+
         await deleteExpiredIdempotency(client, ownerId, key);
         await insertIdempotency(client, {
           ownerId,
@@ -1177,46 +662,8 @@ export async function startConversationRun(
           userMessageId,
         });
         await handOffEvent(client, eventId, runId);
-        const runContext: RunContext = {
-          ownerId,
-          conversationId: conversation.id,
-          runId,
-          attemptId,
-          requestId,
-          ...(ownership ? { ownership } : {}),
-          inputText: executionInputText,
-          ...(reminderDate.originalText ? { reminderInputText: reminderDate.originalText } : {}),
-          ...(reminderDate.source.kind === 'unresolved' ? { reminderNeedsRestatement: true } : {}),
-          confirmedTimezone,
-          anchorReceivedAtUtc: targetContinuation?.anchor ?? reminderDate.anchor,
-          receivedAtUtc,
-          foldChoice: input.fold_choice,
-          maxIterations,
-          maxTokens,
-          execution: 'harness',
-          executionProfile,
-          ...(skillCatalog.length ? { skillCatalog } : {}),
-          userMessageId,
-          allowlist,
-          personalBot: frozenContext.personalBot,
-          ...(autoCompactPolicy ? { autoCompactPolicy } : {}),
-          compactCompletionCap,
-          r3Context: r3Context!,
-          contextPolicy,
-          workspaceGrants: workspaceSet.grants,
-          ...(feishuDocx ? { feishuDocx } : {}),
-          ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
-          ...(frozenMcpTools.length > 0 ? { mcpTools: frozenMcpTools } : {}),
-          ...(frozenToolPolicies ? { frozenToolPolicies } : {}),
-          ...(deps.remoteMcpOptions ? { remoteMcpOptions: deps.remoteMcpOptions } : {}),
-          ...(deps.externalActionConfig ? { externalActionConfig: deps.externalActionConfig } : {}),
-          ...(deps.emailConnector?.standing ? { emailStanding: deps.emailConnector.standing } : {}),
-          authorizationRevision: 'delegation/1',
-          trustedExecutionContext,
-          timeContext: deps.timeContext,
-          modelImageInput: selected.image_input,
-          ...(desktopUse ? { desktopUse } : {}),
-        };
+
+        const runContext = buildRunContext(r3Context!, contextPolicy);
         buildHarnessStart(runContext, null, [], null);
         return { conversationId: conversation.id, runId, context: runContext };
       }),
