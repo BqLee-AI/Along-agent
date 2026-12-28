@@ -216,7 +216,7 @@ defineNativeSuite(
       });
       const run = started(events);
       const freeze = await ctx.database.pool.query<{ manifest: { message_ids: string[] } }>(
-        `SELECT context->'manifest' AS manifest FROM r3_context_freezes WHERE run_id=$1`,
+        `SELECT payload->'manifest' AS manifest FROM conversation_compactions WHERE kind='context_freeze' AND run_id=$1`,
         [run.run_id],
       );
       expect(freeze.rows[0]?.manifest.message_ids).toHaveLength(65);

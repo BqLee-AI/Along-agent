@@ -177,13 +177,24 @@ suite('private Harness snapshots', () => {
           [pauseId, ownerId, conversationId, runId, attemptId, sealedPause],
         );
         await client.query(
-          `INSERT INTO compact_operations(pause_id,owner_id,conversation_id,run_id,attempt_id,status)
-           VALUES($1,$2,$3,$4,$5,'pending')`,
-          [pauseId, ownerId, conversationId, runId, attemptId],
-        );
-        await client.query(
-          `INSERT INTO compact_continuations(pause_id,attempt_id,snapshot,context) VALUES($1,$2,$3::jsonb,$4::jsonb)`,
-          [pauseId, attemptId, sealedSnapshot, sealedContext],
+          `INSERT INTO conversation_compactions(owner_id,conversation_id,kind,run_id,attempt_id,pause_id,status,continuation_attempt_id,payload)
+           VALUES($1,$2,'operation',$3,$4,$5,'pending',$4,$6::jsonb)`,
+          [
+            ownerId,
+            conversationId,
+            runId,
+            attemptId,
+            pauseId,
+            JSON.stringify({
+              call_started: false,
+              usage_recorded: false,
+              candidate_status: 'pending',
+              candidate_saved_count: 0,
+              candidate_failed_count: 0,
+              continuation_snapshot: JSON.parse(sealedSnapshot),
+              continuation_context: JSON.parse(sealedContext),
+            }),
+          ],
         );
         return { checkpointId, legacyId };
       });
@@ -191,8 +202,9 @@ suite('private Harness snapshots', () => {
         const {
           rows: [row],
         } = await client.query<{ pause: unknown; snapshot: unknown; context: unknown }>(
-          `SELECT p.snapshot AS pause,c.snapshot,c.context FROM harness_pauses p
-           JOIN compact_continuations c ON c.pause_id=p.id WHERE p.id=$1`,
+          `SELECT p.snapshot AS pause,c.payload->'continuation_snapshot' AS snapshot,c.payload->'continuation_context' AS context
+           FROM harness_pauses p
+           JOIN conversation_compactions c ON c.pause_id=p.id AND c.kind='operation' WHERE p.id=$1`,
           [pauseId],
         );
         expect(await readRunSnapshotPayload(client, binding, stored.checkpointId)).toEqual(

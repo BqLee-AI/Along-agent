@@ -20,8 +20,9 @@ export async function insertCompactPause(
   );
   if (!inserted.rowCount) return false;
   await client.query(
-    `INSERT INTO compact_operations(pause_id,owner_id,conversation_id,run_id,attempt_id,status)
-     VALUES($1,$2,$3,$4,$5,'pending')`,
+    `INSERT INTO conversation_compactions(owner_id,conversation_id,kind,run_id,attempt_id,pause_id,status,payload)
+     VALUES($2,$3,'operation',$4,$5,$1,'pending',
+       '{"call_started":false,"usage_recorded":false,"usage_tokens":null,"error_code":null,"candidate_status":"pending","candidate_error_code":null,"candidate_saved_count":0,"candidate_failed_count":0}'::jsonb)`,
     [pauseId, ownerId, conversationId, runId, attemptId],
   );
   return true;
@@ -67,12 +68,17 @@ export async function beginCompactCall(
 ): Promise<void> {
   await assertCompactEligibility(client, binding, guard);
   const result = await client.query(
-    `UPDATE compact_operations o SET status='running',freeze_id=$6,call_started=true,updated_at=now()
-     WHERE o.pause_id=$1 AND o.owner_id=$2 AND o.conversation_id=$3 AND o.run_id=$4 AND o.attempt_id=$5
-       AND o.status='pending' AND NOT o.call_started
-       AND EXISTS (SELECT 1 FROM compact_freezes f WHERE f.id=$6 AND f.pause_id=o.pause_id
-         AND f.owner_id=o.owner_id AND f.conversation_id=o.conversation_id
-         AND f.run_id=o.run_id AND f.attempt_id=o.attempt_id)`,
+    `UPDATE conversation_compactions o
+        SET status='running', freeze_id=$6,
+            payload = o.payload || '{"call_started":true}'::jsonb,
+            updated_at=now()
+      WHERE o.kind='operation' AND o.pause_id=$1 AND o.owner_id=$2 AND o.conversation_id=$3
+        AND o.run_id=$4 AND o.attempt_id=$5
+        AND o.status='pending' AND NOT COALESCE((o.payload->>'call_started')::boolean, false)
+        AND EXISTS (SELECT 1 FROM conversation_compactions f
+          WHERE f.id=$6 AND f.kind='freeze' AND f.pause_id=o.pause_id
+            AND f.owner_id=o.owner_id AND f.conversation_id=o.conversation_id
+            AND f.run_id=o.run_id AND f.attempt_id=o.attempt_id)`,
     [
       binding.pauseId,
       binding.ownerId,
@@ -117,8 +123,12 @@ export async function recordCompactUsage(
       usage_recorded: boolean;
       usage_tokens: string | null;
     }>(
-      `SELECT call_started,usage_recorded,usage_tokens::text FROM compact_operations
-     WHERE pause_id=$1 AND owner_id=$2 AND conversation_id=$3 AND run_id=$4 AND attempt_id=$5 FOR UPDATE`,
+      `SELECT COALESCE((payload->>'call_started')::boolean,false) AS call_started,
+              COALESCE((payload->>'usage_recorded')::boolean,false) AS usage_recorded,
+              payload->>'usage_tokens' AS usage_tokens
+         FROM conversation_compactions
+        WHERE kind='operation' AND pause_id=$1 AND owner_id=$2 AND conversation_id=$3 AND run_id=$4 AND attempt_id=$5
+        FOR UPDATE`,
       [binding.pauseId, binding.ownerId, binding.conversationId, binding.runId, binding.attemptId],
     )
   ).rows[0];
@@ -129,7 +139,10 @@ export async function recordCompactUsage(
     return;
   }
   await client.query(
-    'UPDATE compact_operations SET usage_recorded=true,usage_tokens=$2,updated_at=now() WHERE pause_id=$1',
+    `UPDATE conversation_compactions
+        SET payload = payload || jsonb_build_object('usage_recorded', true, 'usage_tokens', $2::bigint),
+            updated_at=now()
+      WHERE kind='operation' AND pause_id=$1`,
     [binding.pauseId, tokens],
   );
 }
@@ -143,9 +156,14 @@ export async function failCompact(
   if (!code || code.length > 128) throw stateConflict('invalid compact failure');
   await lockCompactAccounting(client, binding);
   const result = await client.query(
-    `UPDATE compact_operations SET status='failed',error_code=$6,updated_at=now()
-     WHERE pause_id=$1 AND owner_id=$2 AND conversation_id=$3 AND run_id=$4 AND attempt_id=$5
-       AND status IN ('pending','running') AND (NOT call_started OR usage_recorded)`,
+    `UPDATE conversation_compactions
+        SET status='failed',
+            payload = payload || jsonb_build_object('error_code', $6::text),
+            updated_at=now()
+      WHERE kind='operation' AND pause_id=$1 AND owner_id=$2 AND conversation_id=$3 AND run_id=$4 AND attempt_id=$5
+        AND status IN ('pending','running')
+        AND (NOT COALESCE((payload->>'call_started')::boolean,false)
+             OR COALESCE((payload->>'usage_recorded')::boolean,false))`,
     [
       binding.pauseId,
       binding.ownerId,
@@ -169,11 +187,14 @@ export async function markCompactPublished(
 ): Promise<void> {
   await assertCompactEligibility(client, binding, guard);
   const result = await client.query(
-    `UPDATE compact_operations o SET status='published',summary_id=$7,updated_at=now()
-     WHERE o.pause_id=$1 AND o.owner_id=$2 AND o.conversation_id=$3 AND o.run_id=$4 AND o.attempt_id=$5
-       AND o.freeze_id=$6 AND o.status='running' AND o.call_started AND o.usage_recorded
-       AND EXISTS (SELECT 1 FROM compact_summaries s WHERE s.id=$7 AND s.freeze_id=o.freeze_id
-         AND s.owner_id=o.owner_id AND s.conversation_id=o.conversation_id)`,
+    `UPDATE conversation_compactions o SET status='published', summary_id=$7, updated_at=now()
+      WHERE o.kind='operation' AND o.pause_id=$1 AND o.owner_id=$2 AND o.conversation_id=$3
+        AND o.run_id=$4 AND o.attempt_id=$5 AND o.freeze_id=$6 AND o.status='running'
+        AND COALESCE((o.payload->>'call_started')::boolean,false)
+        AND COALESCE((o.payload->>'usage_recorded')::boolean,false)
+        AND EXISTS (SELECT 1 FROM conversation_compactions s
+          WHERE s.id=$7 AND s.kind='summary' AND s.freeze_id=o.freeze_id
+            AND s.owner_id=o.owner_id AND s.conversation_id=o.conversation_id)`,
     [
       binding.pauseId,
       binding.ownerId,
@@ -207,10 +228,17 @@ export async function finishCompactCandidates(
     throw stateConflict('invalid compact candidate receipt');
   await assertCompactEligibility(client, binding, guard);
   const updated = await client.query(
-    `UPDATE compact_operations SET candidate_status=$7,candidate_error_code=$8,
-      candidate_saved_count=$9,candidate_failed_count=$10,updated_at=now()
-     WHERE pause_id=$1 AND owner_id=$2 AND conversation_id=$3 AND run_id=$4 AND attempt_id=$5
-       AND summary_id=$6 AND status='published' AND candidate_status='pending'`,
+    `UPDATE conversation_compactions
+        SET payload = payload || jsonb_build_object(
+              'candidate_status', $7::text,
+              'candidate_error_code', $8::text,
+              'candidate_saved_count', $9::int,
+              'candidate_failed_count', $10::int
+            ),
+            updated_at=now()
+      WHERE kind='operation' AND pause_id=$1 AND owner_id=$2 AND conversation_id=$3 AND run_id=$4
+        AND attempt_id=$5 AND summary_id=$6 AND status='published'
+        AND (payload->>'candidate_status')='pending'`,
     [
       binding.pauseId,
       binding.ownerId,
@@ -238,10 +266,16 @@ export async function failCompactCandidates(
   if (!code || code.length > 128) throw stateConflict('invalid compact candidate failure');
   await lockCompactAccounting(client, binding);
   const result = await client.query(
-    `UPDATE compact_operations SET candidate_status='failed',candidate_error_code=$7,
-       candidate_failed_count=1,updated_at=now()
-     WHERE pause_id=$1 AND owner_id=$2 AND conversation_id=$3 AND run_id=$4 AND attempt_id=$5
-       AND summary_id=$6 AND status='published' AND candidate_status='pending'`,
+    `UPDATE conversation_compactions
+        SET payload = payload || jsonb_build_object(
+              'candidate_status', 'failed',
+              'candidate_error_code', $7::text,
+              'candidate_failed_count', 1
+            ),
+            updated_at=now()
+      WHERE kind='operation' AND pause_id=$1 AND owner_id=$2 AND conversation_id=$3 AND run_id=$4
+        AND attempt_id=$5 AND summary_id=$6 AND status='published'
+        AND (payload->>'candidate_status')='pending'`,
     [
       binding.pauseId,
       binding.ownerId,

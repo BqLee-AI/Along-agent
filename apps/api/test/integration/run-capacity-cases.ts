@@ -82,7 +82,7 @@ export function registerRunCapacityCases() {
           `SELECT r.status,p.state,
             (SELECT count(*)::int FROM run_attempts WHERE run_id=r.id) AS attempts,
             (SELECT count(*)::int FROM idempotency_keys WHERE scope='harness_pause_resume' AND (payload->>'run_id')=r.id::text) AS resumes,
-            (SELECT count(*)::int FROM compact_continuations WHERE pause_id=p.id) AS compact_receipts
+            (SELECT count(*)::int FROM conversation_compactions WHERE kind='operation' AND pause_id=p.id AND continuation_attempt_id IS NOT NULL) AS compact_receipts
           FROM agent_runs r JOIN harness_pauses p ON p.run_id=r.id WHERE r.id=$1 AND p.id=$2`,
           [runId, pauseId],
         )
@@ -248,7 +248,7 @@ export function registerRunCapacityCases() {
         expect(
           (
             await ctx.database.pool.query(
-              `SELECT run_id FROM idle_compact_requests WHERE owner_id=$1 AND idempotency_key=$2`,
+              `SELECT run_id FROM conversation_compactions WHERE kind='idle_request' AND owner_id=$1 AND idempotency_key=$2`,
               [ownerId, key],
             )
           ).rows,
@@ -332,7 +332,7 @@ export function registerRunCapacityCases() {
           const compactFacts = async () =>
             (
               await ctx.database.pool.query(
-                `SELECT status,error_code,usage_tokens::int FROM compact_operations WHERE pause_id=$1`,
+                `SELECT status,payload->>'error_code' AS error_code,(payload->>'usage_tokens')::int AS usage_tokens FROM conversation_compactions WHERE kind='operation' AND pause_id=$1`,
                 [pauseId],
               )
             ).rows[0];

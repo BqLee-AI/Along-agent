@@ -4,13 +4,13 @@ import { notFound, stateConflict } from '../../../platform/errors.js';
 
 export interface StoredSource {
   id: string;
-  source_hash: Buffer;
+  source_hash: string;
 }
 
-export function sourceHash(role: string, text: string): Buffer {
+export function sourceHash(role: string, text: string): string {
   return createHash('sha256')
     .update(JSON.stringify([role, text]), 'utf8')
-    .digest();
+    .digest('hex');
 }
 
 export async function readSummarySources(
@@ -19,17 +19,17 @@ export async function readSummarySources(
   conversationId: string,
   summaryId: string,
 ): Promise<StoredSource[]> {
-  const rows = (
-    await client.query<StoredSource>(
-      `SELECT s.message_id AS id,s.source_hash FROM compact_summary_sources s
-      JOIN compact_summaries c ON c.id=s.summary_id AND c.owner_id=$1 AND c.conversation_id=$2
-      WHERE s.summary_id=$3 ORDER BY s.position`,
-      [ownerId, conversationId, summaryId],
-    )
-  ).rows;
-  if (!rows.length) throw stateConflict('compact source closure unavailable');
-  await validateStoredSources(client, ownerId, conversationId, rows);
-  return rows;
+  const { rows } = await client.query<{ sources: StoredSource[] }>(
+    `SELECT payload->'sources' AS sources
+       FROM conversation_compactions
+      WHERE id=$3 AND owner_id=$1 AND conversation_id=$2 AND kind='summary'`,
+    [ownerId, conversationId, summaryId],
+  );
+  const sources = rows[0]?.sources;
+  if (!Array.isArray(sources) || !sources.length)
+    throw stateConflict('compact source closure unavailable');
+  await validateStoredSources(client, ownerId, conversationId, sources);
+  return sources;
 }
 
 export async function validateStoredSources(
@@ -47,7 +47,7 @@ export async function validateStoredSources(
         [row.id, ownerId, conversationId],
       )
     ).rows[0];
-    if (!message || !sourceHash(message.role, message.content).equals(row.source_hash))
+    if (!message || sourceHash(message.role, message.content) !== row.source_hash)
       throw stateConflict('compact source changed');
   }
 }

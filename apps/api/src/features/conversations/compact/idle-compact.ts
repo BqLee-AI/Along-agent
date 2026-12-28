@@ -22,7 +22,7 @@ export async function lockIdleCompactRequest(
   ]);
   const prior = (
     await client.query<{ conversation_id: string; run_id: string | null }>(
-      'SELECT conversation_id,run_id FROM idle_compact_requests WHERE owner_id=$1 AND idempotency_key=$2',
+      "SELECT conversation_id,run_id FROM conversation_compactions WHERE kind='idle_request' AND owner_id=$1 AND idempotency_key=$2",
       [ownerId, key],
     )
   ).rows[0];
@@ -45,21 +45,23 @@ export async function saveIdleCompactRequest(
   runId: string | null,
 ): Promise<IdleCompactReceipt> {
   const inserted = await client.query(
-    `INSERT INTO idle_compact_requests(owner_id,idempotency_key,conversation_id,run_id)
-     SELECT c.owner_id,$3,c.id,$4::uuid FROM conversations c
+    `INSERT INTO conversation_compactions(owner_id,conversation_id,kind,idempotency_key,run_id)
+     SELECT c.owner_id,c.id,'idle_request',$3,$4::uuid FROM conversations c
      WHERE c.owner_id=$1 AND c.id=$2 AND c.status='open'
        AND (($4::uuid IS NULL AND NOT EXISTS (
          SELECT 1 FROM messages m
-         LEFT JOIN compact_heads h ON h.owner_id=c.owner_id AND h.conversation_id=c.id
+         LEFT JOIN conversation_compactions h
+           ON h.owner_id=c.owner_id AND h.conversation_id=c.id AND h.kind='summary' AND h.is_head
          WHERE m.owner_id=c.owner_id AND m.conversation_id=c.id AND m.role IN ('user','assistant')
            AND m.source_run_id IS NULL
-           AND NOT EXISTS (SELECT 1 FROM compact_summary_sources s WHERE s.summary_id=h.summary_id AND s.message_id=m.id)
+           AND NOT (m.id = ANY(COALESCE(h.covered_message_ids, '{}'::uuid[])))
        )) OR ($4::uuid IS NOT NULL AND EXISTS (
-         SELECT 1 FROM agent_runs r JOIN r3_context_freezes f ON f.run_id=r.id
+         SELECT 1 FROM agent_runs r
+         JOIN conversation_compactions f ON f.kind='context_freeze' AND f.run_id=r.id
          WHERE r.id=$4 AND r.owner_id=$1 AND r.conversation_id=c.id
            AND r.input_message_id IS NULL AND f.owner_id=$1 AND f.conversation_id=c.id
-           AND f.input_message_id IS NULL AND f.context->'input' = '{"type":"compact_control"}'::jsonb
-           AND jsonb_array_length(f.context->'messages') > 0
+           AND f.input_message_id IS NULL AND f.payload->'input' = '{"type":"compact_control"}'::jsonb
+           AND jsonb_array_length(f.payload->'messages') > 0
        )))`,
     [ownerId, conversationId, key, runId],
   );

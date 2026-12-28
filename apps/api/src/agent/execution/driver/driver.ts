@@ -38,8 +38,12 @@ async function interruptPausedCompact(
       summary_id: string | null;
       candidate_status: string;
     }>(
-      `SELECT p.id AS pause_id,o.status,o.call_started,o.usage_recorded,o.summary_id,o.candidate_status
-      FROM harness_pauses p JOIN compact_operations o ON o.pause_id=p.id
+      `SELECT p.id AS pause_id,o.status,
+              COALESCE((o.payload->>'call_started')::boolean,false) AS call_started,
+              COALESCE((o.payload->>'usage_recorded')::boolean,false) AS usage_recorded,
+              o.summary_id,
+              o.payload->>'candidate_status' AS candidate_status
+      FROM harness_pauses p JOIN conversation_compactions o ON o.kind='operation' AND o.pause_id=p.id
       WHERE p.owner_id=$1 AND p.run_id=$2 AND p.attempt_id=$3 AND p.state='paused' AND p.reason='runtime'
       FOR UPDATE OF p,o`,
       [context.ownerId, context.runId, context.attemptId],

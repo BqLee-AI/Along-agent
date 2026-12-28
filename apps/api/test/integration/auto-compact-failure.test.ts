@@ -125,40 +125,61 @@ import {
         ],
       );
       await client.query(
-        `INSERT INTO compact_freezes(id,owner_id,conversation_id,run_id,attempt_id,pause_id,previous_revision,model_id,prompt_revision)
-        VALUES($1,$2,$3,$4,$5,$6,0,'fixture-model','fixture/1')`,
-        [freezeId, ownerId, conversationId, runId, attemptId, pauseId],
-      );
-      if (summaryId) {
-        await client.query(
-          `INSERT INTO compact_summaries(id,freeze_id,owner_id,conversation_id,revision,summary_text)
-          VALUES($1,$2,$3,$4,1,'summary')`,
-          [summaryId, freezeId, ownerId, conversationId],
-        );
-        const hash = createHash('sha256')
-          .update(JSON.stringify(['user', 'source']), 'utf8')
-          .digest();
-        await client.query(
-          `INSERT INTO compact_summary_sources(summary_id,position,message_id,source_hash) VALUES($1,0,$2,$3)`,
-          [summaryId, messageId, hash],
-        );
-      }
-      await client.query(
-        `INSERT INTO compact_operations(pause_id,owner_id,conversation_id,run_id,attempt_id,status,freeze_id,summary_id,error_code,
-        call_started,usage_recorded,usage_tokens,candidate_status,candidate_error_code)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,true,true,17,$10,$11)`,
+        `INSERT INTO conversation_compactions(id,owner_id,conversation_id,kind,run_id,attempt_id,pause_id,revision,payload)
+        VALUES($1,$2,$3,'freeze',$4,$5,$6,0,$7::jsonb)`,
         [
-          pauseId,
+          freezeId,
           ownerId,
           conversationId,
           runId,
           attemptId,
+          pauseId,
+          JSON.stringify({ model_id: 'fixture-model', prompt_revision: 'fixture/1', sources: [] }),
+        ],
+      );
+      if (summaryId) {
+        const hash = createHash('sha256')
+          .update(JSON.stringify(['user', 'source']), 'utf8')
+          .digest('hex');
+        await client.query(
+          `INSERT INTO conversation_compactions(id,owner_id,conversation_id,kind,run_id,freeze_id,revision,is_head,covered_message_ids,payload)
+          VALUES($1,$2,$3,'summary',$4,$5,1,false,$6::uuid[],$7::jsonb)`,
+          [
+            summaryId,
+            ownerId,
+            conversationId,
+            runId,
+            freezeId,
+            [messageId],
+            JSON.stringify({
+              summary_text: 'summary',
+              sources: [{ message_id: messageId, source_hash: hash }],
+            }),
+          ],
+        );
+      }
+      await client.query(
+        `INSERT INTO conversation_compactions(owner_id,conversation_id,kind,run_id,attempt_id,pause_id,status,freeze_id,summary_id,payload)
+        VALUES($1,$2,'operation',$3,$4,$5,$6,$7,$8,$9::jsonb)`,
+        [
+          ownerId,
+          conversationId,
+          runId,
+          attemptId,
+          pauseId,
           outcome,
           freezeId,
           summaryId,
-          outcome === 'failed' ? code : null,
-          outcome === 'published' ? 'failed' : 'pending',
-          outcome === 'published' ? 'COMPACT_INVALID_CANDIDATES' : null,
+          JSON.stringify({
+            error_code: outcome === 'failed' ? code : null,
+            call_started: true,
+            usage_recorded: true,
+            usage_tokens: 17,
+            candidate_status: outcome === 'published' ? 'failed' : 'pending',
+            candidate_error_code: outcome === 'published' ? 'COMPACT_INVALID_CANDIDATES' : null,
+            candidate_saved_count: 0,
+            candidate_failed_count: 0,
+          }),
         ],
       );
     });
@@ -180,9 +201,10 @@ import {
       await expect(f.resume()).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
       const row = (
         await db.pool.query(
-          `SELECT o.status,o.error_code,o.usage_tokens::int AS usage_tokens,p.state,
+          `SELECT o.status,o.payload->>'error_code' AS error_code,(o.payload->>'usage_tokens')::int AS usage_tokens,p.state,
         (SELECT count(*)::int FROM run_attempts WHERE run_id=o.run_id) AS attempts
-        FROM compact_operations o JOIN harness_pauses p ON p.id=o.pause_id WHERE o.pause_id=$1`,
+        FROM conversation_compactions o JOIN harness_pauses p ON p.id=o.pause_id
+        WHERE o.kind='operation' AND o.pause_id=$1`,
           [f.binding.pauseId],
         )
       ).rows[0];
@@ -231,8 +253,9 @@ import {
             version = randomUUID();
           await tx(async (client) => {
             await client.query(
-              `UPDATE compact_operations SET status='pending',error_code=NULL,freeze_id=NULL,
-            call_started=false,usage_recorded=false,usage_tokens=NULL WHERE pause_id=$1`,
+              `UPDATE conversation_compactions SET status='pending',freeze_id=NULL,
+            payload=jsonb_set(jsonb_set(jsonb_set(jsonb_set(payload,'{error_code}','null'::jsonb),'{call_started}','false'::jsonb),'{usage_recorded}','false'::jsonb),'{usage_tokens}','null'::jsonb)
+            WHERE kind='operation' AND pause_id=$1`,
               [f.binding.pauseId],
             );
             await client.query('UPDATE run_attempts SET lease_token=$2 WHERE id=$1', [
@@ -340,10 +363,10 @@ import {
           expect(await executing).toBeNull();
           const row = (
             await db.pool.query(
-              `SELECT r.status AS run_status,o.status AS operation_status,o.error_code,
-          o.usage_tokens::int AS usage_tokens,p.state AS pause_state,
+              `SELECT r.status AS run_status,o.status AS operation_status,o.payload->>'error_code' AS error_code,
+          (o.payload->>'usage_tokens')::int AS usage_tokens,p.state AS pause_state,
           (SELECT count(*)::int FROM run_attempts WHERE run_id=r.id) AS attempts
-          FROM agent_runs r JOIN compact_operations o ON o.run_id=r.id JOIN harness_pauses p ON p.id=o.pause_id
+          FROM agent_runs r JOIN conversation_compactions o ON o.run_id=r.id AND o.kind='operation' JOIN harness_pauses p ON p.id=o.pause_id
           WHERE r.id=$1`,
               [f.binding.runId],
             )

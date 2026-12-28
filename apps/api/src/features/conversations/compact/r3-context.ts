@@ -125,8 +125,8 @@ export async function freezeSingleMessageR3Context(
   ).rows[0];
   if (!storedSize || storedSize.bytes > HARNESS_MAX_FRAME_BYTES) capacity();
   await client.query(
-    `INSERT INTO r3_context_freezes(run_id,owner_id,conversation_id,input_message_id,context)
-     VALUES ($1,$2,$3,$4,$5::jsonb)`,
+    `INSERT INTO conversation_compactions(owner_id,conversation_id,kind,run_id,input_message_id,payload)
+     VALUES ($2,$3,'context_freeze',$1,$4,$5::jsonb)`,
     [runId, ownerId, conversationId, userMessageId, json],
   );
   return context;
@@ -163,13 +163,13 @@ async function freezeContext(
     }>(
       `SELECT count(*)::text AS count, coalesce(sum(octet_length(m.content)),0)::text AS bytes,
        coalesce(max(octet_length(m.content)),0) AS max_bytes,
-       count(*) FILTER (WHERE s.message_id IS NULL)::text AS uncovered,
-       coalesce(sum(octet_length(m.content)) FILTER (WHERE s.message_id IS NULL),0)::text AS uncovered_bytes,
-       (SELECT count(*)::text FROM compact_heads h JOIN compact_summary_sources cs ON cs.summary_id=h.summary_id
-         WHERE h.owner_id=$1 AND h.conversation_id=$2) AS sources
+       count(*) FILTER (WHERE h.id IS NULL OR NOT (m.id = ANY(COALESCE(h.covered_message_ids, '{}'::uuid[]))))::text AS uncovered,
+       coalesce(sum(octet_length(m.content)) FILTER (WHERE h.id IS NULL OR NOT (m.id = ANY(COALESCE(h.covered_message_ids, '{}'::uuid[])))),0)::text AS uncovered_bytes,
+       coalesce((SELECT cardinality(h2.covered_message_ids)::text FROM conversation_compactions h2
+         WHERE h2.owner_id=$1 AND h2.conversation_id=$2 AND h2.kind='summary' AND h2.is_head), '0') AS sources
      FROM messages m
-     LEFT JOIN compact_heads h ON h.owner_id=$1 AND h.conversation_id=$2
-     LEFT JOIN compact_summary_sources s ON s.summary_id=h.summary_id AND s.message_id=m.id
+     LEFT JOIN conversation_compactions h
+       ON h.owner_id=$1 AND h.conversation_id=$2 AND h.kind='summary' AND h.is_head
      WHERE m.owner_id=$1 AND m.conversation_id=$2 AND m.role IN ('user','assistant')
        AND m.source_run_id IS NULL`,
       [ownerId, conversationId],
@@ -283,8 +283,8 @@ async function freezeContext(
   ).rows[0];
   if (!storedSize || storedSize.bytes > HARNESS_MAX_FRAME_BYTES) capacity();
   await client.query(
-    `INSERT INTO r3_context_freezes(run_id,owner_id,conversation_id,input_message_id,context)
-     VALUES ($1,$2,$3,$4,$5::jsonb)`,
+    `INSERT INTO conversation_compactions(owner_id,conversation_id,kind,run_id,input_message_id,payload)
+     VALUES ($2,$3,'context_freeze',$1,$4,$5::jsonb)`,
     [runId, ownerId, conversationId, userMessageId, json],
   );
   return context;
@@ -442,8 +442,8 @@ export async function freezeImR3Context(
   ).rows[0];
   if (!storedSize || storedSize.bytes > HARNESS_MAX_FRAME_BYTES) capacity();
   await client.query(
-    `INSERT INTO r3_context_freezes(run_id,owner_id,conversation_id,input_message_id,context)
-     VALUES ($1,$2,$3,$4,$5::jsonb)`,
+    `INSERT INTO conversation_compactions(owner_id,conversation_id,kind,run_id,input_message_id,payload)
+     VALUES ($2,$3,'context_freeze',$1,$4,$5::jsonb)`,
     [runId, ownerId, conversationId, userMessageId, json],
   );
   return context;
@@ -455,10 +455,10 @@ export async function readR3Context(
   binding: R3ContextBinding,
 ): Promise<R3Context> {
   const result = await client.query<{ context: R3Context }>(
-    `SELECT f.context FROM r3_context_freezes f
+    `SELECT f.payload AS context FROM conversation_compactions f
      JOIN agent_runs r ON r.id=f.run_id AND r.owner_id=f.owner_id AND r.conversation_id=f.conversation_id AND r.input_message_id=f.input_message_id
      JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
-     WHERE f.owner_id=$1 AND f.conversation_id=$2 AND f.run_id=$3 AND f.input_message_id=$4`,
+     WHERE f.kind='context_freeze' AND f.owner_id=$1 AND f.conversation_id=$2 AND f.run_id=$3 AND f.input_message_id=$4`,
     [binding.ownerId, binding.conversationId, binding.runId, binding.userMessageId],
   );
   if (!result.rows[0]) throw notFound('R3 context unavailable');
@@ -471,11 +471,11 @@ export async function readR3ControlContext(
   binding: R3ControlBinding,
 ): Promise<R3ControlContext> {
   const result = await client.query<{ context: R3ControlContext }>(
-    `SELECT f.context FROM r3_context_freezes f
+    `SELECT f.payload AS context FROM conversation_compactions f
      JOIN agent_runs r ON r.id=f.run_id AND r.owner_id=f.owner_id AND r.conversation_id=f.conversation_id AND r.input_message_id IS NULL
      JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
-     WHERE f.owner_id=$1 AND f.conversation_id=$2 AND f.run_id=$3 AND f.input_message_id IS NULL
-       AND f.context->'input'->>'type'='compact_control'`,
+     WHERE f.kind='context_freeze' AND f.owner_id=$1 AND f.conversation_id=$2 AND f.run_id=$3 AND f.input_message_id IS NULL
+       AND f.payload->'input'->>'type'='compact_control'`,
     [binding.ownerId, binding.conversationId, binding.runId],
   );
   if (!result.rows[0]) throw notFound('R3 context unavailable');

@@ -67,7 +67,7 @@ export async function lockCompactAuthority(
   if (!pause.rowCount) throw stateConflict('compact pause unavailable');
   if (locked.run.input_message_id === null) {
     const control = await client.query(
-      `SELECT 1 FROM idle_compact_requests WHERE owner_id=$1 AND conversation_id=$2 AND run_id=$3 FOR SHARE`,
+      `SELECT 1 FROM conversation_compactions WHERE kind='idle_request' AND owner_id=$1 AND conversation_id=$2 AND run_id=$3 FOR SHARE`,
       [binding.ownerId, binding.conversationId, binding.runId],
     );
     if (!control.rowCount) throw stateConflict('idle compact control not admitted');

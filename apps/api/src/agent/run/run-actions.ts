@@ -325,12 +325,14 @@ export async function cancelConversationRun(
         [runId, ownerId],
       );
       await client.query(
-        `UPDATE compact_operations
+        `UPDATE conversation_compactions
          SET status=CASE WHEN status IN ('pending','running') THEN 'cancelled' ELSE status END,
-             candidate_status=CASE WHEN candidate_status='pending' THEN 'cancelled' ELSE candidate_status END,
+             payload=CASE WHEN (payload->>'candidate_status')='pending'
+               THEN jsonb_set(payload, '{candidate_status}', '"cancelled"'::jsonb)
+               ELSE payload END,
              updated_at=now()
-         WHERE run_id=$1 AND owner_id=$2 AND (status IN ('pending','running') OR
-               (status='published' AND candidate_status='pending'))`,
+         WHERE kind='operation' AND run_id=$1 AND owner_id=$2 AND (status IN ('pending','running') OR
+               (status='published' AND (payload->>'candidate_status')='pending'))`,
         [runId, ownerId],
       );
       if (

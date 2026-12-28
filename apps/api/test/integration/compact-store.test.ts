@@ -86,12 +86,12 @@ suite('R3 compact persistence', () => {
       );
       if (forgedControl) {
         await client.query(
-          `INSERT INTO r3_context_freezes(run_id,owner_id,conversation_id,input_message_id,context)
-          VALUES($1,$2,$3,$4,$5::jsonb)`,
+          `INSERT INTO conversation_compactions(owner_id,conversation_id,kind,run_id,input_message_id,payload)
+          VALUES($1,$2,'context_freeze',$3,$4,$5::jsonb)`,
           [
-            runId,
             ownerId,
             conversationId,
+            runId,
             current,
             JSON.stringify({
               manifest: { message_ids: [first, second] },
@@ -447,9 +447,10 @@ suite('R3 compact persistence', () => {
     ).rejects.toThrow();
     expect(
       (
-        await db.pool.query('SELECT id FROM compact_summaries WHERE freeze_id=$1', [
-          frozen.freezeId,
-        ])
+        await db.pool.query(
+          "SELECT id FROM conversation_compactions WHERE kind='summary' AND freeze_id=$1",
+          [frozen.freezeId],
+        )
       ).rowCount,
     ).toBe(0);
   });
@@ -574,9 +575,9 @@ suite('R3 compact persistence', () => {
         ),
       ).rejects.toThrow();
       await db.pool.query(
-        `INSERT INTO idle_compact_requests(owner_id,idempotency_key,conversation_id,run_id)
-      VALUES($1,$2,$3,$4)`,
-        [binding.ownerId, randomUUID(), binding.conversationId, runId],
+        `INSERT INTO conversation_compactions(owner_id,conversation_id,kind,idempotency_key,run_id)
+      VALUES($1,$2,'idle_request',$3,$4)`,
+        [binding.ownerId, binding.conversationId, randomUUID(), runId],
       );
       const late = randomUUID();
       await tx(async (client) => {
@@ -735,9 +736,10 @@ suite('R3 compact persistence', () => {
       ).rejects.toThrow();
       expect(
         (
-          await db.pool.query('SELECT id FROM compact_summaries WHERE freeze_id=$1', [
-            frozen.freezeId,
-          ])
+          await db.pool.query(
+            "SELECT id FROM conversation_compactions WHERE kind='summary' AND freeze_id=$1",
+            [frozen.freezeId],
+          )
         ).rowCount,
       ).toBe(0);
     }

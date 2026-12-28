@@ -92,8 +92,9 @@ async function validateContextAgainstAdmission(
   if (summary) {
     const stored = (
       await client.query<{ text: string; revision: string; run_id: string }>(
-        `SELECT s.summary_text AS text,s.revision::text,f.run_id FROM compact_summaries s
-       JOIN compact_freezes f ON f.id=s.freeze_id WHERE s.id=$1 AND s.owner_id=$2 AND s.conversation_id=$3`,
+        `SELECT payload->>'summary_text' AS text, revision::text, run_id
+           FROM conversation_compactions
+          WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND kind='summary'`,
         [summary.id, binding.ownerId, binding.conversationId],
       )
     ).rows[0];
@@ -113,17 +114,16 @@ async function validateContextAgainstAdmission(
           published: boolean;
         }>(
           `WITH RECURSIVE chain AS (
-           SELECT s.id,s.previous_summary_id,f.run_id,ARRAY[s.id] AS visited,1 AS depth
-           FROM compact_summaries s JOIN compact_freezes f ON f.id=s.freeze_id
-           WHERE s.id=$1 AND s.owner_id=$2 AND s.conversation_id=$3
+           SELECT s.id,s.previous_summary_id,s.run_id,ARRAY[s.id] AS visited,1 AS depth
+           FROM conversation_compactions s
+           WHERE s.id=$1 AND s.owner_id=$2 AND s.conversation_id=$3 AND s.kind='summary'
            UNION ALL
-           SELECT s.id,s.previous_summary_id,f.run_id,c.visited||s.id,c.depth+1
-           FROM chain c JOIN compact_summaries s ON s.id=c.previous_summary_id
-           JOIN compact_freezes f ON f.id=s.freeze_id
+           SELECT s.id,s.previous_summary_id,s.run_id,c.visited||s.id,c.depth+1
+           FROM chain c JOIN conversation_compactions s ON s.id=c.previous_summary_id AND s.kind='summary'
            WHERE s.owner_id=$2 AND s.conversation_id=$3 AND s.id IS DISTINCT FROM $4::uuid
              AND NOT s.id=ANY(c.visited) AND c.depth<4096
          ) SELECT c.id,c.previous_summary_id,c.run_id,
-           EXISTS(SELECT 1 FROM compact_operations o WHERE o.summary_id=c.id AND o.status='published'
+           EXISTS(SELECT 1 FROM conversation_compactions o WHERE o.kind='operation' AND o.summary_id=c.id AND o.status='published'
              AND o.owner_id=$2 AND o.conversation_id=$3 AND o.run_id=$5) AS published
            FROM chain c ORDER BY c.depth`,
           [
@@ -142,12 +142,13 @@ async function validateContextAgainstAdmission(
       )
         throw stateConflict('snapshot summary chain conflict');
     }
-    const ids = (
-      await client.query<{ message_id: string }>(
-        'SELECT message_id FROM compact_summary_sources WHERE summary_id=$1 ORDER BY position',
-        [summary.id],
-      )
-    ).rows.map((row) => row.message_id);
+    const ids =
+      (
+        await client.query<{ covered_message_ids: string[] }>(
+          "SELECT covered_message_ids FROM conversation_compactions WHERE id=$1 AND kind='summary'",
+          [summary.id],
+        )
+      ).rows[0]?.covered_message_ids ?? [];
     if (
       ids.length !== summary.message_ids.length ||
       ids.some((id, i) => id !== summary.message_ids[i])
@@ -191,11 +192,17 @@ export async function readConsumedCompactContinuation(
       summary_id: string | null;
     }>(
       `SELECT p.id AS pause_id,p.attempt_id AS pause_attempt_id,p.snapshot AS pause_snapshot,
-             p.purpose,c.snapshot,c.context,o.status,o.call_started,o.usage_recorded,
-             o.usage_tokens::text,o.summary_id
+             p.purpose,
+             o.payload->'continuation_snapshot' AS snapshot,
+             o.payload->'continuation_context' AS context,
+             o.status,
+             COALESCE((o.payload->>'call_started')::boolean,false) AS call_started,
+             COALESCE((o.payload->>'usage_recorded')::boolean,false) AS usage_recorded,
+             o.payload->>'usage_tokens' AS usage_tokens,
+             o.summary_id
       FROM idempotency_keys r JOIN harness_pauses p ON p.id=(r.payload->>'pause_id')::uuid
-      JOIN compact_operations o ON o.pause_id=p.id
-      JOIN compact_continuations c ON c.pause_id=p.id AND c.attempt_id=(r.payload->>'attempt_id')::uuid
+      JOIN conversation_compactions o ON o.kind='operation' AND o.pause_id=p.id
+        AND o.continuation_attempt_id=(r.payload->>'attempt_id')::uuid
       WHERE r.scope='harness_pause_resume' AND (r.payload->>'attempt_id')=$1::text AND r.owner_id=$2
         AND (r.payload->>'run_id')=($3::uuid)::text AND (r.payload->>'source')='runtime'
         AND p.owner_id=$2 AND p.conversation_id=$4 AND p.run_id=$3 AND p.state='consumed'`,
@@ -278,8 +285,12 @@ export async function readCompactContinuation(
       usage_tokens: string | null;
       candidate_status: string;
     }>(
-      `SELECT p.snapshot,p.purpose,o.status,o.summary_id,o.call_started,o.usage_recorded,o.usage_tokens::text,o.candidate_status
-       FROM harness_pauses p JOIN compact_operations o ON o.pause_id=p.id
+      `SELECT p.snapshot,p.purpose,o.status,o.summary_id,
+              COALESCE((o.payload->>'call_started')::boolean,false) AS call_started,
+              COALESCE((o.payload->>'usage_recorded')::boolean,false) AS usage_recorded,
+              o.payload->>'usage_tokens' AS usage_tokens,
+              o.payload->>'candidate_status' AS candidate_status
+       FROM harness_pauses p JOIN conversation_compactions o ON o.kind='operation' AND o.pause_id=p.id
        WHERE p.id=$1 AND p.owner_id=$2 AND p.conversation_id=$3 AND p.run_id=$4 AND p.attempt_id=$5
        FOR UPDATE OF o`,
       [binding.pauseId, binding.ownerId, binding.conversationId, binding.runId, binding.attemptId],
@@ -323,19 +334,21 @@ export async function readCompactContinuation(
   if (row.status === 'published') {
     if (!row.summary_id) throw stateConflict('published compact summary missing');
     const summary = (
-      await client.query<{ id: string; revision: string; text: string }>(
-        `SELECT id,revision::text,summary_text AS text FROM compact_summaries
-       WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND freeze_id=(SELECT freeze_id FROM compact_operations WHERE pause_id=$4)`,
+      await client.query<{
+        id: string;
+        revision: string;
+        text: string;
+        covered_message_ids: string[];
+      }>(
+        `SELECT id, revision::text, payload->>'summary_text' AS text, covered_message_ids
+           FROM conversation_compactions
+          WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND kind='summary'
+            AND freeze_id=(SELECT freeze_id FROM conversation_compactions WHERE kind='operation' AND pause_id=$4)`,
         [row.summary_id, binding.ownerId, binding.conversationId, binding.pauseId],
       )
     ).rows[0];
     if (!summary) throw stateConflict('published compact summary unavailable');
-    const ids = (
-      await client.query<{ message_id: string }>(
-        'SELECT message_id FROM compact_summary_sources WHERE summary_id=$1 ORDER BY position',
-        [summary.id],
-      )
-    ).rows.map((source) => source.message_id);
+    const ids = summary.covered_message_ids ?? [];
     await validateCompactSources(client, {
       ownerId: binding.ownerId,
       conversationId: binding.conversationId,

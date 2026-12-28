@@ -66,7 +66,7 @@ export async function executeCompact(input: {
       const row = (
         await withOwnerRead(pool, binding.ownerId, (client) =>
           client.query<{ status: string }>(
-            'SELECT status FROM compact_operations WHERE pause_id=$1 AND owner_id=$2',
+            "SELECT status FROM conversation_compactions WHERE kind='operation' AND pause_id=$1 AND owner_id=$2",
             [binding.pauseId, binding.ownerId],
           ),
         )
@@ -118,7 +118,7 @@ export async function executeCompact(input: {
   const operation = (
     await withOwnerRead(pool, binding.ownerId, (client) =>
       client.query<{ call_started: boolean }>(
-        'SELECT call_started FROM compact_operations WHERE pause_id=$1 AND owner_id=$2',
+        "SELECT COALESCE((payload->>'call_started')::boolean,false) AS call_started FROM conversation_compactions WHERE kind='operation' AND pause_id=$1 AND owner_id=$2",
         [binding.pauseId, binding.ownerId],
       ),
     )
@@ -198,7 +198,7 @@ export async function executeCompact(input: {
       const row = (
         await withOwnerRead(pool, binding.ownerId, (client) =>
           client.query<{ candidate_status: string }>(
-            'SELECT candidate_status FROM compact_operations WHERE pause_id=$1 AND owner_id=$2',
+            "SELECT payload->>'candidate_status' AS candidate_status FROM conversation_compactions WHERE kind='operation' AND pause_id=$1 AND owner_id=$2",
             [binding.pauseId, binding.ownerId],
           ),
         )

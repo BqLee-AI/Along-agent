@@ -82,9 +82,9 @@ interface Fixture {
         [pauseId, ownerId, conversationId, runId, attemptId, randomUUID()],
       );
       await client.query(
-        `INSERT INTO compact_operations(pause_id,owner_id,conversation_id,run_id,attempt_id,status)
-        VALUES($1,$2,$3,$4,$5,'pending')`,
-        [pauseId, ownerId, conversationId, runId, attemptId],
+        `INSERT INTO conversation_compactions(owner_id,conversation_id,kind,run_id,attempt_id,pause_id,status,payload)
+        VALUES($1,$2,'operation',$3,$4,$5,'pending','{"call_started":false,"usage_recorded":false,"candidate_status":"pending","candidate_saved_count":0,"candidate_failed_count":0}'::jsonb)`,
+        [ownerId, conversationId, runId, attemptId, pauseId],
       );
       await client.query(
         `INSERT INTO model_providers(id,owner_id,name,current_version_id) VALUES($1,$2,'provider',$3)`,
@@ -198,8 +198,10 @@ interface Fixture {
     if (result.status !== 'published') throw new Error('summary not published');
     const op = (
       await db.pool.query(
-        `SELECT status,call_started,usage_recorded,usage_tokens::text,candidate_status,candidate_saved_count,candidate_failed_count
-      FROM compact_operations WHERE pause_id=$1`,
+        `SELECT status,(payload->>'call_started')::boolean AS call_started,(payload->>'usage_recorded')::boolean AS usage_recorded,
+        payload->>'usage_tokens' AS usage_tokens,payload->>'candidate_status' AS candidate_status,
+        (payload->>'candidate_saved_count')::int AS candidate_saved_count,(payload->>'candidate_failed_count')::int AS candidate_failed_count
+      FROM conversation_compactions WHERE kind='operation' AND pause_id=$1`,
         [f.binding.pauseId],
       )
     ).rows[0];
@@ -225,14 +227,15 @@ interface Fixture {
     });
     expect(
       (
-        await db.pool.query('SELECT id FROM compact_summaries WHERE owner_id=$1', [
-          f.binding.ownerId,
-        ])
+        await db.pool.query(
+          "SELECT id FROM conversation_compactions WHERE kind='summary' AND owner_id=$1",
+          [f.binding.ownerId],
+        )
       ).rowCount,
     ).toBe(1);
     const op = (
       await db.pool.query(
-        `SELECT usage_recorded,usage_tokens::text,candidate_status FROM compact_operations WHERE pause_id=$1`,
+        `SELECT (payload->>'usage_recorded')::boolean AS usage_recorded,payload->>'usage_tokens' AS usage_tokens,payload->>'candidate_status' AS candidate_status FROM conversation_compactions WHERE kind='operation' AND pause_id=$1`,
         [f.binding.pauseId],
       )
     ).rows[0];
@@ -260,7 +263,7 @@ interface Fixture {
         expect(result.usage).toEqual(usage === null ? null : { total_tokens: usage });
         const accounting = (
           await db.pool.query(
-            'SELECT usage_recorded,usage_tokens::text FROM compact_operations WHERE pause_id=$1',
+            "SELECT (payload->>'usage_recorded')::boolean AS usage_recorded,payload->>'usage_tokens' AS usage_tokens FROM conversation_compactions WHERE kind='operation' AND pause_id=$1",
             [f.binding.pauseId],
           )
         ).rows[0];
@@ -273,14 +276,15 @@ interface Fixture {
       expect(await executeCompact(input)).toEqual({ status: 'failed', code });
       expect(
         (
-          await db.pool.query('SELECT id FROM compact_summaries WHERE owner_id=$1', [
-            f.binding.ownerId,
-          ])
+          await db.pool.query(
+            "SELECT id FROM conversation_compactions WHERE kind='summary' AND owner_id=$1",
+            [f.binding.ownerId],
+          )
         ).rowCount,
       ).toBe(0);
       const operation = (
         await db.pool.query(
-          'SELECT status,error_code,usage_recorded,usage_tokens::text FROM compact_operations WHERE pause_id=$1',
+          "SELECT status,payload->>'error_code' AS error_code,(payload->>'usage_recorded')::boolean AS usage_recorded,payload->>'usage_tokens' AS usage_tokens FROM conversation_compactions WHERE kind='operation' AND pause_id=$1",
           [f.binding.pauseId],
         )
       ).rows[0];
@@ -306,15 +310,16 @@ interface Fixture {
     });
     expect(
       (
-        await db.pool.query('SELECT id FROM compact_summaries WHERE owner_id=$1', [
-          f.binding.ownerId,
-        ])
+        await db.pool.query(
+          "SELECT id FROM conversation_compactions WHERE kind='summary' AND owner_id=$1",
+          [f.binding.ownerId],
+        )
       ).rowCount,
     ).toBe(0);
     expect(
       (
         await db.pool.query(
-          'SELECT status,usage_recorded,usage_tokens::text FROM compact_operations WHERE pause_id=$1',
+          "SELECT status,(payload->>'usage_recorded')::boolean AS usage_recorded,payload->>'usage_tokens' AS usage_tokens FROM conversation_compactions WHERE kind='operation' AND pause_id=$1",
           [f.binding.pauseId],
         )
       ).rows[0],
@@ -382,15 +387,16 @@ interface Fixture {
     });
     expect(
       (
-        await db.pool.query('SELECT id FROM compact_summaries WHERE owner_id=$1', [
-          f.binding.ownerId,
-        ])
+        await db.pool.query(
+          "SELECT id FROM conversation_compactions WHERE kind='summary' AND owner_id=$1",
+          [f.binding.ownerId],
+        )
       ).rowCount,
     ).toBe(1);
     expect(
       (
         await db.pool.query(
-          'SELECT status,candidate_status,usage_tokens::text FROM compact_operations WHERE pause_id=$1',
+          "SELECT status,payload->>'candidate_status' AS candidate_status,payload->>'usage_tokens' AS usage_tokens FROM conversation_compactions WHERE kind='operation' AND pause_id=$1",
           [f.binding.pauseId],
         )
       ).rows[0],

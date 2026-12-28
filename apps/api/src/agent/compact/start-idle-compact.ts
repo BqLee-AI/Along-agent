@@ -212,7 +212,9 @@ export async function startIdleCompact(
           [admitted.context!.attemptId],
         );
         await client.query(
-          "UPDATE compact_operations SET status='failed',error_code='HARNESS_UNAVAILABLE',updated_at=now() WHERE owner_id=$1 AND run_id=$2 AND status='pending'",
+          `UPDATE conversation_compactions
+              SET status='failed', payload = payload || '{"error_code":"HARNESS_UNAVAILABLE"}'::jsonb, updated_at=now()
+            WHERE kind='operation' AND owner_id=$1 AND run_id=$2 AND status='pending'`,
           [ownerId, runId],
         );
         await commitTerminal(

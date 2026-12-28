@@ -67,9 +67,9 @@ const frozenContextSchema = z
 
 async function readCompactHead(client: PoolClient, ownerId: string, conversationId: string) {
   const { rows } = await client.query<{ id: string; revision: string; text: string }>(
-    `SELECT s.id,h.revision::text,s.summary_text AS text FROM compact_heads h
-     JOIN compact_summaries s ON s.id=h.summary_id AND s.owner_id=h.owner_id AND s.conversation_id=h.conversation_id
-     WHERE h.owner_id=$1 AND h.conversation_id=$2`,
+    `SELECT id, revision::text, payload->>'summary_text' AS text
+       FROM conversation_compactions
+      WHERE owner_id=$1 AND conversation_id=$2 AND kind='summary' AND is_head`,
     [ownerId, conversationId],
   );
   return rows[0];
@@ -97,9 +97,9 @@ export async function freezeCompact(
   const modelId = await lockCompactAuthority(client, binding, guard, args.messageIds);
   const snapshot = (
     await client.query<{ context: unknown; input_message_id: string | null }>(
-      `SELECT f.context,f.input_message_id FROM r3_context_freezes f
+      `SELECT f.payload AS context, f.input_message_id FROM conversation_compactions f
      JOIN agent_runs r ON r.id=f.run_id AND r.owner_id=f.owner_id AND r.conversation_id=f.conversation_id AND r.input_message_id IS NOT DISTINCT FROM f.input_message_id
-     WHERE f.run_id=$1 AND f.owner_id=$2 AND f.conversation_id=$3`,
+     WHERE f.kind='context_freeze' AND f.run_id=$1 AND f.owner_id=$2 AND f.conversation_id=$3`,
       [binding.runId, binding.ownerId, binding.conversationId],
     )
   ).rows[0];
@@ -139,9 +139,8 @@ export async function freezeCompact(
       throw stateConflict('compact predecessor changed since admission');
     const step: { previous_summary_id: string | null; run_id: string } | undefined = (
       await client.query<{ previous_summary_id: string | null; run_id: string }>(
-        `SELECT s.previous_summary_id,f.run_id FROM compact_summaries s
-       JOIN compact_freezes f ON f.id=s.freeze_id
-       WHERE s.id=$1 AND s.owner_id=$2 AND s.conversation_id=$3`,
+        `SELECT previous_summary_id, run_id FROM conversation_compactions
+         WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND kind='summary'`,
         [ancestor, binding.ownerId, binding.conversationId],
       )
     ).rows[0];
@@ -206,9 +205,14 @@ export async function freezeCompact(
   )
     throw stateConflict('compact frozen source changed');
   const freezeId = randomUUID();
+  const freezeSources: StoredSource[] = messages.map((row) => ({
+    id: row.id,
+    source_hash: sourceHash(row.role, row.text),
+  }));
   await client.query(
-    `INSERT INTO compact_freezes(id,owner_id,conversation_id,run_id,attempt_id,pause_id,previous_summary_id,previous_revision,model_id,prompt_revision)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    `INSERT INTO conversation_compactions(
+       id,owner_id,conversation_id,kind,run_id,attempt_id,pause_id,previous_summary_id,revision,payload
+     ) VALUES($1,$2,$3,'freeze',$4,$5,$6,$7,$8,$9::jsonb)`,
     [
       freezeId,
       binding.ownerId,
@@ -218,16 +222,13 @@ export async function freezeCompact(
       binding.pauseId,
       head?.id ?? null,
       head?.revision ?? '0',
-      modelId,
-      args.promptRevision,
+      JSON.stringify({
+        model_id: modelId,
+        prompt_revision: args.promptRevision,
+        sources: freezeSources,
+      }),
     ],
   );
-  for (const [position, row] of messages.entries()) {
-    await client.query(
-      `INSERT INTO compact_freeze_sources(freeze_id,position,message_id,source_hash) VALUES($1,$2,$3,$4)`,
-      [freezeId, position, row.id, sourceHash(row.role, row.text)],
-    );
-  }
   const closure = new Set([...previousIds, ...args.messageIds]);
   return {
     freezeId,
@@ -261,9 +262,13 @@ export async function publishCompact(
       previous_summary_id: string | null;
       previous_revision: string;
       model_id: string;
+      sources: StoredSource[];
     }>(
-      `SELECT previous_summary_id,previous_revision::text,model_id FROM compact_freezes
-      WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND run_id=$4 AND attempt_id=$5 AND pause_id=$6`,
+      `SELECT previous_summary_id, revision::text AS previous_revision,
+              payload->>'model_id' AS model_id, payload->'sources' AS sources
+         FROM conversation_compactions
+        WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND kind='freeze'
+          AND run_id=$4 AND attempt_id=$5 AND pause_id=$6`,
       [
         args.freezeId,
         binding.ownerId,
@@ -277,7 +282,8 @@ export async function publishCompact(
   if (!freeze || freeze.model_id !== modelId) throw stateConflict('compact freeze unavailable');
   const head = (
     await client.query<{ summary_id: string; revision: string }>(
-      `SELECT summary_id,revision::text FROM compact_heads WHERE owner_id=$1 AND conversation_id=$2`,
+      `SELECT id AS summary_id, revision::text FROM conversation_compactions
+        WHERE owner_id=$1 AND conversation_id=$2 AND kind='summary' AND is_head`,
       [binding.ownerId, binding.conversationId],
     )
   ).rows[0];
@@ -289,22 +295,16 @@ export async function publishCompact(
   const previous = head
     ? await readSummarySources(client, binding.ownerId, binding.conversationId, head.summary_id)
     : [];
-  const fresh = (
-    await client.query<StoredSource>(
-      `SELECT f.message_id AS id,f.source_hash FROM compact_freeze_sources f
-      WHERE f.freeze_id=$1 ORDER BY f.position`,
-      [args.freezeId],
-    )
-  ).rows;
+  const fresh = Array.isArray(freeze.sources) ? freeze.sources : [];
   if (!fresh.length) throw stateConflict('compact freeze has no sources');
   await validateStoredSources(client, binding.ownerId, binding.conversationId, fresh);
   const sources = [...previous, ...fresh];
   const byId = new Map(sources.map((row) => [row.id, row]));
   const storedManifest = (
     await client.query<{ message_ids: unknown }>(
-      `SELECT f.context->'manifest'->'message_ids' AS message_ids FROM r3_context_freezes f
+      `SELECT f.payload->'manifest'->'message_ids' AS message_ids FROM conversation_compactions f
      JOIN agent_runs r ON r.id=f.run_id AND r.owner_id=f.owner_id AND r.conversation_id=f.conversation_id AND r.input_message_id IS NOT DISTINCT FROM f.input_message_id
-     WHERE f.run_id=$1 AND f.owner_id=$2 AND f.conversation_id=$3`,
+     WHERE f.kind='context_freeze' AND f.run_id=$1 AND f.owner_id=$2 AND f.conversation_id=$3`,
       [binding.runId, binding.ownerId, binding.conversationId],
     )
   ).rows[0];
@@ -327,28 +327,28 @@ export async function publishCompact(
     throw stateConflict('compact coverage mismatch');
   const summaryId = randomUUID();
   const revision = (BigInt(freeze.previous_revision) + 1n).toString();
+  if (head) {
+    await client.query(
+      `UPDATE conversation_compactions SET is_head=false, updated_at=now()
+        WHERE id=$1 AND owner_id=$2 AND kind='summary' AND is_head`,
+      [head.summary_id, binding.ownerId],
+    );
+  }
   await client.query(
-    `INSERT INTO compact_summaries(id,freeze_id,owner_id,conversation_id,previous_summary_id,revision,summary_text)
-    VALUES($1,$2,$3,$4,$5,$6,$7)`,
+    `INSERT INTO conversation_compactions(
+       id,owner_id,conversation_id,kind,run_id,freeze_id,previous_summary_id,revision,is_head,covered_message_ids,payload
+     ) VALUES($1,$2,$3,'summary',$4,$5,$6,$7,true,$8::uuid[],$9::jsonb)`,
     [
       summaryId,
-      args.freezeId,
       binding.ownerId,
       binding.conversationId,
+      binding.runId,
+      args.freezeId,
       freeze.previous_summary_id,
       revision,
-      args.text,
+      all.map((row) => row.id),
+      JSON.stringify({ summary_text: args.text, sources: all }),
     ],
-  );
-  for (const [position, row] of all.entries())
-    await client.query(
-      `INSERT INTO compact_summary_sources(summary_id,position,message_id,source_hash) VALUES($1,$2,$3,$4)`,
-      [summaryId, position, row.id, row.source_hash],
-    );
-  await client.query(
-    `INSERT INTO compact_heads(conversation_id,owner_id,summary_id,revision) VALUES($1,$2,$3,$4)
-    ON CONFLICT(conversation_id) DO UPDATE SET summary_id=EXCLUDED.summary_id,revision=EXCLUDED.revision`,
-    [binding.conversationId, binding.ownerId, summaryId, revision],
   );
   return { summaryId, revision };
 }
@@ -373,9 +373,9 @@ export async function readCompactView(
   const messages = await client.query<{ id: string }>(
     `SELECT m.id FROM messages m WHERE m.owner_id=$1 AND m.conversation_id=$2 AND m.role IN ('user','assistant')
      AND m.source_run_id IS NULL
-     AND NOT EXISTS (SELECT 1 FROM compact_summary_sources s WHERE s.summary_id=$3 AND s.message_id=m.id)
+     AND NOT (m.id = ANY($3::uuid[]))
      ORDER BY m.created_at,m.id LIMIT 4097`,
-    [ownerId, conversationId, head?.id ?? null],
+    [ownerId, conversationId, sources.map((source) => source.id)],
   );
   if (messages.rows.length > 4096)
     throw stateConflict('compact view exceeds bounded representation');

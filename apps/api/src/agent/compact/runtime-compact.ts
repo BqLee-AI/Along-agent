@@ -171,8 +171,11 @@ export async function getCompactReceipt(
         candidate_status: string;
         candidate_error_code: string | null;
       }>(
-        `SELECT p.state,o.status,o.error_code,o.candidate_status,o.candidate_error_code
-      FROM harness_pauses p JOIN compact_operations o ON o.pause_id=p.id
+        `SELECT p.state,o.status,
+                o.payload->>'error_code' AS error_code,
+                o.payload->>'candidate_status' AS candidate_status,
+                o.payload->>'candidate_error_code' AS candidate_error_code
+      FROM harness_pauses p JOIN conversation_compactions o ON o.kind='operation' AND o.pause_id=p.id
       WHERE p.id=$1 AND p.owner_id=$2 AND p.conversation_id=$3 AND p.run_id=$4
         AND p.reason='runtime' AND p.purpose='manual_compact'`,
         [pauseId, ownerId, conversationId, runId],
@@ -307,7 +310,11 @@ export async function continueRuntimeCompact(
         restored.context,
       );
       await client.query(
-        `INSERT INTO compact_continuations(pause_id,attempt_id,snapshot,context) VALUES($1,$2,$3::jsonb,$4::jsonb)`,
+        `UPDATE conversation_compactions
+            SET continuation_attempt_id=$2,
+                payload = payload || jsonb_build_object('continuation_snapshot', $3::jsonb, 'continuation_context', $4::jsonb),
+                updated_at=now()
+          WHERE kind='operation' AND pause_id=$1`,
         [pauseId, attemptId, storedSnapshot, storedContext],
       );
       await activatePauseSuccessor(client, pauseId, runId);
@@ -359,7 +366,8 @@ async function executeRuntimeCompactWork(
       return null;
     const row = (
       await client.query<{ id: string; snapshot: unknown; purpose: string }>(
-        `SELECT p.id,p.snapshot,p.purpose FROM harness_pauses p JOIN compact_operations o ON o.pause_id=p.id
+        `SELECT p.id,p.snapshot,p.purpose FROM harness_pauses p
+         JOIN conversation_compactions o ON o.kind='operation' AND o.pause_id=p.id
        WHERE p.owner_id=$1 AND p.conversation_id=$2 AND p.run_id=$3 AND p.attempt_id=$4
          AND p.state='paused' AND p.reason='runtime' AND o.status='pending'`,
         [context.ownerId, context.conversationId, context.runId, context.attemptId],
@@ -420,11 +428,13 @@ async function executeRuntimeCompactWork(
         usage_recorded: boolean;
         usage_tokens: string | null;
       }>(
-        `SELECT p.snapshot,h.summary_id AS head,
-          EXISTS(SELECT 1 FROM compact_summaries s WHERE s.id=h.summary_id AND s.freeze_id=o.freeze_id) AS own_head,
-          o.usage_recorded,o.usage_tokens::text
-        FROM harness_pauses p JOIN compact_operations o ON o.pause_id=p.id
-        LEFT JOIN compact_heads h ON h.owner_id=p.owner_id AND h.conversation_id=p.conversation_id
+        `SELECT p.snapshot,h.id AS head,
+          (h.id IS NOT NULL AND h.freeze_id=o.freeze_id) AS own_head,
+          COALESCE((o.payload->>'usage_recorded')::boolean,false) AS usage_recorded,
+          o.payload->>'usage_tokens' AS usage_tokens
+        FROM harness_pauses p JOIN conversation_compactions o ON o.kind='operation' AND o.pause_id=p.id
+        LEFT JOIN conversation_compactions h
+          ON h.owner_id=p.owner_id AND h.conversation_id=p.conversation_id AND h.kind='summary' AND h.is_head
         WHERE p.id=$1 AND p.owner_id=$2 AND p.run_id=$3 AND p.attempt_id=$4 AND p.conversation_id=$5`,
         [pauseId, context.ownerId, context.runId, context.attemptId, context.conversationId],
       )
@@ -531,7 +541,7 @@ async function executeRuntimeCompactWork(
           const revision = (
             await withOwnerRead(pool, context.ownerId, (client) =>
               client.query<{ revision: string }>(
-                'SELECT (previous_revision+1)::text AS revision FROM compact_freezes WHERE id=$1 AND owner_id=$2',
+                "SELECT (revision+1)::text AS revision FROM conversation_compactions WHERE id=$1 AND owner_id=$2 AND kind='freeze'",
                 [frozen.freezeId, context.ownerId],
               ),
             )
@@ -682,7 +692,10 @@ async function executeRuntimeCompactWork(
     await withOwnerTransaction(pool, context.ownerId, async (client) => {
       const operation = (
         await client.query<{ status: string; call_started: boolean; usage_recorded: boolean }>(
-          `SELECT status,call_started,usage_recorded FROM compact_operations WHERE pause_id=$1 AND owner_id=$2`,
+          `SELECT status,
+                  COALESCE((payload->>'call_started')::boolean,false) AS call_started,
+                  COALESCE((payload->>'usage_recorded')::boolean,false) AS usage_recorded
+             FROM conversation_compactions WHERE kind='operation' AND pause_id=$1 AND owner_id=$2`,
           [pauseId, context.ownerId],
         )
       ).rows[0];
@@ -742,7 +755,8 @@ async function executeRuntimeCompactWork(
           if (locked.run.status !== 'paused') return;
           const failed = (
             await client.query<{ error_code: string | null }>(
-              `SELECT error_code FROM compact_operations WHERE pause_id=$1 AND owner_id=$2 AND status='failed'`,
+              `SELECT payload->>'error_code' AS error_code FROM conversation_compactions
+                WHERE kind='operation' AND pause_id=$1 AND owner_id=$2 AND status='failed'`,
               [pauseId, context.ownerId],
             )
           ).rows[0];

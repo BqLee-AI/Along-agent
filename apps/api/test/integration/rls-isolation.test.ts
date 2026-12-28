@@ -141,8 +141,6 @@ async function expectMigrationCoverage(pool: Pool, schema: string): Promise<void
     indexes.map((index) => `${index.table_name}.${index.column_name}`),
   );
   for (const link of [
-    'compact_freeze_sources.message_id',
-    'compact_summary_sources.message_id',
     'agent_followup_results.read_invocation_id',
     'browser_use_actions.run_id',
     'browser_use_approvals.checkpoint_id',

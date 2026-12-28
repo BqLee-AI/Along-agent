@@ -358,15 +358,15 @@ suite('native server-owned compact over HTTP', () => {
       if (!state.ready) {
         const facts = await db.pool.query(
           `SELECT r.status AS run_status,r.frozen_context,a.status AS attempt_status,
-          p.state AS pause_state,p.snapshot,o.status AS operation_status,o.call_started,o.freeze_id
-          FROM compact_operations o JOIN harness_pauses p ON p.id=o.pause_id
+          p.state AS pause_state,p.snapshot,o.status AS operation_status,(o.payload->>'call_started')::boolean AS call_started,o.freeze_id
+          FROM conversation_compactions o JOIN harness_pauses p ON p.id=o.pause_id
           JOIN run_attempts a ON a.id=o.attempt_id JOIN agent_runs r ON r.id=o.run_id
-          WHERE o.pause_id=$1`,
+          WHERE o.kind='operation' AND o.pause_id=$1`,
           [pauseId],
         );
         const terminal = await db.pool.query(
           `SELECT c.kind,c.payload FROM run_checkpoints c
-          JOIN run_attempts a ON a.id=c.attempt_id WHERE a.run_id=(SELECT run_id FROM compact_operations WHERE pause_id=$1)
+          JOIN run_attempts a ON a.id=c.attempt_id WHERE a.run_id=(SELECT run_id FROM conversation_compactions WHERE kind='operation' AND pause_id=$1)
           ORDER BY c.created_at`,
           [pauseId],
         );
@@ -510,7 +510,7 @@ suite('native server-owned compact over HTTP', () => {
               (
                 await db.pool.query<{ state: string; status: string }>(
                   `SELECT p.state,o.status FROM harness_pauses p
-                   JOIN compact_operations o ON o.pause_id=p.id
+                   JOIN conversation_compactions o ON o.pause_id=p.id AND o.kind='operation'
                    WHERE p.run_id=$1 AND p.purpose='automatic_compact'`,
                   [runId],
                 )
@@ -619,9 +619,8 @@ suite('native server-owned compact over HTTP', () => {
         candidate_error_code: 'COMPACT_INVALID_CANDIDATES',
       });
       const source = await db.pool.query(
-        `SELECT s.message_id FROM compact_summary_sources s
-        JOIN compact_summaries c ON c.id=s.summary_id
-        WHERE c.owner_id=$1 AND c.conversation_id=$2`,
+        `SELECT unnest(c.covered_message_ids) AS message_id FROM conversation_compactions c
+        WHERE c.kind='summary' AND c.owner_id=$1 AND c.conversation_id=$2`,
         [f.owner.userId, f.conversationId],
       );
       expect(source.rows).toContainEqual({ message_id: f.sourceId });
@@ -712,9 +711,10 @@ suite('native server-owned compact over HTTP', () => {
         );
         expect(final.status).toBe('continued');
         const continuation = (
-          await db.pool.query('SELECT snapshot FROM compact_continuations WHERE pause_id=$1', [
-            receipt.pause_id,
-          ])
+          await db.pool.query(
+            "SELECT payload->'continuation_snapshot' AS snapshot FROM conversation_compactions WHERE kind='operation' AND pause_id=$1 AND continuation_attempt_id IS NOT NULL",
+            [receipt.pause_id],
+          )
         ).rows[0].snapshot;
         expect(continuation.native_state.pending_model).toEqual(paused.native_state.pending_model);
         expect(continuation.usage).toEqual({
@@ -894,7 +894,7 @@ suite('native server-owned compact over HTTP', () => {
           async () =>
             (
               await db.pool.query<{ usage_recorded: boolean; usage_tokens: string | null }>(
-                'SELECT usage_recorded,usage_tokens::text FROM compact_operations WHERE pause_id=$1',
+                "SELECT (payload->>'usage_recorded')::boolean AS usage_recorded,payload->>'usage_tokens' AS usage_tokens FROM conversation_compactions WHERE kind='operation' AND pause_id=$1",
                 [first.pause_id],
               )
             ).rows[0],
@@ -905,8 +905,7 @@ suite('native server-owned compact over HTTP', () => {
           await f.receipt(await f.get(`${firstPath}/compacts/${first.pause_id}`)),
         ).toMatchObject({ status: 'cancelled' });
         const published = await db.pool.query(
-          `SELECT s.id FROM compact_summaries s JOIN compact_freezes f ON f.id=s.freeze_id
-           WHERE f.run_id=$1`,
+          `SELECT id FROM conversation_compactions WHERE kind='summary' AND run_id=$1`,
           [first.run_id],
         );
         expect(published.rowCount).toBe(0);
@@ -972,23 +971,23 @@ suite('native server-owned compact over HTTP', () => {
           expect(final.status).toBe('failed');
           expect(final.error_code).toBeTruthy();
           const usage = await db.pool.query(
-            'SELECT usage_recorded,usage_tokens FROM compact_operations WHERE pause_id=$1',
+            "SELECT (payload->>'usage_recorded')::boolean AS usage_recorded,(payload->>'usage_tokens')::bigint AS usage_tokens FROM conversation_compactions WHERE kind='operation' AND pause_id=$1",
             [first.pause_id],
           );
           expect(usage.rows).toEqual([{ usage_recorded: true, usage_tokens: null }]);
           expect(
             (
-              await db.pool.query('SELECT id FROM compact_summaries WHERE owner_id=$1', [
-                f.owner.userId,
-              ])
+              await db.pool.query(
+                "SELECT id FROM conversation_compactions WHERE kind='summary' AND owner_id=$1",
+                [f.owner.userId],
+              )
             ).rowCount,
           ).toBe(0);
         }
         if (mode === 'idle' || mode === 'idle-limited') {
           const source = await db.pool.query(
-            `SELECT s.message_id FROM compact_summary_sources s
-            JOIN compact_summaries c ON c.id=s.summary_id
-            WHERE c.owner_id=$1 AND c.conversation_id=$2`,
+            `SELECT unnest(c.covered_message_ids) AS message_id FROM conversation_compactions c
+            WHERE c.kind='summary' AND c.owner_id=$1 AND c.conversation_id=$2`,
             [f.owner.userId, f.conversationId],
           );
           expect(source.rows).toEqual([{ message_id: f.sourceId }]);
