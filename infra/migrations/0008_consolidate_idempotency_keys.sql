@@ -1,5 +1,5 @@
 CREATE TABLE "idempotency_keys" (
-  "owner_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE RESTRICT,
+  "owner_id" uuid NOT NULL,
   "scope" text NOT NULL,
   "idempotency_key" text NOT NULL,
   "request_hash" text,
