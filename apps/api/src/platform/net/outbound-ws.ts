@@ -1,7 +1,8 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { Agent as HttpAgent } from 'node:http';
+import { Agent as HttpsAgent } from 'node:https';
+import { isIP, type LookupFunction } from 'node:net';
 import type { Duplex } from 'node:stream';
-import { isIP } from 'node:net';
-import type { RequestOptions } from 'node:http';
+import { WebSocket, type ClientOptions, type RawData } from 'ws';
 import { isPublicAddress } from '../public-address.js';
 import {
   OutboundError,
@@ -10,16 +11,27 @@ import {
   type OutboundTransport,
 } from './outbound-fetch.js';
 
-const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_WS_FRAME_BYTES = 16 * 1024 * 1024;
 const rawUserinfoPattern = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i;
+
+export interface OutboundWsTransport {
+  resolve: OutboundTransport['resolve'];
+  createConnection?: (options: {
+    protocol: 'ws:' | 'wss:';
+    host: string;
+    port: number;
+    address: string;
+    family: number;
+    servername: string | undefined;
+  }) => Duplex;
+}
 
 export interface OutboundWsConnectOptions {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   timeoutMs?: number;
   policy?: OutboundAddressPolicy;
-  transport?: OutboundTransport;
+  transport?: OutboundWsTransport;
 }
 
 export interface OutboundWsClient {
@@ -30,46 +42,24 @@ export interface OutboundWsClient {
   isOpen(): boolean;
 }
 
-/** Encode a single masked client-to-server RFC 6455 frame (opcodes: 0x1 text, 0x8 close, 0xA pong). */
-function encodeMaskedClientFrame(opcode: number, payload: Buffer): Buffer {
-  const len = payload.length;
-  const mask = randomBytes(4);
-  let header: Buffer;
-  if (len < 126) {
-    header = Buffer.allocUnsafe(2 + 4);
-    header[0] = 0x80 | (opcode & 0x0f);
-    header[1] = 0x80 | len;
-    mask.copy(header, 2);
-  } else if (len < 65536) {
-    header = Buffer.allocUnsafe(4 + 4);
-    header[0] = 0x80 | (opcode & 0x0f);
-    header[1] = 0x80 | 126;
-    header.writeUInt16BE(len, 2);
-    mask.copy(header, 4);
-  } else {
-    header = Buffer.allocUnsafe(10 + 4);
-    header[0] = 0x80 | (opcode & 0x0f);
-    header[1] = 0x80 | 127;
-    header.writeBigUInt64BE(BigInt(len), 2);
-    mask.copy(header, 10);
-  }
-  const masked = Buffer.allocUnsafe(len);
-  for (let i = 0; i < len; i++) {
-    masked[i] = payload[i]! ^ mask[i & 3]!;
-  }
-  return Buffer.concat([header, masked]);
+function rawDataToUtf8(data: RawData): string {
+  if (Buffer.isBuffer(data)) return data.toString('utf8');
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
+  return Buffer.from(data).toString('utf8');
 }
 
-function createSocketWsClient(socket: Duplex, initialHead: Buffer): OutboundWsClient {
+function wrapWsClient(
+  ws: WebSocket,
+  pendingMessages: string[],
+): {
+  client: OutboundWsClient;
+  emitText: (text: string) => void;
+  notifyClose: (code: number, reason: string) => void;
+} {
   const messageListeners = new Set<(text: string) => void>();
   const closeListeners = new Set<(info: { code: number; reason: string }) => void>();
-  const pendingMessages: string[] = [];
   let open = true;
   let closedNotified = false;
-  let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
-  let fragmentOpcode: number | null = null;
-  let fragmentChunks: Buffer[] = [];
-  let fragmentBytes = 0;
 
   const notifyClose = (code: number, reason: string) => {
     if (closedNotified) return;
@@ -86,8 +76,7 @@ function createSocketWsClient(socket: Duplex, initialHead: Buffer): OutboundWsCl
     closeListeners.clear();
   };
 
-  const emitText = (payload: Buffer) => {
-    const text = payload.toString('utf8');
+  const emitText = (text: string) => {
     if (messageListeners.size === 0) {
       // Upstream servers (e.g. OpenAI Realtime) may pipeline `session.created` in the same
       // TCP read as `101 Switching Protocols` before the caller attaches `onMessage`.
@@ -103,130 +92,12 @@ function createSocketWsClient(socket: Duplex, initialHead: Buffer): OutboundWsCl
     }
   };
 
-  const processBuffer = () => {
-    while (buffer.length >= 2) {
-      const b0 = buffer[0]!;
-      const b1 = buffer[1]!;
-      const fin = (b0 & 0x80) !== 0;
-      const opcode = b0 & 0x0f;
-      const masked = (b1 & 0x80) !== 0;
-      let payloadLen = b1 & 0x7f;
-      let offset = 2;
-
-      if (payloadLen === 126) {
-        if (buffer.length < 4) return;
-        payloadLen = buffer.readUInt16BE(2);
-        offset = 4;
-      } else if (payloadLen === 127) {
-        if (buffer.length < 10) return;
-        const bigLen = buffer.readBigUInt64BE(2);
-        if (bigLen > BigInt(MAX_WS_FRAME_BYTES)) {
-          socket.destroy();
-          notifyClose(1009, 'message_too_big');
-          return;
-        }
-        payloadLen = Number(bigLen);
-        offset = 10;
-      }
-      if (payloadLen > MAX_WS_FRAME_BYTES) {
-        socket.destroy();
-        notifyClose(1009, 'message_too_big');
-        return;
-      }
-      const maskBytes = masked ? 4 : 0;
-      if (buffer.length < offset + maskBytes + payloadLen) return;
-
-      let payload: Buffer;
-      if (masked) {
-        const maskKey = buffer.subarray(offset, offset + 4);
-        const raw = buffer.subarray(offset + 4, offset + 4 + payloadLen);
-        payload = Buffer.allocUnsafe(payloadLen);
-        for (let i = 0; i < payloadLen; i++) {
-          payload[i] = raw[i]! ^ maskKey[i & 3]!;
-        }
-      } else {
-        payload = Buffer.from(buffer.subarray(offset, offset + payloadLen));
-      }
-      buffer = buffer.subarray(offset + maskBytes + payloadLen);
-
-      if (opcode === 0x8) {
-        const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1000;
-        const reason = payload.length > 2 ? payload.subarray(2).toString('utf8') : '';
-        if (open) {
-          try {
-            socket.write(encodeMaskedClientFrame(0x8, payload.subarray(0, 2)));
-          } catch {
-            // Ignore write errors during peer close.
-          }
-        }
-        socket.end();
-        notifyClose(code, reason);
-        return;
-      }
-      if (opcode === 0x9) {
-        // Ping -> Pong
-        if (open) {
-          try {
-            socket.write(encodeMaskedClientFrame(0xa, payload));
-          } catch {
-            // Ignore write errors.
-          }
-        }
-        continue;
-      }
-      if (opcode === 0xa) {
-        // Pong
-        continue;
-      }
-      if (opcode === 0x1 || opcode === 0x2) {
-        if (fin) {
-          emitText(payload);
-        } else {
-          fragmentOpcode = opcode;
-          fragmentChunks = [payload];
-          fragmentBytes = payload.length;
-        }
-        continue;
-      }
-      if (opcode === 0x0 && fragmentOpcode !== null) {
-        fragmentBytes += payload.length;
-        if (fragmentBytes > MAX_WS_FRAME_BYTES) {
-          socket.destroy();
-          notifyClose(1009, 'message_too_big');
-          return;
-        }
-        fragmentChunks.push(payload);
-        if (fin) {
-          const assembled = Buffer.concat(fragmentChunks);
-          fragmentOpcode = null;
-          fragmentChunks = [];
-          fragmentBytes = 0;
-          emitText(assembled);
-        }
-      }
-    }
-  };
-
-  socket.on('data', (chunk: Buffer) => {
-    buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk]);
-    processBuffer();
-  });
-  socket.on('error', () => {
-    notifyClose(1006, 'socket_error');
-  });
-  socket.on('close', () => {
-    notifyClose(1006, 'socket_closed');
-  });
-
-  if (initialHead.length > 0) {
-    buffer = Buffer.from(initialHead);
-    queueMicrotask(() => processBuffer());
-  }
-
-  return {
+  const client: OutboundWsClient = {
     sendText(text: string) {
-      if (!open) throw new Error('outbound websocket is closed');
-      socket.write(encodeMaskedClientFrame(0x1, Buffer.from(text, 'utf8')));
+      if (!open || ws.readyState !== WebSocket.OPEN) {
+        throw new Error('outbound websocket is closed');
+      }
+      ws.send(text);
     },
     onMessage(listener) {
       messageListeners.add(listener);
@@ -256,22 +127,21 @@ function createSocketWsClient(socket: Duplex, initialHead: Buffer): OutboundWsCl
     close(code = 1000, reason = '') {
       if (!open) return;
       open = false;
-      const reasonBuf = Buffer.from(reason, 'utf8').subarray(0, 123);
-      const body = Buffer.allocUnsafe(2 + reasonBuf.length);
-      body.writeUInt16BE(code, 0);
-      reasonBuf.copy(body, 2);
+      const safeReason = Buffer.from(reason, 'utf8').subarray(0, 123).toString('utf8');
       try {
-        socket.write(encodeMaskedClientFrame(0x8, body));
+        if (ws.readyState === WebSocket.OPEN) ws.close(code, safeReason);
+        else ws.terminate();
       } catch {
-        // Ignore write error while closing.
+        ws.terminate();
       }
-      socket.end();
       notifyClose(code, reason);
     },
     isOpen() {
       return open;
     },
   };
+
+  return { client, emitText, notifyClose };
 }
 
 /**
@@ -286,7 +156,7 @@ export async function connectOutboundWsWithOptions(
   rawUrl: string,
   options: OutboundWsConnectOptions = {},
 ): Promise<OutboundWsClient> {
-  const transport = options.transport ?? productionOutboundTransport;
+  const transport: OutboundWsTransport = options.transport ?? productionOutboundTransport;
   const policy = options.policy;
   const timeoutMs = options.timeoutMs ?? 12_000;
 
@@ -349,11 +219,20 @@ export async function connectOutboundWsWithOptions(
   }
 
   const destination = records[0]!;
-  const wsKey = randomBytes(16).toString('base64');
-  const expectedAccept = createHash('sha1').update(`${wsKey}${WS_GUID}`).digest('base64');
+  const isSecure = wsUrl.protocol === 'wss:';
+  const port = Number(wsUrl.port || (isSecure ? 443 : 80));
 
   return new Promise<OutboundWsClient>((resolve, reject) => {
     let settled = false;
+    let wrapped: ReturnType<typeof wrapWsClient> | null = null;
+    let ws: WebSocket | null = null;
+    const pendingMessages: string[] = [];
+
+    const onAbort = () => {
+      ws?.terminate();
+      finish(new OutboundError('timeout'));
+    };
+
     const finish = (err: Error | null, client?: OutboundWsClient) => {
       if (settled) return;
       settled = true;
@@ -362,68 +241,102 @@ export async function connectOutboundWsWithOptions(
       else resolve(client!);
     };
 
-    const reqOptions: RequestOptions & { autoSelectFamily: boolean } = {
-      method: 'GET',
-      headers: {
-        ...(options.headers ?? {}),
-        Connection: 'Upgrade',
-        Upgrade: 'websocket',
-        'Sec-WebSocket-Key': wsKey,
-        'Sec-WebSocket-Version': '13',
-      },
-      agent: false,
-      autoSelectFamily: false,
-      lookup: (_name, lookupOptions, callback) => {
-        if (lookupOptions && typeof lookupOptions === 'object' && lookupOptions.all) {
-          callback(
-            null,
-            [{ address: destination.address, family: destination.family }] as unknown as string,
-            destination.family,
-          );
-          return;
-        }
-        callback(null, destination.address, destination.family);
-      },
-    };
-
-    const req = (httpUrl.protocol === 'https:' ? transport.httpsRequest : transport.httpRequest)(
-      httpUrl,
-      reqOptions,
-      (res) => {
-        const status = res.statusCode ?? 0;
-        res.destroy();
-        if (status === 401 || status === 403) {
-          finish(new OutboundError('authentication'));
-        } else if (status >= 300 && status < 400) {
-          finish(new OutboundError('connection'));
-        } else if (status === 404 || status === 405 || status === 426 || status === 501) {
-          finish(new OutboundError('unsupported'));
-        } else {
-          finish(new OutboundError('incompatible'));
-        }
-      },
-    );
-
-    const onAbort = () => {
-      req.destroy();
-      finish(new OutboundError('timeout'));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-
-    req.on('upgrade', (res, socket, head) => {
-      const accept = res.headers['sec-websocket-accept'];
-      if (accept !== expectedAccept) {
-        socket.destroy();
-        finish(new OutboundError('incompatible'));
+    const pinnedLookup: LookupFunction = (_name, lookupOptions, callback) => {
+      if (lookupOptions && typeof lookupOptions === 'object' && lookupOptions.all) {
+        callback(null, [{ address: destination.address, family: destination.family }]);
         return;
       }
-      finish(null, createSocketWsClient(socket, head));
+      callback(null, destination.address, destination.family);
+    };
+
+    const wsOptions: ClientOptions & {
+      autoSelectFamily: boolean;
+      lookup?: LookupFunction;
+    } = {
+      headers: options.headers,
+      agent: false as unknown as HttpAgent,
+      followRedirects: false,
+      perMessageDeflate: false,
+      maxPayload: MAX_WS_FRAME_BYTES,
+      autoSelectFamily: false,
+      lookup: pinnedLookup,
+    };
+
+    if (transport.createConnection) {
+      const customCreateConnection = transport.createConnection;
+      const customAgent = new (isSecure ? HttpsAgent : HttpAgent)({ keepAlive: false });
+      (customAgent as unknown as { createConnection: () => Duplex }).createConnection = () =>
+        customCreateConnection({
+          protocol: isSecure ? 'wss:' : 'ws:',
+          host: hostname,
+          port,
+          address: destination.address,
+          family: destination.family,
+          servername: isSecure && family === 0 ? hostname : undefined,
+        });
+      wsOptions.agent = customAgent;
+    }
+
+    try {
+      ws = new WebSocket(wsUrl, wsOptions);
+    } catch (err) {
+      finish(err instanceof Error ? err : new OutboundError('connection'));
+      return;
+    }
+
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    ws.on('unexpected-response', (req, res) => {
+      const status = res.statusCode ?? 0;
+      res.destroy();
+      req.destroy();
+      if (status === 401 || status === 403) {
+        finish(new OutboundError('authentication'));
+      } else if (status >= 300 && status < 400) {
+        finish(new OutboundError('connection'));
+      } else if (status === 404 || status === 405 || status === 426 || status === 501) {
+        finish(new OutboundError('unsupported'));
+      } else {
+        finish(new OutboundError('incompatible'));
+      }
     });
 
-    req.on('error', () => {
-      finish(new OutboundError(signal.aborted ? 'timeout' : 'connection'));
+    ws.on('message', (data) => {
+      const text = rawDataToUtf8(data);
+      if (wrapped) {
+        wrapped.emitText(text);
+      } else if (pendingMessages.length < 64) {
+        pendingMessages.push(text);
+      }
     });
 
-    req.end();
+    ws.on('open', () => {
+      wrapped = wrapWsClient(ws, pendingMessages);
+      finish(null, wrapped.client);
+    });
+
+    ws.on('close', (code, reasonBuf) => {
+      const reason = reasonBuf.toString('utf8');
+      if (wrapped) {
+        wrapped.notifyClose(code, reason);
+      } else {
+        finish(new OutboundError(signal.aborted ? 'timeout' : 'connection'));
+      }
+    });
+
+    ws.on('error', (err) => {
+      if (!settled) {
+        const message = err instanceof Error ? err.message : '';
+        if (signal.aborted) {
+          finish(new OutboundError('timeout'));
+        } else if (message.startsWith('Invalid ') || message.startsWith('Server ')) {
+          finish(new OutboundError('incompatible'));
+        } else {
+          finish(new OutboundError('connection'));
+        }
+        return;
+      }
+      wrapped?.notifyClose(1006, 'socket_error');
+    });
   });
 }

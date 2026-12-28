@@ -78,10 +78,7 @@ describe('SSRF-safe outbound-ws connector and realtime target derivation', () =>
         timeoutMs: 2000,
         transport: {
           resolve: async () => [{ address: '127.0.0.1', family: 4 }],
-          httpRequest: () => {
-            throw new Error('should not connect');
-          },
-          httpsRequest: () => {
+          createConnection: () => {
             throw new Error('should not connect');
           },
         },
@@ -207,9 +204,15 @@ describe('SSRF-safe outbound-ws connector and realtime target derivation', () =>
       expect(receivedByServer).toContain(largeMsg);
       ws.close(1000, 'done');
 
-      // 2. Gemini-style setup -> setupComplete
-      const gem = await connectOutboundWsWithOptions(`ws://127.0.0.1:${port}/gemini`, {
-        policy: allowLoopback,
+      // 2. Gemini-style setup -> setupComplete over pinned non-existent hostname (verifies DNS pinning)
+      const gem = await connectOutboundWsWithOptions(`ws://pinned.local.test:${port}/gemini`, {
+        policy: {
+          allowHttpOrigin: (url) => url.hostname === 'pinned.local.test',
+          allowNonPublicAddress: (_url, addr) => addr === '127.0.0.1',
+        },
+        transport: {
+          resolve: async () => [{ address: '127.0.0.1', family: 4 }],
+        },
       });
       const gemAck = await new Promise<string>((resolve) => {
         gem.onMessage((text) => resolve(text));
@@ -232,16 +235,26 @@ describe('SSRF-safe outbound-ws connector and realtime target derivation', () =>
 
   test('outboundWsConnect honors MODEL_PROVIDER_ALLOWED_FAKE_DNS_ORIGINS for wss:// while still blocking ws:// and unlisted origins', async () => {
     const prevFake = process.env.MODEL_PROVIDER_ALLOWED_FAKE_DNS_ORIGINS;
-    let dialed = 0;
+    const dialedTargets: Array<{
+      protocol: 'ws:' | 'wss:';
+      host: string;
+      port: number;
+      address: string;
+      family: number;
+      servername: string | undefined;
+    }> = [];
     const fakeTransport = {
       resolve: async () => [{ address: '198.18.0.79', family: 4 }],
-      httpRequest: () => {
-        dialed += 1;
-        throw new Error('dialed_http');
-      },
-      httpsRequest: () => {
-        dialed += 1;
-        throw new Error('dialed_https');
+      createConnection: (opts: {
+        protocol: 'ws:' | 'wss:';
+        host: string;
+        port: number;
+        address: string;
+        family: number;
+        servername: string | undefined;
+      }) => {
+        dialedTargets.push(opts);
+        throw new Error(opts.protocol === 'wss:' ? 'dialed_https' : 'dialed_http');
       },
     };
     try {
@@ -260,16 +273,26 @@ describe('SSRF-safe outbound-ws connector and realtime target derivation', () =>
           timeoutMs: 1000,
         }),
       ).rejects.toMatchObject({ category: 'blocked_address' });
-      expect(dialed).toBe(0);
+      expect(dialedTargets).toHaveLength(0);
 
-      // Listed https:// origin permits wss:// over 198.18.x.x fake-IP and proceeds to TLS dial.
+      // Listed https:// origin permits wss:// over 198.18.x.x fake-IP and proceeds to TLS dial
+      // with pinned IP and original hostname SNI.
       await expect(
         outboundWsConnect('wss://relay.example.test/v1/realtime', {
           transport: fakeTransport,
           timeoutMs: 1000,
         }),
       ).rejects.toThrow('dialed_https');
-      expect(dialed).toBe(1);
+      expect(dialedTargets).toEqual([
+        {
+          protocol: 'wss:',
+          host: 'relay.example.test',
+          port: 443,
+          address: '198.18.0.79',
+          family: 4,
+          servername: 'relay.example.test',
+        },
+      ]);
     } finally {
       if (prevFake === undefined) delete process.env.MODEL_PROVIDER_ALLOWED_FAKE_DNS_ORIGINS;
       else process.env.MODEL_PROVIDER_ALLOWED_FAKE_DNS_ORIGINS = prevFake;
