@@ -1,16 +1,19 @@
 import { lookup } from 'node:dns/promises';
 import { connect as netConnect, isIP, type Socket } from 'node:net';
 import { connect as tlsConnect, type TLSSocket } from 'node:tls';
-import { isPublicAddress } from '../../../platform/public-address.js';
-import { EmailProviderError } from '../provider.js';
+import { isPublicAddress } from '../../platform/public-address.js';
+import { EmailProviderError } from './provider.js';
 
-export interface ResolvedDestination {
+export interface ResolvedEmailDestination {
   address: string;
   family: number;
   hostname: string;
 }
 
-export interface ImapTransport {
+export type ResolvedDestination = ResolvedEmailDestination;
+export type ResolvedSmtpDestination = ResolvedEmailDestination;
+
+export interface EmailSocketTransport {
   resolve(hostname: string): Promise<{ address: string; family: number }[]>;
   /** Code-injected test seam only; production transport never permits loopback/private addresses. */
   readonly allowTestLoopback?: boolean;
@@ -24,7 +27,10 @@ export interface ImapTransport {
   upgradeTls(options: { socket: Socket; servername: string | undefined }): TLSSocket;
 }
 
-export const productionImapTransport: ImapTransport = {
+export type ImapTransport = EmailSocketTransport;
+export type SmtpTransport = EmailSocketTransport;
+
+export const productionEmailTransport: EmailSocketTransport = {
   resolve: (hostname) => lookup(hostname, { all: true, verbatim: true }),
   connectTls: ({ address, port, family, servername }) =>
     tlsConnect({
@@ -45,17 +51,20 @@ export const productionImapTransport: ImapTransport = {
     }),
 };
 
+export const productionImapTransport: ImapTransport = productionEmailTransport;
+export const productionSmtpTransport: SmtpTransport = productionEmailTransport;
+
 const HOSTNAME_RE =
   /^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 
-export function normalizeImapHost(rawHost: string): string {
+function normalizeEmailHost(rawHost: string, protocol: 'IMAP' | 'SMTP'): string {
   const trimmed = rawHost.trim().replace(/^\[|\]$/g, '');
   if (!trimmed || /[\s/\\@?#\0]/.test(trimmed)) {
-    throw new EmailProviderError('invalid_config', '无效的 IMAP 主机地址。');
+    throw new EmailProviderError('invalid_config', `无效的 ${protocol} 主机地址。`);
   }
   if (isIP(trimmed) !== 0) return trimmed;
   if (trimmed.includes(':') || !HOSTNAME_RE.test(trimmed)) {
-    throw new EmailProviderError('invalid_config', '无效的 IMAP 主机名。');
+    throw new EmailProviderError('invalid_config', `无效的 ${protocol} 主机名。`);
   }
   return trimmed.toLowerCase();
 }
@@ -72,18 +81,24 @@ function isApprovedFakeDnsHost(hostname: string, address: string): boolean {
     .some((entry) => entry.trim().toLowerCase() === hostname);
 }
 
-export async function resolveAndValidateImapHost(
+/**
+ * Resolves all DNS answers, rejects if ANY answer is non-public (preventing DNS rebinding
+ * and SSRF), and returns a single pinned IP alongside the original hostname for TLS SNI.
+ */
+async function resolveAndValidateEmailHost(
   rawHost: string,
   port: number,
-  transport: ImapTransport,
+  transport: EmailSocketTransport,
+  protocol: 'IMAP' | 'SMTP',
   signal?: AbortSignal,
-): Promise<ResolvedDestination> {
+): Promise<ResolvedEmailDestination> {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new EmailProviderError('invalid_config', '无效的 IMAP 端口。');
+    throw new EmailProviderError('invalid_config', `无效的 ${protocol} 端口。`);
   }
-  const hostname = normalizeImapHost(rawHost);
+  const hostname = normalizeEmailHost(rawHost, protocol);
+  const label = protocol === 'IMAP' ? '邮箱' : 'SMTP';
   if (signal?.aborted) {
-    throw new EmailProviderError('timeout', '邮箱连接已超时或被取消。');
+    throw new EmailProviderError('timeout', `${label}连接已超时或被取消。`);
   }
   const ipFamily = isIP(hostname);
   let records: { address: string; family: number }[];
@@ -102,18 +117,46 @@ export async function resolveAndValidateImapHost(
     }
   } catch (error) {
     if (error instanceof EmailProviderError) throw error;
-    throw new EmailProviderError('connection', '无法解析 IMAP 主机地址。');
+    throw new EmailProviderError('connection', `无法解析 ${protocol} 主机地址。`);
   }
 
-  // Reject if ANY resolved address is non-public (prevents DNS rebinding & internal SSRF).
   const isAllowed = (address: string) =>
     isPublicAddress(address) ||
     isApprovedFakeDnsHost(hostname, address) ||
     (transport.allowTestLoopback === true && (address === '127.0.0.1' || address === '::1'));
 
   if (!records.length || records.some((record) => !isAllowed(record.address))) {
-    throw new EmailProviderError('blocked_address', '邮箱主机地址未通过公网安全校验，已拒绝连接。');
+    throw new EmailProviderError(
+      'blocked_address',
+      `${label}主机地址未通过公网安全校验，已拒绝连接。`,
+    );
   }
   const first = records[0]!;
   return { address: first.address, family: first.family, hostname };
+}
+
+export function normalizeImapHost(rawHost: string): string {
+  return normalizeEmailHost(rawHost, 'IMAP');
+}
+
+export function normalizeSmtpHost(rawHost: string): string {
+  return normalizeEmailHost(rawHost, 'SMTP');
+}
+
+export function resolveAndValidateImapHost(
+  rawHost: string,
+  port: number,
+  transport: ImapTransport,
+  signal?: AbortSignal,
+): Promise<ResolvedDestination> {
+  return resolveAndValidateEmailHost(rawHost, port, transport, 'IMAP', signal);
+}
+
+export function resolveAndValidateSmtpHost(
+  rawHost: string,
+  port: number,
+  transport: SmtpTransport,
+  signal?: AbortSignal,
+): Promise<ResolvedSmtpDestination> {
+  return resolveAndValidateEmailHost(rawHost, port, transport, 'SMTP', signal);
 }

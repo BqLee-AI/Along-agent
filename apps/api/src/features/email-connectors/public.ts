@@ -46,7 +46,7 @@ export {
   productionImapTransport,
   resolveAndValidateImapHost,
   type ImapTransport,
-} from './imap/transport.js';
+} from './transport.js';
 export {
   countEmailConnections,
   createEmailConnectorService,
@@ -105,7 +105,7 @@ export {
   resolveAndValidateSmtpHost,
   type ResolvedSmtpDestination,
   type SmtpTransport,
-} from './smtp/transport.js';
+} from './transport.js';
 export {
   assertEmailWriteGrant,
   createEmailWriteService,

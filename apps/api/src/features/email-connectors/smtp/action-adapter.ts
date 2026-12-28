@@ -19,7 +19,7 @@ import {
   resolveAndValidateSmtpHost,
   type ResolvedSmtpDestination,
   type SmtpTransport,
-} from './transport.js';
+} from '../transport.js';
 
 interface PreparedSmtpDispatch {
   dest: ResolvedSmtpDestination;

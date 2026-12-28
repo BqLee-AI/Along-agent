@@ -1,3 +1,5 @@
+import PostalMime, { decodeWords } from 'postal-mime';
+
 const DEFAULT_EXCERPT_CHARS = 1500;
 
 const IMAP_MONTH_INDEX: Readonly<Record<string, number>> = {
@@ -93,81 +95,10 @@ export function decodeImapUtf7(name: string): string {
   return out;
 }
 
-function decodeCharsetBytes(bytes: Uint8Array, charset: string): string {
-  const normalized = charset
-    .trim()
-    .toLowerCase()
-    .replace(/^["']|["']$/g, '');
-  const label =
-    normalized === 'gb2312' || normalized === 'gbk' || normalized === 'cp936'
-      ? 'gb18030'
-      : normalized === 'latin1' ||
-          normalized === 'iso-8859-1' ||
-          normalized === 'iso_8859-1' ||
-          normalized === 'us-ascii' ||
-          normalized === 'ascii'
-        ? 'iso-8859-1'
-        : normalized || 'utf-8';
-  try {
-    return new (TextDecoder as unknown as new (
-      encoding: string,
-      options?: { fatal?: boolean },
-    ) => TextDecoder)(label, { fatal: false }).decode(bytes);
-  } catch {
-    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-  }
-}
-
-function decodeQuotedPrintable(input: string, headerMode: boolean): Uint8Array {
-  const cleaned = headerMode ? input.replace(/_/g, ' ') : input.replace(/=\r?\n/g, '');
-  const bytes: number[] = [];
-  for (let i = 0; i < cleaned.length; i++) {
-    if (cleaned[i] === '=' && i + 2 < cleaned.length) {
-      const hex = cleaned.slice(i + 1, i + 3);
-      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
-        bytes.push(Number.parseInt(hex, 16));
-        i += 2;
-        continue;
-      }
-    }
-    bytes.push(cleaned.charCodeAt(i) & 0xff);
-  }
-  return Uint8Array.from(bytes);
-}
-
-/** Decode RFC 2047 encoded-word tokens (`=?charset?B|Q?text?=`) in mail headers. */
+/** Decode RFC 2047 encoded-word tokens (`=?charset?B|Q?text?=`) in mail headers via postal-mime. */
 export function decodeMimeHeader(raw: string): string {
-  // Collapse whitespace strictly between adjacent encoded words per RFC 2047 §6.2.
-  const unfolded = raw.replace(/\r?\n[ \t]+/g, ' ').replace(/\?=\s+=\?/g, '?==?');
-  return unfolded
-    .replace(
-      /=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g,
-      (_match, charset: string, enc: string, text: string) => {
-        try {
-          const bytes =
-            enc.toUpperCase() === 'B'
-              ? Buffer.from(text, 'base64')
-              : decodeQuotedPrintable(text, true);
-          return decodeCharsetBytes(bytes, charset);
-        } catch {
-          return text;
-        }
-      },
-    )
-    .trim();
-}
-
-export function parseHeaderBlock(raw: string): Map<string, string> {
-  const headers = new Map<string, string>();
   const unfolded = raw.replace(/\r?\n[ \t]+/g, ' ');
-  for (const line of unfolded.split(/\r?\n/)) {
-    const colon = line.indexOf(':');
-    if (colon <= 0) continue;
-    const key = line.slice(0, colon).trim().toLowerCase();
-    const value = line.slice(colon + 1).trim();
-    if (!headers.has(key)) headers.set(key, value);
-  }
-  return headers;
+  return decodeWords(unfolded).trim();
 }
 
 /** Collect every raw occurrence of each header so duplicate Message-ID lines are detectable. */
@@ -182,6 +113,14 @@ export function parseHeaderValues(raw: string): Map<string, string[]> {
     const existing = headers.get(key);
     if (existing) existing.push(value);
     else headers.set(key, [value]);
+  }
+  return headers;
+}
+
+export function parseHeaderBlock(raw: string): Map<string, string> {
+  const headers = new Map<string, string>();
+  for (const [key, values] of parseHeaderValues(raw)) {
+    headers.set(key, values[0]!);
   }
   return headers;
 }
@@ -257,50 +196,6 @@ export function parseMessageIdListHeader(rawValues: readonly string[] | undefine
   return { ids: ids.slice(0, 32), ambiguous: false };
 }
 
-function parseContentType(header: string | undefined): {
-  mime: string;
-  charset: string;
-  boundary: string | null;
-} {
-  const value = header ?? 'text/plain; charset=utf-8';
-  const [mimePart = 'text/plain', ...params] = value.split(';');
-  let charset = 'utf-8';
-  let boundary: string | null = null;
-  for (const param of params) {
-    const eq = param.indexOf('=');
-    if (eq <= 0) continue;
-    const k = param.slice(0, eq).trim().toLowerCase();
-    const v = param
-      .slice(eq + 1)
-      .trim()
-      .replace(/^"(.*)"$/, '$1');
-    if (k === 'charset' && v) charset = v;
-    if (k === 'boundary' && v) boundary = v;
-  }
-  return { mime: mimePart.trim().toLowerCase(), charset, boundary };
-}
-
-function decodeTransferBytes(
-  rawBytes: Uint8Array,
-  encoding: string | undefined,
-  charset: string,
-): string {
-  const mode = (encoding ?? '').trim().toLowerCase();
-  if (mode === 'base64') {
-    const compact = Buffer.from(rawBytes)
-      .toString('latin1')
-      .replace(/[^A-Za-z0-9+/=]/g, '');
-    return decodeCharsetBytes(Buffer.from(compact, 'base64'), charset);
-  }
-  if (mode === 'quoted-printable') {
-    const rawLatin1 = Buffer.from(rawBytes).toString('latin1');
-    return decodeCharsetBytes(decodeQuotedPrintable(rawLatin1, false), charset);
-  }
-  // Preserve exact 8-bit/7-bit octets and decode once using the declared charset
-  // (e.g. GBK, GB18030, ISO-8859-1, UTF-8) instead of pre-decoding as UTF-8.
-  return decodeCharsetBytes(rawBytes, charset);
-}
-
 function stripHtml(html: string): string {
   return html
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
@@ -329,66 +224,45 @@ function normalizeText(value: string): string {
     .trim();
 }
 
-function extractFromMultipart(
-  rawLatin1: string,
-  boundary: string,
-): {
-  text: string;
-  isHtml: boolean;
-} {
-  const parts = rawLatin1.split(`--${boundary}`);
-  let htmlFallback: string | null = null;
-  for (const part of parts.slice(1)) {
-    const trimmed = part.replace(/^\r?\n/, '');
-    if (trimmed.startsWith('--')) break;
-    const split = trimmed.indexOf('\r\n\r\n');
-    const lfSplit = split === -1 ? trimmed.indexOf('\n\n') : -1;
-    const sep = split !== -1 ? split : lfSplit;
-    const sepLen = split !== -1 ? 4 : 2;
-    if (sep === -1) continue;
-    const partHeaders = parseHeaderBlock(trimmed.slice(0, sep));
-    const bodyLatin1 = trimmed.slice(sep + sepLen).replace(/\r?\n$/, '');
-    const ct = parseContentType(partHeaders.get('content-type'));
-    const cte = partHeaders.get('content-transfer-encoding');
-    if (ct.mime.startsWith('multipart/') && ct.boundary) {
-      const nested = extractFromMultipart(bodyLatin1, ct.boundary);
-      if (nested.text) return nested;
-      continue;
-    }
-    const partBytes = Buffer.from(bodyLatin1, 'latin1');
-    if (ct.mime === 'text/plain') {
-      const decoded = decodeTransferBytes(partBytes, cte, ct.charset);
-      if (decoded.trim()) return { text: decoded, isHtml: false };
-    } else if (ct.mime === 'text/html' && htmlFallback === null) {
-      htmlFallback = decodeTransferBytes(partBytes, cte, ct.charset);
-    }
-  }
-  if (htmlFallback !== null) return { text: htmlFallback, isHtml: true };
-  return { text: '', isHtml: false };
+function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
 }
 
-export function extractPlainTextBody(
+export async function extractPlainTextBody(
   rawBody: Buffer | Uint8Array | string,
   contentTypeHeader: string | undefined,
   transferEncoding: string | undefined,
   maxChars = DEFAULT_EXCERPT_CHARS,
-): { text: string; truncated: boolean } {
+): Promise<{ text: string; truncated: boolean }> {
   const rawBytes =
     typeof rawBody === 'string' ? Buffer.from(rawBody, 'utf8') : Buffer.from(rawBody);
-  const ct = parseContentType(contentTypeHeader);
-  let text = '';
-  let isHtml = ct.mime === 'text/html';
+  const contentType = sanitizeHeaderValue(contentTypeHeader || 'text/plain; charset=utf-8');
+  const headerLines = ['MIME-Version: 1.0', `Content-Type: ${contentType}`];
+  if (transferEncoding) {
+    headerLines.push(`Content-Transfer-Encoding: ${sanitizeHeaderValue(transferEncoding)}`);
+  }
+  const synthetic = Buffer.concat([
+    Buffer.from(`${headerLines.join('\r\n')}\r\n\r\n`, 'latin1'),
+    rawBytes,
+  ]);
 
-  if (ct.mime.startsWith('multipart/') && ct.boundary) {
-    // Latin-1 preserves raw octets 1:1 during ASCII boundary framing.
-    const extracted = extractFromMultipart(rawBytes.toString('latin1'), ct.boundary);
-    text = extracted.text;
-    isHtml = extracted.isHtml;
-  } else {
-    text = decodeTransferBytes(rawBytes, transferEncoding, ct.charset);
+  let extracted = '';
+  try {
+    const parsed = await PostalMime.parse(synthetic, {
+      maxNestingDepth: 32,
+      maxPartCount: 128,
+      maxRfc822NestingDepth: 0,
+    });
+    if (parsed.text && parsed.text.trim()) {
+      extracted = parsed.text;
+    } else if (parsed.html) {
+      extracted = stripHtml(parsed.html);
+    }
+  } catch {
+    extracted = '';
   }
 
-  const normalized = normalizeText(isHtml ? stripHtml(text) : text);
+  const normalized = normalizeText(extracted);
   if (normalized.length <= maxChars) {
     return { text: normalized, truncated: false };
   }
