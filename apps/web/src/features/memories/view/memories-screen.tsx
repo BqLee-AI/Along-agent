@@ -9,7 +9,6 @@ import {
   FolderKanban,
   Heart,
   LoaderCircle,
-  MessageSquareText,
   Plus,
   RefreshCw,
   Sparkles,
@@ -38,13 +37,11 @@ const DIMENSIONS: ReadonlyArray<DimensionSpec> = [
   { key: 'goal', label: '目标', hint: '阶段方向与里程碑', icon: Target },
   { key: 'preference', label: '偏好', hint: '沟通习惯与工作风格', icon: Heart },
   { key: 'responsibility', label: '职责', hint: '负责边界与角色分工', icon: Briefcase },
-  { key: 'note', label: '对话便签', hint: '聊天中记下的要点', icon: MessageSquareText },
 ];
 
 export default function MemoriesScreen() {
   const {
     accountVm,
-    legacy,
     learning,
     search,
     refresh,
@@ -104,8 +101,7 @@ export default function MemoriesScreen() {
     }
   }, [accountVm.saved, showToast, refreshSearch]);
 
-  const defaultCreateCategory =
-    selectedDimension !== 'all' && selectedDimension !== 'note' ? selectedDimension : 'preference';
+  const defaultCreateCategory = selectedDimension !== 'all' ? selectedDimension : 'preference';
 
   return (
     <div className="along-stagger min-w-0 space-y-5 pb-4 [overflow-wrap:anywhere]">
@@ -304,9 +300,7 @@ export default function MemoriesScreen() {
       ) : search.result ? (
         <MemorySearchResults
           result={search.result}
-          onOpen={({ store, id }) =>
-            setDetailKey({ kind: store === 'note' ? 'legacy' : 'account', id })
-          }
+          onOpen={({ id }) => setDetailKey({ kind: 'account', id })}
         />
       ) : null}
 
@@ -335,7 +329,6 @@ export default function MemoriesScreen() {
           )}
 
           {accountVm.state.error ? <ErrorNotice message={accountVm.state.error} /> : null}
-          {legacy.state.error ? <ErrorNotice message={legacy.state.error} /> : null}
 
           {/* Unified Grouped Memory Feed */}
           {visibleDimensions.length > 0 ? (
@@ -395,7 +388,7 @@ export default function MemoriesScreen() {
                 );
               })}
             </div>
-          ) : loaded && !reading && !accountVm.state.error && !legacy.state.error ? (
+          ) : loaded && !reading && !accountVm.state.error ? (
             <div
               key={selectedDimension}
               data-testid="memories-empty-state"
@@ -450,15 +443,6 @@ export default function MemoriesScreen() {
               showRefresh={false}
             />
           ) : null}
-          {legacy.state.nextCursor !== null ? (
-            <ReadControls
-              state={legacy.state}
-              read={legacy.read}
-              label="显式便签"
-              compact
-              showRefresh={false}
-            />
-          ) : null}
         </>
       )}
 
@@ -475,8 +459,8 @@ export default function MemoriesScreen() {
       <MemoryDetailDialog
         target={detailTarget}
         onAccountDetailVerified={handleAccountDetailVerified}
-        onChanged={(msg, stoppedId) => {
-          memoryChanged(stoppedId);
+        onChanged={(msg) => {
+          memoryChanged();
           showToast(msg);
         }}
         onClose={() => setDetailKey(null)}

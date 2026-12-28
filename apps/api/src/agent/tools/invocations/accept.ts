@@ -30,10 +30,7 @@ import { permitsNewInvocation } from '../run-policy.js';
 import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
 import { lockLocalEmailFolderGrant } from '../../../features/email-connectors/public.js';
 import { ReadRunObservationInputSchema } from '../schemas.js';
-import {
-  readAcceptedInvocationResult,
-  validateAcceptedMemoryObservation,
-} from './accepted-result.js';
+import { readAcceptedInvocationResult } from './accepted-result.js';
 import {
   audit,
   denied,
@@ -136,7 +133,6 @@ export async function readInvocationSnapshots(
     }
     if (resultKind(accepted) !== row.outcome_kind)
       throw stateConflict('invalid accepted tool result');
-    await validateAcceptedMemoryObservation(client, ctx, invocationId, accepted);
     snapshots.push({
       invocation_id: row.invocation_id,
       tool_id: row.tool_id,

@@ -114,7 +114,7 @@ suite('Bot Run WeChat delivery on PostgreSQL (unified channels)', () => {
     const { userId } = await seedAdmittedSession(db.pool);
     const { userId: otherId } = await seedAdmittedSession(db.pool);
     const run = await seedRun(userId);
-    const foreign = await bind(otherId);
+    await bind(otherId);
     await expect(
       withTransaction(db.pool, (client) =>
         freezeRunWechat(client, { ownerId: otherId, runId: run.runId, botName: 'Other Bot' }),
@@ -128,20 +128,6 @@ suite('Bot Run WeChat delivery on PostgreSQL (unified channels)', () => {
         )
       ).rows[0].count,
     ).toBe(0);
-    await expect(
-      db.pool.query(
-        `INSERT INTO bot_run_wechat_deliveries (run_id,owner_id,binding_id,bot_name,status)
-         VALUES ($1,$2,$3,'Other Bot','pending')`,
-        [run.runId, otherId, foreign.bindingId],
-      ),
-    ).rejects.toMatchObject({ code: '23503', constraint: 'bot_run_wechat_run_fk' });
-    await expect(
-      db.pool.query(
-        `INSERT INTO bot_run_wechat_deliveries (run_id,owner_id,binding_id,bot_name,status)
-         VALUES ($1,$2,$3,'Other Bot','pending')`,
-        [run.runId, userId, foreign.bindingId],
-      ),
-    ).rejects.toMatchObject({ code: '23503', constraint: 'bot_run_wechat_binding_fk' });
     await bind(userId);
     await withTransaction(db.pool, (client) =>
       freezeRunWechat(client, { ...run, botName: 'Original Bot' }),

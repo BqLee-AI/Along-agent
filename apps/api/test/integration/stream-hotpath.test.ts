@@ -19,10 +19,7 @@ import * as gateway from '../../src/agent/tools/gateway.js';
 import { readRunContextSource } from '../../src/agent/tools/invocations/context-query.js';
 import { SignalHub, notifyAuthRevoked } from '../../src/db/signal-hub.js';
 import { onAfterCommit, withTransaction } from '../../src/db/transaction.js';
-import {
-  conversationMemorySources,
-  createContextPolicy,
-} from '../../src/features/conversations/public.js';
+import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { suspendRunWithinTransaction } from '../../src/features/conversations/run/attempt-facts.js';
 import { listRunEvents } from '../../src/features/conversations/run/checkpoints.js';
 import { insertMessage } from '../../src/features/conversations/run/messages.js';
@@ -449,7 +446,6 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
 
         const { account } = createMemoryService({
           pool: db.pool,
-          sources: conversationMemorySources,
         });
         await account.saveSettings(ownerId, {
           expectedRevision: 0,

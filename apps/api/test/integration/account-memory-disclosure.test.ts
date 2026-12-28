@@ -6,10 +6,7 @@ import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { getRunView } from '../../src/agent/run/public.js';
 import { listMessageHistory } from '../../src/features/conversations/history/history-repository.js';
 import { streamRun, subscribeRun } from '../../src/features/conversations/run-event-response.js';
-import {
-  conversationMemorySources,
-  createContextPolicy,
-} from '../../src/features/conversations/public.js';
+import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { createMemoryService } from '../../src/features/memory/public.js';
 import {
   addModel,
@@ -64,7 +61,6 @@ const nextAnswer = '可以先问听众最关心什么。';
           });
           const { account } = createMemoryService({
             pool: db.pool,
-            sources: conversationMemorySources,
           });
           const settings = await account.saveSettings(ownerId, {
             expectedRevision: 0,

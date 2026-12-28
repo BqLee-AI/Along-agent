@@ -10,7 +10,6 @@ import { runFollowupTick } from '../worker/followups.js';
 import { createBackgroundTaskRunner, startWakeablePoller } from '../worker/wakeable-poller.js';
 import { loadHarnessServices } from './harness-services.js';
 import { processBotOpenings } from '../features/bots/opening.js';
-import { conversationMemorySources } from '../features/conversations/public.js';
 import { createInvitedAccountService } from '../features/identity/public.js';
 import {
   createMemoryService,
@@ -202,7 +201,7 @@ export async function startApplication(
           ? {
               accountService: createConfiguredAccountService(pool),
               invitedAccountService: createInvitedAccountService(pool),
-              memoryService: createMemoryService({ pool, sources: conversationMemorySources }),
+              memoryService: createMemoryService({ pool }),
             }
           : {}),
         desktopHub: createDesktopAgentHub(),

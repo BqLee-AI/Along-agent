@@ -2,14 +2,11 @@ import type { Pool, PoolClient } from 'pg';
 import type { ContextPolicy } from '../../platform/harness-contracts';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, stateConflict } from '../../platform/errors.js';
-import { createMemoryService } from '../../features/memory/public.js';
 import {
-  conversationMemorySources,
   freezeCompact,
   publishCompact,
   type FrozenCompact,
   type CompactBinding,
-  validateCompactSources,
   assertCompactEligibility,
   beginCompactCall,
   failCompact,
@@ -176,60 +173,19 @@ export async function executeCompact(input: {
   try {
     return await tx(async (client) => {
       await assertCompactEligibility(client, binding, guard(fullIds));
-      const memory = createMemoryService({
-        pool,
-        sources: {
-          validate: async (sourceClient, source) => {
-            if (source.purpose !== 'compact')
-              return conversationMemorySources.validate(sourceClient, source);
-            if (
-              source.ownerId !== binding.ownerId ||
-              source.conversationId !== binding.conversationId ||
-              source.summaryId !== published.summaryId
-            )
-              throw new Error('compact candidate source binding mismatch');
-            await validateCompactSources(sourceClient, {
-              ownerId: source.ownerId,
-              conversationId: source.conversationId,
-              summaryId: published.summaryId,
-              messageIds: source.messageIds,
-            });
-          },
-        },
-      });
-      let saved = 0;
-      let failed = candidates.ok ? 0 : 1;
-      let code: string | undefined = candidates.ok ? undefined : candidates.code;
-      if (candidates.ok)
-        for (const [index, candidate] of candidates.items.entries()) {
-          await client.query('SAVEPOINT compact_candidate');
-          try {
-            await memory.rememberCompactInTransaction(client, binding.ownerId, {
-              conversationId: binding.conversationId,
-              summaryId: published.summaryId,
-              idempotencyKey: `compact:${binding.pauseId}:${index}`,
-              ...candidate,
-            });
-            await client.query('RELEASE SAVEPOINT compact_candidate');
-            saved++;
-          } catch {
-            await client.query('ROLLBACK TO SAVEPOINT compact_candidate');
-            await client.query('RELEASE SAVEPOINT compact_candidate');
-            failed++;
-            code ??= 'COMPACT_CANDIDATE_SAVE_FAILED';
-          }
-        }
+      const failed = candidates.ok ? 0 : 1;
+      const code = candidates.ok ? undefined : candidates.code;
       await finishCompactCandidates(
         client,
         binding,
         published.summaryId,
-        { saved, failed, ...(code ? { errorCode: code } : {}) },
+        { saved: 0, failed, ...(code ? { errorCode: code } : {}) },
         guard(fullIds),
       );
       return {
         status: 'published' as const,
         ...published,
-        candidates: { saved, failed, ...(code ? { code } : {}) },
+        candidates: { saved: 0, failed, ...(code ? { code } : {}) },
       };
     });
   } catch (error) {

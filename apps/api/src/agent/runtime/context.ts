@@ -16,8 +16,6 @@ import { readRunContextObservations } from '../tools/invocations/context-query.j
 import {
   projectFrozenMcpToolDefinition,
   selectDelegationToolDefinitions,
-  R3_COMPACT_MEMORY_TOOL_DEFINITIONS,
-  R3_MEMORY_SOURCE_TOOL_DEFINITION,
   LOAD_SKILL_RESERVED_TOOL_DEFINITION,
 } from '../tools/catalog.js';
 import { buildFrozenMcpToolPolicies } from '../tools/definitions.js';
@@ -269,8 +267,6 @@ export function buildHarnessStart(
   if (!context.contextPolicy || !context.r3Context) throw unavailable();
   const mcpToolDefinitions = (context.mcpTools ?? []).map(projectFrozenMcpToolDefinition);
   const extraTools = [
-    ...R3_COMPACT_MEMORY_TOOL_DEFINITIONS,
-    R3_MEMORY_SOURCE_TOOL_DEFINITION,
     ...mcpToolDefinitions,
     ...(context.skillCatalog?.length ? [LOAD_SKILL_RESERVED_TOOL_DEFINITION] : []),
   ];

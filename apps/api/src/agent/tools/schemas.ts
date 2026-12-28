@@ -11,7 +11,6 @@ import {
 } from '@along/contracts';
 import {
   PublicWebSearchQuerySchema,
-  ReadMemorySourceInputSchema,
   ResearchSourceIdSchema,
   WebResearchPurposeSchema,
 } from '../../platform/harness-contracts';
@@ -133,12 +132,6 @@ export const ReadRunObservationInputSchema = z
   })
   .strict();
 export type ReadRunObservationInput = z.infer<typeof ReadRunObservationInputSchema>;
-export const RememberMemoryInputSchema = z
-  .object({ content: z.string().trim().min(1).max(12000) })
-  .strict();
-export const RecallMemoriesInputSchema = z
-  .object({ query: z.string().trim().min(1).max(500) })
-  .strict();
 
 // Reuse the domain's strict command shapes, dropping only the host-assigned key.
 // The original user quote proves which request supplied the proposed scope.
@@ -249,7 +242,4 @@ export const TOOL_INPUT_SCHEMAS = {
   read_run_observation: ReadRunObservationInputSchema,
   read_attachment_slice: ReadAttachmentSliceInputSchema,
   sandbox_run: SandboxRunInputSchema,
-  remember_memory: RememberMemoryInputSchema,
-  recall_memories: RecallMemoriesInputSchema,
-  read_memory_source: ReadMemorySourceInputSchema,
 } as const;

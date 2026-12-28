@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Brain,
@@ -12,17 +12,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { MessageHistoryItem } from '@along/contracts';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
-import { Label } from '@lorelum/lumen-ui/components/label';
-import { Select } from '@lorelum/lumen-ui/components/select';
-import { Textarea } from '@lorelum/lumen-ui/components/textarea';
 import { formatLocalTime } from '@/shared/format/local-time';
 import { safeHttpsUrl } from '@/shared/http/safe-url';
-import { useHistoryPage } from '@/shared/http/use-page';
 import { ErrorNotice } from '@/shared/ui/page';
-import { ReadControls } from '@/shared/ui/read-controls';
 import Link from '@/shell/view/workspace-link';
 import {
   accountCategories,
@@ -33,17 +27,6 @@ import {
   type AccountMemoryFields,
   type AccountMemoryTopic,
 } from '../model/account-memory';
-import {
-  correctManualMemory,
-  correctMemory,
-  readMemory,
-  readSourceMessages,
-  stopMemory,
-  type ConversationMemory,
-  type ManualMemory,
-  type ManualMemoryInput,
-  type Memory,
-} from '../model/memory';
 import type { SelectedMemoryTarget } from '../viewmodel/use-memory-browser';
 import { AccountMemoryFieldsForm, DisclosureBadge } from './account-memory-fields';
 
@@ -52,17 +35,6 @@ const statusLabels: Record<AccountMemoryTopic['status'], string> = {
   withdrawn: '来源已撤回或改版',
   unavailable: '暂无法核验来源',
 };
-
-const manualCategoryLabels: Record<ManualMemoryInput['category'], string> = {
-  project: '项目',
-  preference: '偏好',
-  goal: '目标',
-};
-
-const manualCategoryOptions = Object.entries(manualCategoryLabels).map(([value, label]) => ({
-  value: value as ManualMemoryInput['category'],
-  label,
-}));
 
 export function MemoryCreateDialog({
   open,
@@ -523,445 +495,6 @@ function AccountDetailBody({
   );
 }
 
-function ConversationCorrectionPicker({
-  memory,
-  busy,
-  onCorrect,
-}: {
-  memory: ConversationMemory;
-  busy: boolean;
-  onCorrect: (source: MessageHistoryItem & { role: 'user' }) => Promise<void>;
-}) {
-  const [chosen, setChosen] = useState<string | null>(null);
-  const loader = useCallback(
-    async (cursor: string | null, signal: AbortSignal) => {
-      const page = await readSourceMessages(memory.conversationId, cursor, signal);
-      return { items: page.items, nextCursor: page.next_cursor };
-    },
-    [memory.conversationId],
-  );
-  const { state, read } = useHistoryPage<MessageHistoryItem>(
-    `memory-source:${memory.conversationId}`,
-    loader,
-  );
-  const selected = state.items.find((message) => message.message_id === chosen);
-
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span>选择来源会话中你的更正原话作为新版记忆</span>
-        <Link
-          className="font-medium text-brand-ink hover:underline"
-          href={`/conversations?${new URLSearchParams({ conversation_id: memory.conversationId })}`}
-        >
-          打开来源会话 →
-        </Link>
-      </div>
-      <fieldset disabled={busy || state.reading} className="space-y-2">
-        {state.items
-          .filter((message) => message.role === 'user')
-          .map((message) => (
-            <label
-              key={message.message_id}
-              className="along-control flex cursor-pointer gap-2.5 rounded-xl border border-separator bg-surface p-3 text-xs has-checked:border-brand has-checked:bg-(--along-selection)/55"
-            >
-              <input
-                type="radio"
-                name={`correction-${memory.id}`}
-                value={message.message_id}
-                checked={chosen === message.message_id}
-                onChange={() => setChosen(message.message_id)}
-              />
-              <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
-                {message.content}
-                <span className="mt-0.5 block text-[11px] text-muted-foreground">
-                  {message.created_at}
-                </span>
-              </span>
-            </label>
-          ))}
-      </fieldset>
-      <ReadControls state={state} read={read} label="来源消息" compact />
-      <Button
-        size="sm"
-        disabled={
-          busy ||
-          state.reading ||
-          Boolean(state.error) ||
-          !selected ||
-          selected.role !== 'user' ||
-          !selected.content.trim() ||
-          selected.content.length > 12000
-        }
-        onClick={() => {
-          if (selected?.role === 'user' && selected.content.trim()) {
-            void onCorrect({ ...selected, role: 'user' });
-          }
-        }}
-      >
-        {busy ? '正在保存…' : '保存更正'}
-      </Button>
-    </div>
-  );
-}
-
-function LegacyManualForm({
-  initial,
-  busy,
-  saveDisabled = false,
-  onSave,
-}: {
-  initial: ManualMemory;
-  busy: boolean;
-  saveDisabled?: boolean;
-  onSave: (input: ManualMemoryInput) => Promise<void>;
-}) {
-  const id = useId();
-  const [category, setCategory] = useState<ManualMemoryInput['category']>(initial.category);
-  const [content, setContent] = useState(initial.content);
-  const canSave =
-    !busy &&
-    !saveDisabled &&
-    content.trim() !== '' &&
-    (category !== initial.category || content !== initial.content);
-
-  return (
-    <form
-      className="space-y-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (canSave) void onSave({ category, content });
-      }}
-    >
-      <div className="grid gap-1.5">
-        <Label htmlFor={`${id}-cat`}>维度</Label>
-        <Select
-          items={manualCategoryOptions}
-          value={category}
-          disabled={busy}
-          onValueChange={(value) => value && setCategory(value)}
-        >
-          <Select.Trigger id={`${id}-cat`} className="w-full">
-            <Select.Value />
-          </Select.Trigger>
-          <Select.Content className="!bg-popover">
-            {manualCategoryOptions.map(({ value, label }) => (
-              <Select.Item key={value} value={value}>
-                {label}
-              </Select.Item>
-            ))}
-          </Select.Content>
-        </Select>
-      </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor={`${id}-content`}>记忆内容</Label>
-        <Textarea
-          id={`${id}-content`}
-          value={content}
-          rows={4}
-          maxLength={12000}
-          disabled={busy}
-          onChange={(event) => setContent(event.currentTarget.value)}
-        />
-      </div>
-      <Button type="submit" size="sm" disabled={!canSave}>
-        {busy ? '正在保存…' : '保存更正'}
-      </Button>
-    </form>
-  );
-}
-
-function LegacyDetailBody({
-  item,
-  onMemoryLoaded,
-  onChanged,
-  onClose,
-}: {
-  item: Memory;
-  onMemoryLoaded?: (memory: Memory) => void;
-  onChanged: (notice: string, stoppedId?: string) => void;
-  onClose: () => void;
-}) {
-  const [readback, setReadback] = useState<Memory | null>(null);
-  const memory = readback && readback.revision >= item.revision ? readback : item;
-  const [action, setAction] = useState<'correct' | 'stop' | null>(null);
-  const [editingRevision, setEditingRevision] = useState<number | null>(null);
-  const [needsRead, setNeedsRead] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const request = useRef<AbortController | null>(null);
-  const onMemoryLoadedRef = useRef(onMemoryLoaded);
-  onMemoryLoadedRef.current = onMemoryLoaded;
-
-  const staleManualDraft =
-    memory.sourceKind === 'manual' &&
-    action === 'correct' &&
-    editingRevision !== null &&
-    editingRevision !== memory.revision;
-
-  useEffect(() => () => request.current?.abort(), []);
-
-  async function refresh() {
-    if (request.current) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setBusy(true);
-    setError(null);
-    try {
-      const latest = await readMemory(memory.id, controller.signal);
-      if (!controller.signal.aborted) {
-        setReadback(latest);
-        onMemoryLoadedRef.current?.(latest);
-        setNeedsRead(false);
-      }
-    } catch (failure) {
-      if (!controller.signal.aborted) {
-        setError(failure instanceof Error ? failure.message : '读取记忆失败。');
-      }
-    } finally {
-      request.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-
-  async function handleStop() {
-    if (request.current || needsRead) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setBusy(true);
-    setError(null);
-    try {
-      await stopMemory(memory, controller.signal);
-      if (!controller.signal.aborted) {
-        onChanged('已停止使用该条记忆。', memory.id);
-        onClose();
-      }
-    } catch (failure) {
-      if (!controller.signal.aborted) {
-        setNeedsRead(true);
-        const message = failure instanceof Error ? failure.message : '操作失败。';
-        setError(`${message} 请先重新读取，再决定是否重试。`);
-      }
-    } finally {
-      request.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-
-  async function handleManualCorrect(input: ManualMemoryInput) {
-    if (request.current || memory.sourceKind !== 'manual' || needsRead || staleManualDraft) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setBusy(true);
-    setError(null);
-    try {
-      const updated = await correctManualMemory(memory, input, controller.signal);
-      if (!controller.signal.aborted) {
-        setReadback(updated);
-        onMemoryLoadedRef.current?.(updated);
-        setAction(null);
-        setEditingRevision(null);
-        onChanged('记忆已更正。');
-      }
-    } catch (failure) {
-      if (!controller.signal.aborted) {
-        setNeedsRead(true);
-        const message = failure instanceof Error ? failure.message : '更正失败。';
-        setError(`${message} 请先重新读取，再决定是否重试。`);
-      }
-    } finally {
-      request.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-
-  async function handleConversationCorrect(source: MessageHistoryItem & { role: 'user' }) {
-    if (request.current || memory.sourceKind === 'manual' || needsRead) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setBusy(true);
-    setError(null);
-    try {
-      const updated = await correctMemory(memory, source, controller.signal);
-      if (!controller.signal.aborted) {
-        setReadback(updated);
-        onMemoryLoadedRef.current?.(updated);
-        setAction(null);
-        onChanged('记忆已更正。');
-      }
-    } catch (failure) {
-      if (!controller.signal.aborted) {
-        setNeedsRead(true);
-        const message = failure instanceof Error ? failure.message : '更正失败。';
-        setError(`${message} 请先重新读取，再决定是否重试。`);
-      }
-    } finally {
-      request.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-
-  return (
-    <div className="along-stagger space-y-5">
-      {error ? (
-        <ErrorNotice message={error}>
-          <Button
-            type="button"
-            variant="glass"
-            size="sm"
-            disabled={busy}
-            onClick={() => void refresh()}
-          >
-            重新读取
-          </Button>
-        </ErrorNotice>
-      ) : null}
-
-      <div className="rounded-2xl border border-separator/85 bg-muted/25 p-4">
-        <p className="whitespace-pre-wrap text-sm leading-6 text-foreground">{memory.content}</p>
-        <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-          {memory.sourceKind === 'manual' ? (
-            <>
-              <span className="rounded-full bg-surface px-2 py-0.5 font-medium text-secondary-foreground shadow-2xs">
-                维度：{manualCategoryLabels[memory.category]}
-              </span>
-              <span>·</span>
-            </>
-          ) : null}
-          <span>版本 v{memory.revision}</span>
-          <span>·</span>
-          <span>更新于 {formatLocalTime(memory.updatedAt) ?? memory.updatedAt}</span>
-          {memory.conversationId ? (
-            <>
-              <span>·</span>
-              <Link
-                href={`/conversations?${new URLSearchParams({ conversation_id: memory.conversationId })}`}
-                className="font-medium text-brand-ink hover:underline"
-              >
-                查看来源会话
-              </Link>
-            </>
-          ) : null}
-        </div>
-      </div>
-
-      {action === 'correct' ? (
-        <div className="along-panel-switch space-y-3 rounded-2xl border border-separator bg-muted/20 p-4">
-          {memory.sourceKind === 'manual' ? (
-            <>
-              {staleManualDraft ? (
-                <div className="space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs">
-                  <p role="status" className="leading-5 text-foreground">
-                    记忆已有新修订（v{memory.revision}
-                    ）。请比较上方最新内容和保留的草稿，再决定是否继续更正。
-                  </p>
-                  <Button
-                    type="button"
-                    variant="glass"
-                    size="sm"
-                    disabled={busy || needsRead}
-                    onClick={() => setEditingRevision(memory.revision)}
-                  >
-                    基于最新修订继续编辑
-                  </Button>
-                </div>
-              ) : null}
-              <LegacyManualForm
-                key={memory.id}
-                initial={memory}
-                busy={busy}
-                saveDisabled={staleManualDraft || needsRead}
-                onSave={handleManualCorrect}
-              />
-            </>
-          ) : (
-            <ConversationCorrectionPicker
-              memory={memory}
-              busy={busy || needsRead}
-              onCorrect={handleConversationCorrect}
-            />
-          )}
-        </div>
-      ) : null}
-
-      {action === 'stop' ? (
-        <div className="along-panel-switch space-y-3 rounded-2xl border border-red-500/35 bg-red-500/8 p-4">
-          <p className="text-xs leading-5 text-foreground">
-            停用后，这条记忆不会再在后续对话中自动引用。
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              color="danger"
-              size="sm"
-              disabled={busy || needsRead}
-              onClick={() => void handleStop()}
-            >
-              {busy ? '正在停用…' : '确认停用'}
-            </Button>
-            <Button
-              type="button"
-              variant="clear"
-              color="default"
-              size="sm"
-              disabled={busy}
-              onClick={() => setAction(null)}
-            >
-              取消
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-separator/80 pt-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={busy || (action !== 'correct' && needsRead)}
-            onClick={() => {
-              if (action === 'correct') {
-                setAction(null);
-                setEditingRevision(null);
-              } else {
-                setAction('correct');
-                setEditingRevision(memory.revision);
-              }
-            }}
-            className="along-control inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-separator/85 bg-surface px-3.5 text-xs font-medium text-foreground hover:border-brand/40 hover:bg-muted/40 disabled:opacity-50"
-          >
-            <Pencil className="size-3.5" aria-hidden="true" />
-            {action === 'correct' ? '收起更正' : '更正内容'}
-          </button>
-          {needsRead && !error ? (
-            <Button
-              type="button"
-              variant="glass"
-              size="sm"
-              disabled={busy}
-              onClick={() => void refresh()}
-            >
-              重新读取
-            </Button>
-          ) : null}
-        </div>
-
-        <button
-          type="button"
-          disabled={busy || needsRead}
-          onClick={() => {
-            setAction(action === 'stop' ? null : 'stop');
-            setEditingRevision(null);
-          }}
-          className="along-control inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium text-red-600 hover:bg-red-500/10 dark:text-red-400 disabled:opacity-50"
-        >
-          <Trash2 className="size-3.5" aria-hidden="true" />
-          {action === 'stop' ? '取消停用' : '停止使用'}
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export function MemoryDetailDialog({
   target,
   onAccountDetailVerified,
@@ -970,7 +503,7 @@ export function MemoryDetailDialog({
 }: {
   target: SelectedMemoryTarget | null;
   onAccountDetailVerified?: (detail: AccountMemoryDetail) => void;
-  onChanged: (notice: string, stoppedLegacyId?: string) => void;
+  onChanged: (notice: string) => void;
   onClose: () => void;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
@@ -978,79 +511,38 @@ export function MemoryDetailDialog({
     key: string;
     detail: AccountMemoryDetail;
   } | null>(null);
-  const [liveLegacyMemory, setLiveLegacyMemory] = useState<Memory | null>(null);
-  const [noteReadError, setNoteReadError] = useState(false);
-  const [noteRetry, setNoteRetry] = useState(0);
-  // Include status and topic visibility so a same-revision source withdrawal
-  // immediately invalidates cached verified detail instead of leaking stale content.
-  const accountFreshnessKey =
-    target?.kind === 'account'
-      ? `${target.id}:${target.item?.revision}:${target.item?.status}:${target.item?.topic ? 'visible' : 'hidden'}`
-      : null;
-  const legacyId = target?.kind === 'legacy' ? target.id : null;
-  const fetchNote = target?.kind === 'legacy' && !target.item;
+  const accountFreshnessKey = target
+    ? `${target.id}:${target.item?.revision}:${target.item?.status}:${target.item?.topic ? 'visible' : 'hidden'}`
+    : null;
 
   useEffect(() => {
     setLiveAccountDetail(null);
   }, [accountFreshnessKey]);
 
-  useEffect(() => {
-    setLiveLegacyMemory(null);
-    setNoteReadError(false);
-    if (!legacyId || !fetchNote) return;
-    const abort = new AbortController();
-    void readMemory(legacyId, abort.signal).then(
-      (note) => {
-        if (!abort.signal.aborted) setLiveLegacyMemory(note);
-      },
-      () => {
-        if (!abort.signal.aborted) setNoteReadError(true);
-      },
-    );
-    return () => abort.abort();
-  }, [legacyId, fetchNote, noteRetry]);
-
   const currentAccountRevision =
-    target?.kind === 'account' &&
+    target &&
     accountFreshnessKey !== null &&
     liveAccountDetail?.key === accountFreshnessKey &&
     liveAccountDetail.detail.id === target.id
       ? liveAccountDetail.detail.revisions[0]
       : null;
 
-  const currentLegacy =
-    target?.kind === 'legacy'
-      ? liveLegacyMemory &&
-        liveLegacyMemory.id === target.id &&
-        (!target.item || liveLegacyMemory.revision >= target.item.revision)
-        ? liveLegacyMemory
-        : target.item
-      : null;
-
-  // Prefer the freshly verified detail revision over the list snapshot so withdrawn
-  // or unavailable memories never keep displaying stale titles in the dialog header.
-  const title =
-    target?.kind === 'account'
-      ? currentAccountRevision
-        ? (currentAccountRevision.fields?.title ?? statusLabels[currentAccountRevision.status])
-        : target.item
-          ? (target.item.topic?.title ?? statusLabels[target.item.status])
-          : '账号共享记忆'
-      : currentLegacy
-        ? currentLegacy.content.slice(0, 28) + (currentLegacy.content.length > 28 ? '…' : '')
-        : '记忆详情';
-  const badge =
-    target?.kind === 'account'
-      ? currentAccountRevision
-        ? currentAccountRevision.fields
-          ? accountCategories[currentAccountRevision.fields.category]
-          : '待核验'
-        : target.item?.topic
-          ? accountCategories[target.item.topic.category]
-          : null
-      : target?.kind === 'legacy'
-        ? '显式便签'
-        : null;
+  const title = target
+    ? currentAccountRevision
+      ? (currentAccountRevision.fields?.title ?? statusLabels[currentAccountRevision.status])
+      : target.item
+        ? (target.item.topic?.title ?? statusLabels[target.item.status])
+        : '账号共享记忆'
+    : '记忆详情';
+  const badge = target
+    ? currentAccountRevision
+      ? currentAccountRevision.fields
+        ? accountCategories[currentAccountRevision.fields.category]
+        : '待核验'
+      : target.item?.topic
+        ? accountCategories[target.item.topic.category]
+        : null
+    : null;
 
   return (
     <Dialog
@@ -1087,9 +579,7 @@ export function MemoryDetailDialog({
                 ) : null}
               </div>
               <Dialog.Description className="mt-0.5 text-xs text-muted-foreground">
-                {target?.kind === 'legacy'
-                  ? '查看便签内容与来源，或更正、停止使用'
-                  : '查看判断依据、修订历史，或随时纠正与遗忘'}
+                查看判断依据、修订历史，或随时纠正与遗忘
               </Dialog.Description>
             </div>
           </div>
@@ -1109,7 +599,7 @@ export function MemoryDetailDialog({
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 sm:px-6">
-          {target?.kind === 'account' && accountFreshnessKey ? (
+          {target && accountFreshnessKey ? (
             <AccountDetailBody
               key={accountFreshnessKey}
               id={target.id}
@@ -1120,33 +610,6 @@ export function MemoryDetailDialog({
               onChanged={(msg) => onChanged(msg)}
               onClose={onClose}
             />
-          ) : target?.kind === 'legacy' ? (
-            currentLegacy?.status === 'stopped' ? (
-              <p role="status">这条显式便签已停止使用。</p>
-            ) : currentLegacy ? (
-              <LegacyDetailBody
-                key={target.id}
-                item={currentLegacy}
-                onMemoryLoaded={setLiveLegacyMemory}
-                onChanged={onChanged}
-                onClose={onClose}
-              />
-            ) : noteReadError ? (
-              <ErrorNotice message="暂时无法读取这条显式便签。">
-                <Button
-                  type="button"
-                  variant="glass"
-                  size="sm"
-                  onClick={() => setNoteRetry((n) => n + 1)}
-                >
-                  重新读取
-                </Button>
-              </ErrorNotice>
-            ) : (
-              <p role="status" className="type-body-sm text-muted-foreground">
-                正在读取显式便签…
-              </p>
-            )
           ) : null}
         </div>
       </Dialog.Content>

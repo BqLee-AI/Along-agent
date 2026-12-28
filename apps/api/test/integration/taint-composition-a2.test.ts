@@ -10,10 +10,7 @@ import { requestConversationPause, continueConversationPause } from '../../src/a
 import { getRunView, resumeConversationRun } from '../../src/agent/run/run-actions.js';
 import { confirmDocumentApproval } from '../../src/agent/run/approvals/document-decision.js';
 import { reserveToolInvocation, invokeTool } from '../../src/agent/tools/gateway.js';
-import {
-  conversationMemorySources,
-  createContextPolicy,
-} from '../../src/features/conversations/public.js';
+import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { listMessageHistory } from '../../src/features/conversations/history/history-repository.js';
 import { streamRun } from '../../src/features/conversations/run-event-response.js';
 import { createMemoryService, readAccountMemoryForRun } from '../../src/features/memory/public.js';
@@ -42,7 +39,6 @@ const blockedWrites = [
   'cancel_reminder',
   'cancel_followup',
   'set_user_timezone',
-  'remember_memory',
   'register_followup',
 ];
 
@@ -139,7 +135,7 @@ const blockedWrites = [
             workspace_id,
           ],
         );
-        const account = createMemoryService({ pool, sources: conversationMemorySources }).account;
+        const account = createMemoryService({ pool }).account;
         const topic = {
           category: 'preference' as const,
           title: '客户演示',
@@ -635,7 +631,6 @@ const blockedWrites = [
               cancel_reminder: { task_id: randomUUID() },
               cancel_followup: { followup_id: randomUUID() },
               set_user_timezone: { timezone_id: 'Pacific/Honolulu' },
-              remember_memory: { content: 'Injected memory' },
               register_followup: {
                 workspace_id: workspaceId,
                 path: 'memo.txt',

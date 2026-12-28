@@ -1,12 +1,7 @@
 export { readOfficeBoundary } from './boundary.js';
 export { countFeishuLearningRoots } from './learning/roots.js';
 export { rotateOfficeCredentials } from './rotation.js';
-export {
-  loadFeishuConfiguration,
-  readActiveFeishuConnection,
-} from './feishu/connections/legacy.js';
 export { suppliedFeishuDocxUrl } from './feishu/docx/read.js';
-export { openFeishuObservation } from './feishu/observations/credentials.js';
 export {
   loadFeishuBotDocxConfiguration,
   readFeishuBotObservationKey,

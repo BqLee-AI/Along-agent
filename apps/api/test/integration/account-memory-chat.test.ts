@@ -14,10 +14,7 @@ import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { prepareRunWechatResult } from '../../src/agent/execution/result/wechat-summary.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { interruptedGoalResult } from '../../src/agent/execution/result/goal-result.js';
-import {
-  createContextPolicy,
-  conversationMemorySources,
-} from '../../src/features/conversations/public.js';
+import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { createMemoryService } from '../../src/features/memory/public.js';
 import { createPersonalSkill } from '../../src/features/skills/public.js';
 import {
@@ -57,7 +54,6 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
       await addModel(db.pool, ownerId, provider_id, model.model_id);
       const account = createMemoryService({
         pool: db.pool,
-        sources: conversationMemorySources,
       }).account;
       await account.saveSettings(ownerId, {
         expectedRevision: 0,
@@ -251,7 +247,6 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
       );
       const { account } = createMemoryService({
         pool: db.pool,
-        sources: conversationMemorySources,
       });
       const restricted = '仅供本人参考的演示口令是紫湖青舟。';
       await account.saveSettings(ownerId, {
@@ -595,7 +590,6 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
       });
       const account = createMemoryService({
         pool: db.pool,
-        sources: conversationMemorySources,
       }).account;
       const settings = await account.saveSettings(ownerId, {
         expectedRevision: 0,
@@ -833,11 +827,8 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
       );
       expect(notices).toEqual([{ channel: 'inapp', body: expect.stringContaining(privateText) }]);
       expect(
-        (
-          await db.pool.query('SELECT 1 FROM bot_run_wechat_deliveries WHERE owner_id=$1', [
-            ownerId,
-          ])
-        ).rowCount,
+        (await db.pool.query('SELECT 1 FROM channel_deliveries WHERE owner_id=$1', [ownerId]))
+          .rowCount,
       ).toBe(0);
     } finally {
       try {

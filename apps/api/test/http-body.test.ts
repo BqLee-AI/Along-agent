@@ -175,32 +175,6 @@ describe('HTTP request body boundary', () => {
     envelope(await upload(base, approval, ['{}']), 400, 'VALIDATION_ERROR');
   });
 
-  it('checks memory availability before validating the literal UUID', async () => {
-    const detail = `/api/v1/memories/${encodedId}`;
-    const action = `${detail}/actions/stop-recall`;
-    const unavailable = await api();
-    const response = await fetch(`${unavailable}${detail}`);
-    expect(response.status).toBe(503);
-    envelope(await upload(unavailable, action, ['{']), 400, 'VALIDATION_ERROR');
-    envelope(await upload(unavailable, action, ['{}']), 503, 'NOT_READY');
-
-    // Configure the real service but disallow database access: these requests fail at the API.
-    const pool = new Pool();
-    await pool.end();
-    const base = await api(actor, pool);
-    const encoded = await fetch(`${base}${detail}`);
-    expect(encoded.status).toBe(404);
-    expect(await encoded.json()).toMatchObject({
-      error: { code: 'NOT_FOUND', message: 'memory not found' },
-    });
-    envelope(await upload(base, action, ['{}']), 404, 'NOT_FOUND');
-    envelope(
-      await upload(base, `/api/v1/memories/${id}/actions/stop-recall`, ['{}']),
-      400,
-      'VALIDATION_ERROR',
-    );
-  });
-
   it('rejects unauthenticated uploads without waiting for end across protected routes', async () => {
     const base = await api(null);
     for (const path of paths) {

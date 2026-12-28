@@ -13,7 +13,6 @@ import {
 import { createStandingTasksService } from '../../src/features/standing-tasks/public.js';
 import { updateBackgroundPause } from '../../src/features/oversight/pause.js';
 import { createMemoryService } from '../../src/features/memory/public.js';
-import { conversationMemorySources } from '../../src/features/conversations/public.js';
 import {
   addModel,
   createProvider,
@@ -186,7 +185,7 @@ async function seedOwnerModelAndBot(pool: Pool, ownerId: string) {
   });
   const model_id = 'email-standing-model';
   await addModel(pool, ownerId, provider_id, model_id);
-  const mem = createMemoryService({ pool, sources: conversationMemorySources });
+  const mem = createMemoryService({ pool });
   await mem.account.saveSettings(ownerId, {
     expectedRevision: 0,
     chat: false,

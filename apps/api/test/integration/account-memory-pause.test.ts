@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { withTransaction } from '../../src/db/transaction.js';
-import { conversationMemorySources } from '../../src/features/conversations/public.js';
 import {
   createMemoryService,
   enqueueLearningMessage,
@@ -26,7 +25,7 @@ run(
     try {
       const { userId: paused } = await seedAdmittedSession(pool);
       const { userId: running } = await seedAdmittedSession(pool);
-      const memory = createMemoryService({ pool, sources: conversationMemorySources });
+      const memory = createMemoryService({ pool });
       const conversations = new Map<string, string>();
       async function enqueue(ownerId: string) {
         const conversationId = conversations.get(ownerId)!;

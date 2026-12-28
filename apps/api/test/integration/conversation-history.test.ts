@@ -376,10 +376,11 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
     const owner = await user(pool);
     const cid = await conversation(pool, owner);
     const rid = await run(pool, owner, cid, '2026-10-28T09:00:00.123456Z');
+    const dlvId1 = randomUUID();
     await pool.query(
-      `INSERT INTO bot_run_wechat_deliveries(run_id,owner_id,bot_name,status)
-       VALUES ($1,$2,'History','unbound')`,
-      [rid, owner],
+      `INSERT INTO channel_deliveries(id,owner_id,channel_kind,binding_id,source_kind,source_id,idempotency_key,client_id,status,payload_text,metadata_json)
+       VALUES ($1,$2,'wechat_ilink',NULL,'bot_run',$3,$4,$5,'unbound','','{"bot_name":"History"}'::jsonb)`,
+      [dlvId1, owner, rid, `bot_run:${rid}:wechat_ilink`, `along-dlv-${dlvId1}`],
     );
     await withTransaction(pool, (client) =>
       insertAttempt(client, { ownerId: owner, runId: rid, attemptId: randomUUID(), attemptNo: 1 }),
@@ -766,10 +767,11 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
       [legacy, search],
     );
     await pool.query("UPDATE agent_runs SET status='done',ended_at=now() WHERE id=$1", [rid]);
+    const dlvId1 = randomUUID();
     await pool.query(
-      `INSERT INTO bot_run_wechat_deliveries(run_id,owner_id,bot_name,status)
-       VALUES ($1,$2,'History','unbound')`,
-      [rid, owner],
+      `INSERT INTO channel_deliveries(id,owner_id,channel_kind,binding_id,source_kind,source_id,idempotency_key,client_id,status,payload_text,metadata_json)
+       VALUES ($1,$2,'wechat_ilink',NULL,'bot_run',$3,$4,$5,'unbound','','{"bot_name":"History"}'::jsonb)`,
+      [dlvId1, owner, rid, `bot_run:${rid}:wechat_ilink`, `along-dlv-${dlvId1}`],
     );
 
     const path = `${base}/${cid}/runs`;

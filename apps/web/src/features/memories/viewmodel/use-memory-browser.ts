@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useOfficeLearningStatus } from '@/features/office-learning/viewmodel/use-office-learning-status';
-import { useHistoryPage } from '@/shared/http/use-page';
 import {
   accountCategories,
   readAccountMemorySettings,
@@ -10,15 +9,12 @@ import {
   type AccountMemorySettings,
   type AccountMemoryTopic,
 } from '../model/account-memory';
-import { readMemories, type Memory } from '../model/memory';
 import { useAccountMemory } from './use-account-memory';
 import { useUnifiedSearch } from './use-unified-search';
 
-export type SelectedMemoryTarget =
-  | { kind: 'account'; id: string; item?: AccountMemoryTopic }
-  | { kind: 'legacy'; id: string; item?: Memory };
+export type SelectedMemoryTarget = { kind: 'account'; id: string; item?: AccountMemoryTopic };
 
-export type MemoryDimensionKey = keyof typeof accountCategories | 'note';
+export type MemoryDimensionKey = keyof typeof accountCategories;
 type GroupKey = MemoryDimensionKey | 'unverified';
 type MemoryEntry = {
   title: string;
@@ -33,7 +29,6 @@ function useLearningStatus(
 ) {
   const { status } = useOfficeLearningStatus(true);
   const [revision, setRevision] = useState(0);
-  // Undefined is the initial read; null means the latest settings could not be verified.
   const [settings, setSettings] = useState<AccountMemorySettings | null>();
   useEffect(() => {
     const abort = new AbortController();
@@ -69,7 +64,6 @@ function useLearningStatus(
   const reading = useRef(accountReading);
   reading.current = accountReading;
   const wasScanning = useRef(false);
-  // Poll only the first page, sequentially. A background scan must not collapse appended pages.
   useEffect(() => {
     const readFirstPage = () => {
       if (!reading.current && !isPaginated()) return read(true);
@@ -111,7 +105,6 @@ function useLearningStatus(
 
 export function useMemoryBrowser() {
   const accountVm = useAccountMemory();
-  const legacy = useHistoryPage('memories', readMemories);
   const learning = useLearningStatus(
     accountVm.state.reading,
     accountVm.read,
@@ -121,13 +114,11 @@ export function useMemoryBrowser() {
   const { refresh: refreshSearch } = search;
   const [selectedDimension, setSelectedDimension] = useState<'all' | MemoryDimensionKey>('all');
   const [detailKey, setDetailKey] = useState<SelectedMemoryTarget | null>(null);
-  const [stoppedLegacyIds, setStoppedLegacyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [verifiedAccountSnapshots, setVerifiedAccountSnapshots] = useState<
     Record<string, AccountMemoryTopic>
   >({});
   const { items, resetting, reading, error } = accountVm.state;
 
-  // Appends and failed resets retain old rows, so they must also retain detail redactions.
   useEffect(() => {
     if (resetting && !reading && !error) setVerifiedAccountSnapshots({});
   }, [items, resetting, reading, error]);
@@ -168,12 +159,10 @@ export function useMemoryBrowser() {
       goal: [],
       preference: [],
       responsibility: [],
-      note: [],
       unverified: [],
     };
     for (const raw of items) {
       const item = verifiedAccountSnapshots[raw.id] ?? raw;
-      // A redacted account topic is not a note and has no verifiable category.
       buckets[item.topic?.category ?? 'unverified'].push({
         title:
           item.topic?.title ??
@@ -184,16 +173,8 @@ export function useMemoryBrowser() {
         target: { kind: 'account', id: item.id, item },
       });
     }
-    for (const item of legacy.state.items) {
-      if (stoppedLegacyIds.has(item.id) || item.status === 'stopped') continue;
-      buckets.note.push({
-        title: item.content.replace(/\s+/g, ' ').trim(),
-        subtitle: `${item.sourceKind === 'manual' ? '手动记录' : '对话提取'} · v${item.revision}`,
-        target: { kind: 'legacy', id: item.id, item },
-      });
-    }
     return buckets;
-  }, [items, verifiedAccountSnapshots, legacy.state.items, stoppedLegacyIds]);
+  }, [items, verifiedAccountSnapshots]);
 
   const visibleDimensions = useMemo(
     () =>
@@ -204,12 +185,9 @@ export function useMemoryBrowser() {
     [groups, selectedDimension],
   );
   const detailTarget = useMemo(() => {
-    // Off-page search hits have no browse snapshot. Verify those by primary store and ID.
     if (!detailKey?.item) return detailKey;
     for (const entries of Object.values(groups)) {
-      const entry = entries.find(
-        ({ target }) => target.kind === detailKey.kind && target.id === detailKey.id,
-      );
+      const entry = entries.find(({ target }) => target.id === detailKey.id);
       if (entry) return entry.target;
     }
     return null;
@@ -219,23 +197,15 @@ export function useMemoryBrowser() {
     refreshSearch();
     learning.refresh();
     void accountVm.read(true);
-    void legacy.read(true);
   }
 
-  function memoryChanged(stoppedId?: string) {
+  function memoryChanged() {
     refreshSearch();
-    if (stoppedId) {
-      // A stale list read must not restore a note after its stop receipt.
-      setStoppedLegacyIds((ids) => (ids.has(stoppedId) ? ids : new Set(ids).add(stoppedId)));
-    } else {
-      void accountVm.read(true);
-    }
-    void legacy.read(true);
+    void accountVm.read(true);
   }
 
   return {
     accountVm,
-    legacy,
     learning,
     search,
     refresh,
@@ -244,11 +214,11 @@ export function useMemoryBrowser() {
     setSelectedDimension,
     groups,
     visibleDimensions,
-    total: items.length + groups.note.length,
+    total: items.length,
     detailTarget,
     setDetailKey,
     handleAccountDetailVerified,
-    reading: reading || legacy.state.reading,
-    loaded: accountVm.state.loaded || legacy.state.loaded,
+    reading,
+    loaded: accountVm.state.loaded,
   };
 }

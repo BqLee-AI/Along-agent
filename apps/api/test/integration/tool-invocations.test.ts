@@ -627,7 +627,7 @@ maybe('persistent tool invocation identity and local results', () => {
           const current = { ...ctx, attemptId };
           const local = {
             ...current,
-            allowlist: ['set_user_timezone', 'cancel_reminder', 'remember_memory'],
+            allowlist: ['set_user_timezone', 'cancel_reminder'],
           };
           expect(ctx.allowlist).toEqual(expect.arrayContaining(local.allowlist));
           for (const tool of local.allowlist) {
@@ -643,43 +643,6 @@ maybe('persistent tool invocation identity and local results', () => {
       );
     } finally {
       await Promise.all(owners.map((owner) => owner.close()));
-    }
-  });
-
-  it('blocks a pre-reserved encoder query after private settings enter the Run', async () => {
-    const ctx = await fresh();
-    const local = { ...ctx, allowlist: ['get_user_prefs', 'recall_memories'] };
-    const requests: string[] = [];
-    const encoder = Bun.serve({
-      hostname: '127.0.0.1',
-      port: 0,
-      async fetch(request) {
-        requests.push(await request.text());
-        return new Response(null, { status: 503 });
-      },
-    });
-    const config = {
-      MEMORY_ENCODER_URL: encoder.url.origin,
-      MEMORY_ENCODER_BINDING_SHA256: 'a'.repeat(64),
-      MEMORY_ENCODER_DEADLINE_MS: '1000',
-    };
-    const old = Object.keys(config).map((key) => [key, process.env[key]] as const);
-    try {
-      Object.assign(process.env, config);
-      const recall = await reserve(local, 'encoder', 'recall_memories', {
-        query: 'private user settings',
-      });
-      const prefs = await reserve(local, 'prefs', 'get_user_prefs', {});
-      expect(await invokeTool(pool, local, prefs)).toMatchObject({ status: 'ok' });
-      const result = await invokeTool(pool, local, recall);
-      expect(requests).toEqual([]);
-      expect(result.status).toBe('denied');
-    } finally {
-      for (const [key, value] of old) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-      await encoder.stop(true);
     }
   });
 

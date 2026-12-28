@@ -1,11 +1,7 @@
 import type { PoolClient } from 'pg';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import {
-  HarnessMemorySourceSchema,
-  ReadMemorySourceInputSchema,
-} from '../../../platform/harness-contracts';
-import { forbidden, stateConflict, validationError } from '../../../platform/errors.js';
+import { forbidden, stateConflict } from '../../../platform/errors.js';
 import { MAX_ENVELOPE_PREFIX } from '../../../platform/crypto/index.js';
 import {
   readDocumentApprovalReceipt,
@@ -15,133 +11,14 @@ import { readCreatedTaskReceipt } from '../../../features/tasks/public.js';
 import { hashBytes, strictUtf8 } from '../../../features/workspaces/public.js';
 import {
   loadFeishuBotDocxConfiguration,
-  loadFeishuConfiguration,
   matchFeishuBotDocxGrant,
   openFeishuBotObservation,
-  openFeishuObservation,
-  readActiveFeishuConnection,
   readFeishuBotObservationKey,
 } from '../../../features/office-connectors/public.js';
 import { lockViewerAccess } from '../../../features/identity/public.js';
 import type { ToolContext, ToolResult } from '../contracts.js';
 import { approvalReceiptSchema, parseResult, resultKind } from '../result-schema.js';
 import { verifySkillLoadedBody } from '../skill-scope.js';
-import {
-  conversationMemorySources,
-  readMemorySource,
-  isActiveExecutionProfile,
-} from '../../../features/conversations/public.js';
-import {
-  validateMemoryRevisions,
-  validateRecallReceipt,
-  type MemoryService,
-} from '../../../features/memory/public.js';
-
-/** Revalidate the accepted recall and source ownership within the caller's transaction. */
-export async function readMemorySourceForRecall(
-  client: PoolClient,
-  ctx: Pick<ToolContext, 'ownerId' | 'conversationId' | 'runId'>,
-  service: Pick<MemoryService, 'validateRecallInTransaction'>,
-  rawInput: z.infer<typeof ReadMemorySourceInputSchema>,
-): Promise<z.infer<typeof HarnessMemorySourceSchema>> {
-  const profile = await client.query<{ profile: string | null }>(
-    `SELECT frozen_context->>'execution_profile' AS profile FROM agent_runs
-     WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 FOR SHARE`,
-    [ctx.runId, ctx.ownerId, ctx.conversationId],
-  );
-  if (!isActiveExecutionProfile(profile.rows[0]?.profile))
-    throw forbidden('memory source unavailable');
-  const input = ReadMemorySourceInputSchema.parse(rawInput);
-  const rows = await client.query<{
-    invocation_id: string;
-    tool_id: string;
-    result_version: number | null;
-    approval_id: string | null;
-    outcome_kind: string | null;
-    accepted_result: unknown;
-  }>(
-    `SELECT invocation_id,tool_id,result_version,approval_id,outcome_kind,accepted_result FROM tool_invocations
-     WHERE invocation_id=$1 AND owner_id=$2 AND conversation_id=$3 AND run_id=$4
-       AND tool_id='recall_memories' AND state='completed' FOR SHARE`,
-    [input.recall_invocation_id, ctx.ownerId, ctx.conversationId, ctx.runId],
-  );
-  const row = rows.rows[0];
-  if (!row) throw forbidden('memory source unavailable');
-  const accepted = await readAcceptedInvocationResult(client, ctx, row);
-  if (accepted.status !== 'ok' || accepted.result.kind !== 'memory_recall')
-    throw forbidden('memory source unavailable');
-  await validateRecallReceipt(
-    client,
-    service,
-    ctx.ownerId,
-    input.recall_invocation_id,
-    accepted.result.items.map((item) => item.memory_id),
-  );
-  const item = accepted.result.items.find((candidate) => candidate.memory_id === input.memory_id);
-  if (!item || item.conversation_id === null || !item.message_ids.includes(input.message_id))
-    throw forbidden('memory source unavailable');
-  const source = await readMemorySource(client, {
-    ownerId: ctx.ownerId,
-    conversationId: item.conversation_id,
-    messageId: input.message_id,
-  });
-  let total = 0;
-  let content = '';
-  for (const scalar of source.content) {
-    if (total >= input.offset && total - input.offset < input.limit) content += scalar;
-    total++;
-  }
-  if (input.offset > total) throw validationError('memory source offset out of range');
-  const end = Math.min(total, input.offset + input.limit);
-  return HarnessMemorySourceSchema.parse({
-    kind: 'memory_source',
-    recall_invocation_id: input.recall_invocation_id,
-    memory_id: input.memory_id,
-    conversation_id: item.conversation_id,
-    message_id: input.message_id,
-    role: source.role,
-    content,
-    offset: input.offset,
-    end,
-    total,
-    has_more: end < total,
-  });
-}
-
-export async function validateAcceptedMemoryObservation(
-  client: PoolClient,
-  ctx: Pick<ToolContext, 'ownerId' | 'conversationId' | 'runId'>,
-  invocationId: string,
-  result: ToolResult,
-): Promise<void> {
-  if (result.status !== 'ok') return;
-  const verifier = {
-    validateRecallInTransaction: (
-      transaction: PoolClient,
-      ownerId: string,
-      items: { id: string; revision: number }[],
-    ) => validateMemoryRevisions(transaction, conversationMemorySources, ownerId, items),
-  };
-  if (result.result.kind === 'memory_recall') {
-    await validateRecallReceipt(
-      client,
-      verifier,
-      ctx.ownerId,
-      invocationId,
-      result.result.items.map((item) => item.memory_id),
-    );
-  } else if (result.result.kind === 'memory_source') {
-    const source = result.result;
-    const current = await readMemorySourceForRecall(client, ctx, verifier, {
-      recall_invocation_id: source.recall_invocation_id,
-      memory_id: source.memory_id,
-      message_id: source.message_id,
-      offset: source.offset,
-      limit: Math.max(1, source.end - source.offset),
-    });
-    if (!isDeepStrictEqual(source, current)) throw stateConflict('memory source changed');
-  }
-}
 
 const documentReceiptSchema = z
   .object({
@@ -277,40 +154,20 @@ export async function readAcceptedInvocationResult(
     )
       throw forbidden('Feishu observation authorization expired');
     const binding = { ownerId: ctx.ownerId, runId: ctx.runId, invocationId: row.invocation_id };
-    let open: () => unknown;
-    if ('kind' in grant) {
-      const { config, key } = await requireCurrentFeishuBotAuthority(client, ctx);
-      const envelope = z
-        .object({
-          encoding: z.literal('feishu-aead/2'),
-          keyId: z.string(),
-          ciphertext: z.string().max(320_040 + MAX_ENVELOPE_PREFIX),
-        })
-        .strict()
-        .safeParse(row.accepted_result);
-      if (!envelope.success || envelope.data.keyId !== config.observationKeyEnv)
-        throw stateConflict('invalid Feishu observation encoding');
-      open = () => openFeishuBotObservation(key, { ...binding, grant }, envelope.data.ciphertext);
-    } else {
-      // Decode previously accepted user-identity receipts only; never obtain a user credential.
-      const config = loadFeishuConfiguration();
-      const viewer = { ownerId: ctx.ownerId, sessionId: grant.sessionId };
-      if (
-        !config ||
-        !(await readActiveFeishuConnection(client, viewer, config, grant.connectionId))
-      )
-        throw forbidden('Feishu observation authorization expired');
-      const envelope = z
-        .object({
-          encoding: z.literal('feishu-aead/1'),
-          ciphertext: z.string().max(320_040),
-        })
-        .strict()
-        .safeParse(row.accepted_result);
-      if (!envelope.success) throw stateConflict('invalid Feishu observation encoding');
-      open = () =>
-        openFeishuObservation(config.key, ctx.ownerId, row.invocation_id, envelope.data.ciphertext);
-    }
+    if (!('kind' in grant)) throw forbidden('Feishu observation authorization expired');
+    const { config, key } = await requireCurrentFeishuBotAuthority(client, ctx);
+    const envelope = z
+      .object({
+        encoding: z.literal('feishu-aead/2'),
+        keyId: z.string(),
+        ciphertext: z.string().max(320_040 + MAX_ENVELOPE_PREFIX),
+      })
+      .strict()
+      .safeParse(row.accepted_result);
+    if (!envelope.success || envelope.data.keyId !== config.observationKeyEnv)
+      throw stateConflict('invalid Feishu observation encoding');
+    const open = () =>
+      openFeishuBotObservation(key, { ...binding, grant }, envelope.data.ciphertext);
     try {
       const result = parseResult(open());
       if (

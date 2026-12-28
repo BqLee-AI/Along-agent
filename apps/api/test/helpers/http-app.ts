@@ -5,7 +5,6 @@ import type { AppDeps } from '../../src/http/contracts.js';
 import { createConfiguredAccountService } from '../../src/bootstrap/identity.js';
 import { createInvitedAccountService } from '../../src/features/identity/public.js';
 import { createMemoryService } from '../../src/features/memory/public.js';
-import { conversationMemorySources } from '../../src/features/conversations/public.js';
 import { attachConnection } from '../../src/http/transport/metadata.js';
 import { toWebRequest } from '../../src/http/transport/request.js';
 import { writeWebResponse } from '../../src/http/transport/response.js';
@@ -19,9 +18,7 @@ export function httpTestDeps(deps: AppDeps): AppDeps {
       deps.accountService ?? (pool ? createConfiguredAccountService(pool) : undefined),
     invitedAccountService:
       deps.invitedAccountService ?? (pool ? createInvitedAccountService(pool) : undefined),
-    memoryService:
-      deps.memoryService ??
-      (pool ? createMemoryService({ pool, sources: conversationMemorySources }) : undefined),
+    memoryService: deps.memoryService ?? (pool ? createMemoryService({ pool }) : undefined),
   };
 }
 /** Existing in-process fixtures now execute real Fetch Requests through Elysia.

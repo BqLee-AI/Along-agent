@@ -21,7 +21,6 @@ import {
   invokeWorkspaceCreate,
   invokeWorkspaceRead,
 } from './workspace/workspace-handlers.js';
-import { invokeMemorySource, invokeMemoryRecall, runRememberMemory } from './memory/handlers.js';
 import { invokeRunObservation } from './observations/handler.js';
 import { invokeAttachmentSlice } from './attachment-slice.js';
 import { invokeSandboxRun } from './sandbox-run.js';
@@ -143,7 +142,4 @@ export const handlers: Record<ToolId, Handler> = {
   read_run_observation: invokeRunObservation,
   read_attachment_slice: invokeAttachmentSlice,
   sandbox_run: invokeSandboxRun,
-  read_memory_source: invokeMemorySource,
-  recall_memories: invokeMemoryRecall,
-  remember_memory: local(runRememberMemory),
 };

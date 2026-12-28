@@ -13,10 +13,6 @@ import {
   freezeR3ControlContext,
 } from '../../src/features/conversations/compact/r3-context.js';
 import { listMessageHistory } from '../../src/features/conversations/history/history-repository.js';
-import {
-  conversationMemorySources,
-  readMemorySource,
-} from '../../src/features/conversations/history/memory-sources.js';
 import { insertAttempt, insertRun } from '../../src/features/conversations/run/repository.js';
 import { insertMessage } from '../../src/features/conversations/run/messages.js';
 import { appendEvent } from '../../src/features/conversations/run/run-state.js';
@@ -147,18 +143,6 @@ run('Feishu-derived answers stay in UI history only', async () => {
     });
     expect(idle.manifest.message_ids).toEqual([...expectedHistory, input]);
     expect(idle.messages.map((message) => message.message_id)).toEqual([...expectedHistory, input]);
-    await expect(
-      tx((client) => readMemorySource(client, { ...scope, messageId: privateId })),
-    ).rejects.toThrow('memory source not found');
-    await expect(
-      tx((client) =>
-        conversationMemorySources.validate(client, {
-          ...scope,
-          purpose: 'read',
-          messageIds: [privateId],
-        }),
-      ),
-    ).rejects.toThrow('memory source not found');
     const { rows } = await db.pool.query(
       'SELECT id,source_run_id FROM messages WHERE id=ANY($1::uuid[]) ORDER BY created_at,id',
       [[ordinaryId, privateId]],

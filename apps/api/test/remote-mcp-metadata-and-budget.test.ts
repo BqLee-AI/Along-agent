@@ -428,7 +428,7 @@ describe('Managed MCP unified #397 policy and outcome classification', () => {
     expect(permitsRunTool('workspace_replace', exposed)).toBe(false);
     expect(permitsRunTool('cancel_reminder', exposed)).toBe(false);
     expect(permitsRunTool('set_user_timezone', exposed)).toBe(false);
-    expect(permitsRunTool('remember_memory', exposed)).toBe(false);
+    expect(permitsRunTool('set_user_timezone', exposed)).toBe(false);
     expect(permitsRunTool('register_followup', exposed)).toBe(false);
     // Allowed non-overwriting local actions and proposal path remain permitted under E alone.
     expect(permitsRunTool('workspace_propose_replace', exposed)).toBe(true);

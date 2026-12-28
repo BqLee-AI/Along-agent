@@ -4,7 +4,6 @@ import { listOwnerSecurityAuditEvents } from '../../src/platform/audit/security-
 import { createFeishuBotConnections } from '../../src/features/office-connectors/feishu/connections/bot.js';
 import {
   createOfficeLearning,
-  readActiveFeishuConnection,
   readOfficeBoundary,
 } from '../../src/features/office-connectors/public.js';
 import { createIntegrationDatabase, databaseUrl, seedAdmittedSession } from './setup.js';
@@ -28,26 +27,6 @@ integrationTest(
         [viewer.ownerId, randomUUID()],
       );
       const otherSession = { ...viewer, sessionId: other!.id };
-      const legacyId = randomUUID();
-      const legacy = {
-        appId: 'cli_legacyfixture',
-        redirectUri: 'http://localhost:3000/api/v1/office/feishu/callback',
-        key: Buffer.alloc(32, 0x42),
-      };
-      const { rows: before } = await pool.query(
-        `INSERT INTO feishu_docx_connections
-         (owner_id, session_id, id, app_id, redirect_uri, phase, expires_at, secret_box)
-       VALUES ($1, $2, $3, $4, $5, 'active', clock_timestamp() + interval '1 hour', $6)
-       RETURNING *`,
-        [
-          viewer.ownerId,
-          viewer.sessionId,
-          legacyId,
-          legacy.appId,
-          legacy.redirectUri,
-          'synthetic-ciphertext',
-        ],
-      );
       const grants: Array<
         ReturnType<typeof Promise.withResolvers<{ client_id: string; client_secret: string }>>
       > = [];
@@ -115,20 +94,6 @@ integrationTest(
           .map((item) => item.action)
           .sort(),
       ).toEqual(['connect', 'disconnect']);
-      const { rows: after } = await pool.query(
-        'SELECT * FROM feishu_docx_connections WHERE owner_id=$1',
-        [viewer.ownerId],
-      );
-      expect(after).toEqual(before);
-      const client = await pool.connect();
-      try {
-        expect(await readActiveFeishuConnection(client, viewer, legacy, legacyId)).toEqual({
-          id: legacyId,
-        });
-        expect(await readActiveFeishuConnection(client, otherSession, legacy, legacyId)).toBeNull();
-      } finally {
-        client.release();
-      }
     } finally {
       await database.close();
     }

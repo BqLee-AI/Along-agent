@@ -720,3 +720,161 @@ export async function verifySharedMemory(
   );
   await verifyCurrentMemoryRows(pool, input, rows, office);
 }
+
+export type MemoryStoreKind = 'account';
+export type MemoryMatchKind = 'exact_id' | 'literal' | 'semantic' | 'recent_context';
+
+export interface MemoryAuthorityRef {
+  store: MemoryStoreKind;
+  id: string;
+  revision: number;
+}
+
+export interface UnifiedMemoryCandidate {
+  ref: MemoryAuthorityRef;
+  refs: MemoryAuthorityRef[];
+  matchKind: MemoryMatchKind;
+  rankTier: 0 | 1 | 2;
+  score: number;
+  title: string | null;
+  scope: string | null;
+  content: string;
+  updatedAt: string;
+  disclosureScope: AccountMemoryDisclosureScope;
+  sourceSummary: {
+    kind: 'manual' | 'learned_chat' | 'learned_office' | 'webpage';
+    readable: boolean;
+  };
+}
+
+export interface OmittedMemoryStore {
+  store: MemoryStoreKind;
+  reason: 'policy_blocked' | 'binding_mismatch' | 'unavailable';
+}
+
+export interface UnifiedMemoryRecallResult {
+  items: UnifiedMemoryCandidate[];
+  recentBackground: UnifiedMemoryCandidate[];
+  completeness: 'complete' | 'degraded' | 'incomplete';
+  omittedStores: OmittedMemoryStore[];
+}
+
+export interface UnifiedMemoryRecallInput {
+  ownerId: string;
+  query: string;
+  limit?: number;
+  allowedStores?: readonly ('note' | 'account')[];
+  disclosureScope?: AccountMemoryDisclosureScope;
+  botScope?: Omit<SharedMemoryScope, 'ownerId'>;
+  includeRecentBackground?: boolean;
+  office?: RecallOffice;
+}
+
+function accountSourceSummary(row: MemoryRow): UnifiedMemoryCandidate['sourceSummary'] {
+  if (!row.evidence.length) return { kind: 'manual', readable: true };
+  if (row.evidence.some((e) => e.kind === 'office'))
+    return { kind: 'learned_office', readable: true };
+  if (row.evidence.some((e) => e.kind === 'webpage')) return { kind: 'webpage', readable: true };
+  return { kind: 'learned_chat', readable: true };
+}
+
+function toUnifiedAccountCandidate(
+  row: ScoredAccountCandidateRow,
+  isBackground = false,
+): UnifiedMemoryCandidate {
+  const ref: MemoryAuthorityRef = { store: 'account', id: row.id, revision: row.revision };
+  const isExact = !isBackground && row.id_hits > 0;
+  return {
+    ref,
+    refs: [ref],
+    matchKind: isBackground ? 'recent_context' : isExact ? 'exact_id' : 'literal',
+    rankTier: isBackground ? 2 : isExact ? 0 : 1,
+    score: isBackground ? 0 : row.user_score + row.id_hits * 1000,
+    title: row.title,
+    scope: row.scope,
+    content: row.summary,
+    updatedAt: row.created_at_us,
+    disclosureScope: row.disclosure_scope,
+    sourceSummary: accountSourceSummary(row),
+  };
+}
+
+function compareUnifiedAccountCandidates(
+  a: ScoredAccountCandidateRow,
+  b: ScoredAccountCandidateRow,
+): number {
+  const tierA = a.id_hits > 0 ? 0 : 1;
+  const tierB = b.id_hits > 0 ? 0 : 1;
+  if (tierA !== tierB) return tierA - tierB;
+  const scoreA = a.user_score + a.id_hits * 1000;
+  const scoreB = b.user_score + b.id_hits * 1000;
+  if (scoreB !== scoreA) return scoreB - scoreA;
+  if (b.created_at_us !== a.created_at_us) {
+    return b.created_at_us.localeCompare(a.created_at_us);
+  }
+  return a.id.localeCompare(b.id);
+}
+
+export async function searchAccountMemories(
+  pool: Pool,
+  input: UnifiedMemoryRecallInput,
+): Promise<UnifiedMemoryRecallResult> {
+  const query = input.query.trim();
+  const limit = Math.max(1, Math.min(input.limit ?? 20, 50));
+  if (input.allowedStores && !input.allowedStores.includes('account')) {
+    return {
+      items: [],
+      recentBackground: [],
+      completeness: 'complete',
+      omittedStores: [{ store: 'account', reason: 'policy_blocked' }],
+    };
+  }
+  const office = input.office ?? createOfficeLearning(pool);
+  const initial = await withOwnerTransaction(pool, input.ownerId, async (client) => {
+    if (!(await isActiveOwner(client, input.ownerId, { lock: 'share' }))) throw forbidden();
+    if (input.botScope) {
+      const res = await memoryCandidates(
+        client,
+        { ownerId: input.ownerId, ...input.botScope },
+        query,
+        office,
+        { disclosureScope: input.disclosureScope },
+      );
+      return {
+        rows: res.rows,
+        omitted: res.bindingEpoch === null ? ('binding_mismatch' as const) : null,
+      };
+    }
+    const rows = await ownerAccountCandidates(
+      client,
+      { ownerId: input.ownerId, query, disclosureScope: input.disclosureScope },
+      office,
+    );
+    return { rows, omitted: null };
+  });
+  if (initial.omitted) {
+    return {
+      items: [],
+      recentBackground: [],
+      completeness: 'incomplete',
+      omittedStores: [{ store: 'account', reason: initial.omitted }],
+    };
+  }
+  const verifiedCache = new Map<string, MemoryEvidence[]>();
+  const { passed, hadUnavailable } = await verifyAccountCandidates({
+    rows: [...initial.rows].sort(compareUnifiedAccountCandidates),
+    maxSelect: limit,
+    enforceCoreOnPartialRevocation: true,
+    truncateToMaxSelect: true,
+    verifyOffice: evidenceVerifier(input.ownerId, office),
+    compare: compareUnifiedAccountCandidates,
+    cacheKey: (row) => `${row.id}:${row.revision}`,
+    verifiedCache,
+  });
+  return {
+    items: passed.slice(0, limit).map((row) => toUnifiedAccountCandidate(row, false)),
+    recentBackground: [],
+    completeness: hadUnavailable ? 'degraded' : 'complete',
+    omittedStores: [],
+  };
+}

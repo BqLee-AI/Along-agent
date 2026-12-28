@@ -11,11 +11,6 @@ export {
   resolveOwnerRunLimit,
 } from './run/capacity.js';
 export { readStandingPrefillSource } from './history/standing-prefill.js';
-export {
-  conversationMemorySources,
-  readMemorySource,
-  readMemoryRunSource,
-} from './history/memory-sources.js';
 export { freezeCompact, publishCompact, readCompactView } from './compact/compact-store.js';
 export type { FrozenCompact } from './compact/compact-store.js';
 export type { CompactBinding } from './compact/compact-eligibility.js';

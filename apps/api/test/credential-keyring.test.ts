@@ -17,7 +17,6 @@ import {
 import { openEmailCredential } from '../src/features/email-connectors/crypto.js';
 import { loadCredentialKey } from '../src/features/office-connectors/learning/feishu.js';
 import {
-  openFeishuObservation,
   openFeishuBotObservation,
   sealFeishuBotObservation,
 } from '../src/features/office-connectors/feishu/observations/credentials.js';
@@ -291,7 +290,6 @@ it('historical trailing-tag receipts and snapshots remain bound to run, grant an
     };
     const binding = { ownerId: 'owner', runId: 'run', invocationId: 'invocation', grant };
     const fields = [grant.kind, 'connection', 'revision', 'generation', 'app', 'session', 'url'];
-    const user = historical(key, ['feishu-observation/1', 'owner', 'invocation'], true, json);
     const bot = historical(
       key,
       ['feishu-observation/2', 'owner', 'run', 'invocation', ...fields],
@@ -302,7 +300,6 @@ it('historical trailing-tag receipts and snapshots remain bound to run, grant an
     const domain = 'feishu-snapshot-aead/1';
     const snapshot = historical(key, [domain, ...parts], true, json);
     process.env.APP_CREDENTIAL_KEYRING_JSON = JSON.stringify({ active: 'K2', keys });
-    expect(openFeishuObservation(key, 'owner', 'invocation', user)).toEqual({ private: true });
     expect(openFeishuBotObservation(key, binding, bot)).toEqual({ private: true });
     const sealed = sealFeishuBotObservation(key, binding, json);
     expect(sealed).toStartWith('v1:K2:');

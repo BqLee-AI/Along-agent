@@ -156,7 +156,7 @@ export interface UnifiedMemoryRecallResult {
 
 ### 5.2 `pgvector` 启用准入的 7 条硬门槛
 
-仓库已保留可选的 [semantic.ts](../../apps/api/src/features/memory/recall/semantic.ts) 与 `r3_memory_vectors` 表（迁移 `0032`）。Phase 2 决定的是**何时以及如何把语义召回正式接到统一长期记忆层**，必须同时满足以下条件才可开启：
+历史可选的 `semantic.ts` 与 `r3_memory_vectors` 表已随旧 `r3_memory_*` 栈在迁移 `0006` 中下线。后续若决定重新启用向量语义召回，必须同时满足以下条件才可开启：
 
 1. **词法基线稳固**：完成短词边界、精确编号主排序层级与无答案误报收口，形成可信对照基线。
 2. **独立留出集证伪词法上限**：使用不同于开发调参夹具的独立标注集（建议 ≥ 100 条真实中文/跨语言查询），证实“零词面重叠的语义改写与跨语言查询”在真实使用中占比显著。

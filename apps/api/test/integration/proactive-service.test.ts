@@ -6,7 +6,6 @@ import {
   type ProactiveServiceOptions,
 } from '../../src/features/proactive-service/public.js';
 import type { OfficeEvidence } from '../../src/features/office-connectors/public.js';
-import { conversationMemorySources } from '../../src/features/conversations/public.js';
 import { createMemoryService } from '../../src/features/memory/public.js';
 import {
   addModel,
@@ -681,7 +680,7 @@ withDatabase('proactive service', () => {
       base_url: 'https://provider.example.test/v1',
     });
     await addModel(db.pool, ownerId, provider_id, 'test');
-    const memory = createMemoryService({ pool: db.pool, sources: conversationMemorySources });
+    const memory = createMemoryService({ pool: db.pool });
     const { binding } = await memory.account.saveSettings(ownerId, {
       expectedRevision: 0,
       chat: false,

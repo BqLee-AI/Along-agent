@@ -1,8 +1,14 @@
 import type { ModelSelection } from '@along/contracts';
 import { z } from 'zod';
 import { readEnvelope } from '@/shared/http/client';
-import { api } from '@/shared/http/eden';
-import { memoryWriteOptions } from './memory';
+import { api, writeOptions } from '@/shared/http/eden';
+import { MeSchema } from '@/shared/session/identity';
+
+export async function memoryWriteOptions(signal: AbortSignal) {
+  const me = MeSchema.parse(await readEnvelope(await api.api.v1.me.get({ fetch: { signal } })));
+  if (!me.csrf_token) throw new Error('当前会话没有 CSRF 凭据，请重新登录。');
+  return writeOptions(me.csrf_token, signal);
+}
 
 export const accountCategories = {
   project: '项目',
