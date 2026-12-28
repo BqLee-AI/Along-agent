@@ -7,12 +7,16 @@ import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import { createPool, DEFAULT_RECEIVE_POOL_MAX, type Pool } from '../db/pool.js';
 import { getSignalHub, type SignalHub } from '../db/signal-hub.js';
-import { OUTBOX_POLL_INTERVAL_MS, runCancelPhase } from '../features/tasks/public.js';
-import { runSchedulePhase } from '../features/tasks/public.js';
-import { runClaimPhase } from '../features/tasks/public.js';
-import { runSendPhase } from '../features/tasks/public.js';
-import { runAckPhase } from '../features/tasks/public.js';
-import { advanceRecurringReminders, runMissedPhase } from '../features/tasks/public.js';
+import {
+  advanceRecurringReminders,
+  OUTBOX_POLL_INTERVAL_MS,
+  runAckPhase,
+  runCancelPhase,
+  runClaimPhase,
+  runMissedPhase,
+  runSchedulePhase,
+  runSendPhase,
+} from '../features/tasks/public.js';
 import { createLocalInAppProvider } from '../features/notifications/public.js';
 import { runIdentityMailTick } from '../features/identity/public.js';
 import { runStorageGcTick } from '../features/storage/public.js';
@@ -31,11 +35,7 @@ import {
   runChannelInboundPollTick,
 } from './channel-inbound.js';
 import { FOLLOWUP_POLL_INTERVAL_MS } from './followups.js';
-import {
-  startWakeablePoller,
-  type WakeablePollerHandle,
-  type WakeableTickResult,
-} from './wakeable-poller.js';
+import { createPollerGroup, type WakeableTickResult } from './wakeable-poller.js';
 
 const schedulerTicks = channel('along.scheduler.tick');
 
@@ -66,6 +66,7 @@ export interface WorkerLoopHandle {
 const CHANNEL_DELIVERY_BATCH_SIZE = 16;
 const INBOUND_POLL_BUSY_DELAY_MS = 50;
 const INBOUND_POLL_ACTIVE_DELAY_MS = 200;
+const STORAGE_GC_INTERVAL_MS = 30_000;
 
 export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHandle {
   const pool = options.pool ?? null;
@@ -85,12 +86,6 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
     : null;
   const provider = receivePool ? createLocalInAppProvider(receivePool) : null;
   let activeTick: Promise<void> | null = null;
-  let activeMailTick: Promise<void> | null = null;
-  let activeNewsTick: Promise<void> | null = null;
-  let activeChannelInboundPollTick: Promise<void> | null = null;
-  let inboundPollTimer: ReturnType<typeof setTimeout> | null = null;
-  const storage = configuredStorage();
-  let activeStorageTick: Promise<void> | null = null;
   let stopped = false;
   let stopping: Promise<void> | null = null;
 
@@ -126,151 +121,140 @@ export function startWorkerLoop(options: WorkerLoopOptions = {}): WorkerLoopHand
     return activeTick;
   }
 
-  function mailTick(): void {
-    if (!pool || activeMailTick || stopped) return;
-    // Email IO has its own serial guard; it must not stall scheduler deadlines.
-    activeMailTick = runIdentityMailTick(pool)
-      .catch((error: unknown) => onError('identity-mail', error))
-      .finally(() => {
-        activeMailTick = null;
-      });
-  }
-
   // Keep worker-only roles alive even when every PG connection is idle.
   const timer = setInterval(() => {
     void tick();
-    mailTick();
-    if (pool && options.timeContext && !activeNewsTick && !stopped) {
-      activeNewsTick = runNewsTick(pool, options.timeContext)
-        .catch((error: unknown) => onError('news', error))
-        .finally(() => {
-          activeNewsTick = null;
-        });
-    }
   }, intervalMs);
 
-  // Event-driven outbound channel delivery poller: wakes immediately when a delivery
-  // is enqueued or a Run completes, instead of waiting for the 30s outbox fallback timer.
-  const channelDeliveryPoller: WakeablePollerHandle | undefined = pool
-    ? startWakeablePoller({
-        name: 'channel-deliveries',
+  const pollers = createPollerGroup();
+  const storage = configuredStorage();
+  const inboundEnabled = Boolean(pool && options.channelInboundEnabled !== false);
+  const { runFollowups } = options;
+
+  if (pool) {
+    // Email IO and news ticks run on independent serial pollers so they never stall scheduler deadlines.
+    pollers.addPoller({
+      name: 'identity-mail',
+      initialDelayMs: intervalMs,
+      fallbackMs: intervalMs,
+      errorRetryMs: intervalMs,
+      run: async () => {
+        await runIdentityMailTick(pool);
+      },
+      onError: (error) => onError('identity-mail', error),
+    });
+
+    const newsTime = options.timeContext;
+    if (newsTime) {
+      pollers.addPoller({
+        name: 'news',
+        initialDelayMs: intervalMs,
+        fallbackMs: intervalMs,
+        errorRetryMs: intervalMs,
         run: async () => {
-          const res = await runUnifiedChannelDeliveryTick(pool, {
-            standingTasks: options.standingTasks,
-            proactiveService: options.proactiveService,
-            externalActionConfig: options.externalActionConfig,
-            batchSize: CHANNEL_DELIVERY_BATCH_SIZE,
+          await runNewsTick(pool, newsTime);
+        },
+        onError: (error) => onError('news', error),
+      });
+    }
+
+    // Event-driven outbound channel delivery poller: wakes immediately on enqueue/Run completion.
+    pollers.addPoller({
+      name: 'channel-deliveries',
+      run: async () => {
+        const res = await runUnifiedChannelDeliveryTick(pool, {
+          standingTasks: options.standingTasks,
+          proactiveService: options.proactiveService,
+          externalActionConfig: options.externalActionConfig,
+          batchSize: CHANNEL_DELIVERY_BATCH_SIZE,
+        });
+        return { hasMore: res.processed >= CHANNEL_DELIVERY_BATCH_SIZE };
+      },
+      signalHub: resolvedSignalHub,
+      topic: 'channel_deliveries',
+      fallbackMs: intervalMs,
+      onError: (error) => onError('channel-deliveries', error),
+    });
+
+    if (inboundEnabled) {
+      // Adaptive backoff poller: stays brisk while messages arrive, backs off when idle.
+      pollers.addPoller({
+        name: 'channel-inbound-poll',
+        initialDelayMs: DEFAULT_INBOUND_POLL_INTERVAL_MS,
+        fallbackMs: DEFAULT_INBOUND_POLL_INTERVAL_MS,
+        minDelayMs: INBOUND_POLL_BUSY_DELAY_MS,
+        errorRetryMs: DEFAULT_INBOUND_POLL_INTERVAL_MS,
+        run: async () => {
+          const res = await runChannelInboundPollTick({ pool, workerId, onError });
+          return {
+            nextDelayMs:
+              res.accepted > 0
+                ? INBOUND_POLL_BUSY_DELAY_MS
+                : res.polled > 0
+                  ? INBOUND_POLL_ACTIVE_DELAY_MS
+                  : null,
+          };
+        },
+        onError: (error) => onError('channel-inbound-poll', error),
+      });
+
+      pollers.addPoller({
+        name: 'channel-inbound-consume',
+        run: async () => {
+          const res = await runChannelInboundConsumeTick({
+            pool,
+            workerId,
+            ...(options.conversationDeps ? { conversationDeps: options.conversationDeps } : {}),
+            onError,
           });
-          return { hasMore: res.processed >= CHANNEL_DELIVERY_BATCH_SIZE };
+          return { hasMore: res.consumed > 0 };
         },
         signalHub: resolvedSignalHub,
-        topic: 'channel_deliveries',
-        fallbackMs: intervalMs,
-        onError: (error) => onError('channel-deliveries', error),
-      })
-    : undefined;
+        topic: 'channel_inbound',
+        fallbackMs: DEFAULT_INBOUND_CONSUME_INTERVAL_MS,
+        onError: (error) => onError('channel-inbound-consume', error),
+      });
+    }
 
-  // S3 latency must not delay scheduling or keep a stopped worker checking out clients.
-  const inboundEnabled = Boolean(pool && options.channelInboundEnabled !== false);
-  function scheduleInboundPoll(delayMs: number): void {
-    if (!inboundEnabled || !pool || stopped) return;
-    if (inboundPollTimer !== null) clearTimeout(inboundPollTimer);
-    inboundPollTimer = setTimeout(() => {
-      inboundPollTimer = null;
-      if (!pool || activeChannelInboundPollTick || stopped) return;
-      let nextDelay = DEFAULT_INBOUND_POLL_INTERVAL_MS;
-      activeChannelInboundPollTick = runChannelInboundPollTick({
-        pool,
-        workerId,
-        onError,
-      })
-        .then((res) => {
-          if (res.accepted > 0) nextDelay = INBOUND_POLL_BUSY_DELAY_MS;
-          else if (res.polled > 0) nextDelay = INBOUND_POLL_ACTIVE_DELAY_MS;
-        })
-        .catch((error: unknown) => onError('channel-inbound-poll', error))
-        .finally(() => {
-          activeChannelInboundPollTick = null;
-          scheduleInboundPoll(nextDelay);
-        });
-    }, delayMs);
-    inboundPollTimer.unref?.();
-  }
-  if (inboundEnabled) {
-    scheduleInboundPoll(DEFAULT_INBOUND_POLL_INTERVAL_MS);
-  }
+    if (storage) {
+      // S3 latency must not delay scheduling or keep a stopped worker checking out clients.
+      pollers.addPoller({
+        name: 'storage-gc',
+        initialDelayMs: STORAGE_GC_INTERVAL_MS,
+        fallbackMs: STORAGE_GC_INTERVAL_MS,
+        errorRetryMs: STORAGE_GC_INTERVAL_MS,
+        run: async () => {
+          await runStorageGcTick(pool, storage);
+        },
+        onError: (error) => onError('storage-gc', error),
+      });
+    }
 
-  const inboundConsumePoller: WakeablePollerHandle | undefined =
-    inboundEnabled && pool
-      ? startWakeablePoller({
-          name: 'channel-inbound-consume',
-          run: async () => {
-            const res = await runChannelInboundConsumeTick({
-              pool,
-              workerId,
-              ...(options.conversationDeps ? { conversationDeps: options.conversationDeps } : {}),
-              onError,
-            });
-            return { hasMore: res.consumed > 0 };
-          },
-          signalHub: resolvedSignalHub,
-          topic: 'channel_inbound',
-          fallbackMs: DEFAULT_INBOUND_CONSUME_INTERVAL_MS,
-          onError: (error) => onError('channel-inbound-consume', error),
-        })
-      : undefined;
-  const storageTimer =
-    pool && storage
-      ? setInterval(() => {
-          if (activeStorageTick || stopped) return;
-          activeStorageTick = runStorageGcTick(pool, storage)
-            .catch((error: unknown) => onError('storage-gc', error))
-            .finally(() => {
-              activeStorageTick = null;
-            });
-        }, 30_000)
-      : undefined;
-
-  const { runFollowups } = options;
-  function reportFollowupError(error: unknown): void {
-    if (options.onError) options.onError('followups', error);
-    else console.error('[worker] phase failed: followups', error);
+    if (runFollowups) {
+      const reportFollowupError = (error: unknown): void => {
+        if (options.onError) options.onError('followups', error);
+        else console.error('[worker] phase failed: followups', error);
+      };
+      pollers.addPoller({
+        name: 'followups',
+        run: () => runFollowups(reportFollowupError),
+        signalHub: resolvedSignalHub,
+        topic: 'followups',
+        subscribeWake: options.subscribeFollowupWake ? [options.subscribeFollowupWake] : [],
+        fallbackMs: options.followupFallbackMs ?? FOLLOWUP_POLL_INTERVAL_MS,
+        onError: reportFollowupError,
+      });
+    }
   }
-  const followupPoller: WakeablePollerHandle | undefined =
-    pool && runFollowups
-      ? startWakeablePoller({
-          name: 'followups',
-          run: () => runFollowups(reportFollowupError),
-          signalHub: resolvedSignalHub,
-          topic: 'followups',
-          subscribeWake: options.subscribeFollowupWake ? [options.subscribeFollowupWake] : [],
-          fallbackMs: options.followupFallbackMs ?? FOLLOWUP_POLL_INTERVAL_MS,
-          onError: reportFollowupError,
-        })
-      : undefined;
 
   return {
     stop: () => {
       if (!stopping) {
         stopped = true;
         clearInterval(timer);
-        clearInterval(storageTimer);
-        if (inboundPollTimer !== null) {
-          clearTimeout(inboundPollTimer);
-          inboundPollTimer = null;
-        }
         stopping = (async () => {
           try {
-            await Promise.all([
-              activeTick,
-              activeMailTick,
-              activeNewsTick,
-              channelDeliveryPoller?.stop(),
-              activeChannelInboundPollTick,
-              inboundConsumePoller?.stop(),
-              activeStorageTick,
-              followupPoller?.stop(),
-            ]);
+            await Promise.all([activeTick, pollers.stop()]);
           } finally {
             await receivePool?.end();
           }

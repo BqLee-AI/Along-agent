@@ -1,3 +1,5 @@
+import { createPollerGroup } from './wakeable-poller.js';
+
 interface AccountWork {
   name: string;
   run: () => Promise<unknown>;
@@ -12,31 +14,20 @@ export function startAccountWork(
       kind: error instanceof Error ? error.name : 'UNKNOWN',
     }),
 ) {
-  const active = new Map<AccountWork, Promise<void>>();
-  let stopped = false;
-  function tick() {
-    if (stopped) return;
-    for (const phase of phases) {
-      if (active.has(phase)) continue;
-      // A slow upstream must not starve independent accounts' due decisions. Each
-      // phase still owns durable per-item claims across workers and process restarts.
-      const task = Promise.resolve()
-        .then(phase.run)
-        .then(
-          () => undefined,
-          (error: unknown) => report(phase.name, error),
-        )
-        .finally(() => {
-          active.delete(phase);
-        });
-      active.set(phase, task);
-    }
+  const group = createPollerGroup();
+  for (const phase of phases) {
+    // A slow upstream must not starve independent accounts' due decisions. Each
+    // phase runs on its own serial poller and still owns durable per-item claims.
+    group.addPoller({
+      name: `account-work:${phase.name}`,
+      run: async () => {
+        await phase.run();
+      },
+      fallbackMs: intervalMs,
+      errorRetryMs: intervalMs,
+      keepAlive: true,
+      onError: (error) => report(phase.name, error),
+    });
   }
-  const timer = setInterval(tick, intervalMs);
-  tick();
-  return async () => {
-    stopped = true;
-    clearInterval(timer);
-    await Promise.all(active.values());
-  };
+  return () => group.stop();
 }
