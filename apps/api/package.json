@@ -31,7 +31,6 @@
     "@modelcontextprotocol/server": "2.4.0",
     "better-auth": "1.7.32",
     "csv-parse": "7.0.3",
-    "drizzle-orm": "catalog:",
     "elysia": "1.4.34",
     "pg": "catalog:",
     "postal-mime": "4.3.1",

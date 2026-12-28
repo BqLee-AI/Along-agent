@@ -154,37 +154,21 @@ describe('governance scripts', () => {
     expect(run('scan-copy-claims.mjs', target).code).toBe(0);
   });
 
-  it('accepts sequential migrations starting at 0000 aligned with meta/_journal.json and rejects gaps, duplicates, drift, and bad names', () => {
-    for (const [files, tags, accepted] of [
-      [['0000_baseline.sql', '0001_policies.sql'], ['0000_baseline', '0001_policies'], true],
-      [['0000_baseline.sql', '0002_gap.sql'], ['0000_baseline', '0002_gap'], false],
-      [['0001_missing_first.sql'], ['0001_missing_first'], false],
-      [['0000_init.sql', '0000_duplicate.sql'], ['0000_init', '0000_duplicate'], false],
-      [['0000_Bad-Name.sql'], ['0000_Bad-Name'], false],
-      [['0000_baseline.sql'], [], false],
-      [['0000_baseline.sql'], ['0000_baseline', '0001_missing_file'], false],
-      [[], [], false],
+  it('accepts sequential migrations starting at 0000 and rejects gaps, duplicates, and bad names', () => {
+    for (const [files, accepted] of [
+      [['0000_baseline.sql', '0001_policies.sql'], true],
+      [['0000_baseline.sql', '0002_gap.sql'], false],
+      [['0001_missing_first.sql'], false],
+      [['0000_init.sql', '0000_duplicate.sql'], false],
+      [['0000_Bad-Name.sql'], false],
+      [[], false],
     ] as const) {
       const target = mkdtempSync(join(tmpdir(), 'migration-seq-'));
       try {
-        mkdirSync(join(target, 'infra', 'migrations', 'meta'), { recursive: true });
+        mkdirSync(join(target, 'infra', 'migrations'), { recursive: true });
         for (const name of files) {
           writeFileSync(join(target, 'infra', 'migrations', name), 'SELECT 1;\n');
         }
-        writeFileSync(
-          join(target, 'infra', 'migrations', 'meta', '_journal.json'),
-          JSON.stringify({
-            version: '7',
-            dialect: 'postgresql',
-            entries: tags.map((tag, idx) => ({
-              idx,
-              version: '7',
-              when: idx,
-              tag,
-              breakpoints: true,
-            })),
-          }),
-        );
         expect(run('check-migrations.mjs', target).code === 0).toBe(accepted);
       } finally {
         rmSync(target, { recursive: true, force: true });
@@ -204,16 +188,8 @@ describe('governance scripts', () => {
     ] as const) {
       const target = mkdtempSync(join(tmpdir(), 'migration-safety-'));
       try {
-        mkdirSync(join(target, 'infra', 'migrations', 'meta'), { recursive: true });
+        mkdirSync(join(target, 'infra', 'migrations'), { recursive: true });
         writeFileSync(join(target, 'infra', 'migrations', '0000_check.sql'), sql);
-        writeFileSync(
-          join(target, 'infra', 'migrations', 'meta', '_journal.json'),
-          JSON.stringify({
-            version: '7',
-            dialect: 'postgresql',
-            entries: [{ idx: 0, version: '7', when: 0, tag: '0000_check', breakpoints: true }],
-          }),
-        );
         expect(run('check-migrations.mjs', target).code === 0).toBe(accepted);
       } finally {
         rmSync(target, { recursive: true, force: true });

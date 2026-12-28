@@ -1,6 +1,6 @@
 # 模型接入数据合同
 
-`model-providers` 持有本人接入配置、配置版本、模型选择、Run 绑定及账号后台推理计量。DDL 真源见 [platform schema](../../apps/api/src/platform/db/schema/platform.ts) 与 [基线迁移](../../infra/migrations/0000_baseline.sql)。接口与出站边界见 [模型设计](../design/22-model-provider-settings.md) 与 [模型 API](../api/model-providers.md)。
+`model-providers` 持有本人接入配置、配置版本、模型选择、Run 绑定及账号后台推理计量。DDL 真源见 [基线迁移](../../infra/migrations/0000_baseline.sql)。接口与出站边界见 [模型设计](../design/22-model-provider-settings.md) 与 [模型 API](../api/model-providers.md)。
 
 ## 配置与冻结绑定
 
