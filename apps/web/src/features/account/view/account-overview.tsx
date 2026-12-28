@@ -27,6 +27,7 @@ import { Alert } from '@lorelum/lumen-ui/components/alert';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import WorkspaceLink from '@/shell/view/workspace-link';
+import { queryKeys, useAppQuery } from '@/shared/http/query-client';
 import { loginHref } from '@/shared/session/navigation';
 import type { Me } from '@/shared/session/identity';
 import { PageHeading } from '@/shared/ui/page';
@@ -498,17 +499,12 @@ export function AccountOverview(props: {
 }
 
 function CurrentPlanBadge() {
-  const [name, setName] = useState<string | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    void readEntitlements(controller.signal).then(
-      (data) => {
-        if (!controller.signal.aborted) setName(planNames[data.planCode]);
-      },
-      () => setName(null),
-    );
-    return () => controller.abort();
-  }, []);
+  const { data } = useAppQuery({
+    queryKey: queryKeys.entitlements,
+    queryFn: ({ signal }) => readEntitlements(signal),
+    staleTime: 60_000,
+  });
+  const name = data ? planNames[data.planCode] : null;
   if (!name) return null;
   return (
     <WorkspaceLink

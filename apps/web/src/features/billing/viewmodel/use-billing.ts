@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiReadError } from '@/shared/http/client';
+import { queryKeys, useAppQuery } from '@/shared/http/query-client';
 import type { Me } from '@/shared/session/identity';
 import {
   readBillingIdentity,
@@ -28,50 +29,39 @@ export interface BillingPlan {
   actions: { checkout: boolean; portal: boolean } | null;
 }
 
-function useBillingRead<T>(load: (signal: AbortSignal) => Promise<T>) {
-  const [data, setData] = useState<T | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const request = useRef<AbortController | null>(null);
+function useBillingQuery<T>(
+  queryKey: readonly unknown[],
+  load: (signal: AbortSignal) => Promise<T>,
+) {
+  const query = useAppQuery({
+    queryKey,
+    queryFn: ({ signal }) => load(signal),
+  });
+  const isFetchingRef = useRef(query.isFetching);
+  isFetchingRef.current = query.isFetching;
+
   const refresh = useCallback(
     async (background = false) => {
       // A slow read must not starve other panels or be restarted by every poll.
-      if (background && request.current) return;
-      request.current?.abort();
-      const controller = new AbortController();
-      request.current = controller;
-      setLoading(true);
-      try {
-        const next = await load(controller.signal);
-        if (controller.signal.aborted) return;
-        setData(next);
-        setFailed(false);
-      } catch {
-        if (controller.signal.aborted) return;
-        setData(null);
-        setFailed(true);
-      } finally {
-        if (!controller.signal.aborted) {
-          request.current = null;
-          setLoading(false);
-        }
-      }
+      if (background && isFetchingRef.current) return;
+      await query.refetch();
     },
-    [load],
+    [query.refetch],
   );
 
-  useEffect(() => {
-    void refresh();
-    return () => request.current?.abort();
-  }, [refresh]);
-  return { data, loading, failed, refresh };
+  return {
+    data: query.isError ? null : (query.data ?? null),
+    loading: query.isPending || query.isFetching,
+    failed: query.isError,
+    refresh,
+  };
 }
 
 export function useBilling() {
-  const subscription = useBillingRead(readSubscription);
-  const identity = useBillingRead(readBillingIdentity);
-  const entitlements = useBillingRead(readEntitlements);
-  const usage = useBillingRead(readUsage);
+  const subscription = useBillingQuery(queryKeys.subscription, readSubscription);
+  const identity = useBillingQuery(queryKeys.billingIdentity, readBillingIdentity);
+  const entitlements = useBillingQuery(queryKeys.entitlements, readEntitlements);
+  const usage = useBillingQuery(queryKeys.billingUsage, readUsage);
   const refreshSubscription = subscription.refresh;
   const refreshEntitlements = entitlements.refresh;
 

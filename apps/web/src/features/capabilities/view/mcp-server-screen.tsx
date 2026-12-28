@@ -24,8 +24,9 @@ import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Switch } from '@lorelum/lumen-ui/components/switch';
 import { SelectField } from '@/shared/ui/select-field';
-import { readEntitlements, type Entitlements } from '@/features/billing/model/billing';
+import { readEntitlements } from '@/features/billing/model/billing';
 import { ApiReadError } from '@/shared/http/client';
+import { queryKeys, useAppQuery } from '@/shared/http/query-client';
 import { useHistoryPage } from '@/shared/http/use-page';
 import {
   instant,
@@ -85,7 +86,11 @@ export function McpServerScreen({
 } = {}) {
   const reduced = useReducedContentMotion();
   const list = useHistoryPage('mcp-servers', readMcpServers);
-  const [entitlements, setEntitlements] = useState<Entitlements | null>(null);
+  const { data: entitlements = null } = useAppQuery({
+    queryKey: queryKeys.entitlements,
+    queryFn: ({ signal }) => readEntitlements(signal),
+    staleTime: 60_000,
+  });
   const [base, setBase] = useState<McpServerView | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>('tools');
@@ -106,16 +111,6 @@ export function McpServerScreen({
   const activeCount = list.state.items.filter((item) => item.status === 'active').length;
   const atLimit = typeof quota === 'number' && activeCount >= quota;
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void readEntitlements(controller.signal).then(
-      (value) => {
-        if (!controller.signal.aborted) setEntitlements(value);
-      },
-      () => {},
-    );
-    return () => controller.abort();
-  }, []);
   useEffect(() => () => request.current?.abort(), []);
 
   function resetEditorState() {
