@@ -8,7 +8,7 @@ import {
   resolveAndValidateSmtpHost,
   type ResolvedSmtpDestination,
   type SmtpTransport,
-} from './transport.js';
+} from '../transport.js';
 
 const CMD_TIMEOUT_MS = 12_000;
 const MAX_LINE_BYTES = 64 * 1024;

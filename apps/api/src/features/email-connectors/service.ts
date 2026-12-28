@@ -39,7 +39,7 @@ import {
   revokeEmailWriteGrantInTx,
   type EmailWriteService,
 } from './smtp/service.js';
-import type { SmtpTransport } from './smtp/transport.js';
+import type { SmtpTransport } from './transport.js';
 
 export interface EmailActor {
   ownerId: string;

@@ -4,6 +4,7 @@ import {
 } from '../../platform/harness-contracts';
 import { Client, ProtocolError, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { z } from 'zod';
+import { boundedResponse } from './bounded-response.js';
 
 const ENDPOINT = 'https://learn.microsoft.com/api/mcp';
 const TOOL = 'microsoft_docs_search';
@@ -97,54 +98,6 @@ async function waitForAuthorization(check: Promise<boolean>, signal: AbortSignal
   } finally {
     signal.removeEventListener('abort', onAbort);
   }
-}
-
-// Buffer only within the wire budget before handing any bytes to the SDK. In
-// particular, an early SSE result cannot hide oversized trailing response data.
-async function boundedResponse(response: Response, signal: AbortSignal, overflow: () => never) {
-  if (Number(response.headers.get('content-length')) > RESPONSE_BYTES) {
-    void response.body?.cancel().catch(() => {});
-    overflow();
-  }
-  const reader = response.body?.getReader();
-  if (!reader) return response;
-  const cancel = () => {
-    void reader.cancel(signal.reason).catch(() => {});
-  };
-  signal.addEventListener('abort', cancel, { once: true });
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  try {
-    for (;;) {
-      signal.throwIfAborted();
-      const next = await reader.read();
-      signal.throwIfAborted();
-      if (next.done) break;
-      bytes += next.value.byteLength;
-      if (bytes > RESPONSE_BYTES) overflow();
-      if (next.value.byteLength) chunks.push(next.value);
-    }
-  } finally {
-    signal.removeEventListener('abort', cancel);
-    reader.releaseLock();
-  }
-  let index = 0;
-  return new Response(
-    new ReadableStream<Uint8Array>(
-      {
-        pull(controller) {
-          if (index === chunks.length) controller.close();
-          else controller.enqueue(chunks[index++]!);
-        },
-      },
-      { highWaterMark: 0 },
-    ),
-    {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
-    },
-  );
 }
 
 export async function searchMicrosoftLearn(
@@ -247,7 +200,9 @@ export async function searchMicrosoftLearn(
           dispatchSignal.throwIfAborted();
           return fail(response.ok && !response.redirected ? protocol : service);
         }
-        return await boundedResponse(response, dispatchSignal, () => fail(capacity));
+        return await boundedResponse(response, dispatchSignal, RESPONSE_BYTES, () =>
+          fail(capacity),
+        );
       } catch {
         return fail(service);
       }

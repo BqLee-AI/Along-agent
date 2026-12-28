@@ -141,7 +141,7 @@ describe('read-only IMAP protocol enforcement and decoding', () => {
     expect(parseImapInternalDate('not-a-date')).toBeNull();
   });
 
-  it('decodes RFC 2047 headers, HTML, and 8bit GBK / ISO-8859-1 raw buffers without corruption (P1-3)', () => {
+  it('decodes RFC 2047 headers, HTML, and 8bit GBK / ISO-8859-1 raw buffers without corruption (P1-3)', async () => {
     expect(decodeMimeHeader('=?UTF-8?B?6LSm5Y2V5Lit5b+D?= <billing@example.test>')).toBe(
       '账单中心 <billing@example.test>',
     );
@@ -151,15 +151,17 @@ describe('read-only IMAP protocol enforcement and decoding', () => {
 
     // Raw 8bit GBK bytes for "测试帐单" (0xB2 0xE2 0xCA 0xD4 0xD5 0xCA 0xB5 0xA5)
     const gbkBytes = Buffer.from([0xb2, 0xe2, 0xca, 0xd4, 0xd5, 0xca, 0xb5, 0xa5]);
-    expect(extractPlainTextBody(gbkBytes, 'text/plain; charset=gbk', '8bit').text).toBe('测试帐单');
+    expect((await extractPlainTextBody(gbkBytes, 'text/plain; charset=gbk', '8bit')).text).toBe(
+      '测试帐单',
+    );
 
     // Raw 8bit ISO-8859-1 bytes for "café résumé"
     const latin1Bytes = Buffer.from([
       0x63, 0x61, 0x66, 0xe9, 0x20, 0x72, 0xe9, 0x73, 0x75, 0x6d, 0xe9,
     ]);
-    expect(extractPlainTextBody(latin1Bytes, 'text/plain; charset=iso-8859-1', '8bit').text).toBe(
-      'café résumé',
-    );
+    expect(
+      (await extractPlainTextBody(latin1Bytes, 'text/plain; charset=iso-8859-1', '8bit')).text,
+    ).toBe('café résumé');
 
     // Multipart with 8bit GBK text/plain part
     const multipartGbk = Buffer.concat([
@@ -171,10 +173,11 @@ describe('read-only IMAP protocol enforcement and decoding', () => {
       Buffer.from('\r\n--b1--\r\n', 'latin1'),
     ]);
     expect(
-      extractPlainTextBody(multipartGbk, 'multipart/alternative; boundary="b1"', undefined).text,
+      (await extractPlainTextBody(multipartGbk, 'multipart/alternative; boundary="b1"', undefined))
+        .text,
     ).toBe('测试帐单');
 
-    const extracted = extractPlainTextBody(
+    const extracted = await extractPlainTextBody(
       '<html><style>body{display:none}</style><body><h1>标题</h1><p>内容 &amp; 说明</p><script>bad()</script></body></html>',
       'text/html; charset=utf-8',
       undefined,

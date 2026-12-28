@@ -31,7 +31,7 @@ export interface EmailActor {
   sessionId: string;
 }
 import { probeSmtpConnection } from './client.js';
-import { productionSmtpTransport, type SmtpTransport } from './transport.js';
+import { productionSmtpTransport, type SmtpTransport } from '../transport.js';
 
 export interface EmailWriteGrantRow {
   owner_id: string;

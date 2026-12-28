@@ -24,7 +24,7 @@ import {
   productionImapTransport,
   resolveAndValidateImapHost,
   type ImapTransport,
-} from './transport.js';
+} from '../transport.js';
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 12_000;
 const MAX_LINE_BUFFER_BYTES = 2 * 1024 * 1024; // 2 MiB single-socket buffer cap
@@ -591,7 +591,10 @@ function mergeFetchFrames(
   return merged;
 }
 
-function buildMessageSummary(folder: string, record: MergedFetchRecord): EmailMessageSummary {
+async function buildMessageSummary(
+  folder: string,
+  record: MergedFetchRecord,
+): Promise<EmailMessageSummary> {
   const rawHeader = (record.headerBytes ?? Buffer.alloc(0)).toString('latin1');
   const rawBodyBuf = record.bodyBytes ?? Buffer.alloc(0);
 
@@ -621,7 +624,7 @@ function buildMessageSummary(folder: string, record: MergedFetchRecord): EmailMe
   }
 
   // Pass raw Buffer directly so 8bit GBK/GB18030/ISO-8859-1 bodies decode cleanly.
-  const { text, truncated } = extractPlainTextBody(
+  const { text, truncated } = await extractPlainTextBody(
     rawBodyBuf,
     headers.get('content-type'),
     headers.get('content-transfer-encoding'),
@@ -1066,7 +1069,7 @@ export function createImapReadProvider(
                   '部分目标邮件在拉取期间缺失或返回不完整，拒绝伪装为完整核对。',
                 );
               }
-              messages.push(buildMessageSummary(folder.name, rec));
+              messages.push(await buildMessageSummary(folder.name, rec));
             }
             fetchedAcrossFolders += messages.length;
             remainingBudget = Math.max(0, activeRemainingBudget - messages.length);
