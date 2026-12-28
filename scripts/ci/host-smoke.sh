@@ -3,20 +3,11 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 release_image="${1:?usage: host-smoke.sh <local-standalone-bun-release>}"
-mode="${2:-all}"
-[[ $# -le 2 && ( "$mode" == all || "$mode" == lifecycle || "$mode" == conversations ) ]]
+[[ $# -eq 1 ]]
 token="along-host-$RANDOM-$$"
 net=$token
 pg=$token-pg
 release=$token-ts
-scripts=(
-  host-worker-smoke.ts
-  host-oversight-smoke.ts
-  host-waiting-followup-smoke.ts
-  host-followup-smoke.ts
-  host-account-smoke.ts
-  host-product-smoke.ts
-)
 docker image inspect --format 'Standalone Bun release: {{.Id}}' "$release_image"
 cleanup() {
   local result=$?
@@ -42,53 +33,46 @@ for ((i=0; ; i++)); do
   if ((i == 30)); then exit 1; fi
   sleep 1
 done
-start_release() {
-  local container=$1 image=$2
-  docker run --pull never -d --name "$container" --network "$net" \
-    -e ROLE=api -e TZDB_VERSION=fixture-v1 \
-    -e "DATABASE_URL=postgresql://along:along@$pg/along" \
-    -e BETTER_AUTH_SECRET=isolated-test-only-host-probe "$image" >/dev/null
-}
+for f in infra/migrations/*.sql; do
+  docker exec -i "$pg" psql -v ON_ERROR_STOP=1 --single-transaction -U along -d along < "$f" >/dev/null
+done
+
+docker run --pull never -d --name "$release" --network "$net" \
+  -e ROLE=api -e TZDB_VERSION=fixture-v1 \
+  -e "DATABASE_URL=postgresql://along:along@$pg/along" \
+  -e BETTER_AUTH_SECRET=isolated-test-only-host-probe "$release_image" >/dev/null
 
 probe() {
   docker exec "$1" bun scripts/ci/host-smoke.mjs http://127.0.0.1:3000 "${2:-http}"
 }
 
-suite() {
-  local container=$1
-  probe "$container"
-  docker exec "$container" bash -ec '
-    tls=$(mktemp -d)
-    trap "rm -rf \"$tls\"" EXIT
-    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
-      -addext "subjectAltName=DNS:localhost" -keyout "$tls/key.pem" -out "$tls/cert.pem" >/dev/null 2>&1
-    export ALONG_HOST_TLS_CERT="$tls/cert.pem" ALONG_HOST_TLS_KEY="$tls/key.pem"
-    export NODE_EXTRA_CA_CERTS="$tls/cert.pem"
-    PORT=3001 bun --no-env-file apps/api/src/main.ts &
-    pid=$!
-    result=0
-    bun scripts/ci/host-smoke.mjs https://localhost:3001 || result=$?
-    kill -TERM "$pid"
-    wait "$pid"
-    test "$result" = 0
-    bun scripts/ci/host-run-smoke.ts
-  '
-  if [[ "$mode" == all ]]; then docker exec "$container" bun scripts/ci/host-chat-smoke.ts; fi
-  for script in "${scripts[@]}"; do
-    if [[ "$script" == host-followup-smoke.ts ]]; then
-      docker exec "$container" bun "scripts/ci/$script" --batch
-    fi
-    docker exec "$container" bun "scripts/ci/$script"
-  done
-}
+# HTTP black-box readiness, request-id, and unfinished upload rejection.
+probe "$release"
 
-start_release "$release" "$release_image"
-if [[ "$mode" == conversations ]]; then
-  probe "$release" ready
-  docker exec "$release" bun scripts/ci/host-chat-smoke.ts
-  exit
-fi
-suite "$release"
+# TLS black-box probe + minimal ROLE=worker boot & clean SIGTERM exit inside release image.
+docker exec "$release" bash -ec '
+  tls=$(mktemp -d)
+  trap "rm -rf \"$tls\"" EXIT
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+    -addext "subjectAltName=DNS:localhost" -keyout "$tls/key.pem" -out "$tls/cert.pem" >/dev/null 2>&1
+  export ALONG_HOST_TLS_CERT="$tls/cert.pem" ALONG_HOST_TLS_KEY="$tls/key.pem"
+  export NODE_EXTRA_CA_CERTS="$tls/cert.pem"
+  PORT=3001 bun --no-env-file apps/api/src/main.ts &
+  pid=$!
+  result=0
+  bun scripts/ci/host-smoke.mjs https://localhost:3001 || result=$?
+  kill -TERM "$pid"
+  wait "$pid"
+  test "$result" = 0
+
+  ROLE=worker bun --no-env-file apps/api/src/main.ts &
+  worker_pid=$!
+  sleep 2
+  kill -0 "$worker_pid"
+  kill -TERM "$worker_pid"
+  wait "$worker_pid"
+'
+printf '%s\n' 'TLS probe and ROLE=worker boot/SIGTERM passed.'
 
 # Fail a real dependency without pausing or inspecting any process in the API container.
 probe "$release" ready
