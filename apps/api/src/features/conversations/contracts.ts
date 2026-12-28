@@ -1,13 +1,12 @@
 import type { Pool, PoolClient } from 'pg';
 import type {
-  ContextPolicy,
   ExecutionKind,
   FrozenMcpTool,
   FrozenSkillCandidate,
-  HarnessR3Context,
   WorkspaceGrant,
   TrustedExecutionContext,
 } from '@along/contracts';
+import type { ContextPolicy, HarnessR3Context } from '../../platform/harness-contracts';
 import type { TimeContext } from '../time/public.js';
 import type { AutoCompactPolicy } from './compact/auto-compact-policy.js';
 import type { ActiveExecutionProfile } from './run/execution-profile.js';

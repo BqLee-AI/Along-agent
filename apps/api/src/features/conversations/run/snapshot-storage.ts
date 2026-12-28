@@ -1,5 +1,5 @@
 import { MAX_ENVELOPE_PREFIX, openEnvelope, sealEnvelope } from '../../../platform/crypto/index.js';
-import { HARNESS_MAX_FRAME_BYTES } from '@along/contracts';
+import { HARNESS_MAX_FRAME_BYTES } from '../../../platform/harness-contracts';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { lockViewerAccess } from '../../identity/public.js';

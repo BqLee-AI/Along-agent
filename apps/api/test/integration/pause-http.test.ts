@@ -6,7 +6,10 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { HARNESS_CONTEXT_PROTOCOL_VERSION, type HarnessObservation } from '@along/contracts';
+import {
+  HARNESS_CONTEXT_PROTOCOL_VERSION,
+  type HarnessObservation,
+} from '../../src/platform/harness-contracts';
 import { z } from 'zod';
 import { handleRequest } from '../helpers/http-app.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';

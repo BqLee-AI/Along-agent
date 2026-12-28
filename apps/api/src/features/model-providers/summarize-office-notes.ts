@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { HarnessModelStepSchema, type HarnessModelStep } from '@along/contracts';
+import { HarnessModelStepSchema, type HarnessModelStep } from '../../platform/harness-contracts';
 import { withOwnerTransaction } from '../../db/transaction.js';
 import { forbidden, notReady, stateConflict } from '../../platform/errors.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';

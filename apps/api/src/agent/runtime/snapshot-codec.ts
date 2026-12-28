@@ -1,4 +1,4 @@
-import { HarnessR3SnapshotSchema } from '@along/contracts';
+import { HarnessR3SnapshotSchema } from '../../platform/harness-contracts';
 
 /** Validates active harness/v8 (version 4) approval and safe-point pause snapshots. */
 export function decodeCurrentSnapshot(input: unknown) {

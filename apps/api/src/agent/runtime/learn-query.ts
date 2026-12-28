@@ -1,4 +1,5 @@
-import { decodeChatMessage, HarnessModelStepSchema, LearnDocsQuerySchema } from '@along/contracts';
+import { decodeChatMessage } from '@along/contracts';
+import { HarnessModelStepSchema, LearnDocsQuerySchema } from '../../platform/harness-contracts';
 import { z } from 'zod';
 import { currentSkillAllows } from '../tools/skill-scope.js';
 import { lockUsableRunModel, resolveRunSelection } from '../../features/model-providers/public.js';

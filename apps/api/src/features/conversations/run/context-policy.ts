@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Pool, PoolClient } from 'pg';
-import { ContextPolicySchema, type ContextPolicy } from '@along/contracts';
+import { ContextPolicySchema, type ContextPolicy } from '../../../platform/harness-contracts';
 import { ApplicationError, notFound } from '../../../platform/errors.js';
 
 export const CONTEXT_POLICY_REVISION = 'r2a/1' as const;

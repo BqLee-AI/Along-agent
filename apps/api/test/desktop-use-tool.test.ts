@@ -1,13 +1,15 @@
 import { describe, expect, test } from 'bun:test';
+import { DesktopApprovalDecideBodySchema } from '@along/contracts';
 import {
-  DesktopApprovalDecideBodySchema,
+  HarnessApprovalDecisionSchema,
+  HarnessToolPayloadSchema,
+} from '../src/platform/harness-contracts';
+import {
   DesktopApprovalPayloadSchema,
   DesktopUseActionSchema,
   DesktopUsePayloadSchema,
   DesktopUseRunInputSchema,
-  HarnessApprovalDecisionSchema,
-  HarnessToolPayloadSchema,
-} from '@along/contracts';
+} from '../src/platform/desktop-tool-contracts';
 import { DELEGATION_TOOL_IDS } from '../src/agent/tools/contracts.js';
 import { isToolId, toolDefinition } from '../src/agent/tools/definitions.js';
 import { DELEGATION_TOOL_DEFINITIONS } from '../src/agent/tools/catalog.js';
@@ -28,7 +30,10 @@ import { executeRuntimeLoop } from '../src/agent/runtime/runtime-loop.js';
 import { RuntimeState } from '../src/agent/runtime/runtime-state.js';
 import type { HarnessSessionOperations } from '../src/agent/runtime/session.js';
 import { createApp } from '../src/http/app.js';
-import { HARNESS_CONTEXT_PROTOCOL_VERSION, type HarnessR3ContextStart } from '@along/contracts';
+import {
+  HARNESS_CONTEXT_PROTOCOL_VERSION,
+  type HarnessR3ContextStart,
+} from '../src/platform/harness-contracts';
 
 const VALID_UUID = '11111111-1111-4111-8111-111111111111';
 const VALID_CONV = '22222222-2222-4222-8222-222222222222';

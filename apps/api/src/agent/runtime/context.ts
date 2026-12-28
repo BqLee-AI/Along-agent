@@ -9,7 +9,7 @@ import {
   type HarnessR3ContextStart,
   type HarnessR3Snapshot,
   type HarnessApprovalDecision,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import { ApplicationError, stateConflict } from '../../platform/errors.js';
 import { omitRetainedDocxObservations } from '../tools/invocations/context-source.js';
 import { readRunContextObservations } from '../tools/invocations/context-query.js';

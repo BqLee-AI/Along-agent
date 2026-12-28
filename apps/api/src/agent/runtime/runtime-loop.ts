@@ -1,10 +1,10 @@
+import { GoalResultSchema } from '@along/contracts';
 import {
-  GoalResultSchema,
   MAX_PARALLEL_READ_CALLS,
   type HarnessModelReply,
   HarnessObservationSchema,
   type HarnessR3ContextStart,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import { ApplicationError } from '../../platform/errors.js';
 import type { HarnessSessionOperations } from './session.js';
 import type { ToolInvokeReply, ToolReservation } from './tools.js';

@@ -9,14 +9,16 @@ import { z } from 'zod';
 import {
   EnvelopeSchema,
   GoalResultSchema,
-  HarnessModelMessageSchema,
-  HarnessToolResultSchema,
   RunViewSchema,
   TrustedExecutionContextSchema,
   type GoalResult,
-  type HarnessModelReply,
   type RunView,
 } from '@along/contracts';
+import {
+  HarnessModelMessageSchema,
+  HarnessToolResultSchema,
+  type HarnessModelReply,
+} from '../../src/platform/harness-contracts';
 import {
   DELEGATION_THREAD_PROTOCOL_VERSION,
   ThreadEventSchema,

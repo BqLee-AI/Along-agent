@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import * as http from 'node:http';
+import { type McpServerView } from '@along/contracts';
 import {
   HARNESS_MAX_FRAME_BYTES,
   HarnessR3SnapshotSchema,
   type HarnessTool,
-  type McpServerView,
-} from '@along/contracts';
+} from '../../src/platform/harness-contracts';
 import type { PersonalBot } from '../../src/features/bots/public.js';
 import { createApp } from '../../src/http/app.js';
 import {
@@ -695,7 +695,7 @@ suite('Bot managed MCP bindings, extension 403 gate, and catalog/frame budgets o
           fn: (
             client: import('pg').PoolClient,
             pauseRow: { attempt_id: string; snapshot: unknown },
-            snap: import('@along/contracts').HarnessR3Snapshot,
+            snap: import('../../src/platform/harness-contracts').HarnessR3Snapshot,
             ref: {
               ownerId: string;
               conversationId: string;

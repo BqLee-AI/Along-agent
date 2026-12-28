@@ -5,12 +5,12 @@ import {
   BrowserUseUrlSchema,
   ChatFilesSchema,
   chatMessageLimit,
-  DesktopUseRunInputSchema,
   encodeChatMessage,
   ModelSelectionSchema,
   SkillSelectionSchema,
   workspaceSummarySchema,
 } from '@along/contracts';
+import { DesktopUseRunInputSchema } from '../../platform/desktop-tool-contracts';
 
 export const SendMessageBodySchema = z
   .object({

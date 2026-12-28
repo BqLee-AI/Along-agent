@@ -5,16 +5,12 @@ const name = z.string().trim().min(1).max(200);
 export const ModelSelectionSchema = z
   .object({ provider_id: z.string().uuid(), model_id: modelId })
   .strict();
-export const ProviderCredentialSchema = z.discriminatedUnion('action', [
+const ProviderCredentialSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('keep') }).strict(),
   z.object({ action: z.literal('replace'), api_key: z.string().min(1).max(16384) }).strict(),
   z.object({ action: z.literal('clear') }).strict(),
 ]);
-export const ProviderRealtimeProtocolSchema = z.enum([
-  'none',
-  'openai_realtime_ws',
-  'gemini_live_ws',
-]);
+const ProviderRealtimeProtocolSchema = z.enum(['none', 'openai_realtime_ws', 'gemini_live_ws']);
 export const ProviderCreateSchema = z.object({ name }).strict();
 export const ProviderUpdateSchema = z
   .object({

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { HARNESS_MAX_FRAME_BYTES } from '@along/contracts';
+import { HARNESS_MAX_FRAME_BYTES } from '../../src/platform/harness-contracts';
 import {
   createConfiguredSdkStep,
   measureSdkContext,

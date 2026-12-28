@@ -6,8 +6,8 @@ import {
   BrowserUseUrlSchema,
   type BrowserBlockedResource,
   type BrowserUseAction,
-  type HarnessApprovalDecision,
 } from '@along/contracts';
+import { type HarnessApprovalDecision } from '../../platform/harness-contracts';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withOwnerTransaction } from '../../db/transaction.js';

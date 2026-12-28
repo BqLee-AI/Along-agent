@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { HarnessR3SnapshotSchema } from '@along/contracts';
+import { HarnessR3SnapshotSchema } from '../../platform/harness-contracts';
 import { assertWritableHistory } from '../../db/legacy-history.js';
 import { ApplicationError, stateConflict, validationError } from '../../platform/errors.js';
 import { assertCurrentWorkspaceGrant } from '../../features/workspaces/public.js';

@@ -8,16 +8,18 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import type { Pool } from 'pg';
 import {
-  HARNESS_CONTEXT_PROTOCOL_VERSION,
   DocumentApprovalReceiptSchema,
   type GoalResult,
+  type WorkspaceSummary,
+} from '@along/contracts';
+import {
+  HARNESS_CONTEXT_PROTOCOL_VERSION,
   type HarnessModelInput,
   type HarnessModelStep,
   type HarnessR3ContextStart,
   type HarnessR3Snapshot,
   type HarnessUsage,
-  type WorkspaceSummary,
-} from '@along/contracts';
+} from '../../src/platform/harness-contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { withTransaction } from '../../src/db/transaction.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';

@@ -1,11 +1,12 @@
 import type { PoolClient } from 'pg';
-import { ApprovalStatusSchema, HarnessApprovalDecisionSchema } from '@along/contracts';
+import { ApprovalStatusSchema } from '@along/contracts';
+import { HarnessApprovalDecisionSchema } from '../../platform/harness-contracts';
 import type {
   ApprovalStatus,
   DocumentApprovalDecision,
   DocumentApprovalReceipt,
-  HarnessApprovalDecision,
 } from '@along/contracts';
+import type { HarnessApprovalDecision } from '../../platform/harness-contracts';
 import { forbidden, notFound, stateConflict } from '../../platform/errors.js';
 import { effectiveStatus, readApprovalFacts } from './reminder/repository.js';
 import type { ApprovalReadRow } from './reminder/repository.js';

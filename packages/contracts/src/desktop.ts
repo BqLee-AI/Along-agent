@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 const uuid = z.string().uuid();
 const timestamp = z.string().datetime();
+const sha256Digest = z.string().regex(/^[a-f0-9]{64}$/u);
 
 /**
  * Distinct token prefix for Windows/desktop companion agents so desktop
@@ -10,12 +11,12 @@ const timestamp = z.string().datetime();
 export const DESKTOP_TOKEN_PREFIX = 'along_dsk_';
 export const DESKTOP_TOKEN_PATTERN = /^along_dsk_[A-Za-z0-9_-]{43}$/;
 
-export const DesktopPlatformSchema = z.enum(['windows']);
-export const DesktopDeviceStatusSchema = z.enum(['active', 'revoked']);
-export const DesktopSessionModeSchema = z.enum(['turn_based', 'skydive_guide', 'skydive_act']);
-export const DesktopSessionStatusSchema = z.enum(['active', 'paused_by_human', 'ended', 'revoked']);
+const DesktopPlatformSchema = z.enum(['windows']);
+const DesktopDeviceStatusSchema = z.enum(['active', 'revoked']);
+const DesktopSessionModeSchema = z.enum(['turn_based', 'skydive_guide', 'skydive_act']);
+const DesktopSessionStatusSchema = z.enum(['active', 'paused_by_human', 'ended', 'revoked']);
 
-export const DesktopDeviceNameSchema = z
+const DesktopDeviceNameSchema = z
   .string()
   .trim()
   .min(1)
@@ -43,7 +44,7 @@ export const DesktopNormalizedCoordSchema = z
   })
   .strict();
 
-export const DesktopDeviceViewSchema = z
+const DesktopDeviceViewSchema = z
   .object({
     id: uuid,
     name: z.string(),
@@ -99,7 +100,7 @@ export const DesktopVisibleWindowSchema = z
   })
   .strict();
 
-export const DesktopCropRegionSchema = z
+const DesktopCropRegionSchema = z
   .object({
     x_norm: z.number().min(0).max(1000),
     y_norm: z.number().min(0).max(1000),
@@ -129,119 +130,112 @@ export const DesktopActionKindSchema = z.enum([
 
 /**
  * Shared field shapes for desktop pointer/keyboard/wait/OS-shortcut actions so both the
- * agent WS wire schema (`kind`) and tool invocation schema (`type`) stay in sync.
+ * agent WS wire schema (`kind`) and API tool invocation schema (`type`) stay in sync.
  */
-export const DesktopPointerActionFields = {
-  display_id: z.string().trim().min(1).max(64).default('DISPLAY1'),
-  x_norm: z.number().min(0).max(1000),
-  y_norm: z.number().min(0).max(1000),
-  capture_id: z.string().trim().min(1).max(128).optional(),
+export const DesktopActionFieldShapes = {
+  pointer: {
+    display_id: z.string().trim().min(1).max(64).default('DISPLAY1'),
+    x_norm: z.number().min(0).max(1000),
+    y_norm: z.number().min(0).max(1000),
+    capture_id: z.string().trim().min(1).max(128).optional(),
+  },
+  element: {
+    element_id: z.number().int().min(1).max(200),
+    capture_id: z.string().trim().min(1).max(128).optional(),
+  },
+  drag: {
+    display_id: z.string().trim().min(1).max(64).default('DISPLAY1'),
+    from_x_norm: z.number().min(0).max(1000),
+    from_y_norm: z.number().min(0).max(1000),
+    to_x_norm: z.number().min(0).max(1000),
+    to_y_norm: z.number().min(0).max(1000),
+    capture_id: z.string().trim().min(1).max(128).optional(),
+  },
+  scroll: {
+    display_id: z.string().trim().min(1).max(64).default('DISPLAY1'),
+    x_norm: z.number().min(0).max(1000),
+    y_norm: z.number().min(0).max(1000),
+    delta_x: z.number().int().min(-5000).max(5000).default(0),
+    delta_y: z.number().int().min(-5000).max(5000),
+  },
+  typeText: {
+    text: z.string().min(1).max(2000),
+  },
+  pressKey: {
+    key: z.string().trim().min(1).max(64),
+    modifiers: z
+      .array(z.enum(['ctrl', 'alt', 'shift', 'win']))
+      .max(4)
+      .default([]),
+  },
+  wait: {
+    ms: z.number().int().min(50).max(10_000),
+  },
+  openUrl: {
+    url: z.string().trim().min(8).max(2048),
+  },
+  launchApp: {
+    app: z.string().trim().min(1).max(128),
+  },
+  focusWindow: {
+    process: z.string().trim().min(1).max(128).optional(),
+    title: z.string().trim().min(1).max(160).optional(),
+  },
 } as const;
 
-export const DesktopElementActionFields = {
-  element_id: z.number().int().min(1).max(200),
-  capture_id: z.string().trim().min(1).max(128).optional(),
-} as const;
-
-export const DesktopDragActionFields = {
-  display_id: z.string().trim().min(1).max(64).default('DISPLAY1'),
-  from_x_norm: z.number().min(0).max(1000),
-  from_y_norm: z.number().min(0).max(1000),
-  to_x_norm: z.number().min(0).max(1000),
-  to_y_norm: z.number().min(0).max(1000),
-  capture_id: z.string().trim().min(1).max(128).optional(),
-} as const;
-
-export const DesktopScrollActionFields = {
-  display_id: z.string().trim().min(1).max(64).default('DISPLAY1'),
-  x_norm: z.number().min(0).max(1000),
-  y_norm: z.number().min(0).max(1000),
-  delta_x: z.number().int().min(-5000).max(5000).default(0),
-  delta_y: z.number().int().min(-5000).max(5000),
-} as const;
-
-export const DesktopTypeTextActionFields = {
-  text: z.string().min(1).max(2000),
-} as const;
-
-export const DesktopPressKeyActionFields = {
-  key: z.string().trim().min(1).max(64),
-  modifiers: z
-    .array(z.enum(['ctrl', 'alt', 'shift', 'win']))
-    .max(4)
-    .default([]),
-} as const;
-
-export const DesktopWaitActionFields = {
-  ms: z.number().int().min(50).max(10_000),
-} as const;
-
-export const DesktopOpenUrlActionFields = {
-  url: z.string().trim().min(8).max(2048),
-} as const;
-
-export const DesktopLaunchAppActionFields = {
-  app: z.string().trim().min(1).max(128),
-} as const;
-
-export const DesktopFocusWindowActionFields = {
-  process: z.string().trim().min(1).max(128).optional(),
-  title: z.string().trim().min(1).max(160).optional(),
-} as const;
-
-export const DesktopSingleActionPayloadSchema = z.discriminatedUnion('kind', [
+const DesktopSingleActionPayloadSchema = z.discriminatedUnion('kind', [
   z
     .object({
       kind: z.enum(['click', 'double_click', 'right_click', 'move']),
-      ...DesktopPointerActionFields,
+      ...DesktopActionFieldShapes.pointer,
     })
     .strict(),
   z
     .object({
       kind: z.enum(['click_element', 'double_click_element']),
-      ...DesktopElementActionFields,
+      ...DesktopActionFieldShapes.element,
     })
     .strict(),
   z
     .object({
       kind: z.literal('drag'),
-      ...DesktopDragActionFields,
+      ...DesktopActionFieldShapes.drag,
     })
     .strict(),
   z
     .object({
       kind: z.literal('scroll'),
-      ...DesktopScrollActionFields,
+      ...DesktopActionFieldShapes.scroll,
     })
     .strict(),
   z
     .object({
       kind: z.literal('type_text'),
-      ...DesktopTypeTextActionFields,
+      ...DesktopActionFieldShapes.typeText,
     })
     .strict(),
   z
     .object({
       kind: z.literal('press_key'),
-      ...DesktopPressKeyActionFields,
+      ...DesktopActionFieldShapes.pressKey,
     })
     .strict(),
   z
     .object({
       kind: z.literal('wait'),
-      ...DesktopWaitActionFields,
+      ...DesktopActionFieldShapes.wait,
     })
     .strict(),
   z
     .object({
       kind: z.literal('open_url'),
-      ...DesktopOpenUrlActionFields,
+      ...DesktopActionFieldShapes.openUrl,
     })
     .strict(),
   z
     .object({
       kind: z.literal('launch_app'),
-      ...DesktopLaunchAppActionFields,
+      ...DesktopActionFieldShapes.launchApp,
     })
     .strict(),
   z
@@ -252,7 +246,7 @@ export const DesktopSingleActionPayloadSchema = z.discriminatedUnion('kind', [
   z
     .object({
       kind: z.literal('focus_window'),
-      ...DesktopFocusWindowActionFields,
+      ...DesktopActionFieldShapes.focusWindow,
     })
     .strict(),
 ]);
@@ -267,7 +261,7 @@ export const DesktopActionPayloadSchema = z.discriminatedUnion('kind', [
     .strict(),
 ]);
 
-export const DesktopOverlayColorSchema = z.enum(['accent', 'warning', 'danger', 'success']);
+const DesktopOverlayColorSchema = z.enum(['accent', 'warning', 'danger', 'success']);
 
 const overlayDisplayId = z.string().trim().min(1).max(64);
 const overlayId = z.string().trim().min(1).max(64).optional();
@@ -420,7 +414,7 @@ export const DesktopServerMessageSchema = z.discriminatedUnion('type', [
       type: z.literal('skydive_confirm_request'),
       session_id: z.string().min(1).max(128),
       approval_id: uuid,
-      presentation_hash: z.string().regex(/^[a-f0-9]{64}$/u),
+      presentation_hash: sha256Digest,
       control_generation: z.number().int().min(1),
       reason: z.enum(['high_risk_action', 'out_of_scope_app']),
       foreground_app: z.string().max(256).nullable(),
@@ -444,7 +438,7 @@ export const DesktopServerMessageSchema = z.discriminatedUnion('type', [
     .strict(),
 ]);
 
-export const DesktopAgentErrorCodeSchema = z.enum([
+const DesktopAgentErrorCodeSchema = z.enum([
   'DESKTOP_CONTROL_TAKEN_OVER',
   'DESKTOP_ELEVATED_WINDOW_BLOCKED',
   'DESKTOP_APP_BLOCKED',
@@ -453,7 +447,7 @@ export const DesktopAgentErrorCodeSchema = z.enum([
   'DESKTOP_ACTION_FAILED',
 ]);
 
-export const DesktopWireObservationSchema = z
+const DesktopWireObservationSchema = z
   .object({
     capture_id: z.string().min(1).max(128),
     display_id: z.string().min(1).max(64),
@@ -566,7 +560,7 @@ export const DesktopAgentMessageSchema = z.discriminatedUnion('type', [
       type: z.literal('skydive_confirm_decision'),
       session_id: z.string().min(1).max(128),
       approval_id: uuid,
-      presentation_hash: z.string().regex(/^[a-f0-9]{64}$/u),
+      presentation_hash: sha256Digest,
       decision: z.enum(['approve', 'deny']),
     })
     .strict(),
@@ -579,7 +573,7 @@ export const DesktopAgentMessageSchema = z.discriminatedUnion('type', [
     .strict(),
 ]);
 
-export const DesktopActionEventKindSchema = z.enum([
+const DesktopActionEventKindSchema = z.enum([
   'action',
   'overlay',
   'approval_wait',
@@ -588,7 +582,7 @@ export const DesktopActionEventKindSchema = z.enum([
   'session_end',
 ]);
 
-export const DesktopActionEventViewSchema = z
+const DesktopActionEventViewSchema = z
   .object({
     id: uuid,
     session_id: uuid,
@@ -607,7 +601,7 @@ export const DesktopAuditListSchema = z
   })
   .strict();
 
-export const DesktopSessionViewSchema = z
+const DesktopSessionViewSchema = z
   .object({
     id: uuid,
     device_id: uuid,
@@ -636,7 +630,7 @@ export const DesktopSkydiveStartSchema = z
   })
   .strict();
 
-export const DesktopSkydiveBudgetSchema = z
+const DesktopSkydiveBudgetSchema = z
   .object({
     max_duration_sec: z.number().int().min(1),
     daily_limit_sec: z.number().int().min(1),
@@ -667,156 +661,6 @@ export const DesktopSessionEndResponseSchema = z
   })
   .strict();
 
-const sha256Digest = z.string().regex(/^[a-f0-9]{64}$/u);
-
-/**
- * Standalone per-message input for initiating a turn-based `desktop_use` Run.
- * Always bound to one paired device and an optional list of permitted process names.
- */
-export const DesktopUseRunInputSchema = z
-  .object({
-    device_id: uuid,
-    app_scope: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
-  })
-  .strict();
-
-const DesktopToolRiskFields = {
-  target_label: z.string().trim().min(1).max(160).optional(),
-  risk_hint: z.enum(['normal', 'high']).optional(),
-} as const;
-
-export const DesktopUseBatchStepSchema = z.discriminatedUnion('type', [
-  z
-    .object({
-      type: z.enum(['click', 'double_click', 'right_click', 'move']),
-      ...DesktopPointerActionFields,
-      ...DesktopToolRiskFields,
-    })
-    .strict(),
-  z
-    .object({
-      type: z.enum(['click_element', 'double_click_element']),
-      ...DesktopElementActionFields,
-      ...DesktopToolRiskFields,
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('drag'),
-      ...DesktopDragActionFields,
-      ...DesktopToolRiskFields,
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('scroll'),
-      ...DesktopScrollActionFields,
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('type_text'),
-      ...DesktopTypeTextActionFields,
-      ...DesktopToolRiskFields,
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('press_key'),
-      ...DesktopPressKeyActionFields,
-      ...DesktopToolRiskFields,
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('wait'),
-      ...DesktopWaitActionFields,
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('open_url'),
-      ...DesktopOpenUrlActionFields,
-      risk_hint: DesktopToolRiskFields.risk_hint,
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('launch_app'),
-      ...DesktopLaunchAppActionFields,
-      risk_hint: DesktopToolRiskFields.risk_hint,
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('focus_window'),
-      ...DesktopFocusWindowActionFields,
-    })
-    .strict(),
-]);
-
-/**
- * Model-facing tool input contract for turn-based `desktop_use`.
- * Uses 0–1000 normalized display coordinates, Set-of-Mark element_id, and OS shortcuts.
- */
-export const DesktopUseActionSchema = z.discriminatedUnion('type', [
-  z
-    .object({
-      type: z.literal('observe'),
-      display_id: z.string().trim().min(1).max(64).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('zoom'),
-      display_id: z.string().trim().min(1).max(64).optional(),
-      x_norm: z.number().min(0).max(1000),
-      y_norm: z.number().min(0).max(1000),
-      width_norm: z.number().min(20).max(1000),
-      height_norm: z.number().min(20).max(1000),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('list_windows'),
-    })
-    .strict(),
-  ...DesktopUseBatchStepSchema.options,
-  z
-    .object({
-      type: z.literal('batch'),
-      steps: z.array(DesktopUseBatchStepSchema).min(1).max(6),
-    })
-    .strict(),
-  z.object({ type: z.literal('release') }).strict(),
-]);
-
-export const DesktopApprovalReasonSchema = z.enum(['high_risk_action', 'out_of_scope_app']);
-
-export const DesktopApprovalReferenceSchema = z
-  .object({
-    approval_id: uuid,
-    session_id: uuid,
-    presentation_hash: sha256Digest,
-    control_generation: z.number().int().min(1),
-    reason: DesktopApprovalReasonSchema,
-    foreground_app: z.string().max(256).nullable(),
-    action_summary: z.string().min(1).max(256),
-  })
-  .strict();
-
-export const DesktopApprovalDecisionSchema = DesktopApprovalReferenceSchema.extend({
-  kind: z.literal('desktop'),
-  status: z.enum(['pending', 'approved', 'rejected']),
-});
-
-export const DesktopApprovalPayloadSchema = z
-  .object({
-    kind: z.literal('desktop_approval'),
-    approval: DesktopApprovalReferenceSchema,
-  })
-  .strict();
-
 export const DesktopApprovalDecideBodySchema = z
   .object({
     presentation_hash: sha256Digest,
@@ -833,94 +677,12 @@ export const DesktopApprovalDecideResponseSchema = z
   })
   .strict();
 
-export const DesktopSanitizedObservationFields = {
-  capture_id: z.string().min(1).max(128),
-  display_id: z.string().min(1).max(64),
-  width: z.number().int().min(1).max(8192),
-  height: z.number().int().min(1).max(8192),
-  scale_factor: z.number().positive().max(8),
-  foreground_app: z.string().max(256),
-  foreground_title: z.string().max(512),
-  screenshot_captured: z.boolean(),
-  elements: z.array(DesktopUiElementSchema).max(80).optional(),
-} as const;
-
-export const DesktopSanitizedObservationSchema = z
-  .object(DesktopSanitizedObservationFields)
-  .strict();
-
-/**
- * Accepted immutable `desktop_use` tool payload persisted in `tool_invocations`.
- * Raw screenshot base64 bytes are explicitly excluded so PG and snapshot v4 stay image-free.
- */
-export const DesktopUsePayloadSchema = z
-  .object({
-    kind: z.literal('desktop_use'),
-    session_id: uuid,
-    control_generation: z.number().int().min(1),
-    result: z.discriminatedUnion('kind', [
-      z
-        .object({
-          kind: z.literal('observation'),
-          ...DesktopSanitizedObservationFields,
-        })
-        .strict(),
-      z
-        .object({
-          kind: z.literal('action'),
-          action: DesktopActionKindSchema,
-          foreground_app: z.string().max(256).optional(),
-          observation: DesktopSanitizedObservationSchema.optional(),
-          windows: z.array(DesktopVisibleWindowSchema).max(40).optional(),
-          completed_steps: z.number().int().min(0).max(6).optional(),
-        })
-        .strict(),
-      z
-        .object({
-          kind: z.literal('stale'),
-          reason: z.string().max(128).optional(),
-        })
-        .strict(),
-      z
-        .object({
-          kind: z.literal('human_takeover'),
-          control_generation: z.number().int().min(1),
-        })
-        .strict(),
-      z
-        .object({
-          kind: z.literal('blocked'),
-          code: z.enum(['DESKTOP_ELEVATED_WINDOW_BLOCKED', 'DESKTOP_APP_BLOCKED']),
-          foreground_app: z.string().max(256).optional(),
-          message: z.string().max(512).optional(),
-        })
-        .strict(),
-      z
-        .object({
-          kind: z.literal('released'),
-          action: DesktopActionKindSchema,
-          foreground_app: z.string().max(256).optional(),
-          observation: DesktopSanitizedObservationSchema.optional(),
-          completed_steps: z.number().int().min(0).max(6).optional(),
-        })
-        .strict(),
-    ]),
-    released_approval_id: uuid.optional(),
-  })
-  .strict();
-
 export type DesktopUiElement = z.infer<typeof DesktopUiElementSchema>;
-export type DesktopVisibleWindow = z.infer<typeof DesktopVisibleWindowSchema>;
-export type DesktopCropRegion = z.infer<typeof DesktopCropRegionSchema>;
 export type DesktopSingleActionPayload = z.infer<typeof DesktopSingleActionPayloadSchema>;
 export type DesktopWireObservation = z.infer<typeof DesktopWireObservationSchema>;
-export type DesktopUseBatchStep = z.infer<typeof DesktopUseBatchStepSchema>;
-
 export type DesktopPlatform = z.infer<typeof DesktopPlatformSchema>;
-export type DesktopDeviceStatus = z.infer<typeof DesktopDeviceStatusSchema>;
 export type DesktopSessionMode = z.infer<typeof DesktopSessionModeSchema>;
 export type DesktopSessionStatus = z.infer<typeof DesktopSessionStatusSchema>;
-export type DesktopDeviceCreateInput = z.infer<typeof DesktopDeviceCreateSchema>;
 export type DesktopDeviceView = z.infer<typeof DesktopDeviceViewSchema>;
 export type DesktopDeviceCreated = z.infer<typeof DesktopDeviceCreatedSchema>;
 export type DesktopDeviceList = z.infer<typeof DesktopDeviceListSchema>;
@@ -932,20 +694,8 @@ export type DesktopServerMessage = z.infer<typeof DesktopServerMessageSchema>;
 export type DesktopAgentMessage = z.infer<typeof DesktopAgentMessageSchema>;
 export type DesktopActionEventKind = z.infer<typeof DesktopActionEventKindSchema>;
 export type DesktopActionEventView = z.infer<typeof DesktopActionEventViewSchema>;
-export type DesktopAuditList = z.infer<typeof DesktopAuditListSchema>;
 export type DesktopSessionView = z.infer<typeof DesktopSessionViewSchema>;
 export type DesktopSessionList = z.infer<typeof DesktopSessionListSchema>;
-export type DesktopSkydiveStartInput = z.infer<typeof DesktopSkydiveStartSchema>;
-export type DesktopSkydiveBudget = z.infer<typeof DesktopSkydiveBudgetSchema>;
 export type DesktopSkydiveSessionResponse = z.infer<typeof DesktopSkydiveSessionResponseSchema>;
-export type DesktopSessionEndBody = z.infer<typeof DesktopSessionEndBodySchema>;
 export type DesktopSessionEndResponse = z.infer<typeof DesktopSessionEndResponseSchema>;
-export type DesktopUseRunInput = z.infer<typeof DesktopUseRunInputSchema>;
-export type DesktopUseAction = z.infer<typeof DesktopUseActionSchema>;
-export type DesktopApprovalReason = z.infer<typeof DesktopApprovalReasonSchema>;
-export type DesktopApprovalReference = z.infer<typeof DesktopApprovalReferenceSchema>;
-export type DesktopApprovalDecision = z.infer<typeof DesktopApprovalDecisionSchema>;
-export type DesktopApprovalPayload = z.infer<typeof DesktopApprovalPayloadSchema>;
-export type DesktopApprovalDecideBody = z.infer<typeof DesktopApprovalDecideBodySchema>;
 export type DesktopApprovalDecideResponse = z.infer<typeof DesktopApprovalDecideResponseSchema>;
-export type DesktopUsePayload = z.infer<typeof DesktopUsePayloadSchema>;

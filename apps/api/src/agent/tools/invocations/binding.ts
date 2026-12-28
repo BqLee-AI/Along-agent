@@ -1,8 +1,5 @@
-import {
-  DesktopActionPayloadSchema,
-  MAX_PARALLEL_READ_CALLS,
-  workspaceGrantSchema,
-} from '@along/contracts';
+import { DesktopActionPayloadSchema, workspaceGrantSchema } from '@along/contracts';
+import { MAX_PARALLEL_READ_CALLS } from '../../../platform/harness-contracts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';

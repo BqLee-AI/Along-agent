@@ -6,16 +6,18 @@ import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { z } from 'zod';
 import {
-  BrowserDownloadPublicCsvPayloadSchema,
   BrowserUsePayloadSchema,
+  RunViewSchema,
+  TrustedExecutionContextSchema,
+} from '@along/contracts';
+import {
+  BrowserDownloadPublicCsvPayloadSchema,
   BrowserReadPublicPagePayloadSchema,
   BrowserResearchPublicWebPayloadSchema,
   BrowserSearchPublicWebPayloadSchema,
   HarnessApprovalDecisionSchema,
   HarnessModelMessageSchema,
-  RunViewSchema,
-  TrustedExecutionContextSchema,
-} from '@along/contracts';
+} from '../../src/platform/harness-contracts';
 import { type RunDriver } from '../../src/agent/execution/driver/driver.js';
 import { handleRequest } from '../helpers/http-app.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';

@@ -1,8 +1,8 @@
+import { httpStatusForError } from '@along/contracts';
 import {
-  httpStatusForError,
   HarnessObservationSchema,
   type HarnessObservation,
-} from '@along/contracts';
+} from '../../../platform/harness-contracts';
 import type { PoolClient } from 'pg';
 import { ApplicationError } from '../../../platform/errors.js';
 import { lockRunBotScope } from '../../../features/bots/public.js';

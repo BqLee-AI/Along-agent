@@ -1,8 +1,5 @@
-import {
-  HARNESS_MAX_FRAME_BYTES,
-  type R3HistoryAttachment,
-  type R3InputAttachment,
-} from '@along/contracts';
+import { type R3HistoryAttachment, type R3InputAttachment } from '@along/contracts';
+import { HARNESS_MAX_FRAME_BYTES } from '../../../platform/harness-contracts';
 import type { PoolClient } from 'pg';
 import { ApplicationError, notFound, stateConflict } from '../../../platform/errors.js';
 import {

@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import {
-  BrowserSearchPublicWebPayloadSchema,
+  boundedUtf8,
   ExecutionKindSchema,
+  PublicWebPageSchema,
   RunModelSelectionSchema,
   RunStatusSchema,
   RunViewSchema,
@@ -38,9 +39,6 @@ export const ConversationRunsQuerySchema = z
   .refine((query) => query.run_id === undefined || query.cursor === undefined, {
     message: 'run_id and cursor are mutually exclusive',
   });
-export type ConversationListQuery = z.infer<typeof ConversationListQuerySchema>;
-export type ConversationMessagesQuery = z.infer<typeof ConversationMessagesQuerySchema>;
-export type ConversationRunsQuery = z.infer<typeof ConversationRunsQuerySchema>;
 
 export const ConversationListItemSchema = z
   .object({
@@ -67,12 +65,11 @@ export const MessageHistoryItemSchema = z
 const originalMessage = z
   .object({ message_id: uuid, content: z.string(), created_at: utcMicrosecond })
   .strict();
-const searchItem = BrowserSearchPublicWebPayloadSchema.shape.items.element.shape;
 const publicWebResearchSource = z
   .object({
-    url: searchItem.url,
-    title: searchItem.title,
-    snippet: searchItem.snippet,
+    url: PublicWebPageSchema.shape.url,
+    title: PublicWebPageSchema.shape.title,
+    snippet: boundedUtf8(1024),
     evidence: z.enum(['search_summary', 'page_read', 'page_excerpt']),
   })
   .strict();

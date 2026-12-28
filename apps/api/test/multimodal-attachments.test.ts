@@ -11,13 +11,15 @@ import {
   ATTACHMENT_SUMMARY_TOTAL_MAX_BYTES,
   attachmentSliceResultBytes,
   buildModelAttachmentsPayload,
-  HARNESS_MAX_FRAME_BYTES,
-  HARNESS_MAX_MULTIMODAL_HTTP_BYTES,
   ReadAttachmentSliceInputSchema,
-  type ContextPolicy,
-  type HarnessModelMessage,
   type R3InputAttachment,
 } from '@along/contracts';
+import {
+  HARNESS_MAX_FRAME_BYTES,
+  HARNESS_MAX_MULTIMODAL_HTTP_BYTES,
+  type ContextPolicy,
+  type HarnessModelMessage,
+} from '../src/platform/harness-contracts';
 import {
   detectImageMagic,
   normalizeImageForModel,

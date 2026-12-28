@@ -2,10 +2,10 @@ import { z } from 'zod';
 
 const uuid = z.string().uuid();
 
-export const McpServerAuthKindSchema = z.enum(['none', 'bearer', 'header']);
+const McpServerAuthKindSchema = z.enum(['none', 'bearer', 'header']);
 export type McpServerAuthKind = z.infer<typeof McpServerAuthKindSchema>;
 
-export const McpServerStatusSchema = z.enum(['active', 'disabled', 'deleted']);
+const McpServerStatusSchema = z.enum(['active', 'disabled', 'deleted']);
 export type McpServerStatus = z.infer<typeof McpServerStatusSchema>;
 
 /** Stable per-owner identifier used in `mcp__<slug>__<tool>` names; never contains `__`. */
@@ -42,12 +42,11 @@ export const McpServerCreateSchema = z.strictObject({
 });
 export type McpServerCreateInput = z.infer<typeof McpServerCreateSchema>;
 
-export const McpServerCredentialUpdateSchema = z.discriminatedUnion('action', [
+const McpServerCredentialUpdateSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('keep') }),
   z.strictObject({ action: z.literal('replace'), value: credentialValueSchema }),
   z.strictObject({ action: z.literal('clear') }),
 ]);
-export type McpServerCredentialUpdate = z.infer<typeof McpServerCredentialUpdateSchema>;
 
 export const McpServerUpdateSchema = z.strictObject({
   expected_revision: z.number().int().positive(),
@@ -68,14 +67,13 @@ export type McpServerUpdateInput = z.infer<typeof McpServerUpdateSchema>;
 export const McpServerRevisionActionSchema = z.strictObject({
   expected_revision: z.number().int().positive(),
 });
-export type McpServerRevisionActionInput = z.infer<typeof McpServerRevisionActionSchema>;
 
 export const McpServerSyncInputSchema = z.strictObject({
   expected_revision: z.number().int().positive().optional(),
 });
 export type McpServerSyncInput = z.infer<typeof McpServerSyncInputSchema>;
 
-export const McpToolUnselectableReasonSchema = z.enum([
+const McpToolUnselectableReasonSchema = z.enum([
   'not_read_only',
   'destructive',
   'unsupported_schema',
@@ -95,7 +93,7 @@ export const McpOriginalToolNameSchema = z
     'invalid mcp tool name',
   );
 
-export const McpSnapshotToolSchema = z.strictObject({
+const McpSnapshotToolSchema = z.strictObject({
   original_name: McpOriginalToolNameSchema,
   model_name: z.string().min(1).max(64).nullable(),
   description: z.string().max(8192),
@@ -155,7 +153,7 @@ export type McpServerSyncResult = z.infer<typeof McpServerSyncResultSchema>;
 
 export const REMOTE_MCP_MAX_BOUND_TOOLS_PER_BOT = 32;
 
-export const PersonalBotMcpBindingSchema = z.strictObject({
+const PersonalBotMcpBindingSchema = z.strictObject({
   server_id: uuid.transform((id) => id.toLowerCase()),
   catalog_revision: z.number().int().positive().max(2_147_483_647),
   allowed_tools: z

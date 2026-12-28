@@ -18,14 +18,14 @@ import {
   isMcpModelToolName,
   resolveLiveAuthorizedMcpModelNames,
 } from '../../features/remote-mcp/public.js';
+import { ATTACHMENT_MAX_IMAGES } from '@along/contracts';
 import {
-  ATTACHMENT_MAX_IMAGES,
   HarnessContextMeasurementSchema,
   HarnessObservationSchema,
   MAX_PARALLEL_READ_CALLS,
   type HarnessContextMeasurement,
   type HarnessModelStep,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import { ModelDeltaBatcher } from './delta-batch.js';
 import { allowsParallelReads } from '../tools/parallel-reads.js';
 import { ApplicationError, forbidden, stateConflict } from '../../platform/errors.js';

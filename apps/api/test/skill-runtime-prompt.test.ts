@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import type { HarnessObservation } from '@along/contracts';
+import type { HarnessObservation } from '../src/platform/harness-contracts';
 import { observationEntry } from '../src/agent/runtime/runtime-context.js';
 import { withBotInstructions } from '../src/agent/runtime/bot-prompt-scope.js';
 import { serializeSdkRequest } from '../src/features/model-providers/public.js';

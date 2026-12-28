@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createServer, type Server, type RequestListener, type ServerResponse } from 'node:http';
-import { httpStatusForError, type HarnessTool } from '@along/contracts';
+import { httpStatusForError } from '@along/contracts';
+import { type HarnessTool } from '../src/platform/harness-contracts';
 import { allowsParallelReads } from '../src/agent/tools/parallel-reads.js';
 import { createContextPolicy } from '../src/features/conversations/public.js';
 import { closeHarnessServer } from './helpers/harness-consumer.js';

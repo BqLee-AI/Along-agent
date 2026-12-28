@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
+import { type MissingBotPermission } from '@along/contracts';
 import {
   HARNESS_CONTEXT_PROTOCOL_VERSION,
   type HarnessR3ContextStart,
-  type MissingBotPermission,
-} from '@along/contracts';
+} from '../src/platform/harness-contracts';
 import {
   extractPublicBrowserUrl,
   hasInteractiveBrowserIntent,

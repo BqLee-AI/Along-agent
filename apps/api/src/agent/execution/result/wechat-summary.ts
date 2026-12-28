@@ -1,9 +1,9 @@
 import { isIP } from 'node:net';
+import { GoalResultSchema } from '@along/contracts';
 import {
   BrowserReadPublicPagePayloadSchema,
   BrowserSearchPublicWebPayloadSchema,
-  GoalResultSchema,
-} from '@along/contracts';
+} from '../../../platform/harness-contracts';
 import type { PoolClient } from 'pg';
 import { listRunResearchReceipts } from '../../../features/conversations/public.js';
 import { isPublicAddress } from '../../../platform/public-address.js';

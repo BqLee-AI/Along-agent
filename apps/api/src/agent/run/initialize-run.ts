@@ -1,4 +1,4 @@
-import type { ContextPolicy } from '@along/contracts';
+import type { ContextPolicy } from '../../platform/harness-contracts';
 import type { PoolClient } from 'pg';
 import {
   ensureRunContextPolicy,

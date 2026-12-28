@@ -5,15 +5,17 @@
 import { z } from 'zod';
 import {
   BrowserUseActionSchema,
-  DesktopUseActionSchema,
-  PublicWebSearchQuerySchema,
   ReadAttachmentSliceInputSchema,
-  ReadMemorySourceInputSchema,
-  ResearchSourceIdSchema,
   SandboxRunInputSchema,
-  WebResearchPurposeSchema,
   RecurringCommandSchema,
 } from '@along/contracts';
+import {
+  PublicWebSearchQuerySchema,
+  ReadMemorySourceInputSchema,
+  ResearchSourceIdSchema,
+  WebResearchPurposeSchema,
+} from '../../platform/harness-contracts';
+import { DesktopUseActionSchema } from '../../platform/desktop-tool-contracts';
 
 import { TASK_STATES } from './contracts.js';
 

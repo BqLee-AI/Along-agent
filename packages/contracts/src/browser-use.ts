@@ -15,7 +15,7 @@ export const BrowserOriginSchema = BrowserUseUrlSchema.refine(
   (url) => URL.parse(url)?.origin === url,
   'expected a public HTTPS origin',
 );
-export const BrowserResourceTypeSchema = z.enum(['Image', 'Font', 'Stylesheet', 'Script', 'Media']);
+const BrowserResourceTypeSchema = z.enum(['Image', 'Font', 'Stylesheet', 'Script', 'Media']);
 export const BrowserBlockedResourceSchema = z
   .object({
     origin: BrowserOriginSchema,
@@ -39,7 +39,7 @@ const target = { ref: z.string().min(1).max(80) };
 const tab = { tab: z.string().min(1).max(36) };
 const value = { value: z.string().max(2000) };
 
-export const BrowserPressKeySchema = z.enum([
+const BrowserPressKeySchema = z.enum([
   'Enter',
   'Tab',
   'Escape',
@@ -58,17 +58,17 @@ export const BrowserPressKeySchema = z.enum([
   'Meta+a',
   'Shift+Tab',
 ]);
-export const BrowserScrollDirectionSchema = z.enum(['up', 'down', 'left', 'right']);
-export const BrowserObserveModeSchema = z.enum(['full', 'interactive', 'text']);
-export const BrowserExtractKindSchema = z.enum(['tables', 'links', 'lists']);
-export const BrowserDialogSchema = z
+const BrowserScrollDirectionSchema = z.enum(['up', 'down', 'left', 'right']);
+const BrowserObserveModeSchema = z.enum(['full', 'interactive', 'text']);
+const BrowserExtractKindSchema = z.enum(['tables', 'links', 'lists']);
+const BrowserDialogSchema = z
   .object({
     type: z.enum(['alert', 'confirm', 'prompt', 'beforeunload']),
     message: z.string().max(512),
   })
   .strict();
 
-export const BrowserBatchStepSchema = z.discriminatedUnion('type', [
+const BrowserBatchStepSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('click'), ...target }).strict(),
   z.object({ type: z.literal('hover'), ...target }).strict(),
   z.object({ type: z.literal('fill'), ...target, ...value }).strict(),
@@ -88,7 +88,6 @@ export const BrowserBatchStepSchema = z.discriminatedUnion('type', [
     })
     .strict(),
 ]);
-export type BrowserBatchStep = z.infer<typeof BrowserBatchStepSchema>;
 
 const BrowserUseActionUnionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('start') }).strict(),
@@ -169,7 +168,7 @@ export const BrowserUseActionSchema = BrowserUseActionUnionSchema.superRefine((a
 });
 export type BrowserUseAction = z.infer<typeof BrowserUseActionSchema>;
 
-export const BrowserApprovalReferenceSchema = z
+const BrowserApprovalReferenceSchema = z
   .object({ approval_id: uuid, presentation_hash: digest })
   .strict();
 export const BrowserApprovalDecisionSchema = BrowserApprovalReferenceSchema.extend({

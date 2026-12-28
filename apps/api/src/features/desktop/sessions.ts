@@ -5,9 +5,6 @@ import {
   DesktopApprovalDecideBodySchema,
   type DesktopActionPayload,
   type DesktopApprovalDecideResponse,
-  type DesktopApprovalDecision,
-  type DesktopApprovalReason,
-  type DesktopApprovalReference,
   type DesktopOverlayColor,
   type DesktopOverlayPrimitive,
   type DesktopSessionList,
@@ -15,9 +12,14 @@ import {
   type DesktopSessionStatus,
   type DesktopSessionView,
   type DesktopSingleActionPayload,
+} from '@along/contracts';
+import {
+  type DesktopApprovalDecision,
+  type DesktopApprovalReason,
+  type DesktopApprovalReference,
   type DesktopUseAction,
   type DesktopUseBatchStep,
-} from '@along/contracts';
+} from '../../platform/desktop-tool-contracts';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { canonicalJson } from '../../platform/canonical-json.js';
 import {

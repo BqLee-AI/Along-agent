@@ -7,7 +7,7 @@ import {
   type HarnessObservation,
   type HarnessProtocolVersion,
   type HarnessR3ContextStart,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import { ApplicationError } from '../../platform/errors.js';
 import type { HarnessSessionOperations } from './session.js';
 

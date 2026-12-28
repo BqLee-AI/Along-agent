@@ -1,4 +1,4 @@
-import { MAX_PARALLEL_READ_CALLS, type HarnessUsage } from '@along/contracts';
+import { MAX_PARALLEL_READ_CALLS, type HarnessUsage } from '../../platform/harness-contracts';
 import { canonicalJson } from '../../platform/canonical-json.js';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { ApplicationError, forbidden, stateConflict } from '../../platform/errors.js';

@@ -30,9 +30,9 @@ import type { AttemptState } from './state.js';
 import type { PoolClient } from 'pg';
 import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/public.js';
 import { lockOwner } from '../../features/model-providers/public.js';
+import { type GoalResult } from '@along/contracts';
 import {
   HarnessModelInputSchema,
-  type GoalResult,
   type HarnessContextMeasurement,
   type HarnessModelInput,
   type HarnessModelStep,
@@ -40,7 +40,7 @@ import {
   type HarnessR3ContextStart,
   type HarnessR3Snapshot,
   type HarnessUsage,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { forbidden, stateConflict, validationError } from '../../platform/errors.js';
 import { hasRejectedDocumentApproval } from '../../features/approvals/public.js';

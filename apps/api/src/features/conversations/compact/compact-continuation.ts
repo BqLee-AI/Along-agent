@@ -3,7 +3,7 @@ import {
   HarnessR3SnapshotSchema,
   type HarnessR3Context,
   type HarnessR3Snapshot,
-} from '@along/contracts';
+} from '../../../platform/harness-contracts';
 import type { PoolClient } from 'pg';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 import { canonicalJson } from '../../../platform/canonical-json.js';

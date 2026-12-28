@@ -1,12 +1,12 @@
+import { buildModelAttachmentsPayload } from '@along/contracts';
 import {
-  buildModelAttachmentsPayload,
   HARNESS_MAX_FRAME_BYTES,
   HarnessR3ContextSchema,
   type HarnessObservation,
   type HarnessR3Context,
   type HarnessR3ContextStart,
   type HarnessR3Snapshot,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import { ApplicationError } from '../../platform/errors.js';
 import { RuntimeBudget } from './runtime-model.js';
 import {

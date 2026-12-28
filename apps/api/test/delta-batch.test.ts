@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { HarnessModelStep } from '@along/contracts';
+import type { HarnessModelStep } from '../src/platform/harness-contracts';
 import {
   ModelDeltaBatcher,
   splitSafeDeltaChunks,

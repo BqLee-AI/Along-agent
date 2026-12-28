@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { HARNESS_MAX_FRAME_BYTES, HarnessModelReplySchema } from '@along/contracts';
+import {
+  HARNESS_MAX_FRAME_BYTES,
+  HarnessModelReplySchema,
+} from '../../../platform/harness-contracts';
 import { ApplicationError } from '../../../platform/errors.js';
 import { OutboundError } from '../outbound/outbound.js';
 const tokenCount = z.number().int().safe().nonnegative().nullish();

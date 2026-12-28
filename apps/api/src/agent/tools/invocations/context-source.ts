@@ -1,11 +1,11 @@
 import type { PoolClient } from 'pg';
 import { isDeepStrictEqual } from 'node:util';
+import { workspaceGrantSchema } from '@along/contracts';
 import {
   HarnessObservationSchema,
-  workspaceGrantSchema,
   type HarnessObservation,
   type HarnessR3Snapshot,
-} from '@along/contracts';
+} from '../../../platform/harness-contracts';
 import { ApplicationError, forbidden } from '../../../platform/errors.js';
 import { botScopeAllows, lockRunBotScope, type BotScope } from '../../../features/bots/public.js';
 import { isFrozenMcpToolAuthorizedInTx } from '../../../features/remote-mcp/public.js';

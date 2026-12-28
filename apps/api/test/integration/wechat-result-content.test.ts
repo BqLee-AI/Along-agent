@@ -1,10 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  encodeChatMessage,
-  type BrowserSearchPublicWebPayload,
-  type GoalResult,
-} from '@along/contracts';
+import { encodeChatMessage, type GoalResult } from '@along/contracts';
+import { type BrowserSearchPublicWebPayload } from '../../src/platform/harness-contracts';
 import { prepareRunWechatResult } from '../../src/agent/execution/result/wechat-summary.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';

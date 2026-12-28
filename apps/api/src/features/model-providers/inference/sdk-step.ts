@@ -2,7 +2,7 @@ import {
   HARNESS_MAX_FRAME_BYTES,
   HARNESS_MAX_MULTIMODAL_HTTP_BYTES,
   HarnessModelReplySchema,
-} from '@along/contracts';
+} from '../../../platform/harness-contracts';
 import {
   reportedModelUsage,
   upstreamModelStatuses,

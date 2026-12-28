@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { BrowserUseActionSchema, BrowserUsePayloadSchema } from '@along/contracts';
 import {
-  BrowserUseActionSchema,
-  BrowserUsePayloadSchema,
   HARNESS_MAX_FRAME_BYTES,
   HARNESS_MAX_MULTIMODAL_HTTP_BYTES,
   HarnessObservationSchema,
@@ -11,7 +10,7 @@ import {
   type ContextPolicy,
   type HarnessObservation,
   type HarnessR3ContextStart,
-} from '@along/contracts';
+} from '../src/platform/harness-contracts';
 import { DELEGATION_TOOL_IDS } from '../src/agent/tools/contracts.js';
 import { selectDelegationToolDefinitions } from '../src/agent/tools/catalog.js';
 import { stripBrowserSnapshotImage } from '../src/agent/tools/browser-use.js';

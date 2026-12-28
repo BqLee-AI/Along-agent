@@ -1,7 +1,7 @@
 import {
   BrowserSearchPublicWebPayloadSchema,
   type BrowserSearchPublicWebPayload,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import type { Pool, PoolClient } from 'pg';
 import { permitsNewInvocation } from './run-policy.js';
 import { currentSkillAllows } from './skill-scope.js';

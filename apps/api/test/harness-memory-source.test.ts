@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { HarnessMemorySourceSchema, ReadMemorySourceInputSchema } from '../src/harness.js';
+import {
+  HarnessMemorySourceSchema,
+  ReadMemorySourceInputSchema,
+} from '../src/platform/harness-contracts';
 
 const ids = Array.from({ length: 4 }, () => randomUUID());
 const input = {

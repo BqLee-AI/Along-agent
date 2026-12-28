@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { encodeChatMessage, HARNESS_CONTEXT_PROTOCOL_VERSION } from '@along/contracts';
+import { encodeChatMessage } from '@along/contracts';
+import { HARNESS_CONTEXT_PROTOCOL_VERSION } from '../../src/platform/harness-contracts';
 import type { ConversationDeps } from '../../src/agent/execution/contracts.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';

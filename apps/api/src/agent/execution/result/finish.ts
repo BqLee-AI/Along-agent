@@ -1,5 +1,6 @@
 import { readLatestRunSnapshotPayload } from '../../../features/conversations/public.js';
-import { HarnessR3SnapshotSchema, type GoalResult, type HarnessUsage } from '@along/contracts';
+import { type GoalResult } from '@along/contracts';
+import { HarnessR3SnapshotSchema, type HarnessUsage } from '../../../platform/harness-contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 import type { AttemptEnvironment } from '../../runtime/state.js';

@@ -5,7 +5,7 @@ import {
   type HarnessR3ContextStart,
   type HarnessApprovalDecision,
   type HarnessR3Context,
-} from '@along/contracts';
+} from '../../platform/harness-contracts';
 import { forbidden, stateConflict } from '../../platform/errors.js';
 import { isActiveOwner } from '../../features/identity/public.js';
 import { lockOwner } from '../../features/model-providers/public.js';
