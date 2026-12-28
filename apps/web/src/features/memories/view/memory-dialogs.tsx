@@ -93,7 +93,7 @@ export function MemoryCreateDialog({
         ref={popupRef}
         initialFocus={() => popupRef.current}
         showCloseButton={false}
-        className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-xl! flex-col gap-0 overflow-hidden! rounded-[24px] border border-border p-0 shadow-xl outline-none focus-visible:outline-none"
+        className="along-dialog-surface along-dialog-form flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-xl! flex-col gap-0 overflow-hidden! rounded-[24px] border border-border p-0 shadow-xl outline-none focus-visible:outline-none"
       >
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-separator/85 bg-(--along-sidebar) px-5 py-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
@@ -1065,7 +1065,7 @@ export function MemoryDetailDialog({
         ref={popupRef}
         initialFocus={() => popupRef.current}
         showCloseButton={false}
-        className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-2xl! flex-col gap-0 overflow-hidden! rounded-[24px] border border-border p-0 shadow-xl outline-none focus-visible:outline-none sm:max-h-[min(86dvh,760px)]"
+        className="along-dialog-surface along-dialog-form flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-2xl! flex-col gap-0 overflow-hidden! rounded-[24px] border border-border p-0 shadow-xl outline-none focus-visible:outline-none sm:max-h-[min(86dvh,760px)]"
       >
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-separator/85 bg-(--along-sidebar) px-5 py-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">

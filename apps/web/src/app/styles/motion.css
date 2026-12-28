@@ -1,0 +1,435 @@
+/* Entrance & indicator motion utilities. */
+@utility along-reveal {
+  --along-enter-y: 10px;
+  animation: along-enter var(--along-motion-enter) var(--along-motion-arrive) backwards;
+}
+
+@utility along-page-enter {
+  --along-enter-y: 12px;
+  animation: along-enter var(--along-motion-enter) var(--along-motion-arrive) backwards;
+}
+
+@utility along-panel-switch {
+  --along-enter-y: 8px;
+  animation: along-enter 240ms var(--along-motion-arrive) backwards;
+}
+
+@utility along-feedback {
+  --along-enter-y: -4px;
+  animation: along-enter 180ms var(--along-motion-arrive) backwards;
+}
+
+@utility along-pop-in {
+  animation: along-pop-in 240ms var(--along-motion-arrive) backwards;
+}
+
+@utility along-bar-fill {
+  transform-origin: left center;
+  animation: along-bar-grow 540ms var(--along-motion-arrive) backwards;
+  transition: width 420ms var(--along-motion-arrive);
+}
+
+@utility along-spinner {
+  animation: along-spin 900ms linear infinite;
+}
+
+@utility along-pulse {
+  animation: along-pulse 1400ms ease-in-out infinite;
+}
+
+.along-toast-enter {
+  animation: along-toast-enter 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Cascading entrance for page sections, cards, and lists (capped at 8 steps). */
+/* Use `backwards` fill-mode so settled children drop their transform stacking context and never clip popovers. */
+.along-stagger > * {
+  animation: along-stagger-in 320ms var(--along-motion-arrive) backwards;
+}
+.along-stagger > *:nth-child(2) {
+  animation-delay: 42ms;
+}
+.along-stagger > *:nth-child(3) {
+  animation-delay: 84ms;
+}
+.along-stagger > *:nth-child(4) {
+  animation-delay: 126ms;
+}
+.along-stagger > *:nth-child(5) {
+  animation-delay: 168ms;
+}
+.along-stagger > *:nth-child(6) {
+  animation-delay: 210ms;
+}
+.along-stagger > *:nth-child(7) {
+  animation-delay: 252ms;
+}
+.along-stagger > *:nth-child(n + 8) {
+  animation-delay: 294ms;
+}
+
+/* Disclosures, accordions, dialogs, popovers, and form controls. */
+.along-disclosure::details-content {
+  block-size: 0;
+  overflow: clip;
+  opacity: 0;
+  transition:
+    block-size var(--along-motion-popup-exit) var(--along-motion-depart),
+    opacity var(--along-motion-popup-exit) var(--along-motion-depart),
+    content-visibility var(--along-motion-popup-exit) allow-discrete;
+  interpolate-size: allow-keywords;
+}
+.along-disclosure[open]::details-content {
+  block-size: auto;
+  opacity: 1;
+  transition-duration: var(--along-motion-popup-enter);
+  transition-timing-function: var(--along-motion-arrive);
+}
+
+[data-slot='accordion-panel'] {
+  transition-duration: var(--along-motion-popup-enter);
+  transition-timing-function: var(--along-motion-arrive);
+}
+[data-slot='accordion-panel'][data-ending-style] {
+  transition-duration: var(--along-motion-popup-exit);
+  transition-timing-function: var(--along-motion-depart);
+}
+
+:is(
+  [data-slot='dialog-overlay'],
+  [data-slot='dialog-content'],
+  [data-slot='alert-dialog-content']
+) {
+  --along-overlay-duration: var(--along-motion-panel-enter);
+  --along-overlay-ease: var(--along-motion-arrive);
+  opacity: 1;
+  transition: opacity var(--along-overlay-duration) var(--along-overlay-ease);
+}
+
+[data-slot='dialog-overlay'] {
+  backdrop-filter: none;
+}
+
+:is([data-slot='dialog-content'], [data-slot='alert-dialog-content']) {
+  --along-dialog-offset: 0 18px;
+  --along-dialog-scale: 0.96;
+  scale: 1;
+  translate: 0 0;
+  transition-property: opacity, scale, translate;
+}
+
+:is([data-slot='dialog-content'], [data-slot='alert-dialog-content']):is(
+  [data-starting-style],
+  [data-ending-style]
+) {
+  scale: var(--along-dialog-scale);
+  translate: var(--along-dialog-offset);
+}
+
+:is(
+  [data-slot='dialog-overlay'],
+  [data-slot='dialog-content'],
+  [data-slot='alert-dialog-content']
+):is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+
+:is(
+  [data-slot='dialog-overlay'],
+  [data-slot='dialog-content'],
+  [data-slot='alert-dialog-content']
+)[data-ending-style] {
+  --along-overlay-duration: var(--along-motion-panel-exit);
+  --along-overlay-ease: var(--along-motion-depart);
+}
+
+@starting-style {
+  [data-slot='dialog-overlay'] {
+    opacity: 0;
+  }
+  :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']) {
+    opacity: 0;
+    scale: var(--along-dialog-scale);
+    translate: var(--along-dialog-offset);
+  }
+}
+
+:is(
+  [data-slot='select-content'],
+  [data-slot='combobox-content'],
+  [data-slot='dropdown-content'],
+  [data-slot='dropdown-sub-content']
+) {
+  /* Options must fully cover the form beneath the menu. */
+  background-color: var(--popover) !important;
+  animation: none;
+  scale: 1;
+  transform-origin: var(--transform-origin, top center);
+  transition: scale var(--along-motion-popup-enter) var(--along-motion-arrive);
+
+  @starting-style {
+    scale: 0.96;
+  }
+  &:is([data-starting-style], [data-ending-style]) {
+    scale: 0.96;
+  }
+  &[data-ending-style] {
+    pointer-events: none;
+    transition-duration: var(--along-motion-popup-exit);
+    transition-timing-function: var(--along-motion-depart);
+  }
+}
+
+:is([data-slot='input-surface'], [data-slot='select-trigger'], [data-slot='combobox-control']) {
+  transition:
+    background-color var(--along-motion-fast) var(--along-motion-ease),
+    border-color var(--along-motion-fast) var(--along-motion-ease);
+}
+
+[data-slot='radio-indicator'] {
+  transition:
+    opacity var(--along-motion-fast) var(--along-motion-ease),
+    scale var(--along-motion-fast) var(--along-motion-ease);
+}
+
+/* Keep native selection, labels and form submission. Animate the picker where supported. */
+@supports (appearance: base-select) and selector(::picker(select)) {
+  select.along-select,
+  select.along-select::picker(select) {
+    appearance: base-select;
+  }
+  select.along-select::picker-icon {
+    transition: rotate var(--along-motion-fast) var(--along-motion-ease);
+  }
+  select.along-select:open::picker-icon {
+    rotate: 180deg;
+  }
+  select.along-select::picker(select) {
+    margin-block: 4px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--control-radius);
+    background: var(--popover);
+    color: var(--foreground);
+    opacity: 0;
+    scale: 0.96;
+    transform-origin: top center;
+    transition:
+      opacity var(--along-motion-popup-exit) var(--along-motion-depart),
+      scale var(--along-motion-popup-exit) var(--along-motion-depart),
+      display var(--along-motion-popup-exit) allow-discrete,
+      overlay var(--along-motion-popup-exit) allow-discrete;
+  }
+  select.along-select:open::picker(select) {
+    opacity: 1;
+    scale: 1;
+    transition-duration: var(--along-motion-popup-enter);
+    transition-timing-function: var(--along-motion-arrive);
+  }
+  select.along-select option {
+    padding: 0.5rem;
+    border-radius: calc(var(--control-radius) - 4px);
+  }
+  select.along-select option:is(:hover, :focus-visible) {
+    background: var(--muted);
+  }
+  @starting-style {
+    select.along-select:open::picker(select) {
+      opacity: 0;
+      scale: 0.96;
+    }
+  }
+}
+
+/* Consolidated keyframes. */
+@keyframes along-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--along-enter-y, 10px), 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes along-stagger-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes along-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes along-bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes along-toast-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes along-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+@keyframes along-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes along-login-drift {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(28px, 18px, 0) scale(1.06);
+  }
+}
+
+@keyframes along-login-progress {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+@keyframes along-avatar-aura {
+  0%,
+  100% {
+    opacity: 0.24;
+    transform: scale(0.84);
+  }
+  42% {
+    opacity: 0.94;
+    transform: scale(1.22);
+  }
+  58% {
+    opacity: 0.82;
+    transform: scale(1.16);
+  }
+}
+
+@keyframes along-avatar-breathe {
+  0%,
+  100% {
+    opacity: 0.32;
+    transform: scale(0.96);
+  }
+  44% {
+    opacity: 1;
+    transform: scale(1.07);
+  }
+  62% {
+    opacity: 0.78;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes along-hero-glow {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.95);
+  }
+  100% {
+    opacity: 0.95;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes along-shimmer-sweep {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+@keyframes along-bar-wave {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes along-caret-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* Keep this after all animation shorthands across all imported stylesheets. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --along-motion-fast: 0ms;
+    --along-motion-enter: 0ms;
+    --along-motion-exit: 0ms;
+    --along-motion-panel-enter: 0ms;
+    --along-motion-panel-exit: 0ms;
+    --along-motion-popup-enter: 0ms;
+    --along-motion-popup-exit: 0ms;
+  }
+
+  .along-spinner,
+  .along-pulse,
+  .along-toast-enter,
+  .along-reveal,
+  .along-page-enter,
+  .along-panel-switch,
+  .along-pop-in,
+  .along-bar-fill,
+  .along-feedback,
+  .along-stagger > *,
+  .along-login-stage::before,
+  .along-login-stage::after,
+  .along-login-progress-indeterminate,
+  .along-avatar-live::before,
+  .along-avatar-live::after,
+  .along-hero-aura::before,
+  .along-shimmer-text,
+  .along-stream-caret,
+  .along-thinking-bars > span {
+    animation: none;
+  }
+}

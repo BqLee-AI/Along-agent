@@ -1,0 +1,667 @@
+.along-record-list {
+  border: 1px solid var(--separator);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.along-record-list > li + li {
+  border-block-start: 1px solid var(--separator);
+}
+
+@utility along-settings-surface {
+  @apply min-w-0 rounded-xl border border-separator bg-surface;
+}
+
+.along-primary-action[data-slot='button'] {
+  background: var(--foreground);
+  color: var(--background);
+  box-shadow: none;
+}
+
+.along-brand-action[data-slot='button'] {
+  background: var(--brand);
+  color: var(--primary-foreground);
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  .along-primary-action[data-slot='button']:not(:disabled):hover {
+    background: var(--secondary-foreground);
+  }
+  .along-brand-action[data-slot='button']:not(:disabled):hover {
+    background: color-mix(in oklab, var(--brand) 88%, var(--foreground));
+  }
+}
+
+@utility along-control {
+  transition:
+    color var(--along-motion-fast) var(--along-motion-ease),
+    background-color var(--along-motion-fast) var(--along-motion-ease),
+    border-color var(--along-motion-fast) var(--along-motion-ease),
+    box-shadow var(--along-motion-fast) var(--along-motion-ease),
+    transform var(--along-motion-fast) var(--along-motion-arrive),
+    opacity var(--along-motion-fast) var(--along-motion-ease),
+    rotate var(--along-motion-fast) var(--along-motion-ease);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .along-control:active:not(:disabled):not([aria-disabled='true']) {
+    transform: scale(0.972);
+  }
+}
+
+.along-card-interactive {
+  transition:
+    border-color 180ms var(--along-motion-ease),
+    background-color 180ms var(--along-motion-ease),
+    box-shadow 220ms var(--along-motion-arrive),
+    transform 200ms var(--along-motion-arrive);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .along-card-interactive:hover {
+    border-color: color-mix(in oklab, var(--brand) 42%, var(--border));
+    box-shadow: 0 12px 28px -20px rgba(24, 48, 35, 0.28);
+    transform: translateY(-2px);
+  }
+  .dark .along-card-interactive:hover {
+    box-shadow: 0 14px 32px -18px rgba(0, 0, 0, 0.72);
+  }
+  .along-card-interactive:active {
+    transform: translateY(0) scale(0.988);
+  }
+}
+
+.along-sidebar-toggle {
+  transition: color var(--along-motion-fast) var(--along-motion-ease);
+}
+
+.along-sidebar-toggle > span {
+  transition:
+    background-color var(--along-motion-fast) var(--along-motion-ease),
+    scale var(--along-motion-fast) var(--along-motion-ease);
+}
+
+@media (hover: hover) {
+  .along-sidebar-toggle:hover > span {
+    background-color: var(--muted);
+  }
+}
+
+.along-sidebar-toggle:active > span {
+  background-color: var(--secondary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .along-sidebar-toggle:active > span {
+    scale: 0.94;
+  }
+}
+
+/* Soft horizontal fade divider inside the borderless sidebar. */
+.along-soft-divider {
+  height: 1px;
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in oklab, var(--separator) 68%, transparent) 18%,
+    color-mix(in oklab, var(--separator) 68%, transparent) 82%,
+    transparent
+  );
+}
+
+.dark .along-soft-divider {
+  background: linear-gradient(
+    to right,
+    transparent,
+    rgba(255, 255, 255, 0.08) 18%,
+    rgba(255, 255, 255, 0.08) 82%,
+    transparent
+  );
+}
+
+/* Atmospheric workspace surfaces. */
+.along-workspace-drawer,
+.along-workspace-surface {
+  background:
+    radial-gradient(ellipse 85% 42% at 50% 0%, var(--along-workspace-halo), transparent 62%),
+    linear-gradient(
+      166deg,
+      var(--along-workspace-top),
+      var(--along-workspace-base) 54%,
+      var(--along-workspace-end)
+    );
+}
+
+.along-workspace-surface {
+  border-color: var(--along-light-rim);
+}
+
+@media (width >= 64rem) {
+  .along-workspace-drawer {
+    border: 1px solid var(--along-light-rim);
+    box-shadow:
+      inset 0 1px 0 var(--along-light-rim),
+      0 2px 8px rgba(24, 48, 35, 0.04),
+      0 20px 48px -24px rgba(24, 48, 35, 0.16);
+  }
+
+  .dark .along-workspace-drawer {
+    border-color: rgba(255, 255, 255, 0.08);
+    background:
+      radial-gradient(
+        ellipse 85% 42% at 45% 0%,
+        color-mix(in oklab, var(--brand) 12%, transparent),
+        transparent 62%
+      ),
+      linear-gradient(166deg, #1c2220, #191b1a 56%, #221d18);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.07),
+      0 24px 56px -22px rgba(0, 0, 0, 0.78);
+  }
+}
+
+/* Shared Apple Liquid Glass optical recipe; variants override custom properties. */
+[data-testid='assistant-workspace'] :is(.along-record-list, .along-settings-surface),
+.along-glass-circle,
+.along-prompt-chip,
+.along-assistant-bubble,
+.along-reply-actions-pill,
+.along-welcome-emblem {
+  border: 1px solid var(--along-lg-border, rgba(24, 48, 35, 0.13));
+  background-color: var(--along-lg-bg, rgba(255, 255, 255, 0.88));
+  background-image: var(
+    --along-lg-sheen,
+    linear-gradient(
+      150deg,
+      rgba(255, 255, 255, 0.9) 0%,
+      rgba(255, 255, 255, 0.4) 50%,
+      rgba(24, 48, 35, 0.02) 100%
+    )
+  );
+  box-shadow:
+    inset 0 1px 0 var(--along-specular, rgba(255, 255, 255, 0.94)),
+    inset 0 -0.5px 0 var(--along-bottom-edge, rgba(24, 48, 35, 0.07)),
+    var(
+      --along-elevation,
+      0 2px 6px -2px rgba(24, 48, 35, 0.08),
+      0 6px 14px -6px rgba(24, 48, 35, 0.14)
+    );
+  backdrop-filter: blur(var(--along-lg-blur, 22px)) saturate(var(--along-lg-sat, 1.55));
+}
+
+.dark [data-testid='assistant-workspace'] :is(.along-record-list, .along-settings-surface),
+.dark .along-glass-circle,
+.dark .along-prompt-chip,
+.dark .along-assistant-bubble,
+.dark .along-reply-actions-pill,
+.dark .along-welcome-emblem {
+  --along-lg-border: rgba(255, 255, 255, 0.13);
+  --along-lg-bg: rgba(38, 40, 39, 0.56);
+  --along-lg-sheen: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.12) 0%,
+    rgba(255, 255, 255, 0.025) 50%,
+    transparent 100%
+  );
+  --along-specular: rgba(255, 255, 255, 0.18);
+  --along-bottom-edge: rgba(0, 0, 0, 0.45);
+  --along-elevation: 0 8px 20px -8px rgba(0, 0, 0, 0.72);
+}
+
+[data-testid='assistant-workspace'] :is(.along-record-list, .along-settings-surface) {
+  --along-lg-border: rgba(24, 48, 35, 0.12);
+  --along-lg-bg: color-mix(in oklab, var(--surface) 84%, transparent);
+  --along-lg-sheen: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.7) 0%,
+    rgba(255, 255, 255, 0.2) 45%,
+    rgba(255, 255, 255, 0.06) 100%
+  );
+  --along-bottom-edge: rgba(24, 48, 35, 0.06);
+  --along-elevation:
+    0 2px 6px -2px rgba(24, 48, 35, 0.07), 0 10px 26px -16px rgba(24, 48, 35, 0.16);
+  --along-lg-blur: 24px;
+  --along-lg-sat: 1.5;
+}
+
+.dark [data-testid='assistant-workspace'] :is(.along-record-list, .along-settings-surface) {
+  --along-lg-border: rgba(255, 255, 255, 0.12);
+  --along-lg-bg: color-mix(in oklab, var(--surface) 58%, transparent);
+  --along-lg-sheen: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(255, 255, 255, 0.025) 48%,
+    transparent 100%
+  );
+  --along-specular: rgba(255, 255, 255, 0.16);
+  --along-bottom-edge: rgba(0, 0, 0, 0.4);
+  --along-elevation: 0 14px 32px -16px rgba(0, 0, 0, 0.72);
+  --along-lg-sat: 1.6;
+}
+
+.along-glass-circle {
+  --along-lg-bg: rgba(255, 255, 255, 0.84);
+  --along-bottom-edge: rgba(24, 48, 35, 0.08);
+  --along-elevation: 0 2px 6px -2px rgba(24, 48, 35, 0.1), 0 6px 14px -6px rgba(24, 48, 35, 0.16);
+  --along-lg-blur: 24px;
+  --along-lg-sat: 1.6;
+  transition:
+    background-color 160ms var(--along-motion-ease),
+    border-color 160ms var(--along-motion-ease),
+    transform 180ms var(--along-motion-arrive),
+    box-shadow 180ms var(--along-motion-ease),
+    color 160ms var(--along-motion-ease);
+}
+
+.dark .along-glass-circle {
+  --along-lg-border: rgba(255, 255, 255, 0.14);
+  --along-lg-sheen: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.03) 52%,
+    transparent 100%
+  );
+  --along-specular: rgba(255, 255, 255, 0.2);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .along-glass-circle:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--surface) 78%, transparent);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.96),
+      0 8px 20px -8px rgba(24, 48, 35, 0.24);
+    transform: translateY(-0.5px);
+  }
+  .dark .along-glass-circle:hover:not(:disabled) {
+    border-color: rgba(255, 255, 255, 0.22);
+    background-color: rgba(52, 55, 53, 0.68);
+  }
+  .along-glass-circle:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+}
+
+.along-prompt-chip {
+  --along-lg-bg: rgba(255, 255, 255, 0.84);
+  transition:
+    background-color 180ms var(--along-motion-ease),
+    border-color 180ms var(--along-motion-ease),
+    box-shadow 220ms var(--along-motion-arrive),
+    transform 200ms var(--along-motion-arrive),
+    color 160ms var(--along-motion-ease);
+}
+
+.dark .along-prompt-chip {
+  --along-lg-bg: rgba(38, 40, 39, 0.54);
+  --along-elevation: 0 8px 20px -10px rgba(0, 0, 0, 0.7);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .along-prompt-chip:hover:not(:disabled) {
+    border-color: color-mix(in oklab, var(--brand) 30%, rgba(255, 255, 255, 0.85));
+    background-color: color-mix(in oklab, var(--surface) 78%, transparent);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.96),
+      0 10px 24px -12px rgba(24, 48, 35, 0.24);
+    transform: translateY(-1.5px);
+  }
+  .dark .along-prompt-chip:hover:not(:disabled) {
+    border-color: rgba(255, 255, 255, 0.22);
+    background-color: rgba(52, 56, 54, 0.68);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      0 12px 26px -12px rgba(0, 0, 0, 0.82);
+  }
+  .along-prompt-chip:active:not(:disabled) {
+    transform: translateY(0) scale(0.972);
+  }
+}
+
+.along-reply-actions-pill {
+  --along-lg-sheen: linear-gradient(150deg, rgba(255, 255, 255, 0.85), transparent 60%);
+  --along-specular: rgba(255, 255, 255, 0.96);
+  --along-bottom-edge: transparent;
+  --along-elevation: 0 2px 6px -2px rgba(24, 48, 35, 0.08), 0 6px 16px -8px rgba(24, 48, 35, 0.16);
+  --along-lg-blur: 20px;
+  --along-lg-sat: 1.5;
+}
+
+.dark .along-reply-actions-pill {
+  --along-lg-border: rgba(255, 255, 255, 0.14);
+  --along-lg-bg: rgba(38, 40, 39, 0.62);
+  --along-lg-sheen: linear-gradient(150deg, rgba(255, 255, 255, 0.12), transparent 60%);
+  --along-bottom-edge: transparent;
+  --along-elevation: 0 8px 18px -8px rgba(0, 0, 0, 0.72);
+}
+
+.along-welcome-emblem {
+  --along-lg-sheen: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.92),
+    color-mix(in oklab, var(--along-selection) 55%, transparent)
+  );
+  --along-specular: rgba(255, 255, 255, 0.96);
+  --along-bottom-edge: transparent;
+  --along-elevation: 0 12px 28px -14px rgba(24, 48, 35, 0.2);
+}
+
+.dark .along-welcome-emblem {
+  --along-lg-border: rgba(255, 255, 255, 0.15);
+  --along-lg-bg: rgba(38, 42, 40, 0.58);
+  --along-lg-sheen: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.14),
+    color-mix(in oklab, var(--brand) 12%, transparent)
+  );
+  --along-specular: rgba(255, 255, 255, 0.2);
+  --along-bottom-edge: transparent;
+  --along-elevation: 0 16px 34px -16px rgba(0, 0, 0, 0.78);
+}
+
+@media (min-width: 1024px) {
+  [data-testid='skill-editor-dialog'] textarea.along-skill-textarea {
+    border-radius: 1rem;
+    border: 1px solid rgba(255, 255, 255, 0.65);
+    background-color: color-mix(in oklab, var(--surface) 58%, transparent);
+    background-image: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.55) 0%,
+      rgba(255, 255, 255, 0.12) 48%,
+      transparent 100%
+    );
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.85),
+      0 2px 10px -6px rgba(24, 48, 35, 0.14);
+    backdrop-filter: blur(20px) saturate(1.55);
+    transition:
+      border-color var(--along-motion-fast) var(--along-motion-ease),
+      background-color var(--along-motion-fast) var(--along-motion-ease),
+      box-shadow var(--along-motion-fast) var(--along-motion-ease);
+  }
+  .dark [data-testid='skill-editor-dialog'] textarea.along-skill-textarea {
+    border-color: rgba(255, 255, 255, 0.14);
+    background-color: rgba(38, 40, 39, 0.54);
+    background-image: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.12) 0%,
+      rgba(255, 255, 255, 0.025) 48%,
+      transparent 100%
+    );
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      0 6px 18px -8px rgba(0, 0, 0, 0.65);
+  }
+  [data-testid='skill-editor-dialog'] textarea.along-skill-textarea:focus-visible {
+    outline: none;
+    border-color: color-mix(in oklab, var(--brand) 65%, rgba(255, 255, 255, 0.75));
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.92),
+      0 0 0 3px color-mix(in oklab, var(--brand) 18%, transparent);
+  }
+}
+
+.along-floating-surface,
+.along-workspace-card {
+  border: 1px solid var(--along-glass-border, rgba(24, 48, 35, 0.13));
+  background-color: var(--along-glass-fill, var(--along-floating-fill));
+  background-image: linear-gradient(150deg, var(--along-glass-glint), transparent 55%);
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 1px 3px rgba(24, 48, 35, 0.06),
+    0 var(--along-glass-shadow-y, 6px) var(--along-glass-shadow-blur, 18px)
+      var(--along-floating-shadow);
+  backdrop-filter: blur(var(--along-glass-blur, 20px)) saturate(1.2);
+}
+
+button.along-floating-surface:hover,
+a.along-workspace-card:hover {
+  background-color: color-mix(in srgb, var(--surface) 34%, var(--along-floating-fill));
+}
+
+.along-floating-surface a[aria-current='page'] {
+  background-color: var(--along-floating-fill);
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 1px 4px var(--along-floating-shadow);
+}
+
+.along-mobile-nav-item[aria-current='page'] svg {
+  box-sizing: content-box;
+  padding-inline: 0.75rem;
+  border-radius: 999px;
+  background-color: var(--along-selection);
+}
+
+.along-workspace-card {
+  --along-glass-fill: var(--along-card-fill);
+  --along-glass-blur: 10px;
+  --along-glass-shadow-y: 2px;
+  --along-glass-shadow-blur: 10px;
+  border-radius: 1.25rem;
+}
+
+.along-thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--muted-foreground) 22%, transparent) transparent;
+}
+.along-thin-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.along-thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.along-thin-scroll::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--muted-foreground) 22%, transparent);
+}
+.along-thin-scroll:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--muted-foreground) 38%, transparent);
+}
+
+/* Theme switch circular wipe & icon swap. */
+.along-theme-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  overflow: hidden;
+  pointer-events: none;
+}
+.along-theme-cover > div {
+  position: absolute;
+  border-radius: 50%;
+  transform: scale(0);
+  will-change: transform;
+}
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  backdrop-filter: none !important;
+  transition: none !important;
+}
+.along-theme-icon {
+  display: grid;
+}
+.along-theme-icon > svg {
+  grid-area: 1 / 1;
+  opacity: 0;
+  scale: 0.84;
+  transition:
+    opacity var(--along-motion-fast) var(--along-motion-ease),
+    scale var(--along-motion-fast) var(--along-motion-ease);
+}
+.along-theme-icon > svg[data-visible='true'] {
+  opacity: 1;
+  scale: 1;
+}
+
+/* Account & login stage surfaces. */
+.along-login-typography {
+  font-family: 'Along Account Sans', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+}
+.along-login-typography :is(input, button) {
+  font-family: inherit;
+}
+
+.along-login-stage {
+  position: relative;
+  overflow-x: clip;
+  isolation: isolate;
+}
+.along-login-stage::before,
+.along-login-stage::after {
+  content: '';
+  position: fixed;
+  pointer-events: none;
+  z-index: -1;
+  border-radius: 9999px;
+  filter: blur(72px);
+  opacity: 0.65;
+}
+.along-login-stage::before {
+  top: -12rem;
+  left: -8rem;
+  width: 34rem;
+  height: 34rem;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--brand) 20%, transparent) 0%,
+    transparent 68%
+  );
+  animation: along-login-drift 18s ease-in-out infinite alternate;
+}
+.along-login-stage::after {
+  right: -10rem;
+  bottom: -14rem;
+  width: 38rem;
+  height: 38rem;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, #f2b84b 20%, transparent) 0%,
+    transparent 70%
+  );
+  animation: along-login-drift 22s ease-in-out infinite alternate-reverse;
+}
+.dark .along-login-stage::before {
+  opacity: 0.42;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--brand) 18%, transparent) 0%,
+    transparent 68%
+  );
+}
+.dark .along-login-stage::after {
+  opacity: 0.25;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, #f2b84b 14%, transparent) 0%,
+    transparent 70%
+  );
+}
+
+.along-login-card {
+  border: 1px solid color-mix(in oklab, var(--border) 78%, transparent);
+  background: color-mix(in oklab, var(--surface) 92%, transparent);
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 24px 64px -28px rgba(24, 48, 35, 0.16),
+    0 4px 16px -6px rgba(24, 48, 35, 0.08);
+  backdrop-filter: blur(22px) saturate(1.18);
+}
+.dark .along-login-card {
+  background: color-mix(in oklab, var(--surface) 94%, transparent);
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 28px 72px -28px rgba(0, 0, 0, 0.65),
+    0 4px 16px -6px rgba(0, 0, 0, 0.4);
+}
+
+.along-login-progress-track {
+  position: relative;
+  height: 3px;
+  width: 100%;
+  overflow: hidden;
+  background: color-mix(in oklab, var(--separator) 75%, transparent);
+}
+.along-login-progress-indeterminate {
+  position: absolute;
+  inset-block: 0;
+  left: -40%;
+  width: 42%;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--brand) 35%,
+    color-mix(in oklab, var(--brand) 78%, #f2b84b) 70%,
+    transparent
+  );
+  animation: along-login-progress 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.along-account-hero {
+  background:
+    radial-gradient(
+      ellipse at 10% 0%,
+      color-mix(in oklab, var(--brand) 12%, transparent),
+      transparent 55%
+    ),
+    radial-gradient(
+      ellipse at 95% 100%,
+      color-mix(in oklab, #f2b84b 13%, transparent),
+      transparent 52%
+    ),
+    var(--surface);
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 10px 30px -22px rgba(24, 48, 35, 0.25);
+}
+.dark .along-account-hero {
+  background:
+    radial-gradient(
+      ellipse at 12% 0%,
+      color-mix(in oklab, var(--brand) 14%, transparent),
+      transparent 55%
+    ),
+    radial-gradient(
+      ellipse at 95% 100%,
+      color-mix(in oklab, #f2b84b 8%, transparent),
+      transparent 52%
+    ),
+    var(--surface);
+  box-shadow:
+    inset 0 1px 0 var(--along-light-rim),
+    0 14px 36px -24px rgba(0, 0, 0, 0.7);
+}
+
+/* 设置弹窗的遮罩与后层使用纯色合成，避免过渡期间逐帧重算背景模糊。 */
+:root:has(:is([data-testid='settings-panel'], [data-testid='bot-settings-panel']))
+  *:not(
+    [data-testid='settings-panel'],
+    [data-testid='settings-panel'] *,
+    [data-testid='bot-settings-panel'] *,
+    [data-testid='model-panel']
+  ) {
+  backdrop-filter: none !important;
+}
+
+/* Keep the panel tint distinct from nested forms. */
+[data-testid='settings-panel'],
+[data-testid='bot-settings-panel'] {
+  --along-dialog-background: var(--popover);
+}
+
+.along-dialog-surface {
+  background-color: var(--along-dialog-background, var(--surface)) !important;
+
+  /* Only the focus trap container loses its ring, not its interactive descendants. */
+  &:focus {
+    outline: none !important;
+  }
+}
+
+/* 工作台自己管理滚动。弹层解除滚动锁定的瞬间，文档会短暂出现滚动条，把整个页面挤窄 8px 再弹回，所以这里固定为不滚动。 */
+:root:has([data-testid='workspace-shell']),
+:root:has([data-testid='workspace-shell']) body {
+  overflow: hidden !important;
+}

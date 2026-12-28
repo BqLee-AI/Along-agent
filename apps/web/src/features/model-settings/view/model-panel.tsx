@@ -141,7 +141,7 @@ export function ModelPanel({
         data-testid="model-panel"
         initialFocus={false}
         showCloseButton={false}
-        className="max-h-[86dvh] w-[calc(100vw-2rem)] max-w-[520px]! flex-col gap-0 overflow-hidden! rounded-[24px] border border-border/85 p-0 shadow-2xl outline-none"
+        className="along-dialog-surface along-dialog-form max-h-[86dvh] w-[calc(100vw-2rem)] max-w-[520px]! flex-col gap-0 overflow-hidden! rounded-[24px] border border-border/85 p-0 shadow-2xl outline-none"
       >
         <header className="flex shrink-0 items-center justify-between gap-4 border-b border-separator/80 bg-(--along-sidebar)/60 px-6 py-4.5">
           <div className="flex min-w-0 items-center gap-3.5">

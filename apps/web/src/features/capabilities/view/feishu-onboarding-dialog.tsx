@@ -583,7 +583,7 @@ export function FeishuOnboardingDialog({
         data-testid="feishu-onboarding-dialog"
         finalFocus={finalFocus}
         showCloseButton={!dialogBusy}
-        className="max-h-[88dvh] max-w-[468px] overflow-x-hidden overflow-y-auto rounded-2xl border border-separator bg-surface p-5 shadow-xl sm:p-6"
+        className="along-dialog-surface max-h-[88dvh] max-w-[468px] overflow-x-hidden overflow-y-auto rounded-2xl border border-separator bg-surface p-5 shadow-xl sm:p-6"
       >
         <div className="space-y-4">
           <div className="flex items-center gap-3.5 pr-7">

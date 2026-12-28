@@ -285,7 +285,7 @@ export function SkillEditor({
         material="panel"
         initialFocus={false}
         showCloseButton={false}
-        className="flex max-h-[86dvh] w-[min(94vw,620px)] max-w-[620px]! flex-col gap-0 overflow-hidden rounded-[24px] border border-border/85 p-0 shadow-2xl"
+        className="along-dialog-surface along-dialog-form flex max-h-[86dvh] w-[min(94vw,620px)] max-w-[620px]! flex-col gap-0 overflow-hidden rounded-[24px] border border-border/85 p-0 shadow-2xl"
       >
         {/* Unified modal header */}
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-separator/80 px-6 py-4.5">

@@ -138,7 +138,7 @@ export function TencentDocsOnboardingDialog({
       <Dialog.Content
         data-testid="tencent-docs-onboarding-dialog"
         finalFocus={finalFocus}
-        className="max-h-[88dvh] max-w-[468px] overflow-x-hidden overflow-y-auto rounded-2xl border border-separator bg-surface p-5 shadow-xl sm:p-6"
+        className="along-dialog-surface max-h-[88dvh] max-w-[468px] overflow-x-hidden overflow-y-auto rounded-2xl border border-separator bg-surface p-5 shadow-xl sm:p-6"
       >
         {step !== 'done' && (
           <StepBar

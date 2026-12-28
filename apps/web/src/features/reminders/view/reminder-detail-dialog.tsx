@@ -206,7 +206,7 @@ export function ReminderDetailDialog({
         ref={popupRef}
         initialFocus={() => popupRef.current}
         showCloseButton={false}
-        className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-2xl! flex-col gap-0 overflow-hidden! rounded-[24px] border border-border p-0 shadow-xl outline-none focus-visible:outline-none sm:max-h-[min(86dvh,760px)]"
+        className="along-dialog-surface flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-2xl! flex-col gap-0 overflow-hidden! rounded-[24px] border border-border p-0 shadow-xl outline-none focus-visible:outline-none sm:max-h-[min(86dvh,760px)]"
       >
         {/* Dialog Header */}
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-separator/85 bg-(--along-sidebar) px-5 py-4 sm:px-6">
