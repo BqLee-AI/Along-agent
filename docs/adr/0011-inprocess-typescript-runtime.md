@@ -23,5 +23,5 @@ HTTP/SSE、Run 编排、Worker 和唯一的生产 Harness 使用 Bun/TypeScript�
 
 ## References
 
-- [宿主迁移](../../openspec/changes/archive/2026-12-07-migrate-production-host-to-typescript/proposal.md)、[Harness 迁移](../../openspec/changes/archive/2026-12-07-migrate-production-harness-to-typescript/proposal.md)
+- [Agent Runtime 主规范](../../openspec/specs/agent-runtime/spec.md)
 - [服务装配](../../apps/api/src/bootstrap/application.ts)、[可信会话](../../apps/api/src/agent/runtime/session.ts)、[运行与检查点](../design/09-agent-runtime-and-checkpoint.md)、[消费者门禁](../design/13-p0-bootstrap-and-ci-rules.md)

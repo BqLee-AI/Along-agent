@@ -94,15 +94,15 @@ TypeScript Harness SHALL 在真实待批准结果（`delegation/1` 新增影响�
 - **WHEN** GET `after_seq` 补读，或同入站键重放已挂起/终结 Run
 - **THEN** 只返回已存 `v2` 对外事件，不启动进程、新建 attempt 或再次调用工具；running 仍遵守既有冲突规则
 
-#### Scenario: I4 内部快照与退役 v1 事件隔离分页
+#### Scenario: I4 内部快照与对外 v2 事件隔离分页
 
-- **WHEN** 新内部快照和 `v2` 对外事件交错持久化，或读取纯 `v1` 历史会话，或读取同一会话中混有历史 `v1` 与现役 `v2` 事件的详情/分页补读
-- **THEN** 内部快照与已退役 `v1` 行均不交给外部 `v2` `ThreadEvent` 解析；纯 `v1` 历史返回空现役事件列表而非 500；`v1/v2` 混合会话分页按 `v2` 游标连续返回全部现役事件，不漏帧、不循环、不改写原行、不伪造 `v2` 事实，且不解除 `legacy_history_bots` 只读保护
+- **WHEN** 新内部快照和 `v2` 对外事件交错持久化，或按游标读取事件分页补读
+- **THEN** 内部快照不交给外部 `v2` `ThreadEvent` 解析；`v2` 游标连续返回全部现役事件，不漏帧、不循环、不改写原行、不伪造 `v2` 事实
 
 #### Scenario: I4 非法恢复点
 
-- **WHEN** 调用者对不存在或属于他人的 Run 发起恢复/继续请求，或对本人可访问的旧等待点、普通中间 checkpoint、已取消 Run 或已退役旧协议 Run 发起批准恢复请求
-- **THEN** 身份与归属校验先行：不存在或不属于本人的 Run 保持返回 `404 NOT_FOUND`（不泄露跨账号资源存在性）；本人可访问的无效等待点、已取消 Run 与已退役旧协议 Run 返回 `409 STATE_CONFLICT`，不启动新 attempt、不重放工具；批准恢复入口仅允许恢复有效 `v8` 批准等待点（不影响合法用户安全点暂停继续入口）
+- **WHEN** 调用者对不存在或属于他人的 Run 发起恢复/继续请求，或对本人可访问的旧等待点、普通中间 checkpoint 或已取消 Run 发起批准恢复请求
+- **THEN** 身份与归属校验先行：不存在或不属于本人的 Run 保持返回 `404 NOT_FOUND`（不泄露跨账号资源存在性）；本人可访问的无效等待点与已取消 Run 返回 `409 STATE_CONFLICT`，不启动新 attempt、不重放工具；批准恢复入口仅允许恢复有效 `v8` 批准等待点（不影响合法用户安全点暂停继续入口）
 
 ### Requirement: 复用工具事实与所属模块业务规则
 
@@ -227,17 +227,17 @@ TypeScript Harness SHALL 仅在容量压力下选择有来源的确定性观察�
 
 ### Requirement: 有界批准恢复与不可变上下文策略
 
-系统 SHALL 使用冻结的 per-Run policy 与 `snapshot v4`（`compact-memory/1`）完整引用重建有界 `harness/v8` start；只恢复显式有效批准等待点，不扩大旧 Run 权限。已退役旧协议（`v6`/`v7`、`snapshot 1/2/3`、`pause/1`、`pause-memory/1` 或非委托用户 Run）的历史等待点恢复 SHALL 以类型化 `409 STATE_CONFLICT` 拒绝，但仍允许经既有升级维护流程显式停止并标记为 `cancelled`（不伪造 `v2` 委托事实）。见 `docs/design/18-r2a-harness-context.md` §3、§6、§8 与 `docs/design/09-agent-runtime-and-checkpoint.md` §1、§6。
+系统 SHALL 使用冻结的 per-Run policy 与 `snapshot v4`（`compact-memory/1` / `compact-memory/skills/1`）完整引用重建有界 `harness/v8` start；只恢复显式有效批准等待点，不扩大旧 Run 权限。见 `docs/design/18-r2a-harness-context.md` §3、§6、§8 与 `docs/design/09-agent-runtime-and-checkpoint.md` §1、§6。
 
 #### Scenario: 批准后大观察恢复（D6/D8）
 
 - **WHEN** 用户在 `delegation/1` 新增影响文档批准后显式继续，原全量观察聚合超过 1MiB
 - **THEN** 先核当前决议与权限，再用全部引用的有界 `v4` 视图启动唯一新 attempt，不先拼超限全文、不重跑 MCP；拒绝/未知与原 apply 身份仍不绕过
 
-#### Scenario: 策略并发、退役协议恢复拒绝与升级显式停止（D8/D9）
+#### Scenario: 策略并发与有效等待点恢复（D8/D9）
 
-- **WHEN** 部署策略变化或发生并发恢复，或尝试恢复已退役旧协议的历史等待点，或在升级维护流程（`stopReleaseWaiting`）中显式停止已退役等待点
-- **THEN** 有效 `v8` 等待点的原冻结输入/预算/allowlist 不变且最多分配一次新 attempt；退役旧协议等待点恢复返回类型化 `409 STATE_CONFLICT` 且不扩权；显式停止原子更新 Run 为 `cancelled` 并清理等待引用，不改写既有 checkpoint 也不伪造 `v2` 委托结果
+- **WHEN** 部署策略变化或发生并发恢复，或在升级维护流程（`stopReleaseWaiting`）中显式停止等待点
+- **THEN** 有效 `v8` 等待点的原冻结输入/预算/allowlist 不变且最多分配一次新 attempt；显式停止原子更新 Run 为 `cancelled` 并清理等待引用，不改写既有 checkpoint 也不伪造 `v2` 委托结果
 
 #### Scenario: 只读与取消（D1/D8/D9）
 
@@ -323,7 +323,7 @@ TypeScript Harness SHALL 仅在容量压力下选择有来源的确定性观察�
 
 ### Requirement: profile与协议前向迁移不扩历史权限
 
-系统 SHALL 统一所有新用户与复查 Run 采用单一现役栈：`execution: 'harness'`、`authorization_revision: 'delegation/1'`、`execution_profile: 'compact-memory/1'`、`protocol: 'harness/v8'`、`snapshot_version: 4` 与 `SSE v2`（普通消息入站无论 `request-bound` 还是 `server-owned` 均在接纳时冻结合法 R3 上下文，但 `auto_compact` 执行资格独立于 R3 上下文冻结资格，仅在具备 `server-owned` 占有与后继 `runDriver` 时启用）；内部空闲压缩控制 Run（`start-idle-compact`）同样运行在 `compact-memory/1` + `harness/v8` + `SSE v2`，但保持 `compactControl: true`、`input_message_id: null` 与零业务工具权限。系统 SHALL 退役 `execution: 'business'`、非委托用户 `harness`、`propose_task`/`request_cancel_task` 工具、单数 `workspace_id` 消息入站、`harness/v6`/`v7`、`snapshot 1/2/3`、`pause/1`/`pause-memory/1`、旧 63+1 窗口与 `SSE v1`；已退役的旧入站参数返回 `400 VALIDATION_ERROR`，已退役的历史协议恢复返回 `409 STATE_CONFLICT`，同时保持 `infra/migrations/` 零修改与 `db/legacy-history.ts` 对 `legacy_history_bots` 的只读保护。见 `docs/design/20-goal-scoped-delegation.md` §1、§9 与 `docs/design/09-agent-runtime-and-checkpoint.md` §1–§2、§8。
+系统 SHALL 统一所有新用户与复查 Run 采用单一现役栈：`execution: 'harness'`、`authorization_revision: 'delegation/1'`、`execution_profile: 'compact-memory/1'`（或启用个人技能时的 `'compact-memory/skills/1'`）、`protocol: 'harness/v8'`、`snapshot_version: 4` 与 `SSE v2`（普通消息入站无论 `request-bound` 还是 `server-owned` 均在接纳时冻结合法 R3 上下文，但 `auto_compact` 执行资格独立于 R3 上下文冻结资格，仅在具备 `server-owned` 占有与后继 `runDriver` 时启用）；内部空闲压缩控制 Run（`start-idle-compact`）同样运行在 `compact-memory/1` + `harness/v8` + `SSE v2`，但保持 `compactControl: true`、`input_message_id: null` 与零业务工具权限。已退役的旧入站参数（`execution: 'business'`、非法 `authorization_revision`、单数 `workspace_id`）返回 `400 VALIDATION_ERROR`。见 `docs/design/20-goal-scoped-delegation.md` §1、§9 与 `docs/design/09-agent-runtime-and-checkpoint.md` §1–§2、§8。
 
 #### Scenario: 单一现役协议接纳、空闲压缩控制 Run、request-bound 无自动压缩与退役入口拒绝（D6/D8）
 
@@ -335,10 +335,10 @@ TypeScript Harness SHALL 仅在容量压力下选择有来源的确定性观察�
 - **WHEN** `event-followup` 到期接单触发服务端复查 Run（含原消息已被会话后续摘要覆盖、复查登记后新增后续消息、复查过程暂停恢复，以及对复查 Run 发起手动 `/compact` 请求）
 - **THEN** 接单事务校验原 `inputMessageId` 的 owner、conversation 与 `role = 'user'` 后，在 `r3_context_freezes` 持久化独立冻结（`manifest.message_ids: []`、`messages: []`、`summary: null`、`input` 为原消息），不读取会话摘要、不混入后续消息；暂停恢复与快照校验正常通过；对空历史复查 Run 的手动压缩请求被明确拒绝（`COMPACT_NO_CONTENT` / 不可压缩）且零副作用
 
-#### Scenario: 退役协议恢复拒绝与旧 Bot 配置兼容（D6/D8）
+#### Scenario: 旧 Bot 配置中已退役工具 ID 过滤（D6/D8）
 
-- **WHEN** 对历史库中旧协议（`v6`/`v7`、非 `compact-memory/1`、非委托用户 Run）的 Run 发起恢复/继续，或读取/执行配置中残留 `propose_task`/`request_cancel_task` 工具 ID 的既有个人 Bot
-- **THEN** 旧协议恢复以类型化 `409 STATE_CONFLICT` 拒绝且零新副作用；既有个人 Bot 正常读取与运行，残留的已退役工具 ID 在白名单交集过滤时被忽略且绝不授予调用资格
+- **WHEN** 读取或执行配置中残留 `propose_task`/`request_cancel_task` 工具 ID 的既有个人 Bot
+- **THEN** 既有个人 Bot 正常读取与运行，残留的已退役工具 ID 在白名单交集过滤时被忽略且绝不授予调用资格
 
 ### Requirement: 服务交接保留持久执行权与回执
 
@@ -356,7 +356,7 @@ TypeScript Harness SHALL 仅在容量压力下选择有来源的确定性观察�
 
 ### Requirement: Bot 配置按新 Run 接纳冻结
 
-服务 SHALL 从对话的实际父 Bot 在接纳时解析角色与行为指令、选定模型绑定及工具和资料资格上限，并持久保存本次运行依据。角色文字 SHALL NOT 成为权限来源。重放、暂停继续和批准恢复 SHALL 保留原运行依据，不采纳后来扩大的范围。参见 [设计 §3](../../changes/archive/2026-11-26-add-personal-bots/design.md#3-run-接纳与恢复)。
+服务 SHALL 从对话的实际父 Bot 在接纳时解析角色与行为指令、选定模型绑定及工具和资料资格上限，并持久保存本次运行依据。角色文字 SHALL NOT 成为权限来源。重放、暂停继续和批准恢复 SHALL 保留原运行依据，不采纳后来扩大的范围。参见 [个人 Bot 与技能设计](../../../docs/design/bots-and-skills.md)。
 
 #### Scenario: 编辑设置后只影响新 Run
 
@@ -709,15 +709,15 @@ TypeScript Harness SHALL 仅在容量压力下选择有来源的确定性观察�
 
 ### Requirement: 消息接纳与工具调用账本模块化拆解
 
-`apps/api/src/agent/run/admit-message.ts` 与 `apps/api/src/agent/tools/invocations/invocations.ts` SHALL 保持模块化拆解结构、事务原子性、行锁顺序、幂等键、工具效果许可、unknown 阻断、`db/legacy-history.ts` 只读保护与单一 `delegation/1` 接纳契约：
+`apps/api/src/agent/run/admit-message.ts` 与 `apps/api/src/agent/tools/invocations/invocations.ts` SHALL 保持模块化拆解结构、事务原子性、行锁顺序、幂等键、工具效果许可、unknown 阻断与单一 `delegation/1` 接纳契约：
 ① `apps/api/src/agent/run/admit-message.ts` 经 `apps/api/src/agent/run/admission/` 子模块编排统一 `delegation/1` 入站接纳（不再包含 `business`、非委托用户 `harness` 或单数 `workspace_id` 分支，保留扩展最小权限与零隐式工作区边界）；
 ② `apps/api/src/agent/tools/invocations/invocations.ts` 保持 `{binding,reserve,accept,execute}.ts` + 薄重导出入口，按读/创显式 `workspace_id`、编辑 `read_invocation_id`、应用 `approval_id` 从 `workspaceGrants[]` 解析单次工具调用目标工作区；
-③ 保持 `depcruise` 0 violations、零循环依赖、`infra/migrations/` 零修改与 D1–D10 正式消费者合同。见 `docs/design/01-tech-stack-and-repo-structure.md` §2。
+③ 保持 `depcruise` 0 violations、零循环依赖与 D1–D10 正式消费者合同。见 `docs/design/01-tech-stack-and-repo-structure.md` §2。
 
 #### Scenario: 单一委托接纳与工具调用账本保持 D1 清洁与安全边界
 
 - **WHEN** 经拆解后的 `admit-message.ts` 与 `invocations.ts` 执行 `delegation/1` 聊天/提醒/资料/扩展/澄清接纳、并发工具预约、本地与非事务写入效果及 D1 依赖边界扫描
-- **THEN** 事务锁序、幂等重放、扩展零隐式工作区、审批/unknown 阻断、`db/legacy-history.ts` 只读保护与 D8 正式消费者合同全部成立，且 `depcruise` 保持 0 violations、零循环依赖
+- **THEN** 事务锁序、幂等重放、扩展零隐式工作区、审批/unknown 阻断与 D8 正式消费者合同全部成立，且 `depcruise` 保持 0 violations、零循环依赖
 
 ### Requirement: 批次边界执行资格与提交后事务中断
 

@@ -155,7 +155,7 @@
 
 ### Requirement: 面向用户目标的确定入口
 
-系统 SHALL 统一所有普通对话入站（Web 全部四类入口 `chat`/`reminder`/`document`/`browser` 与 HTTP API）按 `execution: 'harness'` 与 `authorization_revision: 'delegation/1'` 接纳（HTTP 省略 `execution` 或 `authorization_revision` 时默认同上），直接拒绝已退役的 `execution: 'business'`、非 `delegation/1` 修订与单数 `workspace_id`（返回 `400 VALIDATION_ERROR`）。各入口继续遵守各自最小权限边界（例如澄清接续不扩大原范围）。选择与填写本身不执行；显式选择已读取真实资料登记、不可用失败、独立 `/approvals` 页面与 `db/legacy-history.ts` 只读保护保持不变。见 `docs/design/20-goal-scoped-delegation.md` §1、§3、§7。
+系统 SHALL 统一所有普通对话入站（Web 全部四类入口 `chat`/`reminder`/`document`/`browser` 与 HTTP API）按 `execution: 'harness'` 与 `authorization_revision: 'delegation/1'` 接纳（HTTP 省略 `execution` 或 `authorization_revision` 时默认同上），直接拒绝已退役的 `execution: 'business'`、非 `delegation/1` 修订与单数 `workspace_id`（返回 `400 VALIDATION_ERROR`）。各入口继续遵守各自最小权限边界（例如澄清接续不扩大原范围）。选择与填写本身不执行；显式选择已读取真实资料登记、不可用失败与独立 `/approvals` 页面保持不变。见 `docs/design/20-goal-scoped-delegation.md` §1、§3、§7。
 
 #### Scenario: 统一目标委托入口、入口最小权限与退役参数拒绝（D6/D8/D10）
 
@@ -357,7 +357,7 @@
 
 ### Requirement: 提醒日期锚归属于接纳请求
 
-系统 SHALL 按[日期锚设计](../../changes/archive/2026-11-02-anchor-conversation-time-per-run/design.md) §3–§4确定新Run的提醒日期锚：新用户明确相对日期使用本轮服务端接纳时刻；仅有可信同一未完成提醒关系的澄清继承原请求明确锚。不能默认使用会话建立时间、最后任意Run、设备时间或模型猜测；原Run、重放和批准恢复的冻结上下文不变。既有身份、当前授权、消息接纳、只读历史和专用批准/恢复入口保持原合同。
+系统 SHALL 按[时间归一设计](../../../docs/design/05-time-core.md)确定新Run的提醒日期锚：新用户明确相对日期使用本轮服务端接纳时刻；仅有可信同一未完成提醒关系的澄清继承原请求明确锚。不能默认使用会话建立时间、最后任意Run、设备时间或模型猜测；原Run、重放和批准恢复的冻结上下文不变。既有身份、当前授权、消息接纳、只读历史和专用批准/恢复入口保持原合同。
 
 #### Scenario: 旧会话中的新明确日期（D8/D10、A4）
 
@@ -457,7 +457,7 @@ conversations SHALL 复用 #103 来源责任并按 [design/20 §5](../../../docs
 
 ### Requirement: 个人 Bot 的独立设置
 
-服务 SHALL 让已获准的用户管理本人 Bot，并分别保存名称、简介、角色说明、行为指令、模型选择和工具及资料限制。不同 Bot 的配置 SHALL 独立。模型只能选择本人已配置的可用绑定或继承本人默认模型，工具和资料限制不能授予用户本来没有的权限。参见 [设计 §2](../../changes/archive/2026-11-26-add-personal-bots/design.md#2-bot-及会话接口)。
+服务 SHALL 让已获准的用户管理本人 Bot，并分别保存名称、简介、角色说明、行为指令、模型选择和工具及资料限制。不同 Bot 的配置 SHALL 独立。模型只能选择本人已配置的可用绑定或继承本人默认模型，工具和资料限制不能授予用户本来没有的权限。参见 [个人 Bot 与技能设计](../../../docs/design/bots-and-skills.md)。
 
 #### Scenario: 两个 Bot 的设置独立
 
@@ -471,7 +471,7 @@ conversations SHALL 复用 #103 来源责任并按 [design/20 §5](../../../docs
 
 ### Requirement: Bot 管理其下独立对话
 
-服务 SHALL 先定位已授权的 Bot，再提供其下的对话创建与列表；对话的 Bot 归属在创建时确定。对话历史与 Run 仍按对话隔开。发送消息 SHALL 指定已有的 Bot 对话。参见 [设计 §5](../../changes/archive/2026-11-26-add-personal-bots/design.md#5-切换与测试数据清理)。
+服务 SHALL 先定位已授权的 Bot，再提供其下的对话创建与列表；对话的 Bot 归属在创建时确定。对话历史与 Run 仍按对话隔开。发送消息 SHALL 指定已有的 Bot 对话。参见 [个人 Bot 与技能设计](../../../docs/design/bots-and-skills.md)。
 
 #### Scenario: 同一 Bot 下两个对话
 
@@ -506,27 +506,6 @@ conversations SHALL 复用 #103 来源责任并按 [design/20 §5](../../../docs
 
 - WHEN 升级发现尚未处理的无 Bot 历史，或清理遇到保留记录的依赖
 - THEN 停止切换，原数据和来源保持完整
-
-### Requirement: 旧会话可发现且只读
-
-升级保留的旧会话 SHALL 仅向原账户展示。账户可以在历史分组中发现旧会话，也可以从原链接查看会话、消息与 Run 历史。历史归属建立后保持固定，旧会话的历史入口禁止接纳后续写入和执行。
-
-#### Scenario: 原账户打开旧会话
-
-- WHEN 原账户从历史分组或原链接打开迁移后的会话
-- THEN 返回原会话及其既有消息、Run 和可读取的回执，界面显示只读状态
-- AND 其他账户无法访问这些记录
-
-#### Scenario: 历史会话收到写入或执行请求
-
-- WHEN 用户向旧会话发送消息、发起压缩、续跑 Run、消费待批准动作，或者后台尝试接纳旧会话的执行
-- THEN 服务拒绝写入和执行，不调用模型或工具，不产生外部效果
-- AND 已消费批准的既有回执仍可读取
-
-#### Scenario: 历史分组收到变更请求
-
-- WHEN 用户向历史分组新建会话，或者修改该分组的 Bot 配置
-- THEN 服务拒绝请求，历史归属和分组保持原样
 
 ### Requirement: 在原会话交付可重复下载的任务报告
 

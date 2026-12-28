@@ -19,7 +19,7 @@
 
 ## 2. 接口语义与正式传输
 
-`executeAttempt` 将强类型 `session.operations` 交给 `executeRuntimeLoop`，不再使用进程间管道。HTTP 消息、控制和补读见 [conversations API](../api/conversations/conversations_routes.md)，迁移原因和兼容范围见 [Harness 迁移合同](../../openspec/changes/archive/2026-12-07-migrate-production-harness-to-typescript/)。
+`executeAttempt` 将强类型 `session.operations` 交给 `executeRuntimeLoop`，不再使用进程间管道。HTTP 消息、控制和补读见 [conversations API](../api/conversations/conversations_routes.md)，行为验收口径见 [Agent Runtime 主规范](../../openspec/specs/agent-runtime/spec.md)。
 
 - Harness 组织上下文、模型请求与下一动作；系统规则和可信时间上下文由宿主提供，用户消息、工具正文、摘要与外部材料均不授予权限。模型使用本人冻结的模型接入及受控出站，正文实际增量由流式接收和有界持久批次投影，工具参数完整后才允许执行。
 - 单项按原工具语义执行。只读批的上限 `MAX_PARALLEL_READ_CALLS` 为 6；最终 `permittedTools` 至少有两个不同的 `parallelSafe` 工具才开启 `parallel_tool_calls`。`measureSdkContext` 和 `doStream` 采用同一目录、开关和完整序列化口径；资格收窄改变请求时重新计量。
