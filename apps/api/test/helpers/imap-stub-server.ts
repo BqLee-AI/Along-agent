@@ -453,6 +453,15 @@ export async function startImapStubServer(options: ImapStubOptions): Promise<Ima
       }
 
       if (cmd === 'LIST') {
+        const listArgs = splitImapArgs(rest);
+        if (
+          unquoteImapToken(listArgs[0] ?? '') === '' &&
+          unquoteImapToken(listArgs[1] ?? '') === ''
+        ) {
+          write('* LIST (\\Noselect) "/" ""');
+          write(`${tag} OK LIST completed`);
+          return;
+        }
         if (options.slowDripFrameCount && options.slowDripIntervalMs) {
           for (let i = 0; i < options.slowDripFrameCount; i++) {
             await new Promise((r) => setTimeout(r, options.slowDripIntervalMs));

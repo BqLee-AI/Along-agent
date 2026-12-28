@@ -55,6 +55,33 @@ export function parseImapInternalDate(raw: string): Date | null {
 }
 
 /**
+ * Encode a UTF-8 mailbox name into RFC 3501 §5.1.3 IMAP Modified UTF-7.
+ */
+export function encodeImapUtf7(value: string): string {
+  let out = '';
+  let buf = '';
+  const flush = () => {
+    if (!buf) return;
+    const utf16be = Buffer.alloc(buf.length * 2);
+    for (let i = 0; i < buf.length; i++) utf16be.writeUInt16BE(buf.charCodeAt(i), i * 2);
+    const b64 = utf16be.toString('base64').replace(/=+$/g, '').replace(/\//g, ',');
+    out += `&${b64}-`;
+    buf = '';
+  };
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0x20 && code <= 0x7e) {
+      flush();
+      out += code === 0x26 ? '&-' : value[i]!;
+    } else {
+      buf += value[i]!;
+    }
+  }
+  flush();
+  return out;
+}
+
+/**
  * Decode RFC 3501 §5.1.3 IMAP Modified UTF-7 mailbox names into UTF-8 strings.
  * Unrecognized or malformed sequences are left intact rather than throwing.
  */

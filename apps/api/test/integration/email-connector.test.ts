@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { connect as tcpConnect } from 'node:net';
-import { connect as tlsConnect } from 'node:tls';
 import type { Pool } from 'pg';
 import { createApp } from '../../src/http/app.js';
 import { listOwnerSecurityAuditEvents } from '../../src/platform/audit/security-audit.js';
@@ -52,29 +50,7 @@ function transportForStub(
       throw new Error(`unexpected host ${hostname}`);
     },
     allowTestLoopback: true,
-    connectTls({ address, port, family, servername }) {
-      return tlsConnect({
-        host: address,
-        port,
-        family,
-        servername,
-        rejectUnauthorized: true,
-        minVersion: 'TLSv1.2',
-        ca: [stub.cert],
-      });
-    },
-    connectTcp({ address, port, family }) {
-      return tcpConnect({ host: address, port, family });
-    },
-    upgradeTls({ socket, servername }) {
-      return tlsConnect({
-        socket,
-        servername,
-        rejectUnauthorized: true,
-        minVersion: 'TLSv1.2',
-        ca: [stub.cert],
-      });
-    },
+    tlsCa: stub.cert,
   };
 }
 
@@ -815,31 +791,7 @@ run('personal email connector PG16 integration: HTTP, standing tasks, oversight,
           throw new Error(`unexpected host ${hostname}`);
         },
         allowTestLoopback: true,
-        connectTls({ address, port, family, servername }) {
-          const cert = servername === stubA.hostname ? stubA.cert : stubB.cert;
-          return tlsConnect({
-            host: address,
-            port,
-            family,
-            servername,
-            rejectUnauthorized: true,
-            minVersion: 'TLSv1.2',
-            ca: [cert],
-          });
-        },
-        connectTcp({ address, port, family }) {
-          return tcpConnect({ host: address, port, family });
-        },
-        upgradeTls({ socket, servername }) {
-          const cert = servername === stubA.hostname ? stubA.cert : stubB.cert;
-          return tlsConnect({
-            socket,
-            servername,
-            rejectUnauthorized: true,
-            minVersion: 'TLSv1.2',
-            ca: [cert],
-          });
-        },
+        tlsCa: [stubA.cert, stubB.cert],
       };
 
       const provider = createImapReadProvider({
