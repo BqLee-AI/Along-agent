@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MeSchema } from '@/shared/session/identity';
+import { readCsrfToken } from '@/shared/http/client';
 
 const base = '/api/v1/office/feishu/bot';
 const status = z.object({
@@ -43,14 +43,11 @@ export async function readFeishuBotStatus(signal: AbortSignal) {
 }
 
 export async function changeFeishuBotConnection(action: FeishuBotAction) {
-  const me = await fetch('/api/v1/me');
-  if (!me.ok) throw new Error('请先登录 Along。');
-  const { data: actor } = z.object({ data: MeSchema }).parse(await me.json());
-  if (!actor.csrf_token) throw new Error('请先登录 Along。');
+  const csrf = await readCsrfToken();
   return readStatus(
     await fetch(`${base}/${action}`, {
       method: 'POST',
-      headers: { 'x-csrf-token': actor.csrf_token },
+      headers: { 'x-csrf-token': csrf },
     }),
     '操作失败，请重试。',
   );

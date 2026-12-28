@@ -51,6 +51,10 @@ export type JsonResult<T> = {
 };
 export type JsonCall<T> = (client: ApiClient) => Promise<JsonResult<T>>;
 
+/** Extract the unwrapped `data` payload type from an Elysia Eden route handler returning `okEnvelope<T>`. */
+export type EdenData<Fn extends (...args: never[]) => Promise<{ data: unknown }>> =
+  NonNullable<Awaited<ReturnType<Fn>>['data']> extends { data: infer T } ? T : never;
+
 export function writeOptions(csrf: string | null, signal?: AbortSignal, key?: string) {
   return {
     headers: {

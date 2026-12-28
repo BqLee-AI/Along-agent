@@ -4,8 +4,7 @@ import {
   type WorkspaceSummary,
 } from '@along/contracts';
 import { z } from 'zod';
-import { ApiReadError, readEnvelope } from '@/shared/http/client';
-import { writeOptions } from '@/shared/http/eden';
+import { ApiReadError, getEnvelope, sendEnvelope } from '@/shared/http/client';
 import { MeSchema } from '@/shared/session/identity';
 import { sha256HexFromFile } from './sha256';
 
@@ -14,21 +13,7 @@ export const MAX_WORKSPACE_FILE_BYTES = 5 * 1024 ** 3;
 const workspacesPath = '/api/v1/workspaces';
 const storagePath = '/api/v1/storage';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const count = z.number().int().nonnegative();
-const usageSchema = z.object({
-  committed_bytes: count,
-  pending_bytes: count,
-  object_count: count,
-});
 const workspaceListSchema = z.object({ items: z.array(workspaceSummarySchema) });
-const fileSchema = z.object({
-  relative_path: z.string().min(1),
-  object_id: z.string().uuid(),
-  version_sha256: z.string(),
-  byte_size: count,
-  revision: z.number().int().positive(),
-});
-const fileListSchema = z.object({ items: z.array(fileSchema) });
 const storageUrlSchema = z
   .string()
   .url()
@@ -39,49 +24,33 @@ const reservationSchema = z.object({
   method: z.literal('PUT'),
   headers: z.record(z.string(), z.string()),
 });
-const commitSchema = z.object({ object_id: z.string().uuid(), status: z.literal('committed') });
 const downloadSchema = z.object({ download_url: storageUrlSchema });
-const deletedFileSchema = z.object({ relative_path: z.string(), status: z.literal('deleted') });
-const archivedWorkspaceSchema = z.object({
-  workspace_id: z.string(),
-  status: z.literal('archived'),
-});
 
-export type CloudFile = z.infer<typeof fileSchema>;
+export interface CloudFile {
+  relative_path: string;
+  object_id: string;
+  version_sha256: string;
+  byte_size: number;
+  revision: number;
+}
 export type UploadStage = 1 | 2 | 3;
 
 export interface CloudWorkspaces {
-  usage: z.infer<typeof usageSchema>;
+  usage: { committed_bytes: number; pending_bytes: number; object_count: number };
   entitlements: z.infer<typeof EntitlementsViewSchema>;
   workspaces: WorkspaceSummary[];
   csrfToken: string | null;
 }
 
-async function read<T>(path: string, schema: { parse(input: unknown): T }, signal?: AbortSignal) {
-  return schema.parse(await readEnvelope(await fetch(path, { cache: 'no-store', signal })));
-}
-
-async function write(
+function write<T = unknown>(
   path: string,
   method: 'POST' | 'DELETE',
   csrf: string,
   signal?: AbortSignal,
   body?: object,
 ) {
-  const options = writeOptions(csrf, signal);
   signal?.throwIfAborted();
-  return readEnvelope(
-    await fetch(path, {
-      method,
-      cache: 'no-store',
-      ...options.fetch,
-      headers: {
-        ...options.headers,
-        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    }),
-  );
+  return sendEnvelope<T>(path, { method, csrf, body, signal });
 }
 
 function filesPath(workspaceId: string) {
@@ -94,10 +63,10 @@ export function isCloudUnavailable(error: unknown): boolean {
 
 export async function readCloudWorkspaces(signal?: AbortSignal): Promise<CloudWorkspaces> {
   const [usage, entitlements, list, me] = await Promise.all([
-    read(`${storagePath}/usage`, usageSchema, signal),
-    read('/api/v1/me/entitlements', EntitlementsViewSchema, signal),
-    read(workspacesPath, workspaceListSchema, signal),
-    read('/api/v1/me', MeSchema, signal),
+    getEnvelope<CloudWorkspaces['usage']>(`${storagePath}/usage`, signal),
+    getEnvelope('/api/v1/me/entitlements', signal).then((d) => EntitlementsViewSchema.parse(d)),
+    getEnvelope(workspacesPath, signal).then((d) => workspaceListSchema.parse(d)),
+    getEnvelope('/api/v1/me', signal).then((d) => MeSchema.parse(d)),
   ]);
   const workspaces = list.items.filter((item) => {
     if (item.source !== undefined) return item.source === 'cloud';
@@ -115,7 +84,7 @@ export async function readCloudWorkspaces(signal?: AbortSignal): Promise<CloudWo
 }
 
 export async function readCloudFiles(workspaceId: string, signal?: AbortSignal) {
-  return (await read(filesPath(workspaceId), fileListSchema, signal)).items;
+  return (await getEnvelope<{ items: CloudFile[] }>(filesPath(workspaceId), signal)).items;
 }
 
 export async function createCloudWorkspace(label: string, csrf: string, signal?: AbortSignal) {
@@ -221,18 +190,16 @@ export async function uploadCloudFile(
   }
   onStage(3);
   try {
-    commitSchema.parse(
-      await write(`${storagePath}/uploads/${reservation.object_id}/commit`, 'POST', csrf, signal),
-    );
+    await write(`${storagePath}/uploads/${reservation.object_id}/commit`, 'POST', csrf, signal);
     // A response may already be queued when the user aborts. Never start a
     // binding after cancellation, even if the commit request resolved normally.
     signal?.throwIfAborted();
-    const bound = await write(filesPath(workspaceId), 'POST', csrf, signal, {
+    const bound = await write<CloudFile>(filesPath(workspaceId), 'POST', csrf, signal, {
       relative_path: relativePath,
       object_id: reservation.object_id,
     });
     signal?.throwIfAborted();
-    return fileSchema.parse(bound);
+    return bound;
   } catch (error) {
     // The generic storage delete can retire only committed, unbound objects.
     // This releases bytes if binding failed, without deleting a file whose
@@ -246,12 +213,11 @@ export async function uploadCloudFile(
 }
 
 export async function downloadCloudFileUrl(objectId: string, signal?: AbortSignal) {
-  return (
-    await read(
+  return downloadSchema.parse(
+    await getEnvelope(
       `${storagePath}/objects/${encodeURIComponent(objectId)}/download-url`,
-      downloadSchema,
       signal,
-    )
+    ),
   ).download_url;
 }
 
@@ -268,33 +234,25 @@ export async function readCloudFileText(objectId: string, signal?: AbortSignal):
   return response.text();
 }
 
-export async function deleteCloudFile(
+export function deleteCloudFile(
   workspaceId: string,
   relativePath: string,
   csrf: string,
   signal?: AbortSignal,
 ) {
-  return deletedFileSchema.parse(
-    await write(
-      `${filesPath(workspaceId)}?${new URLSearchParams({ relative_path: relativePath })}`,
-      'DELETE',
-      csrf,
-      signal,
-    ),
+  return write<{ relative_path: string; status: 'deleted' }>(
+    `${filesPath(workspaceId)}?${new URLSearchParams({ relative_path: relativePath })}`,
+    'DELETE',
+    csrf,
+    signal,
   );
 }
 
-export async function archiveCloudWorkspace(
-  workspaceId: string,
-  csrf: string,
-  signal?: AbortSignal,
-) {
-  return archivedWorkspaceSchema.parse(
-    await write(
-      `${workspacesPath}/${encodeURIComponent(workspaceId)}/archive`,
-      'POST',
-      csrf,
-      signal,
-    ),
+export function archiveCloudWorkspace(workspaceId: string, csrf: string, signal?: AbortSignal) {
+  return write<{ workspace_id: string; status: 'archived' }>(
+    `${workspacesPath}/${encodeURIComponent(workspaceId)}/archive`,
+    'POST',
+    csrf,
+    signal,
   );
 }
