@@ -14,7 +14,6 @@ import { forbidden, notFound, stateConflict } from '../../../platform/errors.js'
 import { isActiveOwner } from '../../identity/public.js';
 import type { RunContext } from '../contracts.js';
 import type { ReminderDateSource } from './reminder-date-continuation.js';
-import type { AutoCompactPolicy } from '../compact/auto-compact-policy.js';
 import type { FeishuBotDocxGrant } from '../../office-connectors/public.js';
 import type { ActiveCalendarWriteGrantOption } from '../../office-connectors/public.js';
 import type {
@@ -79,9 +78,6 @@ export interface FrozenContext {
   execution_lifecycle?: RunLifecycle;
   execution_profile?: ActiveExecutionProfile;
   skillCatalog?: FrozenSkillCandidate[];
-  compactControl?: true;
-  autoCompactPolicy?: AutoCompactPolicy;
-  compactCompletionCap?: number;
   trustedExecutionContext?: TrustedExecutionContext;
   followup?: FollowupRunScope;
   mcpTools?: FrozenMcpTool[];

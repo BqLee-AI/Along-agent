@@ -38,7 +38,6 @@ import {
   stateConflict,
   validationError,
 } from '../../platform/errors.js';
-import { executeRuntimeCompact } from '../compact/runtime-compact.js';
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
 import { buildHarnessStart, unavailable } from '../runtime/context.js';
@@ -292,10 +291,6 @@ export async function startConversationRun(
           bot.config.model_selection ?? undefined,
         );
         const modelContextPolicy = policyForSelectedModel(deps.harness.contextPolicy, selected);
-        const compactCompletionCap = Math.min(
-          deps.harness.compactCompletionCap ?? modelContextPolicy.completion_cap,
-          selected.max_output_tokens ?? Infinity,
-        );
         if (
           input.model_selection &&
           (input.model_selection.provider_id !== selected.provider_id ||
@@ -473,7 +468,6 @@ export async function startConversationRun(
           serverOwned,
           ownership,
           modelContextPolicy,
-          compactCompletionCap,
           selectedImageInput: selected.image_input,
           hasDocumentAttachments,
           bot,
@@ -635,7 +629,7 @@ export async function startConversationRun(
   }
   if (ownership) {
     try {
-      deps.runDriver!.start(deps, started.context, executeRuntimeCompact);
+      deps.runDriver!.start(deps, started.context);
     } catch (error) {
       await deps.runDriver!.release(ownership);
       throw error;

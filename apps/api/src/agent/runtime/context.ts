@@ -1,7 +1,6 @@
 import type { PoolClient } from 'pg';
 import { withOwnerRead } from '../../db/transaction.js';
 import { runWithDbOwner } from '../../db/rls-context.js';
-import { z } from 'zod';
 import {
   HARNESS_CONTEXT_PROTOCOL_VERSION,
   HARNESS_MAX_FRAME_BYTES,
@@ -30,8 +29,6 @@ import {
   type RunRow,
   validateR3SnapshotContext,
   readR3Context,
-  readR3ControlContext,
-  AutoCompactPolicySchema,
   isActiveExecutionProfile,
 } from '../../features/conversations/public.js';
 import { supportsFrozenTools } from './frozen-tool-eligibility.js';
@@ -100,18 +97,15 @@ export async function contextOf(
   if (!frozen) throw stateConflict('Run accepted input missing');
   if (!isActiveExecutionProfile(frozen.execution_profile))
     throw stateConflict('retired execution profile cannot run');
-  const control = run.input_message_id === null;
-  if (!control && !run.input_message_id) throw stateConflict('Run accepted input missing');
-  const message = control
-    ? null
-    : (
-        await client.query<{ content: string }>(
-          `SELECT content FROM messages WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND role='user'`,
-          [run.input_message_id, run.owner_id, run.conversation_id],
-        )
-      ).rows[0];
-  if (!control && !message) throw stateConflict('Run accepted message missing');
-  const inputText = frozen.executionInputText ?? message?.content ?? '';
+  if (!run.input_message_id) throw stateConflict('Run accepted input missing');
+  const message = (
+    await client.query<{ content: string }>(
+      `SELECT content FROM messages WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND role='user'`,
+      [run.input_message_id, run.owner_id, run.conversation_id],
+    )
+  ).rows[0];
+  if (!message) throw stateConflict('Run accepted message missing');
+  const inputText = frozen.executionInputText ?? message.content;
   if (
     deps.timeContext.ruleset_id !== frozen.rulesetId ||
     deps.timeContext.tzdb_version !== frozen.tzdbVersion ||
@@ -119,7 +113,7 @@ export async function contextOf(
       (!deps.timeContext.available || deps.timeContext.aliases.version !== frozen.aliasVersion))
   )
     throw new ApplicationError(503, 'TZDB_UNAVAILABLE', '接纳时的时间规则暂不可用。');
-  if (!control && frozen.authorization_revision !== 'delegation/1')
+  if (frozen.authorization_revision !== 'delegation/1')
     throw stateConflict('retired non-delegated Run cannot resume');
   if (candidatePolicy && !candidatePolicy.modelBindingsExist)
     throw stateConflict('legacy Run model binding unavailable; cannot resume');
@@ -140,24 +134,16 @@ export async function contextOf(
     throw unavailable();
   if (!supportsFrozenTools(run)) throw stateConflict('unsupported frozen tool in historical Run');
   if (!deps.modelTransport) throw unavailable();
-  const r3Context = control
-    ? await readR3ControlContext(client, {
-        ownerId: run.owner_id,
-        conversationId: run.conversation_id,
-        runId: run.id,
-      })
-    : await readR3Context(client, {
-        ownerId: run.owner_id,
-        conversationId: run.conversation_id,
-        runId: run.id,
-        userMessageId: run.input_message_id!,
-      });
+  const r3Context = await readR3Context(client, {
+    ownerId: run.owner_id,
+    conversationId: run.conversation_id,
+    runId: run.id,
+    userMessageId: run.input_message_id,
+  });
   if (
-    control
-      ? r3Context.input.type !== 'compact_control'
-      : r3Context.input.type !== 'user' ||
-        r3Context.input.message_id !== run.input_message_id ||
-        r3Context.input.content !== inputText
+    r3Context.input.type !== 'user' ||
+    r3Context.input.message_id !== run.input_message_id ||
+    r3Context.input.content !== inputText
   )
     throw stateConflict('R3 context input differs from accepted message');
   return {
@@ -168,7 +154,6 @@ export async function contextOf(
     requestId,
     execution: run.execution,
     userMessageId: run.input_message_id,
-    ...(control ? { compactControl: true as const } : {}),
     inputText,
     confirmedTimezone: frozen.confirmedTimezone,
     anchorReceivedAtUtc: frozen.anchorReceivedAtUtc,
@@ -179,19 +164,6 @@ export async function contextOf(
     maxTokens: run.budget_max_tokens,
     allowlist: run.tools_allowlist,
     ...(frozen.personalBot ? { personalBot: frozen.personalBot } : {}),
-    ...(frozen.autoCompactPolicy
-      ? { autoCompactPolicy: AutoCompactPolicySchema.parse(frozen.autoCompactPolicy) }
-      : {}),
-    ...(frozen.compactCompletionCap === undefined
-      ? {}
-      : {
-          compactCompletionCap: z
-            .number()
-            .int()
-            .positive()
-            .safe()
-            .parse(frozen.compactCompletionCap),
-        }),
     ...(frozen.workspaceGrants ? { workspaceGrants: frozen.workspaceGrants } : {}),
     ...(frozen.feishuDocx ? { feishuDocx: frozen.feishuDocx } : {}),
     ...(frozen.browserDownloadBlock ? { browserDownloadBlock: frozen.browserDownloadBlock } : {}),
@@ -233,9 +205,8 @@ export async function restoreSnapshotContext(
   client: PoolClient,
   context: RunContext,
   snapshot: HarnessR3Snapshot,
-  options?: { inspectOnly?: true },
 ): Promise<void> {
-  await validateR3SnapshotContext(client, context, snapshot, options);
+  await validateR3SnapshotContext(client, context, snapshot);
   context.r3Context = snapshot.context;
 }
 
@@ -269,35 +240,14 @@ export function buildHarnessStart(
     ...mcpToolDefinitions,
     ...(context.skillCatalog?.length ? [LOAD_SKILL_RESERVED_TOOL_DEFINITION] : []),
   ];
-  const tools: HarnessR3ContextStart['tools'] = context.compactControl
-    ? []
-    : selectDelegationToolDefinitions(context.allowlist, extraTools);
+  const tools: HarnessR3ContextStart['tools'] = selectDelegationToolDefinitions(
+    context.allowlist,
+    extraTools,
+  );
   if (tools.length > 64) {
     throw new ApplicationError(422, 'HARNESS_CONTEXT_LIMIT', '工具上下文超过安全范围，已停下。');
   }
-  if (!context.compactControl && !context.trustedExecutionContext)
-    throw stateConflict('delegated trusted context required');
-  const c = context.contextPolicy;
-  const p = context.autoCompactPolicy;
-  const autoCompact =
-    !compactPreview &&
-    context.r3Context.input.type === 'user' &&
-    p &&
-    c.input_meter !== 'unavailable' &&
-    c.model_binding.model === p.model &&
-    c.model_binding.adapter_revision === p.adapterRevision &&
-    c.meter_revision === p.meterRevision &&
-    (c.model_window_tokens === p.windowTokens ||
-      (c.model_window_tokens === null && p.evidenceId === 'application-envelope-estimate/1'))
-      ? {
-          window_tokens: p.windowTokens,
-          trigger_ratio: p.triggerRatio,
-          input_reserve: p.compactInputTokens,
-          output_reserve: context.compactCompletionCap ?? c.completion_cap,
-          continuation_tokens: p.continuationTokens,
-          continuation_iterations: p.continuationIterations,
-        }
-      : null;
+  if (!context.trustedExecutionContext) throw stateConflict('delegated trusted context required');
   const r3Context = context.r3Context;
   let supplied: HarnessR3ContextStart['r3_context'] = r3Context;
   if (compactPreview || snapshot?.context === r3Context) supplied = null;
@@ -306,14 +256,13 @@ export function buildHarnessStart(
   const start: HarnessR3ContextStart = {
     type: 'start',
     protocol: HARNESS_CONTEXT_PROTOCOL_VERSION,
-    trusted_context: context.compactControl ? null : context.trustedExecutionContext!,
+    trusted_context: context.trustedExecutionContext,
     context_policy: context.contextPolicy,
     tools,
     budget: { max_iterations: context.maxIterations, max_tokens: context.maxTokens },
     approval,
     r3_context: supplied,
     ...(compactPreview && { mode: 'measure_only', compact_preview: compactPreview }),
-    ...(autoCompact && { auto_compact: autoCompact }),
     snapshot,
     observations: snapshot ? omitRetainedDocxObservations(snapshot, observations) : observations,
     workspace: null,

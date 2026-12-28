@@ -10,14 +10,12 @@ import { getConversationFollowups, revokeConversationFollowup } from '../followu
 import { isMatterConversation } from '../proactive-service/public.js';
 import {
   startConversationRun,
-  startIdleCompact,
+  compactConversation,
   cancelConversationRun,
   getRunView,
   resumeConversationRun,
   continueConversationPause,
   requestConversationPause,
-  getCompactReceipt,
-  requestRuntimeCompactPause,
 } from '../../agent/run/public.js';
 import {
   downloadMessageAttachment,
@@ -37,7 +35,7 @@ import { forbidden } from '../../platform/errors.js';
 import { readBrowserReportAttachment } from './browser-reports.js';
 import { controlBrowser, readBrowserArtifact, readBrowserView } from './browser-use.js';
 import { streamRun, subscribeRun } from './run-event-response.js';
-import { ActionKeySchema, ConversationEventsQuerySchema } from './schemas.js';
+import { ConversationEventsQuerySchema } from './schemas.js';
 import * as model from './model.js';
 export const conversationWriteScopes = ['/api/v1/conversations/'] as const;
 function conversationId(path: string) {
@@ -49,11 +47,6 @@ function validateConversationPath({ path, params }: { path: string; params: { id
 function validateRunPath({ path, params }: { path: string; params: { id: string; run: string } }) {
   params.id = literalUuidAt(path, 3, 'Run not found');
   params.run = literalUuidAt(path, 5, 'Run not found');
-}
-function actionKey(request: Request) {
-  const key = idempotencyKeyOf(request);
-  if (!ActionKeySchema.safeParse(key).success) throw validationError('invalid compact request');
-  return key!;
 }
 export function createConversationController(deps: ConversationDeps, access: HttpAccess) {
   return new Elysia({ name: 'conversations', strictPath: true })
@@ -338,50 +331,18 @@ export function createConversationController(deps: ConversationDeps, access: Htt
       },
       { response: errorResponses },
     )
-    .get(
-      '/api/v1/conversations/:id/runs/:run/compacts/:pause',
-      async ({ actor, path, requestId }) =>
-        okEnvelope(
-          await getCompactReceipt(
-            deps,
-            actor.ownerId,
-            literalUuidAt(path, 3, 'compact operation not found'),
-            literalUuidAt(path, 5, 'compact operation not found'),
-            literalUuidAt(path, 7, 'compact operation not found'),
-          ),
-          requestId,
-        ),
-      { response: responses(model.CompactReceiptSchema) },
-    )
     .post(
       '/api/v1/conversations/:id/actions/compact',
-      async ({ actor, request, params, requestId }) => {
-        const conversationId = params.id;
-        const result = await startIdleCompact(
-          deps,
-          actor.ownerId,
-          conversationId,
+      async ({ actor, request, params, requestId }) =>
+        okEnvelope(
+          await compactConversation(deps, actor.ownerId, params.id, request.signal),
           requestId,
-          actionKey(request),
-        );
-        return okEnvelope(
-          result.status === 'no_content'
-            ? { status: 'no_content' as const, run_id: null, pause_id: null }
-            : await getCompactReceipt(
-                deps,
-                actor.ownerId,
-                conversationId,
-                result.runId,
-                result.pauseId,
-              ),
-          requestId,
-        );
-      },
+        ),
       {
         parse: access.parser(),
         transform: validateConversationPath,
         body: model.CompactRunBodySchema,
-        response: responses(model.IdleCompactResultSchema),
+        response: responses(model.CompactResultSchema),
       },
     )
     .post(
@@ -466,29 +427,6 @@ export function createConversationController(deps: ConversationDeps, access: Htt
         transform: validateRunPath,
         body: model.ContinueRunBodySchema,
         response: errorResponses,
-      },
-    )
-    .post(
-      '/api/v1/conversations/:id/runs/:run/actions/compact',
-      async ({ actor, request, params, requestId }) => {
-        const pending = await requestRuntimeCompactPause(
-          deps,
-          actor.ownerId,
-          params.id,
-          params.run,
-          'manual_compact',
-          actionKey(request),
-        );
-        return okEnvelope(
-          await getCompactReceipt(deps, actor.ownerId, params.id, params.run, pending.pause_id),
-          requestId,
-        );
-      },
-      {
-        parse: access.parser(),
-        transform: validateRunPath,
-        body: model.CompactRunBodySchema,
-        response: responses(model.CompactReceiptSchema),
       },
     );
 }

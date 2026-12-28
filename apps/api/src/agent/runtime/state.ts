@@ -63,7 +63,6 @@ export interface AttemptState {
   modelToolCount: number;
   nextPermit: boolean;
   lastModelInputTokens: number | null;
-  measuredForCompact: boolean;
   /** Single-turn redacted browser screenshot kept strictly in memory (never written to PG/snapshot v4). */
   ephemeralBrowserImage?: InMemoryBrowserImagePart | null;
   modelStream: {

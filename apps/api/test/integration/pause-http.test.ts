@@ -903,7 +903,7 @@ maybe('user pause and continue over HTTP', () => {
     }
   }, 30000);
 
-  it('rejects invalid pause_point/writeSnapshot inputs and invalid auto_compact probes without mutating state', async () => {
+  it('rejects invalid pause_point/writeSnapshot inputs without mutating state', async () => {
     const f = await fresh('compact-memory/1');
     const session = await createHarnessSession(
       deps(),
@@ -913,13 +913,6 @@ maybe('user pause and continue over HTTP', () => {
     );
     try {
       expect(session.start.protocol).toBe(HARNESS_CONTEXT_PROTOCOL_VERSION);
-      await expect(
-        session.operations.pauseProbe({ auto_compact: false as unknown as true }),
-      ).rejects.toMatchObject({
-        errorCode: 'VALIDATION_ERROR',
-        message: 'pause probe auto_compact must be true when set',
-      });
-      // Rejected auto_compact probe must not grant a safe-point permit.
       await expect(
         session.operations.reserveTool({
           call_key: 'harness/1',

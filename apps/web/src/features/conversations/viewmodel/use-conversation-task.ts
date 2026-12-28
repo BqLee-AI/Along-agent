@@ -397,9 +397,7 @@ export function useConversationTask({
   const compactState = useConversationCompact({
     refs,
     conversationId,
-    runId,
     run,
-    selected,
     streaming,
     stopping,
     pauseBusy,
@@ -408,7 +406,6 @@ export function useConversationTask({
     loadMe,
     setInput,
     setError,
-    setFollowGeneration,
     refresh: history.refresh,
   });
 
@@ -926,9 +923,6 @@ export function useConversationTask({
     compactStatus: compactState.compactStatus,
     compactBusy: compactState.compactBusy,
     compactAvailable: compactState.compactAvailable,
-    compactRetryAllowed: compactState.compactRetryAllowed,
-    retryCompact: compactState.retryCompact,
-    refreshCompact: compactState.refreshCompact,
     stop: actions.stop,
     refresh: async (clearError) => {
       await history.refresh(clearError);

@@ -227,7 +227,7 @@ maybe('harness frozen admission context', () => {
     const frozenR3 = (
       await pool.query<{
         context: { manifest: { message_ids: string[] }; input: { content: string } };
-      }>('SELECT context FROM r3_context_freezes WHERE run_id=$1', [started.runId])
+      }>('SELECT r3_context AS context FROM agent_runs WHERE id=$1', [started.runId])
     ).rows[0]?.context;
     expect(frozenR3?.manifest.message_ids).toEqual(predecessors);
     expect(frozenR3?.input.content).toBe(input);
@@ -244,7 +244,7 @@ maybe('harness frozen admission context', () => {
     );
     const rereadR3 = (
       await pool.query<{ context: { manifest: { message_ids: string[] } } }>(
-        'SELECT context FROM r3_context_freezes WHERE run_id=$1',
+        'SELECT r3_context AS context FROM agent_runs WHERE id=$1',
         [started.runId],
       )
     ).rows[0]?.context;

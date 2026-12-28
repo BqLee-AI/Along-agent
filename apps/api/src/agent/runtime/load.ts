@@ -4,7 +4,6 @@ import {
   type HarnessR3Snapshot,
   type HarnessR3ContextStart,
   type HarnessApprovalDecision,
-  type HarnessR3Context,
 } from '../../platform/harness-contracts';
 import { forbidden, stateConflict } from '../../platform/errors.js';
 import { isActiveOwner } from '../../features/identity/public.js';
@@ -19,10 +18,7 @@ import { assertBotPromptScope } from './bot-prompt-scope.js';
 import { readRunSkillScope } from '../tools/skill-scope.js';
 import { readSnapshot } from './restore-snapshot.js';
 import { readRunApprovalDecision } from '../execution/load-approval-decision.js';
-import {
-  readConsumedCompactContinuation,
-  validateR3SnapshotContext,
-} from '../../features/conversations/public.js';
+import { validateR3SnapshotContext } from '../../features/conversations/public.js';
 import { contextOf, readSnapshotObservations } from './context.js';
 
 export interface LoadedAttempt {
@@ -30,7 +26,6 @@ export interface LoadedAttempt {
   snapshot: HarnessR3Snapshot | null;
   observations: HarnessR3ContextStart['observations'];
   approval: HarnessApprovalDecision | null;
-  compact: { snapshot: HarnessR3Snapshot; context: HarnessR3Context } | null;
 }
 
 export async function guardHarnessStart(
@@ -50,7 +45,7 @@ export async function guardHarnessStart(
     }
     // Pin the expected disclosure level, never an authorization result. Restoring
     // an attempt revalidates before any Bot lock or delivery of old observations.
-    if (context.authorizationRevision && !context.compactControl) {
+    if (context.authorizationRevision) {
       const memory = await assertAccountMemoryScopeForRun(client, context);
       if (memory) context.requiredMemoryScope = memory.disclosureScope;
     }
@@ -107,33 +102,26 @@ export async function loadHarnessSession(
     // Resolved by the host from the Run's frozen bindings, not the model snapshot.
     if (supplied.frozenToolPolicies && !context.frozenToolPolicies)
       context.frozenToolPolicies = supplied.frozenToolPolicies;
-    const compact =
-      pausedResume?.source === 'runtime'
-        ? await readConsumedCompactContinuation(client, context)
+    const pausedPayload = pausedResume
+      ? await decodeRunSnapshot(
+          client,
+          {
+            ...context,
+            kind: 'pause',
+            id: pausedResume.id,
+            attemptId: pausedResume.attempt_id,
+          },
+          pausedResume.snapshot,
+        )
+      : null;
+    const snapshot = pausedResume
+      ? HarnessR3SnapshotSchema.parse(pausedPayload)
+      : resume
+        ? await readSnapshot(client, locked.run, resume.checkpoint_id)
         : null;
-    const pausedPayload =
-      pausedResume && !compact
-        ? await decodeRunSnapshot(
-            client,
-            {
-              ...context,
-              kind: 'pause',
-              id: pausedResume.id,
-              attemptId: pausedResume.attempt_id,
-            },
-            pausedResume.snapshot,
-          )
-        : null;
-    const snapshot =
-      compact?.snapshot ??
-      (pausedResume
-        ? HarnessR3SnapshotSchema.parse(pausedPayload)
-        : resume
-          ? await readSnapshot(client, locked.run, resume.checkpoint_id)
-          : null);
     if (snapshot) {
-      if (!compact) await validateR3SnapshotContext(client, context, snapshot);
-      context.r3Context = compact?.context ?? snapshot.context;
+      await validateR3SnapshotContext(client, context, snapshot);
+      context.r3Context = snapshot.context;
     }
     if (snapshot && context.personalBot) {
       // Acquire users FOR SHARE -> lockOwner BEFORE lockRunBotScope regardless of frozen memory.
@@ -154,6 +142,6 @@ export async function loadHarnessSession(
           snapshot.waiting.approval_id,
         )
       : null;
-    return { context, snapshot, observations, approval, compact };
+    return { context, snapshot, observations, approval };
   });
 }

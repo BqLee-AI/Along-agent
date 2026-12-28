@@ -665,7 +665,7 @@ maybe('PG16 multimodal attachments & controlled office parsing (#399 Phase 1)', 
       const turn1Payload = JSON.stringify(modelRequests[0]);
       expect(turn1Payload).toContain('data:image/png;base64,');
 
-      // Assert ZERO base64 in messages, message_attachments, r3_context_freezes, run_checkpoints!
+      // Assert ZERO base64 in messages, message_attachments, agent_runs.r3_context, run_checkpoints!
       const rawB64Prefix = pngBytes.toString('base64').slice(0, 24);
       const dbTexts = [
         ...(
@@ -682,8 +682,7 @@ maybe('PG16 multimodal attachments & controlled office parsing (#399 Phase 1)', 
         ).rows,
         ...(
           await f.db.pool.query(
-            `SELECT f.context::text AS t FROM r3_context_freezes f
-             JOIN agent_runs r ON r.id = f.run_id WHERE r.conversation_id=$1`,
+            `SELECT r.r3_context::text AS t FROM agent_runs r WHERE r.conversation_id=$1`,
             [visionConv],
           )
         ).rows,

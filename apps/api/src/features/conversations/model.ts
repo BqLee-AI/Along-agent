@@ -29,17 +29,19 @@ export const ConversationDetailSchema = z.object({
   events: z.array(ThreadEventSchema),
   next_after_seq: z.number().nullable(),
 });
-export const CompactReceiptSchema = z.object({
-  status: z.string(),
-  run_id: z.string(),
-  pause_id: z.string(),
-  candidate_status: z.string(),
-  error_code: z.string().nullable().optional(),
-  candidate_error_code: z.string().optional(),
-});
-export const IdleCompactResultSchema = z.union([
-  CompactReceiptSchema,
-  z.object({ status: z.literal('no_content'), run_id: z.null(), pause_id: z.null() }),
+export const CompactResultSchema = z.union([
+  z.object({
+    status: z.literal('published'),
+    summary_id: z.string().uuid(),
+    revision: z.number().int().positive(),
+    covered_count: z.number().int().positive(),
+  }),
+  z.object({
+    status: z.literal('no_content'),
+    summary_id: z.null(),
+    revision: z.null(),
+    covered_count: z.literal(0),
+  }),
 ]);
 export const PauseResultSchema = z.object({
   status: z.enum(['pending', 'paused']),

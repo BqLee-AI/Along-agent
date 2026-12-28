@@ -8,7 +8,6 @@ import type {
 } from '@along/contracts';
 import type { ContextPolicy, HarnessR3Context } from '../../platform/harness-contracts';
 import type { TimeContext } from '../time/public.js';
-import type { AutoCompactPolicy } from './compact/auto-compact-policy.js';
 import type { ActiveExecutionProfile } from './run/execution-profile.js';
 
 export interface ConversationDeps {
@@ -41,9 +40,7 @@ export interface RunContext {
   maxTokens: number;
   timeContext: TimeContext;
   execution: ExecutionKind;
-  /** Null only for a persisted compact control Run; never a message source. */
   userMessageId: string | null;
-  compactControl?: true;
   allowlist: readonly string[];
   personalBot?: {
     id: string;
@@ -58,11 +55,9 @@ export interface RunContext {
       allowed_tools?: string[] | null;
     };
   };
-  autoCompactPolicy?: AutoCompactPolicy;
   workspaceGrants?: WorkspaceGrant[];
   resumeCheckpointId?: string;
   contextPolicy?: ContextPolicy;
-  compactCompletionCap?: number;
   authorizationRevision?: 'delegation/1';
   executionProfile?: ActiveExecutionProfile;
   skillCatalog?: readonly FrozenSkillCandidate[];

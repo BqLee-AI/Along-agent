@@ -7,7 +7,6 @@ import {
 import type { PoolClient } from 'pg';
 import { withOwnerRead } from '../../db/transaction.js';
 import { runWithDbOwner } from '../../db/rls-context.js';
-import { executeRuntimeCompact } from '../compact/runtime-compact.js';
 import { unavailable, withLatest } from '../runtime/context.js';
 import type { ConversationDeps, StartResult } from '../execution/contracts.js';
 import type { RunOwnership } from '../execution/driver/ownership.js';
@@ -99,7 +98,7 @@ export async function resumeRun(
       ownership,
     );
     if (!ownership || !result.context) return result;
-    deps.runDriver!.start(deps, result.context, executeRuntimeCompact);
+    deps.runDriver!.start(deps, result.context);
     ownership = undefined;
     return {
       conversationId,

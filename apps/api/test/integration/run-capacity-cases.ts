@@ -1,30 +1,12 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
-import type {
-  ConversationDeps,
-  RunContext,
-  StartResult,
-} from '../../src/agent/execution/contracts.js';
-import { RunOwnership } from '../../src/agent/execution/driver/ownership.js';
-import { startIdleCompact } from '../../src/agent/compact/start-idle-compact.js';
-import {
-  continueRuntimeCompact,
-  executeRuntimeCompact,
-  requestRuntimeCompactPause,
-} from '../../src/agent/compact/runtime-compact.js';
+import type { StartResult } from '../../src/agent/execution/contracts.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { continueConversationPause, requestConversationPause } from '../../src/agent/run/pause.js';
 import { cancelConversationRun } from '../../src/agent/run/run-actions.js';
 import { confirmDocumentApproval } from '../../src/agent/run/approvals/document-decision.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
-import { configureTestModel } from '../helpers/model-selection.js';
-import {
-  createHarnessSession,
-  defineAuthoritySuite,
-  makeV4Snapshot,
-} from './harness-authority-helpers.js';
-import { seedAdmittedSession } from './setup.js';
+import { defineAuthoritySuite, makeV4Snapshot } from './harness-authority-helpers.js';
 
 const exhausted = {
   code: 429,
@@ -81,41 +63,11 @@ export function registerRunCapacityCases() {
         await ctx.database.pool.query(
           `SELECT r.status,p.state,
             (SELECT count(*)::int FROM run_attempts WHERE run_id=r.id) AS attempts,
-            (SELECT count(*)::int FROM idempotency_keys WHERE scope='harness_pause_resume' AND (payload->>'run_id')=r.id::text) AS resumes,
-            (SELECT count(*)::int FROM compact_continuations WHERE pause_id=p.id) AS compact_receipts
+            (SELECT count(*)::int FROM idempotency_keys WHERE scope='harness_pause_resume' AND (payload->>'run_id')=r.id::text) AS resumes
           FROM agent_runs r JOIN harness_pauses p ON p.run_id=r.id WHERE r.id=$1 AND p.id=$2`,
           [runId, pauseId],
         )
       ).rows[0];
-    }
-    function controlledDriver() {
-      const owners = new Set<RunOwnership>();
-      const starts: RunContext[] = [];
-      const deps: ConversationDeps = {
-        ...ctx.deps,
-        runDriver: {
-          async acquire(runId) {
-            const owner = await RunOwnership.tryAcquire(ctx.database.pool, runId);
-            if (!owner) throw new Error('expected to acquire test Run');
-            owners.add(owner);
-            return owner;
-          },
-          async release(owner) {
-            owners.delete(owner);
-            await owner.close();
-          },
-          start(_deps, context) {
-            starts.push(context);
-          },
-        },
-      };
-      return {
-        deps,
-        starts,
-        close: async () => {
-          for (const owner of owners) await owner.close();
-        },
-      };
     }
 
     test('user pause cannot consume its successor while another Free Run occupies the slot', async () => {
@@ -151,7 +103,6 @@ export function registerRunCapacityCases() {
           state: 'paused',
           attempts: 1,
           resumes: 0,
-          compact_receipts: 0,
         });
         await cancel(ownerId, blocker);
         const continued = await resume();
@@ -163,7 +114,6 @@ export function registerRunCapacityCases() {
           state: 'consumed',
           attempts: 2,
           resumes: 1,
-          compact_receipts: 0,
         });
       } finally {
         await f.session.close();
@@ -223,181 +173,5 @@ export function registerRunCapacityCases() {
         await f.session.close();
       }
     });
-
-    test('idle compact consumes a slot only for nonempty fresh admissions, never replays', async () => {
-      const actor = await seedAdmittedSession(ctx.database.pool);
-      const ownerId = actor.userId;
-      await configureTestModel(ctx.database.pool, ownerId, 'authority-test-model');
-      const conversationId = await createFixtureConversation(ctx.database.pool, ownerId);
-      const emptyId = await createFixtureConversation(ctx.database.pool, ownerId);
-      await ctx.database.pool.query(
-        `INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'user','history')`,
-        [randomUUID(), ownerId, conversationId],
-      );
-      const driver = controlledDriver();
-      try {
-        const blocker = await start(ownerId);
-        const key = randomUUID();
-        const compact = () =>
-          startIdleCompact(driver.deps, ownerId, conversationId, randomUUID(), key);
-        const emptyKey = randomUUID();
-        expect(
-          await startIdleCompact(driver.deps, ownerId, emptyId, randomUUID(), emptyKey),
-        ).toEqual({ status: 'no_content', runId: null });
-        await expect(compact()).rejects.toMatchObject(exhausted);
-        expect(
-          (
-            await ctx.database.pool.query(
-              `SELECT run_id FROM idle_compact_requests WHERE owner_id=$1 AND idempotency_key=$2`,
-              [ownerId, key],
-            )
-          ).rows,
-        ).toEqual([]);
-        expect(
-          (
-            await ctx.database.pool.query('SELECT id FROM agent_runs WHERE conversation_id=$1', [
-              conversationId,
-            ])
-          ).rows,
-        ).toEqual([]);
-        await cancel(ownerId, blocker);
-        const original = await compact();
-        if (original.status !== 'accepted') throw new Error('expected an admitted compact Run');
-        expect(await compact()).toEqual(original);
-        expect(driver.starts.map((context) => context.runId)).toEqual([original.runId]);
-      } finally {
-        await driver.close();
-      }
-    });
-
-    for (const action of ['continue', 'interrupt'] as const) {
-      test(`runtime compact waits for capacity without repeating model work: ${action}`, async () => {
-        const actor = await seedAdmittedSession(ctx.database.pool);
-        const ownerId = actor.userId;
-        await configureTestModel(ctx.database.pool, ownerId, 'authority-test-model');
-        const conversationId = await createFixtureConversation(ctx.database.pool, ownerId);
-        await ctx.database.pool.query(
-          `INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'user','history')`,
-          [randomUUID(), ownerId, conversationId],
-        );
-        const driver = controlledDriver();
-        let calls = 0;
-        const deps: ConversationDeps = {
-          ...driver.deps,
-          modelTransport: async (...args) => {
-            const transport = await ctx.deps.modelTransport!(...args);
-            return {
-              ...transport,
-              async *model() {
-                calls++;
-                yield {
-                  type: 'complete',
-                  reply: {
-                    message: { content: 'invalid compact response', tool_calls: [] },
-                    usage: { total_tokens: 17 },
-                  },
-                };
-              },
-            };
-          },
-        };
-        const abort = new AbortController();
-        let work: Promise<RunContext | null> | undefined;
-        try {
-          await start(ownerId, deps, conversationId);
-          const context = driver.starts[0]!;
-          const { runId, ownership, requestId } = context;
-          const session = await createHarnessSession(deps, context, async () => true, abort.signal);
-          let pauseId: string;
-          try {
-            const pause = await requestRuntimeCompactPause(
-              deps,
-              ownerId,
-              conversationId,
-              runId,
-              'manual_compact',
-              randomUUID(),
-            );
-            pauseId = pause.pause_id;
-            expect(
-              await session.operations.pausePoint({ context: makeV4Snapshot(session.start) }),
-            ).toEqual({ paused: true });
-          } finally {
-            await session.close();
-          }
-          const blocker = await start(ownerId);
-          work = executeRuntimeCompact(deps, context, abort.signal);
-          void work.catch(() => undefined);
-          // Await durable completion of the model step while the other Run still holds the slot.
-          const compactFacts = async () =>
-            (
-              await ctx.database.pool.query(
-                `SELECT status,error_code,usage_tokens::int FROM compact_operations WHERE pause_id=$1`,
-                [pauseId],
-              )
-            ).rows[0];
-          const deadline = Date.now() + 5000;
-          while ((await compactFacts())?.status !== 'failed' && Date.now() < deadline)
-            await delay(10);
-          const charged = await compactFacts();
-          expect(charged).toEqual({
-            status: 'failed',
-            error_code: 'COMPACT_INVALID_RESPONSE',
-            usage_tokens: 17,
-          });
-          await expect(
-            continueRuntimeCompact(
-              deps,
-              ownerId,
-              conversationId,
-              runId,
-              pauseId,
-              requestId,
-              ownership,
-            ),
-          ).rejects.toMatchObject(exhausted);
-          expect(await pauseFacts(runId, pauseId)).toEqual({
-            status: 'paused',
-            state: 'paused',
-            attempts: 1,
-            resumes: 0,
-            compact_receipts: 0,
-          });
-          // A completed compact must keep waiting, rather than returning null and becoming orphaned.
-          expect(await Promise.race([work.then(() => 'finished'), delay(100, 'waiting')])).toBe(
-            'waiting',
-          );
-          if (action === 'interrupt') {
-            ownership!.revoke();
-            expect(await work).toBeNull();
-            expect(await pauseFacts(runId, pauseId)).toEqual({
-              status: 'paused',
-              state: 'paused',
-              attempts: 1,
-              resumes: 0,
-              compact_receipts: 0,
-            });
-          } else {
-            await cancel(ownerId, blocker);
-            const next = await work;
-            expect(next).toMatchObject({ runId, conversationId });
-            expect(next?.attemptId).not.toBe(context.attemptId);
-            expect(await pauseFacts(runId, pauseId)).toEqual({
-              status: 'running',
-              state: 'consumed',
-              attempts: 2,
-              resumes: 1,
-              compact_receipts: 1,
-            });
-          }
-          expect(calls).toBe(1);
-          expect(await compactFacts()).toEqual(charged);
-        } finally {
-          abort.abort();
-          await work?.catch(() => undefined);
-          await driver.close();
-        }
-      }, 15000);
-    }
   });
 }

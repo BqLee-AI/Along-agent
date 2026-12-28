@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { withSystemClient } from '../../db/transaction.js';
 import { runWithDbOwner } from '../../db/rls-context.js';
 import { TrustedExecutionContextSchema } from '@along/contracts';
-import { executeRuntimeCompact } from '../compact/runtime-compact.js';
 import { buildHarnessStart, contextOf } from '../runtime/context.js';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import type { RunOwnership } from '../execution/driver/ownership.js';
@@ -272,7 +271,7 @@ export async function admitDueFollowup(
       return { kind: 'start', context };
     });
     if (decision.kind !== 'start') return decision;
-    runDriver.start(deps, decision.context, executeRuntimeCompact);
+    runDriver.start(deps, decision.context);
     started = true;
     return { kind: 'admitted', runId };
   } finally {
