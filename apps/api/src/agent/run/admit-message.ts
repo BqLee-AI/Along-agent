@@ -607,7 +607,7 @@ export async function startConversationRun(
       ownership = undefined;
     }
     const pgError = pgErrorOf(err);
-    if (pgError?.code === '23505' && pgError.constraint === 'conversation_idempotency_pkey') {
+    if (pgError?.code === '23505' && pgError.constraint === 'idempotency_keys_pkey') {
       const existing = await withOwnerTransaction(pool, ownerId, async (client) => {
         if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
           throw forbidden('owner authorization revoked');

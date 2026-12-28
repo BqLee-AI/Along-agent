@@ -737,7 +737,7 @@ defineAuthoritySuite(
         expect(
           (
             await ctx.database.pool.query(
-              'SELECT count(*)::int n FROM harness_resumes WHERE checkpoint_id=$1',
+              "SELECT count(*)::int n FROM idempotency_keys WHERE scope='harness_resume' AND (payload->>'checkpoint_id')=$1::text",
               [fixture.checkpointId],
             )
           ).rows[0]?.n,

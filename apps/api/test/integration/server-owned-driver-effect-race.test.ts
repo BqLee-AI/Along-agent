@@ -224,7 +224,7 @@ maybe('server-owned driver retains an in-flight workspace write', () => {
           expect(
             (
               await database.pool.query(
-                'SELECT count(*)::int AS n FROM harness_resumes WHERE run_id=$1',
+                "SELECT count(*)::int AS n FROM idempotency_keys WHERE scope='harness_resume' AND (payload->>'run_id')=$1::text",
                 [started.runId],
               )
             ).rows[0].n,
@@ -243,7 +243,7 @@ maybe('server-owned driver retains an in-flight workspace write', () => {
         expect(
           (
             await database.pool.query(
-              'SELECT count(*)::int AS n FROM harness_resumes WHERE run_id=$1 AND idempotency_key=$2',
+              "SELECT count(*)::int AS n FROM idempotency_keys WHERE scope='harness_resume' AND (payload->>'run_id')=$1::text AND idempotency_key=$2",
               [started.runId, resumeRequest.idempotency_key],
             )
           ).rows[0].n,

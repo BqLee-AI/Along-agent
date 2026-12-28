@@ -118,9 +118,10 @@ maybe('approval revise real session HTTP', () => {
       }
       expect(
         (
-          await pool.query('SELECT * FROM approval_revision_requests WHERE owner_id=$1', [
-            session.userId,
-          ])
+          await pool.query(
+            "SELECT * FROM idempotency_keys WHERE owner_id=$1 AND scope='approval_revision'",
+            [session.userId],
+          )
         ).rows,
       ).toHaveLength(0);
       const detailResponse = await fetch(`${base}/api/v1/approvals/${old.id}`, { headers });
@@ -190,7 +191,7 @@ maybe('approval revise real session HTTP', () => {
     }
     const request = (
       await pool.query(
-        'SELECT * FROM approval_revision_requests WHERE owner_id=$1 AND idempotency_key=$2',
+        "SELECT payload->>'successor_approval_id' AS successor_approval_id FROM idempotency_keys WHERE owner_id=$1 AND scope='approval_revision' AND idempotency_key=$2",
         [old.ownerId, body.idempotency_key],
       )
     ).rows[0];

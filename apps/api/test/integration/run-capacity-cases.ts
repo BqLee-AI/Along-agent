@@ -81,7 +81,7 @@ export function registerRunCapacityCases() {
         await ctx.database.pool.query(
           `SELECT r.status,p.state,
             (SELECT count(*)::int FROM run_attempts WHERE run_id=r.id) AS attempts,
-            (SELECT count(*)::int FROM harness_pause_resumes WHERE run_id=r.id) AS resumes,
+            (SELECT count(*)::int FROM idempotency_keys WHERE scope='harness_pause_resume' AND (payload->>'run_id')=r.id::text) AS resumes,
             (SELECT count(*)::int FROM compact_continuations WHERE pause_id=p.id) AS compact_receipts
           FROM agent_runs r JOIN harness_pauses p ON p.run_id=r.id WHERE r.id=$1 AND p.id=$2`,
           [runId, pauseId],
@@ -187,7 +187,7 @@ export function registerRunCapacityCases() {
             await ctx.database.pool.query(
               `SELECT r.status,r.waiting_checkpoint_id,r.waiting_invocation_id,r.waiting_approval_id,
               (SELECT count(*)::int FROM run_attempts WHERE run_id=r.id) AS attempts,
-              (SELECT count(*)::int FROM harness_resumes WHERE run_id=r.id) AS resumes
+              (SELECT count(*)::int FROM idempotency_keys WHERE scope='harness_resume' AND (payload->>'run_id')=r.id::text) AS resumes
             FROM agent_runs r WHERE id=$1`,
               [runId],
             )

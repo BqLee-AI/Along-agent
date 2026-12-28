@@ -131,8 +131,8 @@ async function reference(
   mid: string | null,
 ): Promise<void> {
   await pool.query(
-    `INSERT INTO conversation_idempotency(owner_id,idempotency_key,request_hash,conversation_id,run_id,user_message_id,expires_at)
-    VALUES ($1,$2,'history',$3,$4,$5,now()-interval '1 day')`,
+    `INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,request_hash,payload,expires_at)
+    VALUES ($1,'conversation_run',$2,'history',jsonb_build_object('conversation_id',$3::text,'run_id',$4::text,'user_message_id',$5::text),now()-interval '1 day')`,
     [owner, randomUUID(), cid, rid, mid],
   );
 }
@@ -966,7 +966,7 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
         await pool.query(`SELECT
       (SELECT count(*) FROM messages) AS messages,(SELECT count(*) FROM agent_runs) AS runs,
       (SELECT count(*) FROM run_attempts) AS attempts,(SELECT count(*) FROM run_checkpoints) AS checkpoints,
-      (SELECT count(*) FROM approvals) AS approvals,(SELECT count(*) FROM conversation_idempotency) AS idempotency,
+      (SELECT count(*) FROM approvals) AS approvals,(SELECT count(*) FROM idempotency_keys) AS idempotency,
       (SELECT count(*) FROM tool_calls) AS audits,(SELECT count(*) FROM tool_invocations) AS invocations`)
       ).rows;
     const before = await snapshot();

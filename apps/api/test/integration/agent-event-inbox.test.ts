@@ -98,7 +98,7 @@ maybe('agent event inbox admission', () => {
       });
 
       await pool.query(
-        "UPDATE conversation_idempotency SET expires_at=clock_timestamp() - interval '1 day' WHERE owner_id=$1",
+        "UPDATE idempotency_keys SET expires_at=clock_timestamp() - interval '1 day' WHERE owner_id=$1 AND scope='conversation_run'",
         [userId],
       );
       const nextConversation = await createFixtureConversation(pool, userId);

@@ -231,8 +231,8 @@ export async function insertPauseSuccessor(
   await insertAttempt(client, input);
   const { ownerId, runId, pauseId, attemptId, source } = input;
   await client.query(
-    `INSERT INTO harness_pause_resumes(owner_id,idempotency_key,run_id,pause_id,attempt_id,source)
-     VALUES($1,$2,$3,$4,$5,$6)`,
+    `INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,payload)
+     VALUES($1,'harness_pause_resume',$2,jsonb_build_object('run_id',$3::text,'pause_id',$4::text,'attempt_id',$5::text,'source',$6::text))`,
     [ownerId, source === 'user' ? input.key : pauseId, runId, pauseId, attemptId, source],
   );
 }

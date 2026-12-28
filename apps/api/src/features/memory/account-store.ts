@@ -575,7 +575,9 @@ export async function createSharedMemory(
     const {
       rows: [existing],
     } = await client.query<{ item_id: string; payload_hash: string }>(
-      `SELECT item_id,payload_hash FROM account_memory_manual_requests WHERE owner_id=$1 AND request_id=$2`,
+      `SELECT payload->>'item_id' AS item_id, request_hash AS payload_hash
+         FROM idempotency_keys
+        WHERE owner_id=$1 AND scope='memory_manual' AND idempotency_key=$2`,
       [ownerId, requestId],
     );
     if (existing) {
@@ -638,8 +640,9 @@ export async function createSharedMemory(
     ]);
     await appendRevision(client, ownerId, id, 1, fields, evidence, disclosureScope, triggerHints);
     await client.query(
-      'INSERT INTO account_memory_manual_requests(owner_id,request_id,item_id,payload_hash) VALUES($1,$2,$3,$4)',
-      [ownerId, requestId, id, hash],
+      `INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,request_hash,payload)
+       VALUES($1,'memory_manual',$2,$3,jsonb_build_object('item_id',$4::text))`,
+      [ownerId, requestId, hash, id],
     );
     return { id, revision: 1 };
   });

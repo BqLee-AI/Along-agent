@@ -32,10 +32,10 @@ VALUES ('20000000-0000-0000-0000-000000000041', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaa
         '20000000-0000-0000-0000-000000000031', 1);
 
 -- GREEN: idempotency row round trip.
-INSERT INTO conversation_idempotency (owner_id, idempotency_key, request_hash, conversation_id, run_id, user_message_id, expires_at)
-VALUES ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'idem-1', 'hash-1',
-        '20000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000031',
-        '20000000-0000-0000-0000-000000000011', now() + interval '24 hours');
+INSERT INTO idempotency_keys (owner_id, scope, idempotency_key, request_hash, payload, expires_at)
+VALUES ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'conversation_run', 'idem-1', 'hash-1',
+        '{"conversation_id":"20000000-0000-0000-0000-000000000001","run_id":"20000000-0000-0000-0000-000000000031","user_message_id":"20000000-0000-0000-0000-000000000011"}'::jsonb,
+        now() + interval '24 hours');
 
 -- GREEN: tool_calls allow row + new thread kinds + event_seq assigned.
 INSERT INTO tool_calls (id, owner_id, run_id, attempt_id, tool_id, args_hash, decision)
@@ -70,9 +70,9 @@ $$;
 DO $$
 BEGIN
   BEGIN
-    INSERT INTO conversation_idempotency (owner_id, idempotency_key, request_hash, conversation_id, run_id, expires_at)
-    VALUES ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'idem-1', 'hash-2',
-            '20000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000031',
+    INSERT INTO idempotency_keys (owner_id, scope, idempotency_key, request_hash, payload, expires_at)
+    VALUES ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'conversation_run', 'idem-1', 'hash-2',
+            '{"conversation_id":"20000000-0000-0000-0000-000000000001","run_id":"20000000-0000-0000-0000-000000000031"}'::jsonb,
             now() + interval '24 hours');
     RAISE EXCEPTION 'D6-FAIL: duplicate idempotency key unexpectedly succeeded' USING ERRCODE = 'P0999';
   EXCEPTION
@@ -265,7 +265,12 @@ END;
 $$;
 
 -- GREEN: mutable idempotency rows accept expiry DELETE (cleanup path).
-DELETE FROM conversation_idempotency
-WHERE owner_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' AND idempotency_key = 'idem-1';
+UPDATE idempotency_keys SET expires_at = expires_at WHERE false;
+INSERT INTO idempotency_keys (owner_id, scope, idempotency_key, request_hash, payload, expires_at)
+VALUES ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'conversation_run', 'idem-expired', 'hash-exp',
+        '{"conversation_id":"20000000-0000-0000-0000-000000000001","run_id":"20000000-0000-0000-0000-000000000031"}'::jsonb,
+        clock_timestamp() - interval '1 second');
+DELETE FROM idempotency_keys
+WHERE owner_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' AND scope = 'conversation_run' AND idempotency_key = 'idem-expired';
 
 ROLLBACK;

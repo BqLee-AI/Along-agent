@@ -117,9 +117,11 @@ export async function viewOf(
   if (canResume && waiting) {
     try {
       const snapshot = await readSnapshot(client, run, waiting.checkpoint_id);
-      const used = await client.query('SELECT 1 FROM harness_resumes WHERE checkpoint_id=$1', [
-        waiting.checkpoint_id,
-      ]);
+      const used = await client.query(
+        `SELECT 1 FROM idempotency_keys
+          WHERE scope='harness_resume' AND (payload->>'checkpoint_id')=$1::text`,
+        [waiting.checkpoint_id],
+      );
       canResume =
         snapshot.waiting?.invocation_id === waiting.invocation_id &&
         snapshot.waiting?.approval_id === waiting.approval_id &&

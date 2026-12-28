@@ -42,7 +42,7 @@ async function historyFacts(pool: Pool, ownerId: string) {
   const facts: Record<string, unknown[]> = {};
   for (const table of [
     'approvals',
-    'approval_revision_requests',
+    'idempotency_keys',
     'tasks',
     'task_events',
     'outbox',

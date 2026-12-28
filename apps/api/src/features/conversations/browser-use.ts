@@ -272,15 +272,17 @@ export async function claimBrowserRelease(
 ): Promise<ApprovalTarget | null> {
   const { rows } = await client.query<ApprovalTarget>(
     `UPDATE browser_use_approvals a SET release_invocation_id=$5
-       FROM tool_invocations original, tool_invocations successor, harness_resumes resume
+       FROM tool_invocations original, tool_invocations successor, idempotency_keys resume
       WHERE a.approval_id=$1 AND a.status='approved' AND a.release_invocation_id IS NULL
         AND original.invocation_id=a.invocation_id AND original.approval_id=a.approval_id
         AND original.run_id=$2 AND original.owner_id=$3 AND original.conversation_id=$4
         AND successor.invocation_id=$5 AND successor.run_id=$2 AND successor.owner_id=$3
         AND successor.conversation_id=$4 AND successor.first_attempt_id=$6
         AND successor.tool_id='browser_use' AND successor.state='reserved'
-        AND resume.checkpoint_id=a.checkpoint_id AND resume.attempt_id=$6
-        AND resume.run_id=$2 AND resume.owner_id=$3
+        AND resume.scope='harness_resume'
+        AND (resume.payload->>'checkpoint_id')=a.checkpoint_id::text
+        AND (resume.payload->>'attempt_id')=($6::uuid)::text
+        AND (resume.payload->>'run_id')=($2::uuid)::text AND resume.owner_id=$3
       RETURNING a.approval_id AS "requestId", a.presentation_hash AS digest`,
     [
       approvalId,

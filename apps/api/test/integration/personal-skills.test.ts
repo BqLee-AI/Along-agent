@@ -282,7 +282,7 @@ maybe('personal text skills over HTTP', () => {
     expect(
       (
         await db.pool.query(
-          'SELECT request_hash FROM personal_skill_requests WHERE owner_id=$1 AND idempotency_key=$2',
+          "SELECT request_hash FROM idempotency_keys WHERE owner_id=$1 AND scope='personal_skill' AND idempotency_key=$2",
           [session.userId, unrestrictedKey],
         )
       ).rows,
@@ -323,7 +323,8 @@ maybe('personal text skills over HTTP', () => {
         [id, fields.name, fields.description, fields.body],
       );
       await client.query(
-        'INSERT INTO personal_skill_requests(owner_id,idempotency_key,request_hash,skill_id) VALUES($1,$2,$3,$4)',
+        `INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,request_hash,payload)
+         VALUES($1,'personal_skill',$2,$3,jsonb_build_object('skill_id',$4::text))`,
         [session.userId, key, requestHash, id],
       );
     });

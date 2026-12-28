@@ -240,7 +240,10 @@ async function approval(mode: ConsumerMode) {
   expect(
     (
       await fixture.database.pool.query(
-        'SELECT run_id,checkpoint_id,attempt_id FROM harness_resumes WHERE owner_id=$1',
+        `SELECT payload->>'run_id' AS run_id,
+                payload->>'checkpoint_id' AS checkpoint_id,
+                payload->>'attempt_id' AS attempt_id
+           FROM idempotency_keys WHERE owner_id=$1 AND scope='harness_resume'`,
         [actor.ownerId],
       )
     ).rows,
@@ -310,7 +313,11 @@ async function rejected(mode: ConsumerMode) {
     ).rows,
   ).toEqual([{ id: approvalId, state: 'rejected' }]);
   const facts = await fixture.facts(actor.ownerId);
-  expect(facts.harness_resumes).toEqual([]);
+  expect(
+    (facts.idempotency_keys ?? []).filter(
+      (row) => (row as { scope?: string }).scope === 'harness_resume',
+    ),
+  ).toEqual([]);
   await typedFailure(
     actor.resume(run.conversation_id, run.run_id, {
       checkpoint_id: waiting.waiting.checkpoint_id,
@@ -491,7 +498,8 @@ async function cancelHeld(actor: HarnessActor) {
   expect(
     (
       await fixture.database.pool.query(
-        'SELECT run_id,reason,idempotency_key FROM harness_cancellations WHERE run_id=$1',
+        `SELECT payload->>'run_id' AS run_id, payload->>'reason' AS reason, idempotency_key
+           FROM idempotency_keys WHERE scope='harness_cancel' AND (payload->>'run_id')=$1::text`,
         [run.id],
       )
     ).rows,

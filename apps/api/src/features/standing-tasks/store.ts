@@ -195,19 +195,22 @@ export async function receipt<T extends object>(
   operation: unknown,
   effect: () => Promise<T>,
 ): Promise<T> {
-  const hash = createHash('sha256').update(JSON.stringify(operation)).digest();
-  const { rows } = await client.query<{ request_hash: Buffer; response: T }>(
-    'SELECT request_hash,response FROM standing_task_receipts WHERE owner_id=$1 AND request_id=$2',
+  const hash = createHash('sha256').update(JSON.stringify(operation)).digest('hex');
+  const { rows } = await client.query<{ request_hash: string; response: T }>(
+    `SELECT request_hash, payload->'response' AS response
+       FROM idempotency_keys
+      WHERE owner_id=$1 AND scope='standing_task' AND idempotency_key=$2`,
     [owner, requestId],
   );
   if (rows[0]) {
-    if (!hash.equals(rows[0].request_hash)) throw stateConflict('请求已用于另一项常事操作。');
+    if (rows[0].request_hash !== hash) throw stateConflict('请求已用于另一项常事操作。');
     return rows[0].response;
   }
   const response = await effect();
   await client.query(
-    'INSERT INTO standing_task_receipts(owner_id,request_id,request_hash,response) VALUES($1,$2,$3,$4)',
-    [owner, requestId, hash, response],
+    `INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,request_hash,payload)
+     VALUES($1,'standing_task',$2,$3,jsonb_build_object('response',$4::jsonb))`,
+    [owner, requestId, hash, JSON.stringify(response)],
   );
   return response;
 }

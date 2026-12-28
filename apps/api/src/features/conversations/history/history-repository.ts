@@ -158,9 +158,11 @@ export async function listRunHistory(
       AND report.conversation_id=p.conversation_id AND report.markdown IS NOT NULL
     LEFT JOIN LATERAL (
       SELECT count(*) AS reference_count,
-        bool_and(i.owner_id=$1 AND i.conversation_id=p.conversation_id) AS valid_scope,
-        count(DISTINCT i.user_message_id) AS message_count,min(i.user_message_id::text)::uuid AS message_id
-      FROM conversation_idempotency i WHERE i.run_id=p.id AND p.input_message_id IS NULL
+        bool_and(i.owner_id=$1 AND (i.payload->>'conversation_id')::uuid=p.conversation_id) AS valid_scope,
+        count(DISTINCT (i.payload->>'user_message_id')::uuid) AS message_count,
+        min(i.payload->>'user_message_id')::uuid AS message_id
+      FROM idempotency_keys i
+      WHERE i.scope='conversation_run' AND (i.payload->>'run_id')=p.id::text AND p.input_message_id IS NULL
     ) ledger ON true
     LEFT JOIN messages original_message ON original_message.id=CASE
       WHEN p.input_message_id IS NOT NULL THEN p.input_message_id

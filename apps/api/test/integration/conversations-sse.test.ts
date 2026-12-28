@@ -207,8 +207,11 @@ maybe('conversation SSE, idempotency, cursor, revocation, and disconnect contrac
                     const result = await Reflect.apply(connection.query, connection, args);
                     if (
                       typeof args[0] === 'string' &&
-                      args[0].includes('FROM conversation_idempotency') &&
-                      result.rows?.some((row: { run_id?: string }) => row.run_id === first.runId)
+                      args[0].includes('FROM idempotency_keys') &&
+                      result.rows?.some(
+                        (row: { payload?: { run_id?: string } }) =>
+                          row.payload?.run_id === first.runId,
+                      )
                     ) {
                       foundReplay = true;
                     }
@@ -309,7 +312,7 @@ maybe('conversation SSE, idempotency, cursor, revocation, and disconnect contrac
     };
     const first = await startConversationRun(deps, ownerId, randomUUID(), body, key);
     await pool.query(
-      "UPDATE conversation_idempotency SET expires_at = now() - interval '1 hour' WHERE owner_id = $1 AND idempotency_key = $2",
+      "UPDATE idempotency_keys SET expires_at = now() - interval '1 hour' WHERE owner_id = $1 AND scope = 'conversation_run' AND idempotency_key = $2",
       [ownerId, key],
     );
     const second = await startConversationRun(

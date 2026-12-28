@@ -342,7 +342,7 @@ maybe('server-owned approval resume across processes', () => {
       expect(
         (
           await database.pool.query(
-            'SELECT count(*)::int AS n FROM harness_resumes WHERE run_id=$1',
+            "SELECT count(*)::int AS n FROM idempotency_keys WHERE scope='harness_resume' AND (payload->>'run_id')=$1::text",
             [started.runId],
           )
         ).rows[0].n,

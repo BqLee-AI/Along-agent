@@ -329,9 +329,9 @@ export async function createPersonalSkill(
     const { rows } = await client.query<SkillToolsDetail & { request_hash: string }>(
       `SELECT r.skill_id AS id, r.revision, r.name, r.description, r.body, r.allowed_tools,
               NULL AS disabled_at, q.request_hash
-       FROM personal_skill_requests q JOIN personal_skill_revisions r
-         ON r.skill_id=q.skill_id AND r.revision=1
-       WHERE q.owner_id=$1 AND q.idempotency_key=$2`,
+       FROM idempotency_keys q JOIN personal_skill_revisions r
+         ON r.skill_id=(q.payload->>'skill_id')::uuid AND r.revision=1
+       WHERE q.owner_id=$1 AND q.scope='personal_skill' AND q.idempotency_key=$2`,
       [ownerId, key],
     );
     const replay = rows[0];
@@ -356,8 +356,8 @@ export async function createPersonalSkill(
     await client.query('INSERT INTO personal_skills (id,owner_id) VALUES ($1,$2)', [id, ownerId]);
     await insertRevision(client, id, 1, normalized);
     await client.query(
-      `INSERT INTO personal_skill_requests (owner_id,idempotency_key,request_hash,skill_id)
-       VALUES ($1,$2,$3,$4)`,
+      `INSERT INTO idempotency_keys (owner_id,scope,idempotency_key,request_hash,payload)
+       VALUES ($1,'personal_skill',$2,$3,jsonb_build_object('skill_id',$4::text))`,
       [ownerId, key, hash, id],
     );
     return { ...normalized, id, revision: 1, disabled_at: null };

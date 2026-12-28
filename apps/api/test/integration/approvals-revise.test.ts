@@ -36,8 +36,16 @@ async function state(pool: Pool, id: string) {
   return (await pool.query('SELECT * FROM approvals WHERE id = $1', [id])).rows[0];
 }
 async function reservations(pool: Pool, owner: string) {
-  return (await pool.query('SELECT * FROM approval_revision_requests WHERE owner_id = $1', [owner]))
-    .rows;
+  return (
+    await pool.query(
+      `SELECT (payload->>'target_approval_id')::uuid AS target_approval_id,
+              request_hash,
+              (payload->>'anchor_received_at_utc')::timestamptz AS anchor_received_at_utc,
+              (payload->>'successor_approval_id')::uuid AS successor_approval_id
+         FROM idempotency_keys WHERE owner_id = $1 AND scope = 'approval_revision'`,
+      [owner],
+    )
+  ).rows;
 }
 async function counts(pool: Pool, owner: string) {
   const result: Record<string, number> = {};
@@ -218,7 +226,8 @@ maybe('approval revise durable PostgreSQL behavior', () => {
       ((date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai') - interval '1 minute') AS anchor`)
     ).rows[0].anchor.toISOString();
     await pool.query(
-      `INSERT INTO approval_revision_requests(owner_id,idempotency_key,target_approval_id,request_hash,anchor_received_at_utc) VALUES($1,$2,$3,$4,$5)`,
+      `INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,request_hash,payload)
+       VALUES($1,'approval_revision',$2,$4,jsonb_build_object('target_approval_id',$3::text,'anchor_received_at_utc',$5::text,'successor_approval_id',NULL))`,
       [
         old.ownerId,
         input.idempotency_key,
@@ -296,14 +305,14 @@ maybe('approval revise durable PostgreSQL behavior', () => {
     for (const point of ['insert', 'supersede', 'result']) {
       const old = await seedApproval(pool, {});
       const input = body();
-      const table = point === 'result' ? 'approval_revision_requests' : 'approvals';
+      const table = point === 'result' ? 'idempotency_keys' : 'approvals';
       const event = point === 'insert' ? 'INSERT' : 'UPDATE';
       const condition =
         point === 'insert'
           ? `NEW.supersedes_approval_id = '${old.id}'::uuid`
           : point === 'supersede'
             ? `NEW.id = '${old.id}'::uuid AND NEW.state = 'superseded'`
-            : `NEW.target_approval_id = '${old.id}'::uuid AND NEW.successor_approval_id IS NOT NULL`;
+            : `NEW.scope = 'approval_revision' AND (NEW.payload->>'target_approval_id') = '${old.id}' AND (NEW.payload->>'successor_approval_id') IS NOT NULL`;
       await pool.query(
         `CREATE FUNCTION fail_revision_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF ${condition} THEN RAISE EXCEPTION 'injected revision fault'; END IF; RETURN NEW; END $$; CREATE TRIGGER fail_revision_write BEFORE ${event} ON ${table} FOR EACH ROW EXECUTE FUNCTION fail_revision_write()`,
       );

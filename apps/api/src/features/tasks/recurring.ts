@@ -207,7 +207,9 @@ export async function applyRecurringReminder(
   const {
     rows: [prior],
   } = await client.query<{ command: RecurringCommand; result: RecurringReminder }>(
-    'SELECT command,result FROM recurring_reminder_requests WHERE owner_id=$1 AND idempotency_key=$2',
+    `SELECT payload->'command' AS command, payload->'result' AS result
+       FROM idempotency_keys
+      WHERE owner_id=$1 AND scope='recurring_reminder' AND idempotency_key=$2`,
     [ownerId, command.idempotency_key],
   );
   if (prior) {
@@ -226,8 +228,9 @@ export async function applyRecurringReminder(
   await change(client, locked, command, time);
   const result = (await listRecurringReminders(client, ownerId, id)).items[0]!;
   await client.query(
-    'INSERT INTO recurring_reminder_requests(owner_id,idempotency_key,command,result) VALUES($1,$2,$3,$4)',
-    [ownerId, command.idempotency_key, command, result],
+    `INSERT INTO idempotency_keys(owner_id,scope,idempotency_key,payload)
+     VALUES($1,'recurring_reminder',$2,jsonb_build_object('command',$3::jsonb,'result',$4::jsonb))`,
+    [ownerId, command.idempotency_key, JSON.stringify(command), JSON.stringify(result)],
   );
   return result;
 }
