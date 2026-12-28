@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { assertWritableConversation } from '../../../db/legacy-history.js';
 import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
 import {
   approvalExpired,
@@ -114,14 +113,11 @@ export async function reviseApproval(
   const hash = revisionRequestHash(targetId, input);
 
   // Read-only security boundary, including replay. Never expire another owner.
-  const { existing, conversationId } = await withOwnerRead(pool, ownerId, async (client) => {
+  const existing = await withOwnerRead(pool, ownerId, async (client) => {
     const lookup = await getApproval(client, ownerId, targetId);
     if (!lookup.found) throw notFound('approval not found');
     if (lookup.forbidden) throw forbidden('approval not found');
-    return {
-      existing: await readRequest(client, ownerId, input.idempotency_key),
-      conversationId: lookup.row.conversation_id,
-    };
+    return readRequest(client, ownerId, input.idempotency_key);
   });
   if (existing) {
     matchRequest(existing, targetId, hash);
@@ -130,9 +126,6 @@ export async function reviseApproval(
 
   // This COMMIT is the acceptance point, independent of the replacement txn.
   await withOwnerTransaction(pool, ownerId, async (client) => {
-    // Reject before reserving a key or checking current time rules. A complete
-    // reservation can still replay through the read path above.
-    await assertWritableConversation(client, ownerId, conversationId);
     if (!existing) requireContext(deps.timeContext);
     await client.query(
       `INSERT INTO approval_revision_requests
@@ -160,7 +153,6 @@ export async function reviseApproval(
         const row = await getApprovalForUpdate(client, targetId);
         if (!row) throw notFound('approval not found');
         if (row.owner_id !== ownerId) throw forbidden('approval not found');
-        await assertWritableConversation(client, ownerId, row.conversation_id);
         if (row.kind !== 'create_task')
           throw stateConflict('only create_task approvals can be revised');
         if (row.state === 'superseded')

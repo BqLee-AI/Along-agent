@@ -8,8 +8,6 @@ import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 import type { ContinueCompact, ConversationDeps, RunContext } from '../contracts.js';
 import { executeAttempt } from '../../runtime/execute.js';
 import {
-  commitRetiredTerminal,
-  isActiveV2Run,
   isServerOwnedLifecycle,
   latestAttemptId,
   lockRun,
@@ -64,27 +62,9 @@ async function interruptPausedCompact(
     run_id: context.runId,
     error: { code, message: '服务端 compact 执行中断。', http_status: 503 },
   };
-  const runFrozen = (
-    await client.query<{
-      frozen_context: {
-        execution_profile?: string;
-        authorization_revision?: string;
-        compactControl?: boolean;
-      } | null;
-    }>(`SELECT frozen_context FROM agent_runs WHERE id=$1 AND owner_id=$2`, [
-      context.runId,
-      context.ownerId,
-    ])
-  ).rows[0]?.frozen_context;
-  if (isActiveV2Run(runFrozen)) {
-    await commitTerminal(client, context, 'failed', failedPayload, {
-      preserveAttemptStatus: true,
-    });
-  } else {
-    await commitRetiredTerminal(client, context, 'failed', failedPayload, {
-      preserveAttemptStatus: true,
-    });
-  }
+  await commitTerminal(client, context, 'failed', failedPayload, {
+    preserveAttemptStatus: true,
+  });
 }
 
 export const ORPHAN_SCAN_INTERVAL_MS = 5_000;
@@ -399,8 +379,7 @@ export class RunDriver {
           }>(
             `SELECT r.id,r.owner_id,r.conversation_id FROM agent_runs r
            JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
-           LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
-           WHERE h.bot_id IS NULL AND r.frozen_context->>'execution_lifecycle' IN ('server-owned','server-owned-skills/1')
+           WHERE r.frozen_context->>'execution_lifecycle' IN ('server-owned','server-owned-skills/1')
              AND (r.status='running' OR (r.status='paused' AND EXISTS (
                SELECT 1 FROM harness_pauses p WHERE p.run_id=r.id AND p.state='paused' AND p.reason='runtime'
              ))) AND NOT (r.id=ANY($1::uuid[]))
@@ -452,15 +431,9 @@ export class RunDriver {
                   http_status: 503,
                 },
               };
-              if (isActiveV2Run(locked.run.frozen_context)) {
-                await commitTerminal(client, binding, 'failed', failedPayload, {
-                  preserveAttemptStatus: true,
-                });
-              } else {
-                await commitRetiredTerminal(client, binding, 'failed', failedPayload, {
-                  preserveAttemptStatus: true,
-                });
-              }
+              await commitTerminal(client, binding, 'failed', failedPayload, {
+                preserveAttemptStatus: true,
+              });
             });
           } catch {
             // Another control operation may have won. Retry the bounded scan later.

@@ -156,9 +156,7 @@ export function createStandingTasksService(
       return {
         ...data,
         timezones: time.available ? Object.keys(time.ruleset.zones) : [],
-        bots: items.flatMap((bot) =>
-          bot.read_only ? [] : [{ id: bot.id, name: bot.config.name }],
-        ),
+        bots: items.map((bot) => ({ id: bot.id, name: bot.config.name })),
       };
     },
     prefill: (actor, conversationId, messageId) =>

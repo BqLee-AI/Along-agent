@@ -1,6 +1,5 @@
 import type { FrozenMcpTool } from '@along/contracts';
 import type { Pool, PoolClient } from 'pg';
-import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { notifyBotChanged } from '../../db/signal-hub.js';
 import { forbidden, notFound, notReady, stateConflict } from '../../platform/errors.js';
@@ -21,8 +20,6 @@ export type BotToolCatalogBudgetValidator = (input: {
   mcpTools: readonly FrozenMcpTool[];
 }) => void;
 
-type BotRow = Omit<PersonalBot, 'read_only'> & { read_only: boolean };
-
 export async function countPersonalBots(client: PoolClient, ownerId: string): Promise<number> {
   const { rows } = await client.query<{ count: number }>(
     'SELECT count(*)::int AS count FROM personal_bots WHERE owner_id=$1',
@@ -31,23 +28,17 @@ export async function countPersonalBots(client: PoolClient, ownerId: string): Pr
   return rows[0]!.count;
 }
 
-function botView({ read_only, ...bot }: BotRow): PersonalBot {
-  return read_only ? { ...bot, read_only: true } : bot;
-}
-
 /** Hold the complete revision against config changes through the caller's transaction. */
 export async function lockPersonalBot(
   client: Pick<PoolClient, 'query'>,
   ownerId: string,
   botId: string,
 ): Promise<PersonalBot | null> {
-  const { rows } = await client.query<BotRow>(
-    `SELECT b.id,b.revision,b.config,h.bot_id IS NOT NULL AS read_only
-     FROM personal_bots b LEFT JOIN legacy_history_bots h ON (h.owner_id,h.bot_id)=(b.owner_id,b.id)
-     WHERE b.owner_id=$1 AND b.id=$2 FOR SHARE OF b`,
+  const { rows } = await client.query<PersonalBot>(
+    `SELECT id, revision, config FROM personal_bots WHERE owner_id=$1 AND id=$2 FOR SHARE`,
     [ownerId, botId],
   );
-  return rows[0] ? botView(rows[0]) : null;
+  return rows[0] ?? null;
 }
 
 // A legacy request can store 128 KiB of config while retaining a hidden 64 KiB
@@ -62,27 +53,25 @@ export async function listPersonalBots(
   return withOwnerRead(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId))) throw forbidden('owner authorization revoked');
     if (!page) {
-      const { rows } = await client.query<BotRow>(
-        `SELECT b.id, b.revision, b.config - 'avatar' AS config, h.bot_id IS NOT NULL AS read_only
-         FROM personal_bots b
-         LEFT JOIN legacy_history_bots h ON h.owner_id=b.owner_id AND h.bot_id=b.id
-         WHERE b.owner_id=$1 ORDER BY b.id`,
+      const { rows } = await client.query<PersonalBot>(
+        `SELECT id, revision, config - 'avatar' AS config
+         FROM personal_bots
+         WHERE owner_id=$1 ORDER BY id`,
         [ownerId],
       );
-      return { items: rows.map(botView) };
+      return { items: rows };
     }
-    const { rows } = await client.query<BotRow>(
-      `SELECT b.id, b.revision, b.config, h.bot_id IS NOT NULL AS read_only
-       FROM personal_bots b
-       LEFT JOIN legacy_history_bots h ON h.owner_id=b.owner_id AND h.bot_id=b.id
-       WHERE b.owner_id=$1 AND ($2::uuid IS NULL OR b.id>$2::uuid)
-       ORDER BY b.id LIMIT $3`,
+    const { rows } = await client.query<PersonalBot>(
+      `SELECT id, revision, config
+       FROM personal_bots
+       WHERE owner_id=$1 AND ($2::uuid IS NULL OR id>$2::uuid)
+       ORDER BY id LIMIT $3`,
       [ownerId, page.cursor ?? null, botPageSize + 1],
     );
     const hasMore = rows.length > botPageSize;
     if (hasMore) rows.pop();
     return {
-      items: rows.map(botView),
+      items: rows,
       ...(hasMore ? { next_cursor: rows[rows.length - 1]!.id } : {}),
     };
   });
@@ -95,15 +84,12 @@ export async function getPersonalBot(
 ): Promise<PersonalBot> {
   return withOwnerRead(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId))) throw forbidden('owner authorization revoked');
-    const { rows } = await client.query<BotRow>(
-      `SELECT b.id, b.revision, b.config, h.bot_id IS NOT NULL AS read_only
-       FROM personal_bots b
-       LEFT JOIN legacy_history_bots h ON h.owner_id=b.owner_id AND h.bot_id=b.id
-       WHERE b.owner_id=$1 AND b.id=$2`,
+    const { rows } = await client.query<PersonalBot>(
+      `SELECT id, revision, config FROM personal_bots WHERE owner_id=$1 AND id=$2`,
       [ownerId, botId],
     );
     if (!rows[0]) throw notFound('Bot not found');
-    return botView(rows[0]);
+    return rows[0];
   });
 }
 
@@ -126,18 +112,6 @@ export async function requirePersonalBot(
     botId,
   ]);
   if (!result.rowCount) throw notFound('Bot not found');
-}
-
-export async function assertWritableBot(
-  db: Pick<PoolClient, 'query'>,
-  ownerId: string,
-  botId: string,
-): Promise<void> {
-  const result = await db.query(
-    'SELECT 1 FROM legacy_history_bots WHERE owner_id=$1 AND bot_id=$2',
-    [ownerId, botId],
-  );
-  assertWritableHistory(!!result.rowCount);
 }
 
 async function validateConfigGrants(
@@ -236,7 +210,6 @@ export async function updatePersonalBot(
       [actor.ownerId, botId],
     );
     if (!current.rows[0]) throw notFound('Bot not found');
-    await assertWritableBot(client, actor.ownerId, botId);
     if (current.rows[0].revision !== revision) throw stateConflict('Bot revision is stale');
     await validateConfigGrants(client, actor.ownerId, config);
     await validateAssignedSkills(

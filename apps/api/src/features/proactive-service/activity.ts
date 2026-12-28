@@ -323,8 +323,7 @@ export async function readProactiveActivity(
               if (
                 !conversation ||
                 conversation.owner_id !== owner ||
-                conversation.bot_id !== row.bot_id ||
-                conversation.read_only
+                conversation.bot_id !== row.bot_id
               )
                 throw notReady('主动事项会话暂不可核验。');
             }

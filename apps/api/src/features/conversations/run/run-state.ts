@@ -9,11 +9,7 @@ import { notifyRunChanged, notifyWakeTopic } from '../../../db/signal-hub.js';
 import { stateConflict } from '../../../platform/errors.js';
 import { appendCheckpoint } from './checkpoints.js';
 import { finishAttempt } from './repository.js';
-import {
-  isActiveExecutionProfile,
-  publicRunLifecycle,
-  type RunLifecycle,
-} from './execution-profile.js';
+import { publicRunLifecycle, type RunLifecycle } from './execution-profile.js';
 import { insertMessage } from './messages.js';
 import type { RunContext } from '../contracts.js';
 
@@ -138,80 +134,4 @@ export async function commitTerminalFacts(
   await notifyWakeTopic(client, 'followups');
   await notifyWakeTopic(client, 'channel_deliveries');
   return event;
-}
-
-/**
- * Canonical active SSE v2 terminal eligibility shared by explicit cancel,
- * orphan recovery, compact interruption, and document rejection termination.
- * Only active compact-memory delegation/1 or compactControl Runs emit v2
- * goal_result terminals; retired historical profiles always use commitRetiredTerminal.
- */
-export function isActiveV2Run(
-  frozen:
-    | {
-        execution_profile?: string;
-        authorization_revision?: string;
-        compactControl?: boolean;
-      }
-    | null
-    | undefined,
-): boolean {
-  return (
-    !!frozen &&
-    isActiveExecutionProfile(frozen.execution_profile) &&
-    (frozen.authorization_revision === 'delegation/1' || frozen.compactControl === true)
-  );
-}
-
-/**
- * Atomically stop or fail a retired non-v2 historical Run (e.g. via stopReleaseWaiting,
- * cancel, or orphan recovery) without fabricating a v2 delegated goal_result or mutating
- * historical checkpoints.
- */
-export async function commitRetiredTerminal(
-  client: PoolClient,
-  context: Pick<RunContext, 'ownerId' | 'conversationId' | 'runId' | 'attemptId' | 'requestId'>,
-  status: 'cancelled' | 'failed',
-  payload: Record<string, unknown>,
-  options?: { preserveAttemptStatus?: boolean },
-): Promise<void> {
-  await client.query(
-    `UPDATE harness_pauses SET state='invalidated' WHERE owner_id=$1 AND run_id=$2 AND state IN ('pending','paused')`,
-    [context.ownerId, context.runId],
-  );
-  const kind = status === 'failed' ? 'thread.failed' : 'thread.cancelled';
-  // Protocol 'retired' keeps this internal terminal record out of active SSE v2 projections
-  // while satisfying run_checkpoints_kind_check without any migration change.
-  await appendCheckpoint(client, {
-    ownerId: context.ownerId,
-    attemptId: context.attemptId,
-    kind,
-    payloadJson: JSON.stringify({
-      type: kind,
-      payload,
-      request_id: context.requestId,
-    }),
-    protocol: 'retired',
-  });
-  if (!options?.preserveAttemptStatus) await finishAttempt(client, context.attemptId, 'failed');
-  await client.query(
-    `UPDATE agent_runs SET status=$2,ended_at=now(),waiting_checkpoint_id=NULL,
-      waiting_invocation_id=NULL,waiting_approval_id=NULL,goal_result=NULL WHERE id=$1`,
-    [context.runId, status],
-  );
-  await notifyRunChanged(client, context.runId);
-  await notifyWakeTopic(client, 'followups');
-  await notifyWakeTopic(client, 'channel_deliveries');
-}
-
-export async function commitRetiredCancellation(
-  client: PoolClient,
-  context: Pick<RunContext, 'ownerId' | 'conversationId' | 'runId' | 'attemptId' | 'requestId'>,
-  reason: string,
-): Promise<void> {
-  await commitRetiredTerminal(client, context, 'cancelled', {
-    conversation_id: context.conversationId,
-    run_id: context.runId,
-    reason,
-  });
 }

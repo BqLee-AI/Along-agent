@@ -329,7 +329,7 @@ const handleNewCommand = (deps: ChannelInboundDeps, claim: InboundMessageClaim) 
           ? await lockPersonalBot(client, claim.ownerId, snap.default_bot_id)
           : null;
       const newConversationId =
-        allowed && bot && !bot.read_only
+        allowed && bot
           ? await insertImConversation(client, { ownerId: claim.ownerId, botId: bot.id })
           : null;
       return {
@@ -338,7 +338,7 @@ const handleNewCommand = (deps: ChannelInboundDeps, claim: InboundMessageClaim) 
       };
     },
     execute: async (client, auth, { bot, newConversationId }) => {
-      if (!bot || bot.read_only || auth.default_bot_id !== bot.id || !newConversationId) {
+      if (!bot || auth.default_bot_id !== bot.id || !newConversationId) {
         throw new ImRouteChangedError();
       }
       await updateInboundAuthRouteInTx(client, {
@@ -370,8 +370,7 @@ const handleBotCommand = (
             await client.query<PersonalBot>(
               `SELECT b.id, b.revision, b.config - 'avatar' AS config
                  FROM personal_bots b
-                 LEFT JOIN legacy_history_bots h ON (h.owner_id, h.bot_id) = (b.owner_id, b.id)
-                WHERE b.owner_id = $1 AND h.bot_id IS NULL ORDER BY b.id ASC`,
+                WHERE b.owner_id = $1 ORDER BY b.id ASC`,
               [claim.ownerId],
             )
           ).rows
@@ -392,7 +391,7 @@ const handleBotCommand = (
               : '未找到可用的助手，请发送 /bot 查看可选列表。';
         } else {
           const locked = await lockPersonalBot(client, claim.ownerId, resolved.id);
-          if (!locked || locked.read_only) {
+          if (!locked) {
             resolved = null;
             errorReply = '所选助手不可用，请发送 /bot 查看可选列表。';
           }

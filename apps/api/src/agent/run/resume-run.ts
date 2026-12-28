@@ -7,7 +7,6 @@ import {
 import type { PoolClient } from 'pg';
 import { withOwnerRead } from '../../db/transaction.js';
 import { runWithDbOwner } from '../../db/rls-context.js';
-import { assertWritableHistory } from '../../db/legacy-history.js';
 import { executeRuntimeCompact } from '../compact/runtime-compact.js';
 import { unavailable, withLatest } from '../runtime/context.js';
 import type { ConversationDeps, StartResult } from '../execution/contracts.js';
@@ -32,25 +31,16 @@ export async function resumeRun(
     client.query<{
       lifecycle: string | null;
       prior: boolean;
-      read_only: boolean;
     }>(
       `SELECT r.frozen_context->>'execution_lifecycle' AS lifecycle,
-       EXISTS(SELECT 1 FROM ${receipt} WHERE owner_id=$1 AND idempotency_key=$4) AS prior,
-       h.bot_id IS NOT NULL AS read_only
+       EXISTS(SELECT 1 FROM ${receipt} WHERE owner_id=$1 AND idempotency_key=$4) AS prior
      FROM agent_runs r
-     JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
-     LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
      WHERE r.owner_id=$1 AND r.conversation_id=$2 AND r.id=$3`,
       [ownerId, conversationId, runId, key],
     ),
   );
   let ownership: RunOwnership | undefined;
-  if (
-    rows[0] &&
-    isServerOwnedLifecycle(rows[0].lifecycle) &&
-    !rows[0].prior &&
-    !rows[0].read_only
-  ) {
+  if (rows[0] && isServerOwnedLifecycle(rows[0].lifecycle) && !rows[0].prior) {
     if (!deps.runDriver) throw unavailable();
     ownership = await runWithDbOwner(ownerId, () => deps.runDriver!.acquire(runId, true));
   }
@@ -76,7 +66,6 @@ export async function resumeRun(
         );
         const prior = rows[0];
         if (!prior) {
-          assertWritableHistory(locked.readOnly);
           if (isServerOwnedLifecycle(locked.run.frozen_context?.execution_lifecycle) && !ownership)
             throw stateConflict('Run ownership required');
           // A fresh successor must share the owner's admission lock with new Runs.
@@ -88,7 +77,7 @@ export async function resumeRun(
           throw stateConflict(
             pause ? 'continue idempotency key conflict' : 'resume idempotency key conflict',
           );
-        if (!pause && prior.status === 'running' && !locked.readOnly)
+        if (!pause && prior.status === 'running')
           throw stateConflict('resumed Run still running', {
             status: 'running',
             run_id: runId,

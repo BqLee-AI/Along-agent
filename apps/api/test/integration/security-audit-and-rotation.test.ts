@@ -223,8 +223,6 @@ suite('security audit and credential rotation on PG16', () => {
     );
     const revision = randomUUID(),
       attempt = randomUUID(),
-      binding = randomUUID(),
-      pairing = randomUUID(),
       channelBinding = randomUUID(),
       channelPairing = randomUUID(),
       channelInbound = randomUUID(),
@@ -281,14 +279,6 @@ suite('security audit and credential rotation on PG16', () => {
     await pool.query(
       `INSERT INTO office_learning_oauth(owner_id,purpose,session_id,grant_revision,state_hash,verifier,expires_at) VALUES($1,'documents',$2,$3,'test',$4,now()+interval '1 hour')`,
       [owner, sessionId, revision, randomBytes(32).toString('base64url')],
-    );
-    await pool.query(
-      `INSERT INTO news_wechat_bindings(owner_id,id,platform_user_id,credential_ciphertext) VALUES($1,$2,'test',NULL)`,
-      [owner, binding],
-    );
-    await pool.query(
-      `INSERT INTO news_wechat_pairings(owner_id,id,secret_ciphertext,expires_at) VALUES($1,$2,NULL,now()+interval '1 hour')`,
-      [owner, pairing],
     );
     await pool.query(
       `INSERT INTO channel_bindings(id,owner_id,channel_kind,platform_user_id,credential_ciphertext,status) VALUES($1,$2,'wechat_ilink','ch-test',$3,'active')`,

@@ -78,7 +78,6 @@ export async function viewOf(
       ? { state: 'not_applicable' as const }
       : { state: 'legacy_unavailable' as const });
   let canResume =
-    !locked.readOnly &&
     run.execution === 'harness' &&
     run.frozen_context?.authorization_revision === 'delegation/1' &&
     isActiveExecutionProfile(run.frozen_context?.execution_profile) &&
@@ -189,13 +188,11 @@ export async function viewOf(
       ? { pause_id: pause.id, reason: pause.reason, purpose: pause.purpose, status: pause.state }
       : null,
     can_pause:
-      !locked.readOnly &&
       run.execution === 'harness' &&
       isActiveExecutionProfile(run.frozen_context?.execution_profile) &&
       run.status === 'running' &&
       !pause,
     can_continue:
-      !locked.readOnly &&
       run.execution === 'harness' &&
       isActiveExecutionProfile(run.frozen_context?.execution_profile) &&
       run.status === 'paused' &&
@@ -203,7 +200,6 @@ export async function viewOf(
       pause.reason === 'user' &&
       pause.purpose === 'none',
     can_authorize_waiting:
-      !locked.readOnly &&
       run.execution === 'harness' &&
       run.frozen_context?.authorization_revision === 'delegation/1' &&
       isActiveExecutionProfile(run.frozen_context?.execution_profile) &&

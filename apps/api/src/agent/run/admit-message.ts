@@ -8,7 +8,6 @@ import {
   encodeChatMessage,
   TrustedExecutionContextSchema,
 } from '@along/contracts';
-import { assertWritableHistory } from '../../db/legacy-history.js';
 import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { findOnlineDesktopDeviceId } from '../../features/desktop/public.js';
 import { lockPersonalBot } from '../../features/bots/public.js';
@@ -339,7 +338,6 @@ export async function startConversationRun(
         if (!conversation && channelSource?.createConversationIfMissing) {
           const targetBot = await lockPersonalBot(client, ownerId, channelSource.expectedBotId);
           if (!targetBot) throw notFound('Bot not found');
-          assertWritableHistory(Boolean(targetBot.read_only));
           await insertImConversation(client, {
             id: input.conversation_id,
             ownerId,
@@ -352,7 +350,6 @@ export async function startConversationRun(
         if (conversation.owner_id !== ownerId) {
           throw forbidden('conversation not found');
         }
-        assertWritableHistory(conversation.read_only);
         if (ownership) await ownership.assert(client, candidateRunId);
         if (!deps.harness)
           throw new ApplicationError(503, 'HARNESS_UNAVAILABLE', '原生 Agent 暂不可用。');

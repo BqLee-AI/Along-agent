@@ -12,7 +12,6 @@ const ownerId = '11111111-1111-4111-8111-111111111111';
 const bindingId = '22222222-2222-4222-8222-222222222222';
 const botId = '55555555-5555-4555-8555-555555555555';
 const botBId = '77777777-7777-4777-8777-777777777777';
-const legacyBotId = '66666666-6666-4666-8666-666666666666';
 
 async function flushUi(rounds = 4) {
   for (let i = 0; i < rounds; i++) {
@@ -63,10 +62,7 @@ describe('WeChat inbound API client contracts (#401 Inc-4)', () => {
           }
           if (url === '/api/v1/bots') {
             return okEnvelope({
-              items: [
-                { id: botId, config: { name: '工作助手' } },
-                { id: legacyBotId, read_only: true, config: { name: '历史只读' } },
-              ],
+              items: [{ id: botId, config: { name: '工作助手' } }],
             });
           }
           throw new Error(`unexpected fetch: ${method} ${url}`);

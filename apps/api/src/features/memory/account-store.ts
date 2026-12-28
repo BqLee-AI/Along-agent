@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError, forbidden, notFound, stateConflict } from '../../platform/errors.js';
-import { assertWritableBot, lockPersonalBot } from '../bots/public.js';
+import { lockPersonalBot } from '../bots/public.js';
 import {
   assertFeatureEnabled,
   isBillingEnabled,
@@ -415,7 +415,6 @@ export function sourceKey(source: LearningSource) {
 export async function qualifiedBot(client: PoolClient, ownerId: string, botId: string) {
   const bot = await lockPersonalBot(client, ownerId, botId);
   if (!bot) throw notFound('Bot not found');
-  await assertWritableBot(client, ownerId, botId);
   return bot;
 }
 

@@ -19,8 +19,6 @@ export async function readStandingPrefillSource(
        JOIN messages i ON (i.owner_id,i.conversation_id,i.id)=(r.owner_id,r.conversation_id,r.input_message_id)
       WHERE m.owner_id=$1 AND c.id=$2 AND m.id=$3 AND m.role='assistant' AND r.status='done'
         AND i.role='user' AND NOT EXISTS (
-          SELECT FROM legacy_history_bots h WHERE (h.owner_id,h.bot_id)=(c.owner_id,c.bot_id)
-        ) AND NOT EXISTS (
           SELECT FROM feishu_pending_disclosures p WHERE p.run_id=r.id AND p.is_terminal
         )`,
     [owner, conversationId, messageId],

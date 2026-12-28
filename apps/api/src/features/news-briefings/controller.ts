@@ -101,12 +101,10 @@ export function createNewsController(pool: Pool | null, access: HttpAccess) {
         client.query(
           `SELECT e.id,e.local_date::text,e.coverage,
           COALESCE(
-            d.status,
             cd.status,
             CASE WHEN e.coverage = 'failed' THEN 'skipped' ELSE 'pending' END
           ) AS delivery
           FROM news_editions e
-          LEFT JOIN news_deliveries d ON d.edition_id=e.id
           LEFT JOIN channel_deliveries cd
             ON cd.owner_id=e.owner_id
            AND cd.channel_kind='wechat_ilink'

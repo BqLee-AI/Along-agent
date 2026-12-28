@@ -140,8 +140,6 @@ export function createChannelsController(pool: Pool | null, access: HttpAccess) 
             validateBot: async (client, ownerId, botId) => {
               const bot = await lockPersonalBot(client, ownerId, botId);
               if (!bot) throw validationError('Selected Bot not found');
-              if (bot.read_only)
-                throw validationError('Read-only history Bot cannot be used for IM inbound');
             },
           }),
           access.requestId(request),
@@ -158,38 +156,6 @@ export function createChannelsController(pool: Pool | null, access: HttpAccess) 
       },
       { parse: 'none' },
     )
-    .get(channelInboundWritePath, async ({ request, set }) => {
-      set.headers['cache-control'] = 'no-store';
-      const { owner } = await admitted(request);
-      return okEnvelope(
-        await readInboundAuthorizationState(pool!, owner),
-        access.requestId(request),
-      );
-    })
-    .put(
-      channelInboundWritePath,
-      async ({ request, set }) => {
-        set.headers['cache-control'] = 'no-store';
-        const { owner } = await admitted(request, true);
-        const body = inboundBody.safeParse(await access.json(request));
-        if (!body.success) throw validationError('Invalid channel inbound authorization request');
-        return okEnvelope(
-          await upsertInboundAuthorization(pool!, owner, {
-            enabled: body.data.enabled,
-            expectedBindingId: body.data.binding_id,
-            ...(body.data.enabled ? { defaultBotId: body.data.default_bot_id } : {}),
-            validateBot: async (client, ownerId, botId) => {
-              const bot = await lockPersonalBot(client, ownerId, botId);
-              if (!bot) throw validationError('Selected Bot not found');
-              if (bot.read_only)
-                throw validationError('Read-only history Bot cannot be used for IM inbound');
-            },
-          }),
-          access.requestId(request),
-        );
-      },
-      { parse: 'none' },
-    )
     .post(
       `${base}/poll`,
       async ({ request, set }) => {
@@ -199,38 +165,6 @@ export function createChannelsController(pool: Pool | null, access: HttpAccess) 
         if (!body.success) throw validationError('Invalid WeChat pairing request');
         return okEnvelope(
           await bindings.poll(owner, body.data.pair_id, body.data.pin),
-          access.requestId(request),
-        );
-      },
-      { parse: 'none' },
-    )
-    .get(channelInboundWritePath, async ({ request, set }) => {
-      set.headers['cache-control'] = 'no-store';
-      const { owner } = await admitted(request);
-      return okEnvelope(
-        await readInboundAuthorizationState(pool!, owner),
-        access.requestId(request),
-      );
-    })
-    .put(
-      channelInboundWritePath,
-      async ({ request, set }) => {
-        set.headers['cache-control'] = 'no-store';
-        const { owner } = await admitted(request, true);
-        const body = inboundBody.safeParse(await access.json(request));
-        if (!body.success) throw validationError('Invalid channel inbound authorization request');
-        return okEnvelope(
-          await upsertInboundAuthorization(pool!, owner, {
-            enabled: body.data.enabled,
-            expectedBindingId: body.data.binding_id,
-            ...(body.data.enabled ? { defaultBotId: body.data.default_bot_id } : {}),
-            validateBot: async (client, ownerId, botId) => {
-              const bot = await lockPersonalBot(client, ownerId, botId);
-              if (!bot) throw validationError('Selected Bot not found');
-              if (bot.read_only)
-                throw validationError('Read-only history Bot cannot be used for IM inbound');
-            },
-          }),
           access.requestId(request),
         );
       },

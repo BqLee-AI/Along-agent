@@ -15,8 +15,6 @@ import { handleRequest } from '../helpers/http-app.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';
-import { continueConversationPause } from '../../src/agent/run/pause.js';
-import { getRunView } from '../../src/agent/run/run-actions.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import {
@@ -466,7 +464,7 @@ maybe('user pause and continue over HTTP', () => {
     await database?.close();
   });
   async function fresh(
-    profile: 'compact-memory/1' | 'pause-memory/1' | 'pause/1' | 'v6' = 'compact-memory/1',
+    profile: 'compact-memory/1' | 'v6' = 'compact-memory/1',
     workspace?: { id: string; root: string },
   ) {
     const actor = await seedAdmittedSession(database.pool);
@@ -510,15 +508,13 @@ maybe('user pause and continue over HTTP', () => {
             budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
           SELECT $2,owner_id,conversation_id,agent_revision,mode,'running',
             budget_max_iterations,budget_max_tokens,execution,
-            CASE WHEN $4 = 'pause-memory/1' THEN tools_allowlist - 'read_memory_source'
-                 ELSE tools_allowlist - 'remember_memory' - 'recall_memories' - 'read_memory_source' END,
-            CASE WHEN $4 = 'v6' THEN (frozen_context - 'execution_profile') || jsonb_build_object('messageRefs', jsonb_build_array(input_message_id))
-                 ELSE jsonb_set(frozen_context, '{execution_profile}', to_jsonb($4::text)) || jsonb_build_object('messageRefs', jsonb_build_array(input_message_id)) END,
+            tools_allowlist - 'remember_memory' - 'recall_memories' - 'read_memory_source',
+            (frozen_context - 'execution_profile') || jsonb_build_object('messageRefs', jsonb_build_array(input_message_id)),
             input_message_id
           FROM agent_runs WHERE id=$1 RETURNING id,owner_id
         ) INSERT INTO run_attempts (id,owner_id,run_id,attempt_no,status)
           SELECT $3,owner_id,id,1,'running' FROM legacy`,
-        [started.runId, runId, attemptId, profile],
+        [started.runId, runId, attemptId],
       );
       await database.pool.query(
         `INSERT INTO run_context_policies(run_id,owner_id,policy,policy_hash)
@@ -538,15 +534,12 @@ maybe('user pause and continue over HTTP', () => {
         ...historicalContext,
         runId,
         attemptId,
-        allowlist:
-          profile === 'pause-memory/1'
-            ? historicalContext.allowlist.filter((tool) => tool !== 'read_memory_source')
-            : historicalContext.allowlist.filter(
-                (tool) =>
-                  tool !== 'remember_memory' &&
-                  tool !== 'recall_memories' &&
-                  tool !== 'read_memory_source',
-              ),
+        allowlist: historicalContext.allowlist.filter(
+          (tool) =>
+            tool !== 'remember_memory' &&
+            tool !== 'recall_memories' &&
+            tool !== 'read_memory_source',
+        ),
       };
     }
     const path = `${base}/api/v1/conversations/${started.conversationId}/runs/${runId}`;
@@ -563,73 +556,6 @@ maybe('user pause and continue over HTTP', () => {
       });
     return { actor, started: { ...started, runId }, context, post };
   }
-
-  it('rejects pause and continue on retired pause/1 and pause-memory/1 Runs with 409 while keeping 404 for foreign owners', async () => {
-    const foreign = await seedAdmittedSession(database.pool);
-    for (const profile of ['pause/1', 'pause-memory/1'] as const) {
-      const f = await fresh(profile);
-      expect((await f.post('pause', { reason: 'user', purpose: 'none' })).status).toBe(409);
-      const pauseId = randomUUID();
-      await database.pool.query(`UPDATE agent_runs SET status='paused' WHERE id=$1`, [
-        f.started.runId,
-      ]);
-      await database.pool.query(
-        `INSERT INTO harness_pauses(id,owner_id,conversation_id,run_id,attempt_id,idempotency_key,
-           reason,purpose,resume_source,state,snapshot)
-         VALUES($1,$2,$3,$4,$5,$6,'user','none','user','paused','{}'::jsonb)`,
-        [
-          pauseId,
-          f.actor.userId,
-          f.started.conversationId,
-          f.started.runId,
-          f.context.attemptId,
-          randomUUID(),
-        ],
-      );
-      const view = await getRunView(
-        deps(),
-        f.actor.userId,
-        f.started.conversationId,
-        f.started.runId,
-      );
-      expect(view).toMatchObject({
-        status: 'paused',
-        can_pause: false,
-        can_continue: false,
-        can_resume: false,
-        pause: { pause_id: pauseId, reason: 'user', purpose: 'none', status: 'paused' },
-      });
-      await expect(
-        continueConversationPause(
-          deps(),
-          f.actor.userId,
-          f.started.conversationId,
-          f.started.runId,
-          randomUUID(),
-          { pause_id: pauseId },
-          randomUUID(),
-        ),
-      ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT', code: 400010 });
-      await expect(
-        continueConversationPause(
-          deps(),
-          foreign.userId,
-          f.started.conversationId,
-          f.started.runId,
-          randomUUID(),
-          { pause_id: pauseId },
-          randomUUID(),
-        ),
-      ).rejects.toMatchObject({ errorCode: 'NOT_FOUND', code: 404 });
-      expect(
-        (
-          await database.pool.query('SELECT count(*)::int n FROM run_attempts WHERE run_id=$1', [
-            f.started.runId,
-          ])
-        ).rows[0]?.n,
-      ).toBe(1);
-    }
-  }, 30000);
 
   for (const action of ['model', 'reserve'] as const) {
     it(`linearizes pause registration before a previously probed ${action}`, async () => {

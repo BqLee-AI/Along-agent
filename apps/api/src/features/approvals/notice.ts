@@ -1,6 +1,5 @@
 import type { PoolClient } from 'pg';
 import type { ExternalActionApprovalSummary, WorkspaceGrant } from '@along/contracts';
-import { assertWritableConversation } from '../../db/legacy-history.js';
 import { ApplicationError } from '../../platform/errors.js';
 import {
   buildDeliveryIdempotencyKey,
@@ -93,7 +92,6 @@ export async function verifyReminderApprovalForNotice(
     if (row.state !== 'pending') {
       return { ok: false, failureCode: 'approval_ineligible' };
     }
-    await assertWritableConversation(client, ownerId, row.conversation_id);
     const {
       rows: [clock],
     } = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');

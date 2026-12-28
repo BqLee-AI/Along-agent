@@ -949,28 +949,6 @@ export const mcpServers = pgTable(
   ],
 );
 
-export const newsDeliveries = pgTable(
-  'news_deliveries',
-  {
-    editionId: uuid('edition_id').primaryKey(),
-    status: text('status').notNull(),
-    permittedAt: timestamp('permitted_at', { withTimezone: true, mode: 'string' })
-      .default(sql`clock_timestamp()`)
-      .notNull(),
-  },
-  (table) => [
-    foreignKey({
-      columns: [table.editionId],
-      foreignColumns: [newsEditions.id],
-      name: 'news_deliveries_edition_id_fkey',
-    }),
-    check(
-      'news_deliveries_status_check',
-      sql`(status = ANY (ARRAY['sending'::text, 'accepted'::text, 'failed'::text, 'unknown'::text, 'skipped'::text]))`,
-    ),
-  ],
-);
-
 export const newsEditions = pgTable(
   'news_editions',
   {
@@ -1035,51 +1013,6 @@ export const newsSubscriptions = pgTable(
     index('news_subscriptions_fair_due')
       .on(table.lastCheckedAt.nullsFirst(), table.ownerId)
       .where(sql`(enabled = true)`),
-  ],
-);
-
-export const newsWechatBindings = pgTable(
-  'news_wechat_bindings',
-  {
-    id: uuid('id').primaryKey(),
-    ownerId: uuid('owner_id').notNull(),
-    platformUserId: text('platform_user_id').notNull(),
-    credentialCiphertext: text('credential_ciphertext'),
-    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
-  },
-  (table) => [
-    unique('news_wechat_bindings_owner_id_id_key').on(table.ownerId, table.id),
-    foreignKey({
-      columns: [table.ownerId],
-      foreignColumns: [users.id],
-      name: 'news_wechat_bindings_owner_id_fkey',
-    }),
-    uniqueIndex('news_wechat_active_owner_idx')
-      .on(table.ownerId)
-      .where(sql`(revoked_at IS NULL)`),
-    uniqueIndex('news_wechat_active_recipient_idx')
-      .on(table.platformUserId)
-      .where(sql`(revoked_at IS NULL)`),
-  ],
-);
-
-export const newsWechatPairings = pgTable(
-  'news_wechat_pairings',
-  {
-    ownerId: uuid('owner_id').primaryKey(),
-    id: uuid('id').notNull(),
-    secretCiphertext: text('secret_ciphertext'),
-    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
-    pollLeaseId: uuid('poll_lease_id'),
-    pollLeaseExpiresAt: timestamp('poll_lease_expires_at', { withTimezone: true, mode: 'string' }),
-  },
-  (table) => [
-    unique('news_wechat_pairings_id_key').on(table.id),
-    foreignKey({
-      columns: [table.ownerId],
-      foreignColumns: [users.id],
-      name: 'news_wechat_pairings_owner_id_fkey',
-    }),
   ],
 );
 

@@ -372,12 +372,10 @@ async function lockBrowserRun(
 ): Promise<BoundRun> {
   const { rows } = await client.query<Omit<BoundRun, keyof Binding> & { conversation_id: string }>(
     `SELECT c.id AS conversation_id,
-            (r.status IN ('running','paused','suspended_approval') AND c.status='open'
-             AND legacy.bot_id IS NULL) AS live,
+            (r.status IN ('running','paused','suspended_approval') AND c.status='open') AS live,
             r.waiting_checkpoint_id, r.waiting_invocation_id, r.waiting_approval_id
        FROM agent_runs r
        JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
-       LEFT JOIN legacy_history_bots legacy ON legacy.bot_id=c.bot_id AND legacy.owner_id=c.owner_id
       WHERE r.id=$1 AND r.owner_id=$2 AND r.execution='harness' AND r.input_message_id IS NOT NULL
         AND r.frozen_context->>'authorization_revision'='delegation/1'
         AND r.frozen_context->'personalBot'->>'id'=c.bot_id::text

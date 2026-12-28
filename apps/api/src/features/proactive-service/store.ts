@@ -435,7 +435,7 @@ export function authorization(
         );
       for (const expected of snapshot.botRevisions) {
         const bot = await lockPersonalBot(client, ownerId, expected.id);
-        if (!bot || bot.read_only || bot.revision !== expected.revision)
+        if (!bot || bot.revision !== expected.revision)
           throw forbidden('参与判断的 Bot 设置已变更。');
       }
       if (

@@ -12,11 +12,8 @@
 
 | 关系                        | 持久事实与约束                                                                                                         |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `news_wechat_bindings`      | owner 与微信接收方、加密凭据和撤销时间；部分唯一索引要求每 owner、每平台接收方分别至多一个活跃绑定                     |
-| `news_wechat_pairings`      | 每 owner 一个限时配对，独立 ID、加密配对凭据及轮询 lease                                                               |
 | `news_subscriptions`        | owner PK、主题、区域、启用时间与同 owner 绑定 FK；启用必须有绑定                                                       |
 | `news_editions`             | `(owner_id,local_date)` 唯一期次，冻结时区、截点、主题、区域和绑定，claim/lease 控制生成，coverage 与内容同时为空/非空 |
-| `news_deliveries`           | `edition_id` PK；`sending/accepted/failed/unknown/skipped` 独立于内容生成覆盖度                                        |
 | `bot_run_wechat_deliveries` | Run PK，复合 FK 保证 Run/owner 与微信绑定一致；冻结当轮授权、助理名称、绑定和发送许可时间                              |
 
 微信受理只证明渠道接口接受；已撤销绑定不能被旧 Run 重新使用。投递未知时不盲重投，不以新一轮领取替代旧回执。新闻内容与投递记录保留为本人历史；Bot 结果投递只根据当轮授权及真实可披露结果生成，不自动授予外部渠道权限。见 [每日新闻设计](../design/25-daily-news-briefing.md)。

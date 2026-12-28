@@ -7,7 +7,6 @@ import {
   type TrustedExecutionContext,
   type WorkspaceGrant,
 } from '@along/contracts';
-import { assertWritableConversation } from '../../db/legacy-history.js';
 import { emitLocalWakeTopic, notifyWakeTopic, SIGNAL_CHANNEL } from '../../db/signal-hub.js';
 import {
   forbidden,
@@ -286,7 +285,6 @@ export async function cancelFollowup(
   } = await client.query<FollowupView>(`${viewQuery} AND f.id=$3`, binding);
   if (!view) throw notFound('followup not found');
   if (view.status === 'cancelled' && view.runId === null) return view;
-  await assertWritableConversation(client, ownerId, conversationId);
   if (view.runId !== null || (view.status !== 'scheduled' && view.status !== 'queued'))
     throw stateConflict('followup can no longer be cancelled');
   await client.query(
@@ -304,9 +302,7 @@ export async function enqueueDueFollowups(pool: Pool): Promise<number> {
     client.query<{ advanced_count: number; enqueued_count: number }>(
       `WITH ranked AS (
        SELECT f.id,${ownerRankSql('f.owner_id', 'f.due_at,f.id')} AS position FROM agent_followups f
-       JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
-       LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
-       WHERE f.status='scheduled' AND f.due_at <= statement_timestamp() AND h.bot_id IS NULL
+       WHERE f.status='scheduled' AND f.due_at <= statement_timestamp()
          AND ${backgroundRunningSql('f.owner_id')}
      ), due AS (
        SELECT f.id FROM agent_followups f JOIN ranked USING(id)
@@ -347,20 +343,16 @@ export async function readNextFollowupDelayMs(pool: Pool): Promise<number | null
        FROM (
          SELECT f.due_at AS next_ts
            FROM agent_followups f
-           JOIN conversations c ON c.id=f.conversation_id AND c.owner_id=f.owner_id
-           LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
-          WHERE f.status='scheduled' AND h.bot_id IS NULL
+          WHERE f.status='scheduled'
             AND ${backgroundRunningSql('f.owner_id')}
          UNION ALL
          SELECT f.expires_at AS next_ts
            FROM agent_event_inbox e
-           JOIN conversations c ON c.id=e.conversation_id AND c.owner_id=e.owner_id
-           LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
            JOIN agent_followups f ON f.id=CASE WHEN e.source_key ~
              '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
              THEN e.source_key::uuid END AND f.owner_id=e.owner_id AND f.conversation_id=e.conversation_id
           WHERE e.source='followup' AND e.run_id IS NULL AND e.rejected_at IS NULL
-            AND h.bot_id IS NULL AND f.status IS DISTINCT FROM 'cancelled'
+            AND f.status IS DISTINCT FROM 'cancelled'
             AND f.expires_at > clock_timestamp()
        ) upcoming`,
     ),
@@ -377,13 +369,10 @@ export async function listDueFollowupEvents(pool: Pool, limit: number): Promise<
   const { rows } = await withSystemClient(pool, (client) =>
     client.query<{ id: string }>(
       `SELECT e.id FROM agent_event_inbox e
-       JOIN conversations c ON c.id=e.conversation_id AND c.owner_id=e.owner_id
-       LEFT JOIN legacy_history_bots h ON h.owner_id=c.owner_id AND h.bot_id=c.bot_id
        LEFT JOIN agent_followups f ON f.id=CASE WHEN e.source_key ~
          '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
          THEN e.source_key::uuid END AND f.owner_id=e.owner_id AND f.conversation_id=e.conversation_id
       WHERE e.source='followup' AND e.run_id IS NULL AND e.rejected_at IS NULL
-        AND h.bot_id IS NULL
         AND f.status IS DISTINCT FROM 'cancelled'
         AND ${backgroundRunningSql('e.owner_id')}
         AND (f.expires_at <= statement_timestamp() OR (

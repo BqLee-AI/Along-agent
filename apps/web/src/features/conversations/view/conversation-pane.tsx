@@ -12,7 +12,6 @@ import {
   softSpring,
   useReducedContentMotion,
 } from '@/shared/ui/content-motion';
-import { ErrorNotice } from '@/shared/ui/page';
 import { BotAvatar } from '@/shared/ui/workspace-icons';
 import type { TaskIntent } from '../model/task';
 import type { ConversationKind, PersonalBot } from '../model/personal-bot';
@@ -85,14 +84,12 @@ function OrdinaryConversation({
   onEditBotPermissions,
   onMessageAdmitted,
 }: ConversationPaneProps) {
-  const readOnly = bot.read_only === true;
   const task = useConversationTask({
     botId: bot.id,
     conversationId,
     runId,
     initialIntent,
     newsEditionId,
-    readOnly,
     toolIds: bot.config.tool_ids,
     workspaceIds: bot.config.workspace_ids,
     skillIds: bot.config.skill_ids,
@@ -132,7 +129,6 @@ function OrdinaryConversation({
   // Centered empty stage: keep the composer nestled directly below the Bot hero
   // while the conversation has no messages yet, then dock it smoothly to the bottom once active.
   const isEmptyStage =
-    !readOnly &&
     !task.messages.length &&
     !task.liveReply &&
     !task.openingPending &&
@@ -154,7 +150,7 @@ function OrdinaryConversation({
   const hasDraft = Boolean(task.input.trim());
   const toolsBlockedByNews = Boolean(task.pendingNewsEditionId);
 
-  const showModelGuide = !readOnly && !task.modelConflictKind;
+  const showModelGuide = !task.modelConflictKind;
   const openBotPermissions = onEditBotPermissions ?? onEditBot;
   const missingPermissions = useMemo(
     () =>
@@ -164,8 +160,7 @@ function OrdinaryConversation({
       ),
     [task.missingPermissionsRejection, task.run?.missing_permissions, bot.config],
   );
-  const showPermissionGuide =
-    !readOnly && Boolean(openBotPermissions) && missingPermissions.length > 0;
+  const showPermissionGuide = Boolean(openBotPermissions) && missingPermissions.length > 0;
   const composerBlock = (
     // Keep native disabled propagation, but don't let fieldset's anonymous content box
     // break flex shrinking between the viewport cap and the scrollable notices.
@@ -237,15 +232,13 @@ function OrdinaryConversation({
       onDragEnter={(event) => {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
-        if (readOnly) return;
         fileDragDepth.current++;
         setFileDrag(true);
       }}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
-        event.dataTransfer.dropEffect =
-          readOnly || task.active || creatingConversation ? 'none' : 'copy';
+        event.dataTransfer.dropEffect = task.active || creatingConversation ? 'none' : 'copy';
       }}
       onDragLeave={() => {
         fileDragDepth.current = Math.max(0, fileDragDepth.current - 1);
@@ -254,7 +247,6 @@ function OrdinaryConversation({
       onDrop={(event) => {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
-        if (readOnly) return;
         fileDragDepth.current = 0;
         setFileDrag(false);
         if (!task.active && !creatingConversation && event.dataTransfer.files.length) {
@@ -264,7 +256,7 @@ function OrdinaryConversation({
       }}
     >
       <AnimatePresence>
-        {!readOnly && fileDrag && !task.active && !creatingConversation ? (
+        {fileDrag && !task.active && !creatingConversation ? (
           <motion.div
             key="file-drag-overlay"
             initial={reduced ? false : { opacity: 0, scale: 0.985 }}
@@ -418,17 +410,6 @@ function OrdinaryConversation({
                     aria-label="会话消息"
                     aria-busy={task.reading}
                   >
-                    {readOnly && task.readError ? (
-                      <ErrorNotice message={task.readError}>
-                        <Button
-                          variant="glass"
-                          color="default"
-                          onClick={() => void task.refresh(true)}
-                        >
-                          重新读取
-                        </Button>
-                      </ErrorNotice>
-                    ) : null}
                     {task.openingPending ? (
                       <div
                         role="status"
@@ -444,36 +425,18 @@ function OrdinaryConversation({
                         </span>
                       </div>
                     ) : null}
-                    {readOnly &&
-                    !task.messages.length &&
-                    !task.liveReply &&
-                    !task.openingPending &&
-                    !task.wechatReceipts.size &&
-                    !task.reading &&
-                    !task.readError ? (
-                      <div
-                        className="flex min-h-[min(48dvh,440px)] flex-col items-center justify-center gap-4 py-8 text-center"
-                        data-testid="chat-greeting"
-                      >
-                        <h2 className="type-headline-md sm:type-headline-lg">
-                          此会话没有已保存的消息
-                        </h2>
-                      </div>
-                    ) : null}
                     <ConversationReplies
                       task={task}
                       conversationId={selected?.conversationId ?? conversationId}
                       replyRuns={replyRuns}
-                      standingConversationId={
-                        readOnly ? undefined : (selected?.conversationId ?? conversationId)
-                      }
+                      standingConversationId={selected?.conversationId ?? conversationId}
                       botId={bot.id}
                       botAvatar={bot.config.avatar}
                       userAvatar={userAvatar}
                     />
                     <span id="latest-reply" />
                   </section>
-                  {!readOnly && blockedRuns.length && selected ? (
+                  {blockedRuns.length && selected ? (
                     <div
                       className="space-y-2 border-t border-separator pt-4 text-sm leading-[22px]"
                       data-testid="other-blocking-runs"
@@ -490,10 +453,10 @@ function OrdinaryConversation({
                       ))}
                     </div>
                   ) : null}
-                  {!readOnly && activeBrowserRun ? (
+                  {activeBrowserRun ? (
                     <BrowserTaskPanel key={activeBrowserRun} runId={activeBrowserRun} task={task} />
                   ) : null}
-                  {!readOnly && activeDesktopApproval ? (
+                  {activeDesktopApproval ? (
                     <DesktopApprovalPanel
                       key={`${activeDesktopApproval.runId}:${activeDesktopApproval.approvalId}`}
                       conversationId={activeDesktopApproval.conversationId}
@@ -503,10 +466,9 @@ function OrdinaryConversation({
                       task={task}
                     />
                   ) : null}
-                  {readOnly ? null : <RunStatusPanel task={task} />}
+                  <RunStatusPanel task={task} />
                   <RunResults
                     task={task}
-                    readOnly={readOnly}
                     conversationId={selected?.conversationId ?? conversationId}
                     entries={entries}
                     researchInChat={researchInChat}
@@ -540,21 +502,13 @@ function OrdinaryConversation({
               </AnimatePresence>
             </div>
           </div>
-          {readOnly ? (
-            <p className="shrink-0 border-t border-separator px-4 py-3 text-center text-sm text-secondary-foreground">
-              此会话为只读历史。
-            </p>
-          ) : (
-            <>
-              <div
-                className="along-composer-veil flex max-h-[min(490px,calc(100dvh-11rem))] min-h-0 flex-col px-3 pt-4 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:px-6"
-                data-testid="composer-dock"
-              >
-                {composerBlock}
-              </div>
-              <LeaveRunDialog task={task} />
-            </>
-          )}
+          <div
+            className="along-composer-veil flex max-h-[min(490px,calc(100dvh-11rem))] min-h-0 flex-col px-3 pt-4 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:px-6"
+            data-testid="composer-dock"
+          >
+            {composerBlock}
+          </div>
+          <LeaveRunDialog task={task} />
         </>
       )}
     </section>

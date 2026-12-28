@@ -7,7 +7,6 @@ import type { ConversationDeps, StartResult } from '../../agent/execution/contra
 import { getRunView, executeRun } from '../../agent/run/public.js';
 import { listConversationEvents } from './run/checkpoints.js';
 import { writeAuthorizedBatch } from './run/stream-authorization.js';
-import { getConversation } from './run/messages.js';
 
 const MAX_DELIVERY_BATCH_EVENTS = 16;
 const MAX_DELIVERY_BATCH_BYTES = 64 * 1024;
@@ -197,10 +196,6 @@ export async function produceRunEvents(
   const pool = deps.pool;
   const hub = options?.signalHub ?? getSignalHub(pool);
   const disconnectedFallbackMs = options?.disconnectedFallbackMs ?? DISCONNECTED_FALLBACK_POLL_MS;
-  const conversation = await withOwnerRead(pool, actor.ownerId, (client) =>
-    getConversation(client, conversationId),
-  );
-  const readOnly = conversation?.owner_id === actor.ownerId && conversation.read_only;
 
   // Register wakeup & revocation handles BEFORE the first DB read so commits racing
   // with the initial catch-up are coalesced into the handle's dirty flag instead of lost.
@@ -313,7 +308,7 @@ export async function produceRunEvents(
           runId,
           limit: 200,
           afterSeq,
-          includePendingDisclosures: !readOnly && actor.sessionId !== null,
+          includePendingDisclosures: actor.sessionId !== null,
         }),
       );
 
@@ -333,7 +328,7 @@ export async function produceRunEvents(
       }
 
       if (events.length === 200) continue;
-      if (readOnly || finalDrain) return;
+      if (finalDrain) return;
 
       const view = await getRunView(
         deps,
