@@ -18,13 +18,8 @@
     "zod": "3.25.76"
   },
   "scripts": {
-    "build": "bun run --bun --filter @along/web --filter @along/desktop build",
+    "build": "bun run --bun --filter @along/web build",
     "dev": "bun run --parallel --filter './apps/*' dev",
-    "local:init": "bun --no-env-file --no-install scripts/local/cli.mjs init",
-    "local:start": "bun --no-env-file --no-install scripts/local/cli.mjs start",
-    "local:stop": "bun --no-env-file --no-install scripts/local/cli.mjs stop",
-    "local:upgrade": "bun --no-env-file --no-install scripts/local/cli.mjs upgrade",
-    "local:account": "bun --no-env-file --no-install scripts/local/cli.mjs account",
     "typecheck": "bun scripts/ci/typecheck.ts",
     "lint": "oxlint .",
     "test": "bun run test:unit",

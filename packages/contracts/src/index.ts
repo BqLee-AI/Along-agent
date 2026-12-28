@@ -93,7 +93,6 @@ export * from './model-providers';
 export * from './remote-mcp';
 export * from './skills';
 export * from './oversight';
-export * from './desktop';
 export * from './attachments';
 export * from './sandbox';
 export {

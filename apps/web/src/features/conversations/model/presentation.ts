@@ -41,13 +41,7 @@ export function runApprovalReferences(
   waiting: RunView['waiting'] | null | undefined,
 ): HistoryApprovalReference[] {
   const approvals = [...(references ?? [])];
-  if (
-    waiting &&
-    !(
-      'approval_kind' in waiting &&
-      (waiting.approval_kind === 'browser' || waiting.approval_kind === 'desktop')
-    )
-  ) {
+  if (waiting && !('approval_kind' in waiting && waiting.approval_kind === 'browser')) {
     const kind =
       'approval_kind' in waiting && waiting.approval_kind === 'document' ? 'document' : 'task';
     if (!approvals.some((item) => item.kind === kind && item.approvalId === waiting.approval_id))

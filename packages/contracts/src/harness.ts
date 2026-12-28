@@ -188,7 +188,6 @@ export const RunViewSchema = z
     status: RunStatusSchema,
     browser_report: BrowserReportSchema.optional(),
     browser_use: z.literal(true).optional(),
-    desktop_use: z.literal(true).optional(),
     missing_permissions: z.array(MissingBotPermissionSchema).min(1).max(8).optional(),
     sandbox_artifacts: z.array(SandboxArtifactViewSchema).max(64).optional(),
     wechat_delivery: z
@@ -204,7 +203,7 @@ export const RunViewSchema = z
             checkpoint_id: uuid,
             invocation_id: uuid,
             approval_id: uuid,
-            approval_kind: z.enum(['document', 'browser', 'desktop']),
+            approval_kind: z.enum(['document', 'browser']),
           })
           .strict(),
       ])

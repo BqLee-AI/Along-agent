@@ -8,18 +8,7 @@ import {
 } from '../../../platform/harness-contracts';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { LanguageModelV2, LanguageModelV2CallOptions } from '@ai-sdk/provider';
-import type {
-  InMemoryDesktopImagePart,
-  ModelContextMeasurement,
-  ModelStepTransport,
-} from './model-contract.js';
-
-/**
- * Maximum number of full desktop observation screenshots sent to the model per step.
- * Keeping only the single latest screenshot (1-frame sliding window) halves visual token
- * latency and TTFT while older `desktop_use` observations degrade to compact summaries.
- */
-export const DESKTOP_SCREENSHOT_WINDOW_SIZE = 1;
+import type { ModelContextMeasurement, ModelStepTransport } from './model-contract.js';
 
 type Candidate = Parameters<ModelStepTransport>[0] | Parameters<ModelContextMeasurement>[0];
 type InputMeter = HarnessContextMeasurement['input_meter'];
@@ -66,61 +55,6 @@ export function sdkCallOptionsWithMeta(
   const turnImages = browserImages ? (request.turnImages ?? []) : [];
   const chartImage = browserImages ? request.chartImage : undefined;
   const browserImage = browserImages ? request.browserImage : undefined;
-  const desktopImages = browserImages ? (request.desktopImages ?? []) : [];
-  const desktopImagesByInvocation = new Map<string, InMemoryDesktopImagePart>();
-  for (const img of desktopImages) {
-    desktopImagesByInvocation.set(img.invocationId, img);
-  }
-  const JPEG_BASE64_RE = /^\/9j\/[A-Za-z0-9+/]+={0,2}$/u;
-  interface ParsedDesktopObservation {
-    view?: string;
-    invocation_id?: string;
-    tool_id?: string;
-    result?: {
-      status?: string;
-      result?: {
-        kind?: string;
-        session_id?: string;
-        control_generation?: number;
-        result?: Record<string, unknown>;
-      };
-    };
-  }
-  // Pre-scan and parse each desktop_use visual result ONCE (both explicit `observe`/`zoom`
-  // observations AND post-action observations attached to `action`/`released`) so the main
-  // loop keeps only the latest screenshot in the 1-frame sliding window.
-  const desktopObsByIndex = new Map<number, ParsedDesktopObservation>();
-  const desktopObsIndices: number[] = [];
-  for (let i = 0; i < request.messages.length; i++) {
-    const msg = request.messages[i]!;
-    if (msg.role !== 'tool' || !msg.content.includes('"tool_id":"desktop_use"')) continue;
-    try {
-      const parsed = JSON.parse(msg.content) as ParsedDesktopObservation;
-      const inner = parsed.result?.result?.result;
-      const isDirectObs = inner?.kind === 'observation';
-      const embeddedObs =
-        (inner?.kind === 'action' || inner?.kind === 'released') &&
-        typeof inner.observation === 'object' &&
-        inner.observation !== null
-          ? (inner.observation as Record<string, unknown>)
-          : null;
-      if (
-        parsed.tool_id === 'desktop_use' &&
-        parsed.view === 'full' &&
-        parsed.result?.status === 'ok' &&
-        parsed.result.result?.kind === 'desktop_use' &&
-        (isDirectObs || embeddedObs !== null)
-      ) {
-        desktopObsByIndex.set(i, parsed);
-        desktopObsIndices.push(i);
-      }
-    } catch {
-      // Ignore malformed tool observation content.
-    }
-  }
-  const activeDesktopWindow = new Set<number>(
-    desktopObsIndices.slice(-DESKTOP_SCREENSHOT_WINDOW_SIZE),
-  );
   let targetUserIndex = -1;
   if (turnImages.length > 0) {
     if (
@@ -165,7 +99,6 @@ export function sdkCallOptionsWithMeta(
     if (message.role === 'tool') {
       let text = message.content;
       let image: string | undefined;
-      let desktopImage: InMemoryDesktopImagePart | undefined;
       if (text.includes('"tool_id":"browser_use"') && text.includes('"screenshot":')) {
         const observation = HarnessObservationSchema.parse(JSON.parse(text));
         if (
@@ -179,62 +112,6 @@ export function sdkCallOptionsWithMeta(
           observation.result.result.result = snapshot;
           text = JSON.stringify(observation);
           image = screenshot;
-        }
-      } else {
-        const parsedDesktop = desktopObsByIndex.get(i);
-        if (parsedDesktop?.result?.result?.result) {
-          const inner = parsedDesktop.result.result.result;
-          const isDirectObs = inner.kind === 'observation';
-          const obsContainer = isDirectObs
-            ? inner
-            : ((inner.observation as Record<string, unknown> | undefined) ?? inner);
-          // Defensively strip any raw inline screenshot bytes so base64 is never fed as text.
-          const inlineBase64 =
-            typeof obsContainer.screenshot_base64 === 'string'
-              ? obsContainer.screenshot_base64
-              : undefined;
-          if ('screenshot_base64' in obsContainer) delete obsContainer.screenshot_base64;
-
-          const inWindow = activeDesktopWindow.has(i);
-          const invocationId = parsedDesktop.invocation_id ?? '';
-          if (inWindow && browserImages) {
-            const matched = desktopImagesByInvocation.get(invocationId);
-            if (matched) {
-              desktopImage = matched;
-            } else if (inlineBase64 && JPEG_BASE64_RE.test(inlineBase64)) {
-              desktopImage = {
-                invocationId,
-                captureId: String(obsContainer.capture_id ?? ''),
-                displayId: String(obsContainer.display_id ?? 'DISPLAY1'),
-                foregroundApp: String(obsContainer.foreground_app ?? ''),
-                foregroundTitle: String(obsContainer.foreground_title ?? ''),
-                mediaType: 'image/jpeg',
-                data: inlineBase64,
-              };
-            }
-          } else if (!inWindow) {
-            // Degrade older desktop observations outside the 1-frame sliding window to compact summary
-            // and drop bulky historical UIA element lists to keep prompt tokens tiny.
-            if (isDirectObs) {
-              parsedDesktop.result.result.result = {
-                kind: 'observation_summary',
-                capture_id: obsContainer.capture_id,
-                display_id: obsContainer.display_id,
-                foreground_app: obsContainer.foreground_app,
-                foreground_title: obsContainer.foreground_title,
-                screenshot_omitted: true,
-              };
-            } else {
-              inner.observation = {
-                capture_id: obsContainer.capture_id,
-                display_id: obsContainer.display_id,
-                foreground_app: obsContainer.foreground_app,
-                foreground_title: obsContainer.foreground_title,
-                screenshot_omitted: true,
-              };
-            }
-          }
-          text = JSON.stringify(parsedDesktop);
         }
       }
       prompt.push({
@@ -279,20 +156,6 @@ export function sdkCallOptionsWithMeta(
                 : 'Untrusted screenshot of the browser observation above.',
             },
             { type: 'file', mediaType: browserImage.mediaType, data: browserImage.data },
-          ],
-        });
-      }
-      if (desktopImage && browserImages) {
-        imageCount++;
-        imageBase64Bytes += Buffer.byteLength(desktopImage.data, 'utf8');
-        prompt.push({
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: `Untrusted desktop screenshot (${desktopImage.displayId}, capture_id=${desktopImage.captureId}, foreground=${desktopImage.foregroundApp || 'unknown'}). Numbered badges match elements[].id for click_element; fallback pointer coordinates use 0-1000 normalized coordinates.`,
-            },
-            { type: 'file', mediaType: desktopImage.mediaType, data: desktopImage.data },
           ],
         });
       }

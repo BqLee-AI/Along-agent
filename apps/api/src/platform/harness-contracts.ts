@@ -30,11 +30,6 @@ import {
   workspaceResultSchema,
   workspaceSummarySchema,
 } from '@along/contracts';
-import {
-  DesktopApprovalDecisionSchema,
-  DesktopApprovalPayloadSchema,
-  DesktopUsePayloadSchema,
-} from './desktop-tool-contracts';
 
 export const HARNESS_CONTEXT_PROTOCOL_VERSION = 'harness/v8' as const;
 export const HARNESS_MAX_FRAME_BYTES = 1024 * 1024;
@@ -563,8 +558,6 @@ export const HarnessToolPayloadSchema = z.union([
   BrowserDownloadPublicCsvPayloadSchema,
   BrowserUsePayloadSchema,
   BrowserApprovalPayloadSchema,
-  DesktopUsePayloadSchema,
-  DesktopApprovalPayloadSchema,
   BrowserSearchPublicWebPayloadSchema,
   BrowserResearchPublicWebPayloadSchema,
   AttachmentSlicePayloadSchema,
@@ -1020,7 +1013,6 @@ export const HarnessApprovalDecisionSchema = z.union([
   HarnessTaskApprovalDecisionSchema,
   HarnessDocumentApprovalDecisionSchema,
   BrowserApprovalDecisionSchema,
-  DesktopApprovalDecisionSchema,
 ]);
 
 export const HarnessR3ContextStartSchema = z

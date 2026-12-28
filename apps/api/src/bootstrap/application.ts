@@ -21,7 +21,6 @@ import {
   syncDefaultProactiveService,
 } from '../features/proactive-service/public.js';
 import { createStandingTasksService } from '../features/standing-tasks/public.js';
-import { createDesktopAgentHub } from '../features/desktop/public.js';
 import {
   createExternalActionWorker,
   type ExternalActionConfig,
@@ -204,7 +203,6 @@ export async function startApplication(
               memoryService: createMemoryService({ pool }),
             }
           : {}),
-        desktopHub: createDesktopAgentHub(),
       };
       const certPath = process.env.ALONG_HOST_TLS_CERT;
       const keyPath = process.env.ALONG_HOST_TLS_KEY;

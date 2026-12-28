@@ -18,7 +18,7 @@
 | [time-core](../../packages/time-core/README.md)               | 纯时间归一                                                         | 墙上时间、相对时长和歧义        |
 | [office-materials](../../packages/office-materials/README.md) | 资料解析与报告生成                                                 | 纪要、任务表与导出              |
 
-[基础设施](../../infra/)持有镜像、Compose 和迁移。[根脚本](../../package.json)编排工作区；[本机生命周期](../../scripts/local/)管理安装与升级，不属于业务路由。
+[基础设施](../../infra/)持有镜像、Compose 和迁移。[根脚本](../../package.json)编排工作区。
 
 ## 3. 依赖方向
 

@@ -13,7 +13,6 @@ const PROJECTS = [
   'packages/office-materials/tsconfig.json',
   'apps/api/tsconfig.json',
   'apps/web/tsconfig.json',
-  'apps/desktop/tsconfig.json',
 ] as const;
 
 type CheckResult = {

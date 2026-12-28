@@ -56,10 +56,6 @@ import {
 } from './admission/allowlist.js';
 import { buildAdmissionContexts } from './admission/build-context.js';
 import { resolveAdmissionContinuation } from './admission/continuation.js';
-import {
-  hasDesktopControlIntent,
-  shouldContinueDesktopConversation,
-} from './admission/desktop-trigger.js';
 import { freezeAdmissionGrants } from './admission/freeze-grants.js';
 import {
   finalizeAdmissionReplay,
@@ -75,7 +71,7 @@ export const DEFAULT_BROWSER_MAX_ITERATIONS = 40;
 export const DEFAULT_VISUAL_RUN_MAX_TOKENS = 256_000;
 
 /**
- * Resolves the step budget for `browser_use` / `desktop_use` Runs (default >= 40, overridable via
+ * Resolves the step budget for `browser_use` Runs (default >= 40, overridable via
  * `HARNESS_BROWSER_MAX_ITERATIONS`), reusing `agent_runs.budget_max_iterations` with 0 migrations.
  */
 export function resolveBrowserMaxIterations(
@@ -88,7 +84,7 @@ export function resolveBrowserMaxIterations(
 }
 
 /**
- * Resolves the cumulative token budget for visual `browser_use` / `desktop_use` Runs
+ * Resolves the cumulative token budget for visual `browser_use` Runs
  * (default >= 256,000, overridable via `HARNESS_VISUAL_MAX_TOKENS`) so multi-step
  * screenshot loops do not exhaust the 64k text-chat default after ~8–10 observations.
  */
@@ -324,20 +320,6 @@ export async function startConversationRun(
             '当前绑定模型不支持图片输入，请切换支持视觉输入的模型后重试。',
           );
         }
-        if (input.desktop_use) {
-          if (!allowedTools.has('desktop_use'))
-            throw forbidden('desktop control permission is not enabled for this Bot', {
-              reason: 'BOT_TOOL_PERMISSION_REQUIRED',
-              missing_permissions: [{ tool_id: 'desktop_use', label: '本机桌面操控' }],
-            });
-          if (selected.image_input !== true) {
-            throw new ApplicationError(
-              422,
-              'UNSUPPORTED_MODALITY',
-              '当前绑定模型不支持图片输入（image_input != true），无法启动本机桌面任务。',
-            );
-          }
-        }
 
         const preferences = await readUserPreferences(client, ownerId);
         let confirmedTimezone = timezone ?? preferences?.timezone_id ?? null;
@@ -388,52 +370,7 @@ export async function startConversationRun(
 
         const serverOwned = !!ownership;
         const explicitBrowserUse = input.browser_use;
-        const explicitDesktopUse = input.desktop_use;
-        const desktopTurnBaseEligible =
-          !explicitDesktopUse &&
-          !explicitBrowserUse &&
-          !isImOrigin &&
-          serverOwned &&
-          !input.files &&
-          claimedAttachments.length === 0 &&
-          !input.news_edition_id &&
-          !input.card_ref &&
-          !skill &&
-          !input.workspace_ids?.length;
-        const hasExplicitFoldChoice = Boolean(input.fold_choice && input.fold_choice !== 'none');
-        const explicitDesktopIntent =
-          desktopTurnBaseEligible &&
-          hasDesktopControlIntent(text, { allowPublicUrl: !allowedTools.has('browser_use') });
-        let continuedDesktopConversation = false;
-        if (
-          desktopTurnBaseEligible &&
-          !explicitDesktopIntent &&
-          allowedTools.has('desktop_use') &&
-          !hasExplicitFoldChoice &&
-          !input.confirmed_timezone_id &&
-          !input.confirmed_timezone &&
-          shouldContinueDesktopConversation(text)
-        ) {
-          const { rows: prevRuns } = await client.query<{ used_desktop: boolean }>(
-            `SELECT (tools_allowlist ? 'desktop_use') AS used_desktop
-               FROM agent_runs
-              WHERE owner_id = $1 AND conversation_id = $2
-              ORDER BY created_at DESC, id DESC
-              LIMIT 1`,
-            [ownerId, conversation.id],
-          );
-          continuedDesktopConversation = prevRuns[0]?.used_desktop === true;
-        }
-        const naturalDesktopRequested = explicitDesktopIntent || continuedDesktopConversation;
-        const desktopTopicSwitch =
-          Boolean(input.clarification_of_run_id) &&
-          naturalDesktopRequested &&
-          !hasExplicitFoldChoice &&
-          !input.confirmed_timezone_id &&
-          !input.confirmed_timezone;
-        const effectiveInput = desktopTopicSwitch
-          ? { ...input, clarification_of_run_id: undefined }
-          : input;
+        const effectiveInput = input;
 
         const continuation = await resolveAdmissionContinuation(client, {
           ownerId,
@@ -466,7 +403,6 @@ export async function startConversationRun(
         confirmedTimezone = reminderDate.timezone ?? confirmedTimezone;
         const runId = candidateRunId;
         const attemptId = randomUUID();
-        if (explicitDesktopUse && !serverOwned) throw unavailable();
         if (explicitBrowserUse) {
           if (!serverOwned) throw unavailable();
           if (!allowedTools.has('browser_use'))
@@ -497,8 +433,6 @@ export async function startConversationRun(
           hasTargetContinuation: Boolean(targetContinuation),
           reminderSourceKind: reminderDate.source.kind,
           explicitBrowserUse,
-          explicitDesktopUse,
-          naturalDesktopRequested,
           allowedTools,
           allowedWorkspaces,
           botConfig: bot.config,
@@ -507,7 +441,7 @@ export async function startConversationRun(
         });
         allowlist = grants.allowlist;
 
-        const interactiveVisual = Boolean(grants.browserUse || grants.desktopUse);
+        const interactiveVisual = Boolean(grants.browserUse);
         const maxIterations = interactiveVisual
           ? resolveBrowserMaxIterations(deps.harness.maxIterations)
           : deps.harness.maxIterations;
@@ -598,7 +532,6 @@ export async function startConversationRun(
           !input.workspace_ids &&
           !skill &&
           !grants.browserUse &&
-          !grants.desktopUse &&
           !grants.hasBrowserLink &&
           !grants.downloadRequested &&
           !isBlockingReminderDirective(text) &&

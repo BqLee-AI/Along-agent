@@ -155,8 +155,6 @@ function approvalOf(
     return { kind: 'document' as const, id: payload.approval.approval_id };
   if (payload.kind === 'browser_approval')
     return { kind: 'browser' as const, id: payload.approval.approval_id };
-  if (payload.kind === 'desktop_approval')
-    return { kind: 'desktop' as const, id: payload.approval.approval_id };
   return null;
 }
 
@@ -315,7 +313,7 @@ export async function executeRuntimeLoop(
 
   if (bootstrapFailure) return finish(bootstrapFailure);
   const { approval } = start;
-  let directReleaseTool: 'browser_use' | 'desktop_use' | null = null;
+  let directReleaseTool: 'browser_use' | null = null;
   if (state.waiting) {
     const observation = state.observations.find(
       ({ invocation_id }) => invocation_id === state.waiting!.invocation_id,
@@ -333,8 +331,6 @@ export async function executeRuntimeLoop(
     state.waiting = null;
     if (approval.kind === 'browser') {
       directReleaseTool = 'browser_use';
-    } else if (approval.kind === 'desktop') {
-      directReleaseTool = 'desktop_use';
     } else {
       message(
         'user',
@@ -360,11 +356,6 @@ export async function executeRuntimeLoop(
       message(
         'user',
         'The run was paused before the approved browser release was dispatched. Do not repeat the original click, submit, or release action; report truthfully that the approved request was not sent.',
-      );
-    } else if (directReleaseTool === 'desktop_use') {
-      message(
-        'user',
-        'The run was paused before the approved desktop release was dispatched. Do not repeat the original desktop action or release; report truthfully that the approved action was not sent.',
       );
     }
   };
@@ -418,9 +409,7 @@ export async function executeRuntimeLoop(
     }
     message(
       'user',
-      directReleaseTool === 'desktop_use'
-        ? 'The user approved the frozen high-risk desktop action, and the trusted runtime has already dispatched that release once (see the accepted desktop_use released observation and its attached post-action screenshot/elements). Never repeat the action or call release; inspect the attached observation directly to verify the outcome (only call observe if the UI was still loading).'
-        : 'The user approved the original held browser request, and the trusted runtime has already dispatched that release once (see the accepted browser_use released observation). Never repeat the click, submit, or release action. Inspect the receipt and observe the page anew to confirm the actual business outcome before claiming success.',
+      'The user approved the original held browser request, and the trusted runtime has already dispatched that release once (see the accepted browser_use released observation). Never repeat the click, submit, or release action. Inspect the receipt and observe the page anew to confirm the actual business outcome before claiming success.',
     );
   }
   if (!state.restoredPause && budget.canStartModel) await context.restoreBootstrap(budget);
@@ -651,8 +640,7 @@ export async function executeRuntimeLoop(
         (pending.kind === 'document' &&
           name === 'workspace_propose_replace' &&
           toolNames.has('workspace_apply_replace')) ||
-        (pending.kind === 'browser' && name === 'browser_use' && state.protocol === 'harness/v8') ||
-        (pending.kind === 'desktop' && name === 'desktop_use' && state.protocol === 'harness/v8')
+        (pending.kind === 'browser' && name === 'browser_use' && state.protocol === 'harness/v8')
       )
     )
       protocolError('delegated proposal cannot suspend this Run');

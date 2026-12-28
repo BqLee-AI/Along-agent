@@ -1,7 +1,6 @@
 import type { PoolClient } from 'pg';
 import type { FrozenMcpTool, MissingBotPermission } from '@along/contracts';
 import type { SendMessageBody } from '../../../features/conversations/public.js';
-import { findOnlineDesktopDeviceId } from '../../../features/desktop/public.js';
 import {
   listActiveEmailWriteGrants,
   type ActiveEmailWriteGrantOption,
@@ -55,8 +54,6 @@ export interface FreezeAdmissionGrantsInput {
   hasTargetContinuation: boolean;
   reminderSourceKind: string;
   explicitBrowserUse: { url: string } | undefined;
-  explicitDesktopUse: { device_id: string; app_scope?: string[] } | undefined;
-  naturalDesktopRequested: boolean;
   allowedTools: ReadonlySet<string>;
   allowedWorkspaces: ReadonlySet<string>;
   botConfig: Parameters<typeof botScopeAllows>[0] & {
@@ -72,8 +69,6 @@ export interface FreezeAdmissionGrantsInput {
 export interface FrozenAdmissionGrants {
   allowlist: string[];
   browserUse: { url: string } | undefined;
-  desktopUse: { device_id: string; app_scope?: string[] } | undefined;
-  desktopUnavailableReason: 'device_offline' | 'unsupported_modality' | undefined;
   feishuDocx: RunContext['feishuDocx'];
   wechatTask: string | null;
   hasBrowserLink: boolean;
@@ -94,7 +89,7 @@ export interface FrozenAdmissionGrants {
   calendarWriteTarget: ActiveCalendarWriteGrantOption | undefined;
 }
 
-/** Resolves and freezes per-Run capability grants (browser/desktop/Feishu/skills/MCP/external connectors) under held locks. */
+/** Resolves and freezes per-Run capability grants (browser/Feishu/skills/MCP/external connectors) under held locks. */
 export async function freezeAdmissionGrants(
   client: PoolClient,
   opts: FreezeAdmissionGrantsInput,
@@ -114,13 +109,10 @@ export async function freezeAdmissionGrants(
     hasOwnership,
     claimedAttachmentsCount,
     hasDocumentAttachments,
-    selectedImageInput,
     suppliedFeishuUrl,
     hasTargetContinuation,
     reminderSourceKind,
     explicitBrowserUse,
-    explicitDesktopUse,
-    naturalDesktopRequested,
     allowedTools,
     allowedWorkspaces,
     botConfig,
@@ -131,7 +123,6 @@ export async function freezeAdmissionGrants(
   const preliminaryWechatTask =
     serverOwned &&
     !explicitBrowserUse &&
-    !explicitDesktopUse &&
     !input.news_edition_id &&
     !input.card_ref &&
     !effectiveInput.clarification_of_run_id &&
@@ -142,7 +133,6 @@ export async function freezeAdmissionGrants(
   const preliminaryDownloadRequested =
     serverOwned &&
     !explicitBrowserUse &&
-    !explicitDesktopUse &&
     !suppliedFeishuUrl &&
     !input.files &&
     !input.attachment_ids?.length &&
@@ -157,26 +147,25 @@ export async function freezeAdmissionGrants(
     requestsBrowserDownload(text);
 
   const browserConfigured = isImOrigin ? false : browserRunnerConfigured();
-  const naturalBrowserMatch =
-    isImOrigin || explicitDesktopUse
-      ? null
-      : resolveNaturalBrowserUse({
-          text,
-          hasExplicitBrowserUse: Boolean(explicitBrowserUse),
-          hasFiles: Boolean(input.files),
-          hasAttachments: claimedAttachmentsCount > 0,
-          hasNewsEdition: Boolean(input.news_edition_id),
-          hasCardRef: Boolean(input.card_ref),
-          hasClarification: Boolean(effectiveInput.clarification_of_run_id),
-          hasTargetContinuation,
-          hasWorkspaceIds: Boolean(input.workspace_ids?.length),
-          suppliedFeishuUrl,
-          downloadRequested: preliminaryDownloadRequested,
-          hasSkill: Boolean(skill),
-          hasWechatTask: preliminaryWechatTask !== null,
-          serverOwned,
-          allowedTools,
-        });
+  const naturalBrowserMatch = isImOrigin
+    ? null
+    : resolveNaturalBrowserUse({
+        text,
+        hasExplicitBrowserUse: Boolean(explicitBrowserUse),
+        hasFiles: Boolean(input.files),
+        hasAttachments: claimedAttachmentsCount > 0,
+        hasNewsEdition: Boolean(input.news_edition_id),
+        hasCardRef: Boolean(input.card_ref),
+        hasClarification: Boolean(effectiveInput.clarification_of_run_id),
+        hasTargetContinuation,
+        hasWorkspaceIds: Boolean(input.workspace_ids?.length),
+        suppliedFeishuUrl,
+        downloadRequested: preliminaryDownloadRequested,
+        hasSkill: Boolean(skill),
+        hasWechatTask: preliminaryWechatTask !== null,
+        serverOwned,
+        allowedTools,
+      });
   // Naturally triggered interactive browsing only engages when the isolated runner is
   // configured and qualified; otherwise ordinary chat proceeds without a 503 failure.
   const browserUse =
@@ -187,30 +176,6 @@ export async function freezeAdmissionGrants(
       ? { url: naturalBrowserMatch.url }
       : undefined);
 
-  const desktopNaturalCandidate =
-    naturalDesktopRequested &&
-    !browserUse &&
-    !effectiveInput.clarification_of_run_id &&
-    !hasTargetContinuation &&
-    !suppliedFeishuUrl &&
-    preliminaryWechatTask === null &&
-    !preliminaryDownloadRequested;
-  let naturalDesktopDeviceId: string | null = null;
-  let desktopUnavailableReason: 'device_offline' | 'unsupported_modality' | undefined;
-  if (desktopNaturalCandidate && allowedTools.has('desktop_use')) {
-    if (selectedImageInput !== true) {
-      desktopUnavailableReason = 'unsupported_modality';
-    } else if (deps.desktopHub) {
-      naturalDesktopDeviceId = await findOnlineDesktopDeviceId(client, ownerId, deps.desktopHub);
-      if (!naturalDesktopDeviceId) desktopUnavailableReason = 'device_offline';
-    } else {
-      desktopUnavailableReason = 'device_offline';
-    }
-  }
-  const desktopUse =
-    explicitDesktopUse ??
-    (naturalDesktopDeviceId ? { device_id: naturalDesktopDeviceId } : undefined);
-
   // Only an actual new user utterance can become learning evidence.
   if (
     !isImOrigin &&
@@ -219,7 +184,6 @@ export async function freezeAdmissionGrants(
     !input.attachment_ids?.length &&
     !input.news_edition_id &&
     !browserUse &&
-    !desktopUse &&
     !input.card_ref &&
     !input.skill &&
     !effectiveInput.clarification_of_run_id
@@ -232,7 +196,7 @@ export async function freezeAdmissionGrants(
   }
 
   const feishuUrl =
-    !isImOrigin && !browserUse && !desktopUse && allowedTools.has('feishu_docx_read') && sessionId
+    !isImOrigin && !browserUse && allowedTools.has('feishu_docx_read') && sessionId
       ? suppliedFeishuUrl
       : null;
   const feishuConfig = feishuUrl ? loadFeishuBotDocxConfiguration() : null;
@@ -260,12 +224,11 @@ export async function freezeAdmissionGrants(
   });
 
   const interactiveBrowser = Boolean(browserUse);
-  const wechatTask = interactiveBrowser || desktopUse ? null : preliminaryWechatTask;
+  const wechatTask = interactiveBrowser ? null : preliminaryWechatTask;
   const browserAndSearch = resolveBrowserAndSearchAllowlist(allowlist, {
     text,
     input: effectiveInput,
     ...(browserUse ? { browserUse } : {}),
-    ...(desktopUse ? { desktopUse } : {}),
     serverOwned,
     suppliedFeishuUrl,
     hasFeishuDocx: Boolean(feishuDocx),
@@ -320,7 +283,6 @@ export async function freezeAdmissionGrants(
     !effectiveInput.clarification_of_run_id &&
     !hasTargetContinuation &&
     !interactiveBrowser &&
-    !desktopUse &&
     !downloadRequested &&
     wechatTask === null
       ? await freezeAssignedSkillCatalog(client, ownerId, botConfig.skill_ids ?? [])
@@ -339,7 +301,6 @@ export async function freezeAdmissionGrants(
     !input.files &&
     !input.attachment_ids?.length &&
     !interactiveBrowser &&
-    !desktopUse &&
     !downloadRequested &&
     Boolean(botConfig.mcp_bindings?.length);
   let frozenMcpTools = mcpEligible
@@ -355,7 +316,7 @@ export async function freezeAdmissionGrants(
   let frozenMaxMessages: number | undefined;
   let emailWriteTargets: ActiveEmailWriteGrantOption[] | undefined;
   let calendarWriteTarget: ActiveCalendarWriteGrantOption | undefined;
-  if (!isImOrigin && !browserUse && !desktopUse && !downloadRequested) {
+  if (!isImOrigin && !browserUse && !downloadRequested) {
     const emailStanding = deps.emailConnector?.standing;
     if (emailStanding && allowedTools.has('email_search_read')) {
       const frozen = await emailStanding.freezeActiveReadScope(client, ownerId);
@@ -393,8 +354,6 @@ export async function freezeAdmissionGrants(
   return {
     allowlist,
     browserUse,
-    desktopUse,
-    desktopUnavailableReason,
     feishuDocx: feishuDocx ?? undefined,
     wechatTask,
     hasBrowserLink,

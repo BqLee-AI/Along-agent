@@ -78,18 +78,6 @@ describe('tool catalog schemas derived from gateway Zod schemas', () => {
       'scroll',
     ]);
 
-    const desktopUse = byName.get('desktop_use')!.parameters as {
-      properties: {
-        type: { enum: string[] };
-        steps: { items: { properties: { type: { enum: string[] } }; required: string[] } };
-      };
-      required: string[];
-    };
-    expect(desktopUse.required).toEqual(['type']);
-    expect(desktopUse.properties.type.enum).toHaveLength(19);
-    expect(desktopUse.properties.steps.items.required).toEqual(['type']);
-    expect(desktopUse.properties.steps.items.properties.type.enum).toHaveLength(14);
-
     const research = byName.get('browser_research_public_web')!.parameters as {
       properties: { query: { description?: string }; sources: { uniqueItems?: boolean } };
       required: string[];

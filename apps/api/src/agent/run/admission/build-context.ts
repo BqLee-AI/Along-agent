@@ -84,8 +84,6 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
   const {
     allowlist,
     browserUse,
-    desktopUse,
-    desktopUnavailableReason,
     feishuDocx,
     wechatTask,
     browserDownload,
@@ -153,7 +151,6 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
     },
     workspaces: workspaceSet.summaries,
     ...(missingPermissions.length ? { missing_permissions: missingPermissions } : {}),
-    ...(desktopUnavailableReason ? { desktop_unavailable_reason: desktopUnavailableReason } : {}),
   });
 
   const personalBot = {
@@ -190,7 +187,6 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
       : {}),
     ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
     ...(browserUse ? { browserUse } : {}),
-    ...(desktopUse ? { desktopUse } : {}),
     ...(missingPermissions.length ? { missingPermissions } : {}),
     ...(frozenMcpTools.length > 0 ? { mcpTools: frozenMcpTools } : {}),
     ...((!targetContinuation || targetContinuation.createdArtifactReadAllowed) &&
@@ -272,7 +268,6 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
       trustedExecutionContext,
       timeContext: deps.timeContext,
       modelImageInput: selectedImageInput,
-      ...(desktopUse ? { desktopUse } : {}),
     };
   }
 

@@ -5,7 +5,7 @@ type JsonSchema = Record<string, unknown>;
 export interface ZodToJsonSchemaOptions {
   /** Merge a top-level union/discriminatedUnion of object schemas into one flat object schema. */
   flattenUnion?: boolean;
-  /** Also flatten nested array item unions (e.g. browser_use.actions, desktop_use.steps). */
+  /** Also flatten nested array item unions (e.g. browser_use.actions). */
   flattenNestedArrayUnions?: boolean;
   /** Override top-level `required` keys (e.g. prompting models to supply optional-for-compat fields). */
   requiredOverride?: readonly string[];

@@ -1,4 +1,3 @@
-import { DesktopPairingPanel } from '@/features/account/view/desktop-pairing-panel';
 import { ConnectorListScreen } from '@/features/capabilities/view/connector-list-screen';
 import { EmailConnectionScreen } from '@/features/capabilities/view/email-connection-screen';
 import { FeishuConnectionScreen } from '@/features/capabilities/view/feishu-connection-screen';
@@ -14,7 +13,6 @@ export default async function ConnectorsPage({
   const { app, open } = await searchParams;
   if (app === 'email') return <EmailConnectionScreen />;
   if (app === 'mcp') return <McpServerScreen showBackToConnectors />;
-  if (app === 'desktop') return <DesktopPairingPanel showBackToConnectors />;
   if (app === 'feishu') return <FeishuConnectionScreen />;
   if (app === 'tencent-docs') return <TencentDocsConnectionScreen />;
   const initialOpen = open === 'feishu' || open === 'tencent-docs' ? open : undefined;

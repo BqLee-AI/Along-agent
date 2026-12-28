@@ -3,7 +3,6 @@ import type { HarnessApprovalDecision } from '../../platform/harness-contracts';
 import { stateConflict } from '../../platform/errors.js';
 import { readDocumentApprovalDecision } from '../../features/approvals/public.js';
 import { readBrowserApprovalDecision } from '../../features/conversations/public.js';
-import { readDesktopApprovalDecision } from '../../features/desktop/public.js';
 import { readRunInvocationStates } from '../tools/invocations/run-state.js';
 
 // Approval storage selection comes only from tools' immutable invocation
@@ -26,10 +25,6 @@ export async function readRunApprovalDecision(
   if (row.approval_ref.kind === 'browser') {
     if (row.tool_id !== 'browser_use') throw stateConflict('browser approval tool mismatch');
     return readBrowserApprovalDecision(client, binding, approvalId);
-  }
-  if (row.approval_ref.kind === 'desktop') {
-    if (row.tool_id !== 'desktop_use') throw stateConflict('desktop approval tool mismatch');
-    return readDesktopApprovalDecision(client, binding, approvalId);
   }
   if (row.approval_ref.kind === 'document') {
     if (row.tool_id !== 'workspace_propose_replace')

@@ -72,7 +72,7 @@ export function useConversationRunActions({
     target: ConversationIdentity;
     checkpointId: string;
     approvalId: string;
-    kind: 'document' | 'browser' | 'desktop';
+    kind: 'document' | 'browser';
   }) {
     const target = refs.selected.current;
     if (!target || refs.busy.current || refs.stop.current || refs.unknown.current) return;
@@ -111,13 +111,7 @@ export function useConversationRunActions({
             'approval_kind' in current.waiting &&
             current.waiting.approval_kind === 'browser' &&
             current.waiting.approval_id === expected.approvalId
-          : expected.kind === 'desktop'
-            ? current.status === 'suspended_approval' &&
-              current.waiting &&
-              'approval_kind' in current.waiting &&
-              current.waiting.approval_kind === 'desktop' &&
-              current.waiting.approval_id === expected.approvalId
-            : inlineDocumentWaiting(current, expected.approvalId)) ||
+          : inlineDocumentWaiting(current, expected.approvalId)) ||
           current.waiting?.checkpoint_id !== expected.checkpointId)
       ) {
         setError('授权已记录，但原等待点已变化；本次未继续，请读取最新状态。');
