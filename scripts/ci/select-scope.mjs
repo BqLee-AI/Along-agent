@@ -181,9 +181,6 @@ export function classifyChanges(changes, runtimeTests = []) {
     ) {
       checks.add('tooling');
       database('full');
-    } else if (path === 'scripts/db/generate.ts' || path === 'drizzle.config.ts') {
-      checks.add('tooling');
-      database('full');
     } else if (path.startsWith('scripts/db/')) database('full');
     else if (path.startsWith('scripts/test/')) {
       checks.add('tooling');

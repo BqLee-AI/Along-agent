@@ -1,8 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import type { SearchBudgetSettings, SearchBudgetView } from '@along/contracts';
-import { drizzleClient } from '../../db/drizzle.js';
 import { withOwnerRead } from '../../db/transaction.js';
-import { searchBudgetSettings } from '../../platform/db/schema/platform.js';
 
 type Budget = Omit<SearchBudgetView, 'backend' | 'dailyUsage'>;
 
@@ -138,10 +136,10 @@ export async function updateSearchBudget(
   ownerId: string,
   settings: SearchBudgetSettings,
 ): Promise<Budget> {
-  await drizzleClient(client).update(searchBudgetSettings).set({
-    personalDailyLimit: settings.personalDailyLimit,
-    freeDailyCalls: settings.freeDailyCalls,
-    paidDailyBudgetFen: settings.paidDailyBudgetFen,
-  });
+  await client.query(
+    `UPDATE search_budget_settings
+     SET personal_daily_limit = $1, free_daily_calls = $2, paid_daily_budget_fen = $3`,
+    [settings.personalDailyLimit, settings.freeDailyCalls, settings.paidDailyBudgetFen],
+  );
   return readSearchBudget(client, ownerId, true);
 }
