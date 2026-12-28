@@ -13,7 +13,6 @@ import { withOwnerTransaction } from '../../../db/transaction.js';
 import {
   approvalExpired,
   notFound,
-  presentationMismatch,
   stateConflict,
   unauthorized,
   validationError,
@@ -22,6 +21,7 @@ import { recordSecurityAuditEvent } from '../../../platform/audit/security-audit
 import { isActiveOwner, lockViewerAccess, readViewerAccess } from '../../identity/public.js';
 import { lockOwner } from '../../model-providers/public.js';
 import { requireBackgroundRunning } from '../../oversight/public.js';
+import { assertDecisionReplayMatch, assertPresentationMatch } from '../shared/decision-gate.js';
 import { assertFrozenPresentation, digest, freezePresentation } from './presentation.js';
 import { enqueueApprovalNoticesIfEnabled } from '../notice.js';
 import {
@@ -116,6 +116,158 @@ async function databaseNow(client: PoolClient): Promise<Date> {
   return rows[0]!.now;
 }
 
+type ProposalRowBase = Omit<
+  FrozenFields,
+  'frozen_action' | 'presentation_version' | 'presentation_hash' | 'seen_content'
+>;
+
+interface PreparedProposal {
+  rowBase: ProposalRowBase;
+  action: ExternalAction;
+  frozen: FrozenFields;
+  pending: ExternalActionRow;
+}
+
+function targetPurposeOf(kind: ExternalAction['kind']): FrozenFields['target_purpose'] {
+  return kind === 'email_send'
+    ? 'email_send'
+    : kind === 'feishu_calendar_upsert'
+      ? 'calendar_write'
+      : 'document_write';
+}
+
+function toPendingRow(frozen: FrozenFields): ExternalActionRow {
+  return {
+    ...frozen,
+    state: 'pending',
+    effect_state: 'not_started',
+    permit_id: null,
+    permitted_at: null,
+    executor_instance_id: null,
+    executor_process_identity: null,
+    dispatch_ended_at: null,
+    dispatch_end_reason: null,
+    dispatch_end_evidence: null,
+    upstream_receipt_id: null,
+    upstream_receipt: null,
+    effect_updated_at: null,
+    blocked_by_approval_id: null,
+    blocked_reason: null,
+  };
+}
+
+/** Shared preflight & frozen-presentation assembly for single and batch proposal creation. */
+async function buildPendingProposal(
+  client: PoolClient,
+  config: ExternalActionConfig,
+  ownerId: string,
+  input: CreateExternalActionInput,
+  createdAt: Date,
+): Promise<PreparedProposal> {
+  if (!config.source || !config.targets?.[input.action.kind]) {
+    throw stateConflict('External write capability unavailable.');
+  }
+  if (!isCalendarActionSupportedForProposal(input.action)) {
+    throw validationError(
+      'Feishu Calendar v4 only permits event creation without participants or invitations.',
+    );
+  }
+  if (!(input.expires_at > createdAt)) throw approvalExpired();
+  const identity = await config.source.verifyCreation(client, ownerId, input);
+  if (
+    !identity.delegation_id ||
+    !identity.correlation_basis.namespace ||
+    !identity.correlation_basis.identity
+  ) {
+    throw validationError('Missing trusted delegation or business identity.');
+  }
+  // The host chooses the natural identity from authoritative source/target facts.
+  // Never derive it from mutable content, grant generation, or an invocation ID.
+  const sourceId = (
+    input.source.kind === 'conversation' ? input.source.invocation_id : input.source.run_id
+  ).toLowerCase();
+  const action = input.action;
+  const rowBase: ProposalRowBase = {
+    id: randomUUID(),
+    owner_id: ownerId,
+    source_kind: input.source.kind,
+    source_invocation_id: input.source.kind === 'conversation' ? sourceId : null,
+    standing_run_id: input.source.kind === 'standing' ? sourceId : null,
+    source_action_ordinal: input.source.kind === 'standing' ? input.source.ordinal : null,
+    ...identity,
+    action_correlation_key: digest(
+      'external-action-correlation/v1',
+      ownerId,
+      action.kind,
+      identity.correlation_basis.namespace,
+      identity.correlation_basis.identity,
+    ),
+    target_connection_id: input.target_connection_id.toLowerCase(),
+    target_grant_revision: input.target_grant_revision.toLowerCase(),
+    target_purpose: targetPurposeOf(action.kind),
+    action_kind: action.kind,
+    created_at: createdAt,
+    expires_at: input.expires_at,
+    replaces_approval_id: null,
+  };
+  const frozen: FrozenFields = { ...rowBase, ...freezePresentation(rowBase, action) };
+  return { rowBase, action, frozen, pending: toPendingRow(frozen) };
+}
+
+/** Recovers immutable document anchor baseline after authority locks, before approval row locks. */
+async function applyDocumentAnchorBaseline(
+  client: PoolClient,
+  ownerId: string,
+  proposal: PreparedProposal,
+): Promise<{
+  approval_id: string;
+  action_correlation_key: string;
+  reason: string;
+} | null> {
+  if (proposal.action.kind !== 'feishu_doc_write') return null;
+  const recovered = await recoverDocumentCorrelationBaseline(
+    client,
+    ownerId,
+    proposal.action.document_id,
+  );
+  if (recovered.kind === 'ambiguous') {
+    return {
+      approval_id: recovered.approval_id,
+      action_correlation_key: recovered.action_correlation_key,
+      reason: recovered.reason,
+    };
+  }
+  if (
+    recovered.kind === 'anchor' &&
+    recovered.action_correlation_key !== proposal.pending.action_correlation_key
+  ) {
+    const anchoredRow: ProposalRowBase = {
+      ...proposal.rowBase,
+      correlation_basis: recovered.correlation_basis,
+      action_correlation_key: recovered.action_correlation_key,
+    };
+    proposal.frozen = { ...anchoredRow, ...freezePresentation(anchoredRow, proposal.action) };
+    proposal.pending = { ...proposal.pending, ...proposal.frozen };
+  }
+  return null;
+}
+
+async function persistProposedApproval(
+  client: PoolClient,
+  ownerId: string,
+  frozen: FrozenFields,
+): Promise<void> {
+  await insertApproval(client, frozen);
+  await recordSecurityAuditEvent(client, {
+    ownerId,
+    eventType: 'external_action.approval',
+    outcome: 'succeeded',
+    resourceType: 'external_action_approval',
+    resourceId: frozen.id,
+    metadata: { action: 'propose' },
+  });
+}
+
 /** Runtime calls inside the acceptance transaction, after its attempt, Run,
  * invocation and memory/model locks, with identity qualification already established.
  * The composite FK to immutable tool_invocations(owner_id,invocation_id) takes
@@ -145,116 +297,26 @@ export async function createExternalAction(
   if (!config.source || !config.targets?.[input.action.kind])
     throw stateConflict('External write capability unavailable.');
   await requireBackgroundRunning(client, ownerId);
-  const identity = await config.source.verifyCreation(client, ownerId, input);
-  if (
-    !identity.delegation_id ||
-    !identity.correlation_basis.namespace ||
-    !identity.correlation_basis.identity
-  )
-    throw validationError('Missing trusted delegation or business identity.');
-  // The host chooses the natural identity from authoritative source/target facts.
-  // Never derive it from mutable content, grant generation, or an invocation ID.
-  const { namespace, identity: businessIdentity } = identity.correlation_basis;
-  const action = input.action;
-  if (!isCalendarActionSupportedForProposal(action)) {
-    throw validationError(
-      'Feishu Calendar v4 only permits event creation without participants or invitations.',
-    );
-  }
   const createdAt = await databaseNow(client);
-  if (!(input.expires_at > createdAt)) throw approvalExpired();
-  const row = {
-    id: randomUUID(),
-    owner_id: ownerId,
-    source_kind: input.source.kind,
-    source_invocation_id: input.source.kind === 'conversation' ? sourceId : null,
-    standing_run_id: input.source.kind === 'standing' ? sourceId : null,
-    source_action_ordinal: ordinal,
-    ...identity,
-    action_correlation_key: digest(
-      'external-action-correlation/v1',
-      ownerId,
-      action.kind,
-      namespace,
-      businessIdentity,
-    ),
-    target_connection_id: input.target_connection_id.toLowerCase(),
-    target_grant_revision: input.target_grant_revision.toLowerCase(),
-    target_purpose:
-      action.kind === 'email_send'
-        ? 'email_send'
-        : action.kind === 'feishu_calendar_upsert'
-          ? 'calendar_write'
-          : 'document_write',
-    action_kind: action.kind,
-    created_at: createdAt,
-    expires_at: input.expires_at,
-    replaces_approval_id: null,
-  } as const;
-  const frozen: FrozenFields = { ...row, ...freezePresentation(row, action) };
-  const pending: ExternalActionRow = {
-    ...frozen,
-    state: 'pending',
-    effect_state: 'not_started',
-    permit_id: null,
-    permitted_at: null,
-    executor_instance_id: null,
-    executor_process_identity: null,
-    dispatch_ended_at: null,
-    dispatch_end_reason: null,
-    dispatch_end_evidence: null,
-    upstream_receipt_id: null,
-    upstream_receipt: null,
-    effect_updated_at: null,
-    blocked_by_approval_id: null,
-    blocked_reason: null,
-  };
-  if (!(await lockAuthority(client, config, pending, 'execution')))
+  const proposal = await buildPendingProposal(client, config, ownerId, input, createdAt);
+  if (!(await lockAuthority(client, config, proposal.pending, 'execution')))
     throw stateConflict('External write capability unavailable.');
-  // Recover immutable document anchor baseline AFTER owner + authority locks,
-  // BEFORE locking candidate approval rows, so rev 10 & rev 11 never split keys.
-  let finalFrozen = frozen;
-  let finalPending = pending;
-  if (action.kind === 'feishu_doc_write') {
-    const recovered = await recoverDocumentCorrelationBaseline(client, ownerId, action.document_id);
-    if (recovered.kind === 'ambiguous') {
-      throw stateConflict('The related action requires review.', {
-        approval_kind: 'external_action',
-        approval_id: recovered.approval_id,
-        action_correlation_key: recovered.action_correlation_key,
-        reason: recovered.reason,
-      });
-    }
-    if (
-      recovered.kind === 'anchor' &&
-      recovered.action_correlation_key !== pending.action_correlation_key
-    ) {
-      const anchoredRow = {
-        ...row,
-        correlation_basis: recovered.correlation_basis,
-        action_correlation_key: recovered.action_correlation_key,
-      };
-      finalFrozen = { ...anchoredRow, ...freezePresentation(anchoredRow, action) };
-      finalPending = { ...pending, ...finalFrozen };
-    }
+  const ambiguous = await applyDocumentAnchorBaseline(client, ownerId, proposal);
+  if (ambiguous) {
+    throw stateConflict('The related action requires review.', {
+      approval_kind: 'external_action',
+      ...ambiguous,
+    });
   }
-  await lockCandidates(client, ownerId, finalPending.action_correlation_key);
-  const blocker = await correlationBlocker(client, finalPending);
+  await lockCandidates(client, ownerId, proposal.pending.action_correlation_key);
+  const blocker = await correlationBlocker(client, proposal.pending);
   if (blocker)
     throw stateConflict('The related action requires review.', {
       approval_kind: 'external_action',
       ...blocker,
     });
-  await insertApproval(client, finalFrozen);
-  await recordSecurityAuditEvent(client, {
-    ownerId,
-    eventType: 'external_action.approval',
-    outcome: 'succeeded',
-    resourceType: 'external_action_approval',
-    resourceId: finalFrozen.id,
-    metadata: { action: 'propose' },
-  });
-  return { approval_kind: 'external_action', approval_id: finalFrozen.id };
+  await persistProposedApproval(client, ownerId, proposal.frozen);
+  return { approval_kind: 'external_action', approval_id: proposal.frozen.id };
 }
 
 export type BatchExternalActionItem =
@@ -306,17 +368,7 @@ export async function createExternalActionsBatch(
   const createdAt = await databaseNow(client);
 
   // Phase 1: Deterministic preflight & replay lookup (NO approval row locks yet).
-  interface PreparedProposal {
-    ordinal: number;
-    rowBase: Omit<
-      FrozenFields,
-      'frozen_action' | 'presentation_version' | 'presentation_hash' | 'seen_content'
-    >;
-    action: ExternalAction;
-    frozen: FrozenFields;
-    pending: ExternalActionRow;
-  }
-  const toCreate: PreparedProposal[] = [];
+  const toCreate: Array<PreparedProposal & { ordinal: number }> = [];
 
   for (const item of items) {
     if (item.kind === 'identity_blocked') {
@@ -351,71 +403,8 @@ export async function createExternalActionsBatch(
       });
       continue;
     }
-    if (!config.source || !config.targets?.[input.action.kind]) {
-      throw stateConflict('External write capability unavailable.');
-    }
-    if (!isCalendarActionSupportedForProposal(input.action)) {
-      throw validationError(
-        'Feishu Calendar v4 only permits event creation without participants or invitations.',
-      );
-    }
-    if (!(input.expires_at > createdAt)) throw approvalExpired();
-    const identity = await config.source.verifyCreation(client, ownerId, input);
-    if (
-      !identity.delegation_id ||
-      !identity.correlation_basis.namespace ||
-      !identity.correlation_basis.identity
-    ) {
-      throw validationError('Missing trusted delegation or business identity.');
-    }
-    const action = input.action;
-    const rowBase = {
-      id: randomUUID(),
-      owner_id: ownerId,
-      source_kind: 'standing' as const,
-      source_invocation_id: null,
-      standing_run_id: sourceId,
-      source_action_ordinal: ordinal,
-      ...identity,
-      action_correlation_key: digest(
-        'external-action-correlation/v1',
-        ownerId,
-        action.kind,
-        identity.correlation_basis.namespace,
-        identity.correlation_basis.identity,
-      ),
-      target_connection_id: input.target_connection_id.toLowerCase(),
-      target_grant_revision: input.target_grant_revision.toLowerCase(),
-      target_purpose:
-        action.kind === 'email_send'
-          ? ('email_send' as const)
-          : action.kind === 'feishu_calendar_upsert'
-            ? ('calendar_write' as const)
-            : ('document_write' as const),
-      action_kind: action.kind,
-      created_at: createdAt,
-      expires_at: input.expires_at,
-      replaces_approval_id: null,
-    };
-    const frozen: FrozenFields = { ...rowBase, ...freezePresentation(rowBase, action) };
-    const pending: ExternalActionRow = {
-      ...frozen,
-      state: 'pending',
-      effect_state: 'not_started',
-      permit_id: null,
-      permitted_at: null,
-      executor_instance_id: null,
-      executor_process_identity: null,
-      dispatch_ended_at: null,
-      dispatch_end_reason: null,
-      dispatch_end_evidence: null,
-      upstream_receipt_id: null,
-      upstream_receipt: null,
-      effect_updated_at: null,
-      blocked_by_approval_id: null,
-      blocked_reason: null,
-    };
-    toCreate.push({ ordinal, rowBase, action, frozen, pending });
+    const proposal = await buildPendingProposal(client, config, ownerId, input, createdAt);
+    toCreate.push({ ordinal, ...proposal });
   }
 
   if (toCreate.length === 0) {
@@ -441,29 +430,12 @@ export async function createExternalActionsBatch(
     { approval_id: string; action_correlation_key: string; reason: StandingActionBlockReason }
   >();
   for (const candidate of toCreate) {
-    if (candidate.action.kind !== 'feishu_doc_write') continue;
-    const recovered = await recoverDocumentCorrelationBaseline(
-      client,
-      ownerId,
-      candidate.action.document_id,
-    );
-    if (recovered.kind === 'ambiguous') {
+    const ambiguous = await applyDocumentAnchorBaseline(client, ownerId, candidate);
+    if (ambiguous) {
       ambiguousByOrdinal.set(candidate.ordinal, {
-        approval_id: recovered.approval_id,
-        action_correlation_key: recovered.action_correlation_key,
-        reason: recovered.reason as StandingActionBlockReason,
+        ...ambiguous,
+        reason: ambiguous.reason as StandingActionBlockReason,
       });
-    } else if (
-      recovered.kind === 'anchor' &&
-      recovered.action_correlation_key !== candidate.pending.action_correlation_key
-    ) {
-      const anchoredRow = {
-        ...candidate.rowBase,
-        correlation_basis: recovered.correlation_basis,
-        action_correlation_key: recovered.action_correlation_key,
-      };
-      candidate.frozen = { ...anchoredRow, ...freezePresentation(anchoredRow, candidate.action) };
-      candidate.pending = { ...candidate.pending, ...candidate.frozen };
     }
   }
 
@@ -515,15 +487,7 @@ export async function createExternalActionsBatch(
       });
       continue;
     }
-    await insertApproval(client, candidate.frozen);
-    await recordSecurityAuditEvent(client, {
-      ownerId,
-      eventType: 'external_action.approval',
-      outcome: 'succeeded',
-      resourceType: 'external_action_approval',
-      resourceId: candidate.frozen.id,
-      metadata: { action: 'propose' },
-    });
+    await persistProposedApproval(client, ownerId, candidate.frozen);
     seenInBatch.set(candidate.pending.action_correlation_key, candidate.frozen.id);
     created.push({
       ordinal: candidate.ordinal,
@@ -657,12 +621,11 @@ export async function decideExternalAction(
       [ownerId, body.idempotency_key],
     );
     if (!prior) return null;
-    if (
-      prior.request_hash !== requestHash ||
-      prior.action !== action ||
-      prior.target_approval_id !== id
-    )
-      throw stateConflict('Idempotency key was already used.');
+    assertDecisionReplayMatch(
+      prior,
+      { target_approval_id: id, action, request_hash: requestHash },
+      'Idempotency key was already used.',
+    );
     return receipt(prior, true);
   };
   const replay = await viewerTransaction(deps, normalizedViewer, lookupReplay);
@@ -738,11 +701,19 @@ export async function decideExternalAction(
         return null; // Commit the expiry before returning HTTP 410.
       }
       assertFrozenPresentation(row);
-      if (operation.body.presentation_hash !== row.presentation_hash) throw presentationMismatch();
-      if (operation.action === 'revise') {
-        if (operation.body.presentation_version !== row.presentation_version)
-          throw presentationMismatch();
-      } else if (operation.body.seen_content !== row.seen_content) throw presentationMismatch();
+      assertPresentationMatch({
+        expectedHash: row.presentation_hash,
+        submittedHash: operation.body.presentation_hash,
+        ...(operation.action === 'revise'
+          ? {
+              expectedVersion: row.presentation_version,
+              submittedVersion: operation.body.presentation_version,
+            }
+          : {
+              expectedSeenContent: row.seen_content,
+              submittedSeenContent: operation.body.seen_content,
+            }),
+      });
       if (needsAuthority) {
         if (!local || !online || !replacementLocal || (await correlationBlocker(client, row)))
           throw stateConflict('External action is no longer eligible.');

@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg';
 import type { DocumentApprovalActionResult } from '@along/contracts';
 import { presentationMismatch, stateConflict } from '../../../platform/errors.js';
 import { assertCurrentWorkspaceGrant } from '../../workspaces/public.js';
+import { assertDecisionReplayMatch, assertPresentationMatch } from '../shared/decision-gate.js';
 import { getDocumentApproval } from './document-query.js';
 import { buildDocumentPresentation, documentContentVersion } from './document-rules.js';
 
@@ -42,19 +43,22 @@ export async function decideDocumentApprovalWithinTransaction(
           : { reason: body.reason }),
     }),
   );
-  const previous = (
-    await client.query<DecisionRow>(
-      'SELECT target_approval_id,action,request_hash,decision FROM document_approval_decisions WHERE owner_id=$1 AND idempotency_key=$2',
-      [ownerId, body.idempotency_key],
-    )
-  ).rows[0];
+  const expectedReplay = {
+    target_approval_id: approvalId,
+    action,
+    request_hash: requestHash,
+  };
+  const replayConflict = 'document decision idempotency key is bound to a different request';
+  const readDecision = async () =>
+    (
+      await client.query<DecisionRow>(
+        'SELECT target_approval_id,action,request_hash,decision FROM document_approval_decisions WHERE owner_id=$1 AND idempotency_key=$2',
+        [ownerId, body.idempotency_key],
+      )
+    ).rows[0];
+  const previous = await readDecision();
   if (previous) {
-    if (
-      previous.target_approval_id !== approvalId ||
-      previous.action !== action ||
-      previous.request_hash !== requestHash
-    )
-      throw stateConflict('document decision idempotency key is bound to a different request');
+    assertDecisionReplayMatch(previous, expectedReplay, replayConflict);
     return outcome({ approval_id: approvalId, status: previous.decision, duplicate: true });
   }
   if (action === 'confirm') {
@@ -72,11 +76,15 @@ export async function decideDocumentApprovalWithinTransaction(
       row.preview.body !== frozen.preview.body ||
       row.preview.after !== row.exact_new_content ||
       documentContentVersion(row.exact_new_content) !== row.new_version ||
-      documentContentVersion(row.preview.before) !== row.base_version ||
-      body.presentation_hash !== row.presentation_hash ||
-      body.seen_content !== row.preview.body
+      documentContentVersion(row.preview.before) !== row.base_version
     )
       throw presentationMismatch();
+    assertPresentationMatch({
+      expectedHash: row.presentation_hash,
+      submittedHash: body.presentation_hash,
+      expectedSeenContent: row.preview.body,
+      submittedSeenContent: body.seen_content,
+    });
   }
   const decision = action === 'confirm' ? ('approved' as const) : ('rejected' as const);
   if (row.state !== 'pending' && row.state !== decision)
@@ -97,19 +105,8 @@ export async function decideDocumentApprovalWithinTransaction(
     [ownerId, body.idempotency_key, approvalId, action, requestHash, decision],
   );
   if (inserted.rowCount !== 1) {
-    const raced = (
-      await client.query<DecisionRow>(
-        'SELECT target_approval_id,action,request_hash,decision FROM document_approval_decisions WHERE owner_id=$1 AND idempotency_key=$2',
-        [ownerId, body.idempotency_key],
-      )
-    ).rows[0];
-    if (
-      !raced ||
-      raced.target_approval_id !== approvalId ||
-      raced.action !== action ||
-      raced.request_hash !== requestHash
-    )
-      throw stateConflict('document decision idempotency key is bound to a different request');
+    const raced = await readDecision();
+    assertDecisionReplayMatch(raced, expectedReplay, replayConflict);
     return outcome({ approval_id: approvalId, status: raced.decision, duplicate: true });
   }
   if (!duplicate)

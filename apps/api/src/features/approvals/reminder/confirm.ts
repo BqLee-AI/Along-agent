@@ -12,6 +12,7 @@ import {
   type ApplicationError,
 } from '../../../platform/errors.js';
 import { computePresentationHash, shortNoOf, validateSeenContent } from './presentation.js';
+import { assertPresentationMatch } from '../shared/decision-gate.js';
 import {
   findSuccessorId,
   getApprovalForUpdate,
@@ -154,9 +155,10 @@ export async function confirmApproval(
       // treat as mismatch rather than crashing.
       throw presentationMismatch() as ApplicationError;
     }
-    if (presentation_hash !== row.presentation_hash) {
-      throw presentationMismatch() as ApplicationError;
-    }
+    assertPresentationMatch({
+      expectedHash: row.presentation_hash,
+      submittedHash: presentation_hash,
+    });
     const ok = validateSeenContent({
       seenContent: seen_content,
       snapshot,
