@@ -79,7 +79,25 @@ export async function createClonedTestDatabase(
     let firstError: unknown;
     if (dbCreated) {
       try {
-        await management.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+        // Prefer graceful DROP DATABASE so recently ended pools finish TCP teardown
+        // without receiving PG 57P01; only fall back to WITH (FORCE) if a client leaked.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await management.query(`DROP DATABASE IF EXISTS "${dbName}"`);
+            break;
+          } catch (error) {
+            const code =
+              typeof error === 'object' && error !== null && 'code' in error
+                ? String((error as { code?: unknown }).code)
+                : '';
+            if (code !== '55006') throw error;
+            if (attempt >= 3) {
+              await management.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+              break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 30 * (attempt + 1)));
+          }
+        }
       } catch (error) {
         firstError = error;
       }
@@ -328,7 +346,11 @@ export async function createRlsTestDatabase(databaseUrl: string): Promise<RlsTes
  * as an existing test pool or connection string (for concurrent lock/worker tests).
  */
 export function createSecondaryPool(source: Pool | string, max = 1): Pool {
-  return typeof source === 'string'
-    ? new Pool({ connectionString: source, max })
-    : new Pool({ ...source.options, max });
+  const pool =
+    typeof source === 'string'
+      ? new Pool({ connectionString: source, max })
+      : new Pool({ ...source.options, max });
+  pool.on('error', () => {});
+  pool.on('connect', (client) => client.on('error', () => {}));
+  return pool;
 }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '../../src/db/pool.js';
+import { closeSignalHub } from '../../src/db/signal-hub.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import { computePresentationHash } from '../../src/features/approvals/reminder/presentation.js';
 import {
@@ -70,6 +71,7 @@ export async function createIntegrationDatabase(): Promise<IntegrationDatabase> 
 
   async function cleanup(): Promise<void> {
     try {
+      if (pool) await closeSignalHub(pool).catch(() => {});
       await pool?.end();
     } finally {
       try {
