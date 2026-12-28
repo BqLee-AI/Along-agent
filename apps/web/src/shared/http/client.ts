@@ -1,7 +1,7 @@
 import { EnvelopeSchema } from '@along/contracts';
 import { MeSchema } from '../session/identity';
 import { requireClientSession } from '../session/navigation';
-import type { JsonResult } from './eden';
+import { api, type JsonResult } from './eden';
 
 export class ApiReadError extends Error {
   constructor(
@@ -74,24 +74,88 @@ export async function parseApiData<T>(
   }
 }
 
-export async function postWithCsrf(
+export async function unwrapApiData<T>(result: Promise<T>): Promise<T> {
+  try {
+    return await result;
+  } catch (problem) {
+    if (problem instanceof ApiReadError) {
+      throw new Error(problem.publicMessage, { cause: problem });
+    }
+    throw problem;
+  }
+}
+
+export async function getEnvelope<T>(
   path: string,
-  body: object,
   signal?: AbortSignal,
-): Promise<unknown> {
+  options?: { onUnauthorized?: () => never },
+): Promise<T> {
+  const response = await fetch(path, { cache: 'no-store', signal });
+  if (response.status === 401 && options?.onUnauthorized) options.onUnauthorized();
+  return (await readEnvelope(response)) as T;
+}
+
+export async function sendEnvelope<T>(
+  path: string,
+  options: {
+    method: 'POST' | 'PUT' | 'DELETE' | 'PATCH';
+    csrf: string;
+    body?: object;
+    signal?: AbortSignal;
+    redirect?: RequestRedirect;
+    onUnauthorized?: () => never;
+  },
+): Promise<T> {
+  const response = await fetch(path, {
+    method: options.method,
+    signal: options.signal,
+    cache: 'no-store',
+    ...(options.redirect ? { redirect: options.redirect } : {}),
+    headers: {
+      'x-csrf-token': options.csrf,
+      ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
+    },
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+  });
+  if (response.status === 401 && options.onUnauthorized) options.onUnauthorized();
+  return (await readEnvelope(response)) as T;
+}
+
+export async function readCsrfToken(
+  signal?: AbortSignal,
+  missingMessage = '请先登录 Along。',
+): Promise<string> {
   const me = MeSchema.parse(
     await readEnvelope(await fetch('/api/v1/me', { signal, cache: 'no-store' })),
   );
   signal?.throwIfAborted();
-  if (!me.csrf_token) throw new Error('请先登录 Along。');
+  if (!me.csrf_token) throw new Error(missingMessage);
+  return me.csrf_token;
+}
 
-  return readEnvelope(
-    await fetch(path, {
-      method: 'POST',
-      signal,
-      cache: 'no-store',
-      headers: { 'content-type': 'application/json', 'x-csrf-token': me.csrf_token },
-      body: JSON.stringify(body),
-    }),
-  );
+/**
+ * Bind a mutating action to the exact owner displayed in the panel.
+ * Rejects if another tab signed out or switched Along accounts.
+ */
+export async function requireOwnerCsrf(
+  expectedOwnerId: string,
+  signal: AbortSignal | undefined,
+  onSessionChanged: (message: string) => Error,
+  mismatchMessage = 'Along 登录账号已切换，请刷新页面后重新操作。',
+): Promise<string> {
+  const result = await api.api.v1.me.get({ fetch: { signal } });
+  if (result.response.status === 401) throw onSessionChanged('请先登录 Along。');
+  const { user, csrf_token } = MeSchema.parse(await readEnvelope(result));
+  if (!csrf_token) throw onSessionChanged('请先登录 Along。');
+  if (user.id !== expectedOwnerId) throw onSessionChanged(mismatchMessage);
+  return csrf_token;
+}
+
+export async function postWithCsrf<T = unknown>(
+  path: string,
+  body: object,
+  signal?: AbortSignal,
+): Promise<T> {
+  const csrf = await readCsrfToken(signal);
+  return sendEnvelope<T>(path, { method: 'POST', csrf, body, signal });
 }

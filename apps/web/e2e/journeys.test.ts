@@ -648,7 +648,7 @@ describe('Web Playwright critical user journeys', () => {
     try {
       await page.goto(`${harness.info.webUrl}/connectors?app=mcp`);
       await signInViaLoginForm(page, harness.info, '/connectors');
-      await page.getByRole('heading', { name: 'MCP 服务' }).waitFor();
+      await page.getByRole('heading', { name: 'MCP 服务', exact: true }).waitFor();
       await page.getByRole('button', { name: '添加服务' }).click();
       const mcpDialog = page.getByRole('dialog');
       await mcpDialog.waitFor({ state: 'visible' });

@@ -1,88 +1,20 @@
-import { z } from 'zod';
-import { ApiReadError, readEnvelope } from '@/shared/http/client';
-import { api } from '@/shared/http/eden';
-import { MeSchema } from '@/shared/session/identity';
+import {
+  EmailWriteGrantViewSchema,
+  type EmailWriteGrantView,
+  type EmailWriteTlsMode,
+} from '@along/contracts';
+import { ApiReadError, getEnvelope, requireOwnerCsrf, sendEnvelope } from '@/shared/http/client';
+import type { ApiClient, EdenData } from '@/shared/http/eden';
 
 const base = '/api/v1/connectors/email';
 
-const tlsMode = z.enum(['imaps', 'starttls']);
-const smtpTlsMode = z.enum(['smtps', 'starttls']);
-const emailWriteGrantView = z.object({
-  connectionId: z.string().uuid(),
-  purpose: z.literal('email_send'),
-  senderAddress: z.string(),
-  smtpHost: z.string(),
-  smtpPort: z.number().int(),
-  tlsMode: smtpTlsMode,
-  hasCredential: z.boolean(),
-  status: z.enum(['connected', 'revoked']),
-  revision: z.string(),
-  writeGrantRevision: z.string(),
-  lastVerifiedAt: z.string().nullable(),
-  lastErrorCode: z.string().nullable(),
-  updatedAt: z.string(),
-});
-const folderView = z.object({
-  id: z.string(),
-  name: z.string(),
-  displayName: z.string(),
-});
-const discoveredFolder = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  delimiter: z.string().nullable(),
-  selectable: z.boolean(),
-});
-const connectionView = z.object({
-  id: z.string(),
-  providerKind: z.literal('imap'),
-  label: z.string(),
-  emailAddress: z.string(),
-  imapHost: z.string(),
-  imapPort: z.number().int(),
-  tlsMode,
-  hasCredential: z.boolean(),
-  folders: z.array(folderView),
-  lookbackDays: z.number().int(),
-  maxMessagesPerRead: z.number().int(),
-  status: z.enum(['connected', 'revoked']),
-  writeGrant: emailWriteGrantView.nullable().optional(),
-  revision: z.string(),
-  lastVerifiedAt: z.string().nullable(),
-  lastErrorCode: z.string().nullable(),
-  updatedAt: z.string(),
-});
-const listResponse = z.object({
-  ownerId: z.string().uuid(),
-  items: z.array(connectionView),
-});
-const probeResponse = z.object({
-  ok: z.literal(true),
-  folders: z.array(discoveredFolder),
-});
-const disableReadResponse = z.object({
-  disabled: z.literal(true),
-  id: z.string(),
-});
-const revokeWriteResponse = z.object({
-  revoked: z.literal(true),
-  connectionId: z.string(),
-});
-const smtpProbeResponse = z.object({
-  ok: z.literal(true),
-});
-const disconnectResponse = z.object({
-  disconnected: z.literal(true),
-  id: z.string(),
-});
-
-export type EmailTlsMode = z.infer<typeof tlsMode>;
-export type EmailWriteTlsMode = z.infer<typeof smtpTlsMode>;
-export type EmailWriteGrantView = z.infer<typeof emailWriteGrantView>;
-export type EmailFolderView = z.infer<typeof folderView>;
-export type EmailDiscoveredFolder = z.infer<typeof discoveredFolder>;
-export type EmailConnectionView = z.infer<typeof connectionView>;
-export type EmailConnectionList = z.infer<typeof listResponse>;
+type EmailRoutes = ApiClient['api']['v1']['connectors']['email'];
+export type EmailConnectionList = EdenData<EmailRoutes['get']>;
+export type EmailConnectionView = EmailConnectionList['items'][number];
+export type EmailTlsMode = EmailConnectionView['tlsMode'];
+export type EmailFolderView = EmailConnectionView['folders'][number];
+export type EmailDiscoveredFolder = EdenData<EmailRoutes['probe']['post']>['folders'][number];
+export type { EmailWriteTlsMode, EmailWriteGrantView };
 
 export type EmailProviderPresetId = 'qq' | '163' | 'gmail' | 'custom';
 
@@ -312,41 +244,31 @@ export function emailConnectorError(error: unknown, fallback: string): string {
   return fallback;
 }
 
-function requireSignedResponse(response: Response) {
-  if (response.status === 401) throw new EmailSessionChanged('请先登录 Along。');
+const onUnauthorized = (): never => {
+  throw new EmailSessionChanged('请先登录 Along。');
+};
+
+function csrfForOwner(ownerId: string, signal?: AbortSignal): Promise<string> {
+  return requireOwnerCsrf(ownerId, signal, (msg) => new EmailSessionChanged(msg));
 }
 
-async function csrfForOwner(ownerId: string, signal?: AbortSignal): Promise<string> {
-  const result = await api.api.v1.me.get({ fetch: { signal } });
-  requireSignedResponse(result.response);
-  const { user, csrf_token } = MeSchema.parse(await readEnvelope(result));
-  if (!csrf_token) throw new EmailSessionChanged('请先登录 Along。');
-  if (user.id !== ownerId)
-    throw new EmailSessionChanged('Along 登录账号已切换，请刷新页面后重新操作。');
-  return csrf_token;
-}
-
-async function postJson(path: string, body: object, csrf: string, signal?: AbortSignal) {
-  const response = await fetch(path, {
+function postJson<T>(path: string, body: object, csrf: string, signal?: AbortSignal) {
+  return sendEnvelope<T>(path, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
-    body: JSON.stringify(body),
-    cache: 'no-store',
-    redirect: 'error',
+    csrf,
+    body,
     signal,
+    redirect: 'error',
+    onUnauthorized,
   });
-  requireSignedResponse(response);
-  return readEnvelope(response);
 }
 
 export const emailConnectorApi = {
   csrfForOwner,
-  async list(signal?: AbortSignal): Promise<EmailConnectionList> {
-    const response = await fetch(base, { cache: 'no-store', signal });
-    requireSignedResponse(response);
-    return listResponse.parse(await readEnvelope(response));
+  list(signal?: AbortSignal): Promise<EmailConnectionList> {
+    return getEnvelope<EmailConnectionList>(base, signal, { onUnauthorized });
   },
-  async probeCredentials(
+  probeCredentials(
     input: {
       emailAddress: string;
       imapHost: string;
@@ -357,16 +279,22 @@ export const emailConnectorApi = {
     csrf: string,
     signal?: AbortSignal,
   ) {
-    return probeResponse.parse(
-      await postJson(`${base}/probe`, { mode: 'credentials', ...input }, csrf, signal),
+    return postJson<{ ok: true; folders: EmailDiscoveredFolder[] }>(
+      `${base}/probe`,
+      { mode: 'credentials', ...input },
+      csrf,
+      signal,
     );
   },
-  async probeSaved(connectionId: string, revision: string, csrf: string, signal?: AbortSignal) {
-    return probeResponse.parse(
-      await postJson(`${base}/probe`, { mode: 'saved', connectionId, revision }, csrf, signal),
+  probeSaved(connectionId: string, revision: string, csrf: string, signal?: AbortSignal) {
+    return postJson<{ ok: true; folders: EmailDiscoveredFolder[] }>(
+      `${base}/probe`,
+      { mode: 'saved', connectionId, revision },
+      csrf,
+      signal,
     );
   },
-  async create(
+  create(
     input: {
       label?: string;
       emailAddress: string;
@@ -381,9 +309,9 @@ export const emailConnectorApi = {
     csrf: string,
     signal?: AbortSignal,
   ) {
-    return connectionView.parse(await postJson(base, input, csrf, signal));
+    return postJson<EmailConnectionView>(base, input, csrf, signal);
   },
-  async update(
+  update(
     id: string,
     input: {
       revision: string;
@@ -400,16 +328,22 @@ export const emailConnectorApi = {
     csrf: string,
     signal?: AbortSignal,
   ) {
-    return connectionView.parse(
-      await postJson(`${base}/${encodeURIComponent(id)}/update`, input, csrf, signal),
+    return postJson<EmailConnectionView>(
+      `${base}/${encodeURIComponent(id)}/update`,
+      input,
+      csrf,
+      signal,
     );
   },
-  async disableRead(id: string, revision: string, csrf: string, signal?: AbortSignal) {
-    return disableReadResponse.parse(
-      await postJson(`${base}/${encodeURIComponent(id)}/disable-read`, { revision }, csrf, signal),
+  disableRead(id: string, revision: string, csrf: string, signal?: AbortSignal) {
+    return postJson<{ disabled: true; id: string }>(
+      `${base}/${encodeURIComponent(id)}/disable-read`,
+      { revision },
+      csrf,
+      signal,
     );
   },
-  async probeWriteCredentials(
+  probeWriteCredentials(
     id: string,
     input: {
       senderAddress: string;
@@ -421,23 +355,19 @@ export const emailConnectorApi = {
     csrf: string,
     signal?: AbortSignal,
   ) {
-    return smtpProbeResponse.parse(
-      await postJson(
-        `${base}/${encodeURIComponent(id)}/write/probe`,
-        { mode: 'credentials', ...input },
-        csrf,
-        signal,
-      ),
+    return postJson<{ ok: true }>(
+      `${base}/${encodeURIComponent(id)}/write/probe`,
+      { mode: 'credentials', ...input },
+      csrf,
+      signal,
     );
   },
-  async probeWriteSaved(id: string, revision: string, csrf: string, signal?: AbortSignal) {
-    return smtpProbeResponse.parse(
-      await postJson(
-        `${base}/${encodeURIComponent(id)}/write/probe`,
-        { mode: 'saved', revision },
-        csrf,
-        signal,
-      ),
+  probeWriteSaved(id: string, revision: string, csrf: string, signal?: AbortSignal) {
+    return postJson<{ ok: true }>(
+      `${base}/${encodeURIComponent(id)}/write/probe`,
+      { mode: 'saved', revision },
+      csrf,
+      signal,
     );
   },
   async saveWrite(
@@ -453,18 +383,24 @@ export const emailConnectorApi = {
     csrf: string,
     signal?: AbortSignal,
   ) {
-    return emailWriteGrantView.parse(
+    return EmailWriteGrantViewSchema.parse(
       await postJson(`${base}/${encodeURIComponent(id)}/write`, input, csrf, signal),
     );
   },
-  async revokeWrite(id: string, revision: string, csrf: string, signal?: AbortSignal) {
-    return revokeWriteResponse.parse(
-      await postJson(`${base}/${encodeURIComponent(id)}/write/revoke`, { revision }, csrf, signal),
+  revokeWrite(id: string, revision: string, csrf: string, signal?: AbortSignal) {
+    return postJson<{ revoked: true; connectionId: string }>(
+      `${base}/${encodeURIComponent(id)}/write/revoke`,
+      { revision },
+      csrf,
+      signal,
     );
   },
-  async disconnect(id: string, revision: string, csrf: string, signal?: AbortSignal) {
-    return disconnectResponse.parse(
-      await postJson(`${base}/${encodeURIComponent(id)}/disconnect`, { revision }, csrf, signal),
+  disconnect(id: string, revision: string, csrf: string, signal?: AbortSignal) {
+    return postJson<{ disconnected: true; id: string }>(
+      `${base}/${encodeURIComponent(id)}/disconnect`,
+      { revision },
+      csrf,
+      signal,
     );
   },
 };
