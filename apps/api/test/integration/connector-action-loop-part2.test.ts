@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
+import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { Client, type PoolClient } from 'pg';
 import type { ExternalAction } from '@along/contracts';
@@ -711,6 +712,10 @@ test('0096 standing_task_action_blocks enforces least-privilege roles, RLS, appe
   let workerClient: Client | undefined;
   const errors: unknown[] = [];
   try {
+    // Ensure cluster roles & least-privilege grants exist when this test runs standalone (`api-tests` CI).
+    await admin.query(
+      await readFile(new URL('../../../../infra/db/init-roles.sql', import.meta.url), 'utf8'),
+    );
     await admin.query(`CREATE ROLE ${appRole} LOGIN PASSWORD 'pw' IN ROLE along_app`);
     await admin.query(`CREATE ROLE ${workerRole} LOGIN PASSWORD 'pw' IN ROLE along_worker`);
     const urlFor = (role: string) => {
@@ -2079,7 +2084,11 @@ test('P1-6 & P2-02 #13: standing worker isolates standalone email, rolls back on
           approvalLocks = Number(
             (
               await db.pool.query<{ n: string }>(
-                `SELECT count(*)::text AS n FROM pg_locks l JOIN pg_class c ON c.oid=l.relation WHERE c.relname='external_action_approvals' AND l.mode IN ('RowShareLock','RowExclusiveLock','ForUpdate','ShareLock','ExclusiveLock')`,
+                `SELECT count(*)::text AS n FROM pg_locks l
+                  JOIN pg_class c ON c.oid = l.relation
+                 WHERE l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                   AND c.relname = 'external_action_approvals'
+                   AND l.mode IN ('RowShareLock','RowExclusiveLock','ForUpdate','ShareLock','ExclusiveLock')`,
               )
             ).rows[0]?.n ?? 0,
           );
