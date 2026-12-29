@@ -95,7 +95,9 @@ export async function saveDraft(
       )
     : null;
   await client.query(
-    'INSERT INTO standing_task_drafts(owner_id,run_id,content,digest,authority,proof,object_id) VALUES($1,$2,$3,$4,$5,$6,$7)',
+    `UPDATE standing_task_runs
+     SET draft_content=$3,draft_digest=$4,draft_authority=$5,draft_proof=$6,draft_object_id=$7
+     WHERE owner_id=$1 AND id=$2`,
     [
       task.owner_id,
       run.id,
@@ -131,7 +133,9 @@ export async function saveDraft(
     return;
   }
   await client.query(
-    'INSERT INTO standing_task_deliveries(owner_id,run_id,channel,due_at,recorded_at) VALUES($1,$2,$3,$4,$5)',
+    `UPDATE standing_task_runs
+     SET delivery_channel=$3,delivery_status='pending',delivery_due_at=$4,delivery_recorded_at=$5
+     WHERE owner_id=$1 AND id=$2`,
     [task.owner_id, run.id, task.definition.delivery, dueAt, now],
   );
 }
@@ -167,10 +171,9 @@ async function loadWechatContext(
   const {
     rows: [row],
   } = await client.query<Run & { authority: AuthoritySnapshot; proof: AuthorityProof }>(
-    `SELECT r.*, d.authority, d.proof
+    `SELECT r.*, r.draft_authority AS authority, r.draft_proof AS proof
        FROM standing_task_runs r
-       JOIN standing_task_drafts d ON (d.owner_id, d.run_id) = (r.owner_id, r.id)
-      WHERE r.owner_id = $1 AND r.id = $2`,
+      WHERE r.owner_id = $1 AND r.id = $2 AND r.draft_digest IS NOT NULL`,
     [ownerId, runId],
   );
   if (!row) return null;
@@ -326,8 +329,9 @@ async function deliverLocal(deps: DeliveryDeps, item: Candidate) {
       const now = await withOwnerRead(pool, owner, clock);
       await withOwnerTransaction(pool, owner, (client) =>
         client.query(
-          `UPDATE standing_task_deliveries SET retry_at=$3
-           WHERE owner_id=$1 AND run_id=$2 AND status='pending' AND coalesce(retry_at,due_at)<=$4`,
+          `UPDATE standing_task_runs SET delivery_retry_at=$3
+           WHERE owner_id=$1 AND id=$2 AND delivery_status='pending'
+             AND coalesce(delivery_retry_at,delivery_due_at)<=$4`,
           [...keys, new Date(now.getTime() + 90_000), now],
         ),
       );
@@ -347,8 +351,9 @@ async function deliverLocal(deps: DeliveryDeps, item: Candidate) {
     }
     const now = await clock(client);
     const claim = await client.query(
-      `SELECT 1 FROM standing_task_deliveries WHERE owner_id=$1 AND run_id=$2
-       AND channel IN ('conversation','brief') AND status='pending' AND coalesce(retry_at,due_at)<=$3
+      `SELECT 1 FROM standing_task_runs WHERE owner_id=$1 AND id=$2
+       AND delivery_channel IN ('conversation','brief') AND delivery_status='pending'
+       AND coalesce(delivery_retry_at,delivery_due_at)<=$3
        FOR UPDATE SKIP LOCKED`,
       [...keys, now],
     );
@@ -356,7 +361,7 @@ async function deliverLocal(deps: DeliveryDeps, item: Candidate) {
     if (!claim.rowCount) return;
     if (blocked) {
       await client.query(
-        `UPDATE standing_task_deliveries SET status='skipped',reason=$3,recorded_at=$4 WHERE owner_id=$1 AND run_id=$2`,
+        `UPDATE standing_task_runs SET delivery_status='skipped',delivery_reason=$3,delivery_recorded_at=$4 WHERE owner_id=$1 AND id=$2`,
         [...keys, blocked, now],
       );
       return;
@@ -365,7 +370,7 @@ async function deliverLocal(deps: DeliveryDeps, item: Candidate) {
     const conversation =
       item.channel === 'conversation' ? await recordStandingConversation(client, task, item) : null;
     await client.query(
-      `UPDATE standing_task_deliveries SET status='recorded',conversation_id=$3,recorded_at=$4 WHERE owner_id=$1 AND run_id=$2`,
+      `UPDATE standing_task_runs SET delivery_status='recorded',delivery_conversation_id=$3,delivery_recorded_at=$4 WHERE owner_id=$1 AND id=$2`,
       [...keys, conversation, now],
     );
   });
@@ -377,13 +382,15 @@ export async function runStandingDeliveryTick(deps: DeliveryDeps) {
   const now = await withSystemClient(pool, clock);
   const { rows } = await withSystemClient(pool, (client) =>
     client.query<Candidate>(
-      `SELECT r.*,d.authority,d.proof,q.channel,q.due_at FROM standing_task_deliveries q
-       JOIN standing_task_drafts d USING(owner_id,run_id)
-       JOIN standing_task_runs r ON (r.owner_id,r.id)=(d.owner_id,d.run_id)
-       WHERE q.channel IN ('conversation','brief')
-         AND q.status='pending' AND coalesce(q.retry_at,q.due_at)<=$1
-       ORDER BY ${ownerRankSql('q.owner_id', 'coalesce(q.retry_at,q.due_at),q.run_id')},
-                coalesce(q.retry_at,q.due_at),q.run_id LIMIT 16`,
+      `SELECT r.*,r.draft_authority AS authority,r.draft_proof AS proof,
+              r.delivery_channel AS channel,r.delivery_due_at AS due_at
+       FROM standing_task_runs r
+       WHERE r.draft_digest IS NOT NULL
+         AND r.delivery_channel IN ('conversation','brief')
+         AND r.delivery_status='pending'
+         AND coalesce(r.delivery_retry_at,r.delivery_due_at)<=$1
+       ORDER BY ${ownerRankSql('r.owner_id', 'coalesce(r.delivery_retry_at,r.delivery_due_at),r.id')},
+                coalesce(r.delivery_retry_at,r.delivery_due_at),r.id LIMIT 16`,
       [now],
     ),
   );
@@ -423,11 +430,16 @@ export async function canReadDraft(deps: DraftDeps, actor: Actor, draft: DraftKe
 export async function downloadDraft(deps: DraftDeps, actor: Actor, taskId: string, runId: string) {
   const { pool, authority } = deps;
   const key = [actor.ownerId, taskId, runId];
-  const sql = `FROM standing_task_drafts d JOIN standing_task_runs r ON (r.owner_id,r.id)=(d.owner_id,d.run_id)
-    WHERE r.owner_id=$1 AND r.standing_task_id=$2 AND r.id=$3`;
+  const sql = `FROM standing_task_runs r
+    WHERE r.owner_id=$1 AND r.standing_task_id=$2 AND r.id=$3 AND r.draft_digest IS NOT NULL`;
   const draft = await withOwnerTransaction(pool, actor.ownerId, async (client) => {
     await viewer(client, actor);
-    return (await client.query<DraftKey>(`SELECT d.authority,d.proof ${sql}`, key)).rows[0];
+    return (
+      await client.query<DraftKey>(
+        `SELECT r.draft_authority AS authority,r.draft_proof AS proof ${sql}`,
+        key,
+      )
+    ).rows[0];
   });
   if (!draft || !(await canReadDraft(deps, actor, draft))) throw notFound('私人草稿不可访问。');
   return withOwnerTransaction(pool, actor.ownerId, async (client) => {
@@ -436,7 +448,7 @@ export async function downloadDraft(deps: DraftDeps, actor: Actor, taskId: strin
     const {
       rows: [row],
     } = await client.query<{ content: Buffer | null; digest: Buffer; object_id: string | null }>(
-      `SELECT d.content,d.digest,d.object_id ${sql}`,
+      `SELECT r.draft_content AS content,r.draft_digest AS digest,r.draft_object_id AS object_id ${sql}`,
       key,
     );
     if (row?.object_id)

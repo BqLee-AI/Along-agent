@@ -68,6 +68,7 @@ type ProjectionRow = RunState & {
   conversationId: string | null;
   authority: AuthoritySnapshot | null;
   proof: AuthorityProof | null;
+  actionBlocks: StandingRunProjection['actionBlocks'] | null;
 } & (
     | { delivery: DeliveryState; dueAt: Date; deliveryRecordedAt: Date }
     | { delivery: null; dueAt: null; deliveryRecordedAt: null }
@@ -121,8 +122,8 @@ async function readRuns(
   evidence: boolean,
   focusRunId?: string,
 ) {
-  const runRecordedAt = 'COALESCE(z.recorded_at,h.started_at,r.created_at)';
-  const deliveryRecordedAt = 'COALESCE(cd.updated_at,q.recorded_at)';
+  const runRecordedAt = 'COALESCE(r.result_recorded_at,r.handoff_started_at,r.created_at)';
+  const deliveryRecordedAt = 'COALESCE(cd.updated_at,r.delivery_recorded_at)';
   const order = evidence
     ? `${focusRunId ? '(r.id=$4) DESC,' : ''}r.created_at DESC,r.id DESC`
     : // Keep recent delivery transitions even when the corresponding run is old.
@@ -131,15 +132,16 @@ async function readRuns(
   return (
     await client.query<ProjectionRow>(
       `SELECT r.standing_task_id AS "taskId",r.id,r.trigger_kind AS trigger,r.slot_at AS "slotAt",
-       r.slot_display AS "slotDisplay",COALESCE(h.started_at,r.created_at) AS "startedAt",
+       r.slot_display AS "slotDisplay",COALESCE(r.handoff_started_at,r.created_at) AS "startedAt",
        ${runRecordedAt} AS "recordedAt",
-       COALESCE(z.status,CASE WHEN h.run_id IS NULL THEN 'queued' ELSE 'running' END) AS status,z.reason,
+       COALESCE(r.result_status,CASE WHEN r.handoff_started_at IS NULL THEN 'queued' ELSE 'running' END) AS status,
+       r.result_reason AS reason,
        CASE
          WHEN cd.id IS NOT NULL THEN jsonb_build_object(
            'channel','wechat','status',cd.status,'reason',cd.failure_code
          )
-         WHEN q.run_id IS NOT NULL THEN jsonb_build_object(
-           'channel',q.channel,'status',q.status,'reason',q.reason
+         WHEN r.delivery_channel IS NOT NULL THEN jsonb_build_object(
+           'channel',r.delivery_channel,'status',r.delivery_status,'reason',r.delivery_reason
          )
        END AS delivery,
        CASE
@@ -151,18 +153,15 @@ async function readRuns(
            END,
            cd.eligible_at
          )
-         ELSE q.due_at
+         ELSE r.delivery_due_at
        END AS "dueAt",
-       CASE WHEN cd.id IS NOT NULL THEN cd.permitted_at ELSE q.permitted_at END AS "permittedAt",
-       CASE WHEN cd.id IS NOT NULL THEN cd.updated_at ELSE q.recorded_at END AS "deliveryRecordedAt",
-       ${evidence ? 'CASE WHEN cd.id IS NOT NULL THEN NULL::uuid ELSE q.conversation_id END AS "conversationId",d.authority,d.proof' : 'NULL AS "conversationId",NULL AS authority,NULL AS proof'}
-     FROM standing_task_runs r LEFT JOIN standing_task_results z ON (z.owner_id,z.run_id)=(r.owner_id,r.id)
-     LEFT JOIN standing_task_handoffs h ON (h.owner_id,h.run_id)=(r.owner_id,r.id)
-     LEFT JOIN standing_task_deliveries q ON (q.owner_id,q.run_id)=(r.owner_id,r.id)
+       CASE WHEN cd.id IS NOT NULL THEN cd.permitted_at ELSE r.delivery_permitted_at END AS "permittedAt",
+       CASE WHEN cd.id IS NOT NULL THEN cd.updated_at ELSE r.delivery_recorded_at END AS "deliveryRecordedAt",
+       ${evidence ? 'CASE WHEN cd.id IS NOT NULL THEN NULL::uuid ELSE r.delivery_conversation_id END AS "conversationId",r.draft_authority AS authority,r.draft_proof AS proof,r.action_blocks AS "actionBlocks"' : 'NULL AS "conversationId",NULL AS authority,NULL AS proof,NULL AS "actionBlocks"'}
+     FROM standing_task_runs r
      LEFT JOIN channel_deliveries cd
        ON cd.owner_id=r.owner_id AND cd.channel_kind='wechat_ilink'
       AND cd.source_kind='standing' AND cd.source_id=r.id::text
-     ${evidence ? 'LEFT JOIN standing_task_drafts d ON (d.owner_id,d.run_id)=(r.owner_id,r.id)' : ''}
      WHERE r.owner_id=$1 AND ($2::uuid IS NULL OR r.standing_task_id=$2)
      ORDER BY ${order} LIMIT $3`,
       [owner, taskId, Math.min(100, Math.max(1, limit)), ...(focusRunId ? [focusRunId] : [])],
@@ -199,35 +198,12 @@ export async function listOwnerRuns(
       const runIds = runRows.map((r) => r.id);
       const blocks = new Map<string, NonNullable<StandingRunProjection['actionBlocks']>>();
       const proposals = new Map<string, NonNullable<StandingRunProjection['actionProposals']>>();
-      if (runIds.length > 0) {
-        const blockRes = await client.query<{
-          run_id: string;
-          source_action_ordinal: number;
-          action_kind: 'email_send' | 'feishu_calendar_upsert' | 'feishu_doc_write';
-          reason: string;
-          action_correlation_key: string | null;
-          blocked_by_approval_id: string | null;
-          recorded_at: Date;
-        }>(
-          `SELECT run_id, source_action_ordinal, action_kind, reason,
-                  action_correlation_key, blocked_by_approval_id, recorded_at
-           FROM standing_task_action_blocks
-           WHERE owner_id = $1 AND run_id = ANY($2::uuid[])
-           ORDER BY run_id, source_action_ordinal`,
-          [actor.ownerId, runIds],
-        );
-        for (const b of blockRes.rows) {
-          const list = blocks.get(b.run_id) ?? [];
-          list.push({
-            ordinal: b.source_action_ordinal,
-            action_kind: b.action_kind,
-            reason: b.reason,
-            action_correlation_key: b.action_correlation_key,
-            blocked_by_approval_id: b.blocked_by_approval_id,
-            recorded_at: b.recorded_at.toISOString(),
-          });
-          blocks.set(b.run_id, list);
+      for (const r of runRows) {
+        if (Array.isArray(r.actionBlocks) && r.actionBlocks.length > 0) {
+          blocks.set(r.id, r.actionBlocks);
         }
+      }
+      if (runIds.length > 0) {
         const propRows = await listStandingRunActionProposals(client, actor.ownerId, runIds);
         for (const p of propRows) {
           const list = proposals.get(p.standing_run_id) ?? [];
@@ -286,12 +262,13 @@ export async function listEveningDrafts(pool: Pool, authority: StandingAuthority
         authority: AuthoritySnapshot;
         proof: AuthorityProof;
       }>(
-        `SELECT t.id AS "taskId",r.id AS "runId",t.definition->>'title' AS title,q.recorded_at,d.authority,d.proof
-       FROM standing_task_deliveries q JOIN standing_task_drafts d USING(owner_id,run_id)
-       JOIN standing_task_runs r ON (r.owner_id,r.id)=(d.owner_id,d.run_id)
+        `SELECT t.id AS "taskId",r.id AS "runId",t.definition->>'title' AS title,
+                r.delivery_recorded_at AS recorded_at,r.draft_authority AS authority,r.draft_proof AS proof
+       FROM standing_task_runs r
        JOIN standing_tasks t ON (t.owner_id,t.id)=(r.owner_id,r.standing_task_id)
-       WHERE q.owner_id=$1 AND q.channel='brief' AND q.status='recorded'
-       ORDER BY q.recorded_at DESC,q.run_id DESC LIMIT 12`,
+       WHERE r.owner_id=$1 AND r.draft_digest IS NOT NULL
+         AND r.delivery_channel='brief' AND r.delivery_status='recorded'
+       ORDER BY r.delivery_recorded_at DESC,r.id DESC LIMIT 12`,
         [actor.ownerId],
       )
     ).rows;

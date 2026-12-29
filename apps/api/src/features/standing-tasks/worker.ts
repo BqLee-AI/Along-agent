@@ -150,8 +150,8 @@ async function handoff(deps: WorkerDeps, run: Run): Promise<Work | null> {
     const {
       rows: [state],
     } = await client.query<{ completed: boolean; lease_until: Date | null }>(
-      `SELECT EXISTS(SELECT FROM standing_task_results WHERE owner_id=$1 AND run_id=$2) AS completed,
-              (SELECT lease_until FROM standing_task_handoffs WHERE owner_id=$1 AND run_id=$2)`,
+      `SELECT (result_status IS NOT NULL) AS completed, handoff_lease_until AS lease_until
+       FROM standing_task_runs WHERE owner_id=$1 AND id=$2`,
       [owner, id],
     );
     if (state?.completed) return null;
@@ -176,15 +176,14 @@ async function handoff(deps: WorkerDeps, run: Run): Promise<Work | null> {
     // The owner fence serializes handoffs across workers. Let live work settle its
     // shared budget reservation before admitting another run for the same owner.
     const busy = await client.query(
-      `SELECT FROM standing_task_handoffs h WHERE h.owner_id=$1 AND h.lease_until>$2
-       AND NOT EXISTS (
-         SELECT FROM standing_task_results z WHERE (z.owner_id,z.run_id)=(h.owner_id,h.run_id)
-       ) LIMIT 1`,
+      `SELECT 1 FROM standing_task_runs
+       WHERE owner_id=$1 AND result_status IS NULL AND handoff_lease_until>$2 LIMIT 1`,
       [owner, now],
     );
     if (busy.rowCount) return null;
     await client.query(
-      'INSERT INTO standing_task_handoffs(owner_id,run_id,started_at,lease_until) VALUES($1,$2,$3,$4)',
+      `UPDATE standing_task_runs SET handoff_started_at=$3,handoff_lease_until=$4
+       WHERE owner_id=$1 AND id=$2`,
       [owner, id, now, new Date(now.getTime() + runtimeLeaseMs)],
     );
     return { run, task };
@@ -198,8 +197,8 @@ async function executionPermit(deps: WorkerDeps, client: PoolClient, work: Work)
   await requireBackground(client, task, active, deps.gate, run);
   const now = await deps.clock(client);
   const permitted = await client.query(
-    `SELECT FROM standing_task_handoffs h WHERE owner_id=$1 AND run_id=$2 AND lease_until>$3
-     AND NOT EXISTS(SELECT FROM standing_task_results r WHERE (r.owner_id,r.run_id)=(h.owner_id,h.run_id))`,
+    `SELECT 1 FROM standing_task_runs
+     WHERE owner_id=$1 AND id=$2 AND result_status IS NULL AND handoff_lease_until>$3`,
     [run.owner_id, run.id, now],
   );
   if (!permitted.rowCount) throw new StandingBlock('lease_expired');
@@ -583,9 +582,9 @@ async function execute(deps: WorkerDeps, work: Work) {
       const {
         rows: [previous],
       } = await client.query<{ basis: Buffer }>(
-        `SELECT z.basis FROM standing_task_results z JOIN standing_task_runs r ON (r.owner_id,r.id)=(z.owner_id,z.run_id)
-         WHERE r.owner_id=$1 AND r.standing_task_id=$2 AND r.revision=$3 AND z.basis IS NOT NULL
-          ORDER BY z.recorded_at DESC,r.id DESC LIMIT 1`,
+        `SELECT result_basis AS basis FROM standing_task_runs
+         WHERE owner_id=$1 AND standing_task_id=$2 AND revision=$3 AND result_basis IS NOT NULL
+         ORDER BY result_recorded_at DESC,id DESC LIMIT 1`,
         [owner, task.id, task.revision],
       );
       const deliver =
@@ -612,23 +611,18 @@ async function execute(deps: WorkerDeps, work: Work) {
       } else {
         await finishRun(client, run, 'silent', null, now, outcome.basis);
       }
-      for (const block of blockedItems) {
+      if (blockedItems.length > 0) {
+        const blocksJson = blockedItems.map((block) => ({
+          ordinal: block.ordinal,
+          action_kind: block.action_kind,
+          reason: block.reason,
+          action_correlation_key: block.action_correlation_key,
+          blocked_by_approval_id: block.blocked_by_approval_id,
+          recorded_at: now.toISOString(),
+        }));
         await client.query(
-          `INSERT INTO standing_task_action_blocks(
-             owner_id, run_id, source_action_ordinal, action_kind,
-             action_correlation_key, blocked_by_approval_id, reason, recorded_at
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [
-            owner,
-            run.id,
-            block.ordinal,
-            block.action_kind,
-            block.action_correlation_key,
-            block.blocked_by_approval_id,
-            block.reason,
-            now,
-          ],
+          `UPDATE standing_task_runs SET action_blocks=$3::jsonb WHERE owner_id=$1 AND id=$2`,
+          [owner, run.id, JSON.stringify(blocksJson)],
         );
       }
     });

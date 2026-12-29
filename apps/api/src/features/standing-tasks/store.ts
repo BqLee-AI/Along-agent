@@ -251,8 +251,9 @@ export async function finishRun(
   return Boolean(
     (
       await client.query(
-        `INSERT INTO standing_task_results(owner_id,run_id,status,reason,basis,recorded_at) VALUES($1,$2,$3,$4,$5,$6)
-     ON CONFLICT (owner_id,run_id) DO NOTHING`,
+        `UPDATE standing_task_runs
+         SET result_status=$3,result_reason=$4,result_basis=$5,result_recorded_at=$6
+         WHERE owner_id=$1 AND id=$2 AND result_status IS NULL`,
         [run.owner_id, run.id, status, reason, basis ?? null, now],
       )
     ).rowCount,
@@ -280,9 +281,8 @@ export async function pendingRuns(db: Pool, now: Date) {
         // Interleave owners before taking the bounded batch so a paused owner's
         // pending history cannot fill the entire queue ahead of a healthy owner.
         `SELECT r.* FROM standing_task_runs r
-         LEFT JOIN standing_task_handoffs h ON (h.owner_id,h.run_id)=(r.owner_id,r.id)
-         LEFT JOIN standing_task_results z ON (z.owner_id,z.run_id)=(r.owner_id,r.id)
-         WHERE z.run_id IS NULL AND (h.run_id IS NULL OR h.lease_until<=$1)
+         WHERE r.result_status IS NULL
+           AND (r.handoff_lease_until IS NULL OR r.handoff_lease_until<=$1)
          ORDER BY ${ownerRankSql('r.owner_id', 'r.created_at,r.id')},
                   r.created_at,r.id LIMIT 32`,
         [now],

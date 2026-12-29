@@ -301,15 +301,11 @@ import {
     expect((await service.get(actor, task.id)).next?.fireAt).toBe('2026-06-06T00:01:00Z');
     // A late delivery can surface an old run in Activity after its history page rolls forward.
     await db.pool.query(
-      `WITH added AS (
-         INSERT INTO standing_task_runs
-           (owner_id,standing_task_id,revision,generation,trigger_kind,slot_end,created_at)
-         SELECT owner_id,standing_task_id,revision,generation,'trial',$3,$3
-         FROM standing_task_runs CROSS JOIN generate_series(1,50)
-         WHERE owner_id=$1 AND id=$2 RETURNING owner_id,id
-       )
-       INSERT INTO standing_task_results(owner_id,run_id,status,reason,recorded_at)
-       SELECT owner_id,id,'missed','trial_expired',$3 FROM added`,
+      `INSERT INTO standing_task_runs
+         (owner_id,standing_task_id,revision,generation,trigger_kind,slot_end,created_at,result_status,result_reason,result_recorded_at)
+       SELECT owner_id,standing_task_id,revision,generation,'trial',$3,$3,'missed','trial_expired',$3
+       FROM standing_task_runs CROSS JOIN generate_series(1,50)
+       WHERE owner_id=$1 AND id=$2`,
       [actor.ownerId, trials[0], state.now],
     );
     const recent = await service.runs(actor, task.id);
@@ -363,7 +359,7 @@ import {
     const queued = (await service.runs(actor, task.id))[0]!;
     expect(queued.status).toBe('queued');
     await db.pool.query(
-      'INSERT INTO standing_task_handoffs(owner_id,run_id,started_at,lease_until) VALUES($1,$2,$3,$4)',
+      'UPDATE standing_task_runs SET handoff_started_at=$3,handoff_lease_until=$4 WHERE owner_id=$1 AND id=$2',
       [actor.ownerId, queued.id, state.now, new Date(state.now.getTime() + 180_000)],
     );
     await service.tick();
@@ -499,7 +495,7 @@ import {
       conversationId: null,
     });
     await expect(
-      db.pool.query('DELETE FROM standing_task_results WHERE owner_id=$1 AND run_id=$2', [
+      db.pool.query('DELETE FROM standing_task_runs WHERE owner_id=$1 AND id=$2', [
         actor.ownerId,
         id,
       ]),

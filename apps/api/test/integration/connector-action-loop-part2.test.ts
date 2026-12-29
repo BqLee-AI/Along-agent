@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
-import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { Client, type PoolClient } from 'pg';
 import type { ExternalAction } from '@along/contracts';
@@ -70,7 +69,7 @@ import {
   seedAdmittedSession,
   type IntegrationDatabase,
 } from './setup.js';
-import { fixtureAuthority, seedExternalActionSource } from '../helpers/external-action-fixture.js';
+import { fixtureAuthority } from '../helpers/external-action-fixture.js';
 
 const FROZEN_TIME = JSON.stringify({
   confirmedTimezone: 'UTC',
@@ -696,129 +695,6 @@ const docAction = (documentId: string, baseVersion: string, after: string): Exte
   before: 'old',
   after,
   visibility_effect: '仅协作者可见',
-});
-
-test('0096 standing_task_action_blocks enforces least-privilege roles, RLS, append-only, and nullable CHECKs', async () => {
-  const sessionA = await seedAdmittedSession(db.pool);
-  const sessionB = await seedAdmittedSession(db.pool);
-  const runA = await seedStandingRun(sessionA.userId);
-  const runB = await seedStandingRun(sessionB.userId);
-  const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
-  const appRole = `tmp_app_${suffix}`;
-  const workerRole = `tmp_wrk_${suffix}`;
-  const admin = new Client({ connectionString: db.connectionString });
-  await admin.connect();
-  let appClient: Client | undefined;
-  let workerClient: Client | undefined;
-  const errors: unknown[] = [];
-  try {
-    // Ensure cluster roles & least-privilege grants exist when this test runs standalone (`api-tests` CI).
-    await admin.query(
-      await readFile(new URL('../../../../infra/db/init-roles.sql', import.meta.url), 'utf8'),
-    );
-    await admin.query(`CREATE ROLE ${appRole} LOGIN PASSWORD 'pw' IN ROLE along_app`);
-    await admin.query(`CREATE ROLE ${workerRole} LOGIN PASSWORD 'pw' IN ROLE along_worker`);
-    const urlFor = (role: string) => {
-      const u = new URL(db.connectionString);
-      u.username = role;
-      u.password = 'pw';
-      return u.toString();
-    };
-    appClient = new Client({ connectionString: urlFor(appRole) });
-    workerClient = new Client({ connectionString: urlFor(workerRole) });
-    await appClient.connect();
-    await workerClient.connect();
-
-    const first = await seedExternalActionSource(db.pool, {
-      ownerId: sessionA.userId,
-      delegation: randomUUID(),
-      matter: randomUUID(),
-    });
-    const approval = await withOwnerTransaction(db.pool, sessionA.userId, (c) =>
-      createExternalAction(c, fixtureAuthority().config, sessionA.userId, first.input),
-    );
-    const corrKey = (
-      await withOwnerTransaction(db.pool, sessionA.userId, (c) =>
-        c.query<{ action_correlation_key: string }>(
-          'SELECT action_correlation_key FROM external_action_approvals WHERE owner_id=$1 AND id=$2',
-          [sessionA.userId, approval.approval_id],
-        ),
-      )
-    ).rows[0]!.action_correlation_key;
-
-    await expect(
-      workerClient.query(
-        `INSERT INTO standing_task_action_blocks(owner_id,run_id,source_action_ordinal,action_kind,action_correlation_key,blocked_by_approval_id,reason) VALUES($1,$2,0,'email_send',NULL,NULL,'missing_correlation_identity')`,
-        [sessionA.userId, runA.runId],
-      ),
-    ).rejects.toThrow(/row-level security/);
-
-    await workerClient.query('BEGIN');
-    await workerClient.query("SELECT set_config('app.current_owner_id', $1, true)", [
-      sessionA.userId,
-    ]);
-    await workerClient.query(
-      `INSERT INTO standing_task_action_blocks(owner_id,run_id,source_action_ordinal,action_kind,action_correlation_key,blocked_by_approval_id,reason) VALUES($1,$2,0,'email_send',NULL,NULL,'missing_correlation_identity')`,
-      [sessionA.userId, runA.runId],
-    );
-    await workerClient.query(
-      `INSERT INTO standing_task_action_blocks(owner_id,run_id,source_action_ordinal,action_kind,action_correlation_key,blocked_by_approval_id,reason) VALUES($1,$2,1,'email_send',$3,$4,'duplicate_in_batch')`,
-      [sessionA.userId, runA.runId, corrKey, approval.approval_id],
-    );
-    for (const bad of [
-      [
-        `INSERT INTO standing_task_action_blocks(owner_id,run_id,source_action_ordinal,action_kind,action_correlation_key,blocked_by_approval_id,reason) VALUES($1,$2,2,'email_send',$3,NULL,'missing_correlation_identity')`,
-        [sessionA.userId, runA.runId, corrKey],
-      ],
-      [
-        `INSERT INTO standing_task_action_blocks(owner_id,run_id,source_action_ordinal,action_kind,action_correlation_key,blocked_by_approval_id,reason) VALUES($1,$2,3,'email_send',NULL,NULL,'duplicate_in_batch')`,
-        [sessionA.userId, runA.runId],
-      ],
-      [
-        `UPDATE standing_task_action_blocks SET reason='ambiguous_correlation_identity' WHERE owner_id=$1 AND run_id=$2 AND source_action_ordinal=0`,
-        [sessionA.userId, runA.runId],
-      ],
-      [
-        `DELETE FROM standing_task_action_blocks WHERE owner_id=$1 AND run_id=$2 AND source_action_ordinal=0`,
-        [sessionA.userId, runA.runId],
-      ],
-    ] as const) {
-      await workerClient.query('SAVEPOINT sp');
-      await expect(workerClient.query(bad[0], [...bad[1]])).rejects.toThrow();
-      await workerClient.query('ROLLBACK TO SAVEPOINT sp');
-    }
-    await workerClient.query('COMMIT');
-
-    await appClient.query('BEGIN');
-    await appClient.query("SELECT set_config('app.current_owner_id', $1, true)", [sessionA.userId]);
-    expect(
-      (
-        await appClient.query(
-          'SELECT source_action_ordinal FROM standing_task_action_blocks ORDER BY 1',
-        )
-      ).rows,
-    ).toEqual([{ source_action_ordinal: 0 }, { source_action_ordinal: 1 }]);
-    await appClient.query("SELECT set_config('app.current_owner_id', $1, true)", [sessionB.userId]);
-    expect(
-      (await appClient.query('SELECT source_action_ordinal FROM standing_task_action_blocks')).rows,
-    ).toEqual([]);
-    await appClient.query('ROLLBACK');
-    await expect(
-      appClient.query(
-        `INSERT INTO standing_task_action_blocks(owner_id,run_id,source_action_ordinal,action_kind,action_correlation_key,blocked_by_approval_id,reason) VALUES($1,$2,0,'email_send',NULL,NULL,'missing_correlation_identity')`,
-        [sessionB.userId, runB.runId],
-      ),
-    ).rejects.toThrow();
-  } catch (err) {
-    errors.push(err);
-  } finally {
-    for (const c of [appClient, workerClient]) if (c) await c.end().catch((e) => errors.push(e));
-    for (const role of [appRole, workerRole])
-      await admin.query(`DROP ROLE IF EXISTS ${role}`).catch((e) => errors.push(e));
-    await admin.end().catch((e) => errors.push(e));
-  }
-  if (errors.length === 1) throw errors[0];
-  if (errors.length > 1) throw new AggregateError(errors, 'role cleanup failed');
 });
 
 test('P0-01: real Runtime entrypoints acquire lockOwner before Bot/email locks (4-way barrier, zero deadlocks)', async () => {
@@ -1909,42 +1785,43 @@ test('P2-02: standing worker persists draft + duplicate_in_batch + missing_corre
     ),
   });
   expect(capturedPrompt).toContain('action_proposal_policy');
-  const persisted = await withOwnerTransaction(db.pool, session.userId, async (c) => ({
-    result: (
-      await c.query<{ status: string }>(
-        'SELECT status FROM standing_task_results WHERE owner_id=$1 AND run_id=$2',
-        [session.userId, runId],
-      )
-    ).rows,
-    approvals: (
-      await c.query<{ id: string; frozen_action: { sender: string } }>(
-        `SELECT id, frozen_action FROM external_action_approvals WHERE owner_id=$1 AND source_kind='standing' AND standing_run_id=$2`,
-        [session.userId, runId],
-      )
-    ).rows,
-    blocks: (
+  const persisted = await withOwnerTransaction(db.pool, session.userId, async (c) => {
+    const runRow = (
       await c.query<{
-        source_action_ordinal: number;
-        reason: string;
-        blocked_by_approval_id: string | null;
-        action_correlation_key: string | null;
+        status: string | null;
+        action_blocks: Array<{
+          ordinal: number;
+          reason: string;
+          blocked_by_approval_id: string | null;
+          action_correlation_key: string | null;
+        }>;
       }>(
-        `SELECT source_action_ordinal, reason, blocked_by_approval_id, action_correlation_key FROM standing_task_action_blocks WHERE owner_id=$1 AND run_id=$2 ORDER BY source_action_ordinal`,
+        'SELECT result_status AS status, action_blocks FROM standing_task_runs WHERE owner_id=$1 AND id=$2',
         [session.userId, runId],
       )
-    ).rows,
-  }));
+    ).rows[0];
+    return {
+      result: runRow?.status ? [{ status: runRow.status }] : [],
+      approvals: (
+        await c.query<{ id: string; frozen_action: { sender: string } }>(
+          `SELECT id, frozen_action FROM external_action_approvals WHERE owner_id=$1 AND source_kind='standing' AND standing_run_id=$2`,
+          [session.userId, runId],
+        )
+      ).rows,
+      blocks: runRow?.action_blocks ?? [],
+    };
+  });
   expect(persisted.result[0]?.status).toBe('draft');
   expect(persisted.approvals).toHaveLength(1);
   expect(persisted.approvals[0]!.frozen_action.sender).toBe('sender@example.com');
   expect(persisted.blocks).toMatchObject([
     {
-      source_action_ordinal: 1,
+      ordinal: 1,
       reason: 'duplicate_in_batch',
       blocked_by_approval_id: persisted.approvals[0]!.id,
     },
     {
-      source_action_ordinal: 2,
+      ordinal: 2,
       reason: 'missing_correlation_identity',
       blocked_by_approval_id: null,
       action_correlation_key: null,
@@ -2010,7 +1887,7 @@ test('P1-6 & P2-02 #13: standing worker isolates standalone email, rolls back on
   const fnName = `tmp_fail_block_${randomUUID().replaceAll('-', '').slice(0, 8)}`;
   try {
     await db.pool.query(
-      `CREATE FUNCTION ${fnName}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected mid-batch block failure'; END; $$; CREATE TRIGGER ${fnName}_trg BEFORE INSERT ON standing_task_action_blocks FOR EACH ROW EXECUTE FUNCTION ${fnName}();`,
+      `CREATE FUNCTION ${fnName}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected mid-batch block failure'; END; $$; CREATE TRIGGER ${fnName}_trg BEFORE UPDATE OF action_blocks ON standing_task_runs FOR EACH ROW WHEN (jsonb_array_length(NEW.action_blocks) > 0) EXECUTE FUNCTION ${fnName}();`,
     );
     const warnings: unknown[] = [];
     const origWarn = console.warn;
@@ -2020,33 +1897,35 @@ test('P1-6 & P2-02 #13: standing worker isolates standalone email, rolls back on
     } finally {
       console.warn = origWarn;
     }
-    const rolled = await withOwnerTransaction(db.pool, session.userId, async (c) => ({
-      drafts: (
-        await c.query<{ status: string; reason: string | null }>(
-          `SELECT status, reason FROM standing_task_results WHERE owner_id=$1 AND run_id=$2`,
+    const rolled = await withOwnerTransaction(db.pool, session.userId, async (c) => {
+      const runRow = (
+        await c.query<{
+          status: string | null;
+          reason: string | null;
+          action_blocks: Array<{ reason: string }>;
+        }>(
+          `SELECT result_status AS status, result_reason AS reason, action_blocks FROM standing_task_runs WHERE owner_id=$1 AND id=$2`,
           [session.userId, runId],
         )
-      ).rows,
-      approvals: (
-        await c.query(
-          `SELECT id FROM external_action_approvals WHERE owner_id=$1 AND source_kind='standing' AND standing_run_id=$2`,
-          [session.userId, runId],
-        )
-      ).rows,
-      blocks: (
-        await c.query(
-          `SELECT reason FROM standing_task_action_blocks WHERE owner_id=$1 AND run_id=$2`,
-          [session.userId, runId],
-        )
-      ).rows,
-    }));
+      ).rows[0];
+      return {
+        drafts: runRow?.status ? [{ status: runRow.status, reason: runRow.reason }] : [],
+        approvals: (
+          await c.query(
+            `SELECT id FROM external_action_approvals WHERE owner_id=$1 AND source_kind='standing' AND standing_run_id=$2`,
+            [session.userId, runId],
+          )
+        ).rows,
+        blocks: runRow?.action_blocks ?? [],
+      };
+    });
     expect(rolled.drafts[0]).toMatchObject({ status: 'failed', reason: 'accept_result_failed' });
     expect(JSON.stringify(warnings)).toContain('accept_result');
     expect(rolled.approvals).toHaveLength(0);
     expect(rolled.blocks).toHaveLength(0);
 
     await db.pool.query(
-      `DROP TRIGGER ${fnName}_trg ON standing_task_action_blocks; DROP FUNCTION ${fnName}();`,
+      `DROP TRIGGER ${fnName}_trg ON standing_task_runs; DROP FUNCTION ${fnName}();`,
     );
     const runId2 = randomUUID();
     await withOwnerTransaction(db.pool, session.userId, (c) =>
@@ -2106,35 +1985,34 @@ test('P1-6 & P2-02 #13: standing worker isolates standalone email, rolls back on
       await tickPromise?.catch(() => {});
       await holder.end().catch(() => {});
     }
-    const iso = await withOwnerTransaction(db.pool, session.userId, async (c) => ({
-      results: (
-        await c.query<{ status: string }>(
-          `SELECT status FROM standing_task_results WHERE owner_id=$1 AND run_id=$2`,
+    const iso = await withOwnerTransaction(db.pool, session.userId, async (c) => {
+      const runRow = (
+        await c.query<{
+          status: string | null;
+          action_blocks: Array<{ ordinal: number; reason: string }>;
+        }>(
+          `SELECT result_status AS status, action_blocks FROM standing_task_runs WHERE owner_id=$1 AND id=$2`,
           [session.userId, runId2],
         )
-      ).rows,
-      approvals: (
-        await c.query(
-          `SELECT id FROM external_action_approvals WHERE owner_id=$1 AND source_kind='standing' AND standing_run_id=$2`,
-          [session.userId, runId2],
-        )
-      ).rows,
-      blocks: (
-        await c.query<{ source_action_ordinal: number; reason: string }>(
-          `SELECT source_action_ordinal, reason FROM standing_task_action_blocks WHERE owner_id=$1 AND run_id=$2 ORDER BY source_action_ordinal`,
-          [session.userId, runId2],
-        )
-      ).rows,
-    }));
+      ).rows[0];
+      return {
+        results: runRow?.status ? [{ status: runRow.status }] : [],
+        approvals: (
+          await c.query(
+            `SELECT id FROM external_action_approvals WHERE owner_id=$1 AND source_kind='standing' AND standing_run_id=$2`,
+            [session.userId, runId2],
+          )
+        ).rows,
+        blocks: (runRow?.action_blocks ?? []).map(({ ordinal, reason }) => ({ ordinal, reason })),
+      };
+    });
     expect(iso.results[0]?.status).toBe('draft');
     expect(iso.approvals).toHaveLength(2);
-    expect(iso.blocks).toEqual([
-      { source_action_ordinal: 2, reason: 'ambiguous_correlation_identity' },
-    ]);
+    expect(iso.blocks).toEqual([{ ordinal: 2, reason: 'ambiguous_correlation_identity' }]);
   } finally {
     await db.pool
       .query(
-        `DROP TRIGGER IF EXISTS ${fnName}_trg ON standing_task_action_blocks; DROP FUNCTION IF EXISTS ${fnName}();`,
+        `DROP TRIGGER IF EXISTS ${fnName}_trg ON standing_task_runs; DROP FUNCTION IF EXISTS ${fnName}();`,
       )
       .catch(() => {});
   }
