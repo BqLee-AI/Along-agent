@@ -33,6 +33,19 @@ type Action =
 type Search = TencentDocsSearchPage & { query: string };
 type SpaceOption = TencentDocsSpace & { page: number };
 type SpaceList = { options: SpaceOption[]; nextPage: number | null };
+
+export interface TencentDocsOnboarding {
+  connection: TencentDocsOwnerStatus['connection'] | null;
+  pending: Action | null;
+  error: string;
+  spaces: SpaceList | null;
+  selectedSpace: SpaceOption | undefined;
+  setSpaceId(id: string): void;
+  loadStatus(): Promise<void>;
+  loadSpaces(token?: string, append?: boolean): void;
+  editToken(): void;
+  connect(): void;
+}
 type Draft = { title: string; markdown: string };
 type Source = { document: TencentDocument; text: string | null; draft: Draft | null };
 

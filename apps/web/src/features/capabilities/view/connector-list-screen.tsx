@@ -17,7 +17,6 @@ import { EmailProviderIcon } from './email-provider-icon';
 import { FeishuOnboardingDialog } from './feishu-onboarding-dialog';
 import { TencentDocsOnboardingDialog } from './tencent-docs-onboarding-dialog';
 import WorkspaceLink from '@/shell/view/workspace-link';
-import { queryKeys, useAppQuery, useAppQueryClient } from '@/shared/http/query-client';
 import { PageHeading } from '@/shared/ui/page';
 import { useOfficeLearningStatus } from '@/features/office-learning/viewmodel/use-office-learning-status';
 import {
@@ -27,9 +26,9 @@ import {
   type EmailProviderPreset,
   type EmailProviderPresetId,
 } from '../model/email-connector';
-import { tencentDocs, type TencentDocsConnection } from '../model/tencent-docs';
 import { useEmailConnector } from '../viewmodel/use-email-connector';
 import { useFeishuBotStatus } from '../viewmodel/use-feishu-bot-status';
+import { useTencentDocs } from '../viewmodel/use-tencent-docs';
 
 type DirectoryFilter = 'all' | 'email' | 'office';
 
@@ -44,19 +43,12 @@ export function ConnectorListScreen({
 }: {
   initialOpen?: 'feishu' | 'tencent-docs';
 } = {}) {
-  const queryClient = useAppQueryClient();
   const { status, error: officeError, refresh: refreshOffice } = useOfficeLearningStatus();
   const feishuBotVm = useFeishuBotStatus({ poll: false });
   const feishuBot = feishuBotVm.bot ?? null;
-  const tencentStatusQuery = useAppQuery(
-    {
-      queryKey: queryKeys.tencentDocsStatus,
-      queryFn: ({ signal }) => tencentDocs.status(signal),
-    },
-    queryClient,
-  );
-  const tencentConnection: TencentDocsConnection | null =
-    tencentStatusQuery.data?.connection ?? null;
+  // The dialog must use the same owner and revision that produced the list entry.
+  const tencentVm = useTencentDocs();
+  const tencentConnection = tencentVm.connection;
   const emailVm = useEmailConnector();
   const [filter, setFilter] = useState<DirectoryFilter>('all');
   const [dialogMounted, setDialogMounted] = useState(false);
@@ -399,8 +391,6 @@ export function ConnectorListScreen({
       {feishuDialogMounted && (
         <FeishuOnboardingDialog
           open={feishuDialogOpen}
-          personalConnected={personalConnected}
-          botConnected={feishuBotConnected}
           finalFocus={() => feishuTriggerRef.current ?? undefined}
           onOpenChange={(next) => {
             setFeishuDialogOpen(next);
@@ -411,7 +401,6 @@ export function ConnectorListScreen({
               feishuBotVm.refresh();
             }
           }}
-          onBotConnected={(bot) => feishuBotVm.setBot(bot)}
         />
       )}
 
@@ -420,9 +409,7 @@ export function ConnectorListScreen({
           open={tencentDialogOpen}
           finalFocus={() => tencentTriggerRef.current ?? undefined}
           onOpenChange={setTencentDialogOpen}
-          onConnected={(connection) => {
-            queryClient.setQueryData(queryKeys.tencentDocsStatus, { connection });
-          }}
+          vm={tencentVm}
         />
       )}
     </div>

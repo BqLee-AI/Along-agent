@@ -5,7 +5,7 @@ import { Window } from 'happy-dom';
 import { useTencentDocs } from '../src/features/capabilities/viewmodel/use-tencent-docs';
 import { isSettingsPath } from '../src/features/capabilities/model/capabilities';
 import { workspaceHref } from '../src/shell/model/navigation';
-import { createDomHarness } from './helpers/dom';
+import { clickButtonByText, createDomHarness } from './helpers/dom';
 import { errorEnvelope, meEnvelope, okEnvelope } from './helpers/envelopes';
 
 const endpoint = '/api/v1/office/tencent-docs';
@@ -97,7 +97,13 @@ describe('Tencent Docs connectors screen', () => {
   it('registers settings route, preserves conversation context, and opens onboarding dialog', async () => {
     browser = dom.installWindow(new Window({ url: 'http://web.test/connectors' }));
     const { default: ConnectorsPage } = await import('../src/app/connectors/page');
+    const pendingStatus = Promise.withResolvers<Response>();
+    let statusReads = 0;
     dom.setFetch((async (input) => {
+      if (String(input) === endpoint) {
+        statusReads++;
+        return pendingStatus.promise;
+      }
       if (String(input) !== '/api/v1/office/feishu/bot') throw new Error('Unexpected');
       return ok({ state: 'idle' });
     }) as typeof fetch);
@@ -108,7 +114,15 @@ describe('Tencent Docs connectors screen', () => {
     await run(() =>
       container.querySelector<HTMLButtonElement>('button[aria-label="连接腾讯文档"]')!.click(),
     );
-    expect(document.querySelector('[data-testid="tencent-docs-onboarding-dialog"]')).not.toBeNull();
+    const dialog = document.querySelector('[data-testid="tencent-docs-onboarding-dialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(statusReads).toBe(1);
+    await run(() => pendingStatus.resolve(statusFor(connected)));
+    expect(container.querySelector('[aria-label="管理腾讯文档"]')).not.toBeNull();
+    expect(container.textContent).toContain(space.title);
+    await clickButtonByText(dialog, '同意边界并继续');
+    expect(dialog.textContent).toContain(space.title);
+    expect(statusReads).toBe(1);
     await run(() => root.unmount());
     expect(isSettingsPath('/connectors')).toBe(true);
     expect(
