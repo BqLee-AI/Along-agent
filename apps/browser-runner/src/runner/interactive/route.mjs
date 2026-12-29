@@ -168,7 +168,17 @@ export async function forwardRoute(session, route, input, signal) {
                   },
                 };
           session.bump();
-          await route.fulfill({ status: 204 }).catch(() => {});
+          if (session.operation?.tab) session.operation.tab.loading = false;
+          await route
+            .fulfill({
+              status: 200,
+              headers: {
+                'content-type': 'application/octet-stream',
+                'content-disposition': 'attachment; filename="download"',
+              },
+              body: Buffer.alloc(0),
+            })
+            .catch(() => {});
           return result.status;
         }
       }
@@ -195,7 +205,17 @@ export async function forwardRoute(session, route, input, signal) {
               },
             };
       session.bump();
-      await route.fulfill({ status: 204 }).catch(() => {});
+      if (session.operation?.tab) session.operation.tab.loading = false;
+      await route
+        .fulfill({
+          status: 200,
+          headers: {
+            'content-type': 'application/octet-stream',
+            'content-disposition': 'attachment; filename="download"',
+          },
+          body: Buffer.alloc(0),
+        })
+        .catch(() => {});
       return result.status;
     }
 
