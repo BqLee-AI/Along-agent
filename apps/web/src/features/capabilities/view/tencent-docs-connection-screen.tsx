@@ -10,6 +10,7 @@ import { ErrorNotice } from '@/shared/ui/page';
 import { SecretInput } from '@/shared/ui/secret-input';
 import { useTencentDocs } from '../viewmodel/use-tencent-docs';
 import { ConnectorPageHeader } from './connector-page-header';
+import { TencentDocsRadioList, TencentDocsSpacePicker } from './tencent-docs-space-picker';
 
 const pendingText = {
   status: '正在查看连接状态…',
@@ -27,45 +28,6 @@ const section = 'along-settings-surface space-y-4 p-4';
 const heading = 'type-title-md';
 const help = 'type-body-sm text-muted-foreground';
 const touch = 'min-h-11';
-
-function RadioList<T extends { id: string; title: string }>({
-  name,
-  legend,
-  srLegend = false,
-  items,
-  selectedId,
-  disabled,
-  onSelect,
-}: {
-  name: string;
-  legend: string;
-  srLegend?: boolean;
-  items: readonly T[];
-  selectedId: string | undefined;
-  disabled: boolean;
-  onSelect: (item: T) => void;
-}) {
-  return (
-    <fieldset disabled={disabled} className="min-w-0 space-y-2">
-      <legend className={srLegend ? 'sr-only' : 'mb-2 text-sm font-medium'}>{legend}</legend>
-      {items.map((item) => (
-        <label
-          key={item.id}
-          className="flex min-h-11 items-center gap-3 rounded-lg border border-separator px-3 py-2 text-sm"
-        >
-          <input
-            type="radio"
-            name={name}
-            className="size-4 shrink-0"
-            checked={selectedId === item.id}
-            onChange={() => onSelect(item)}
-          />
-          <span className="min-w-0 [overflow-wrap:anywhere]">{item.title}</span>
-        </label>
-      ))}
-    </fieldset>
-  );
-}
 
 export function TencentDocsConnectionScreen() {
   const vm = useTencentDocs();
@@ -133,73 +95,13 @@ export function TencentDocsConnectionScreen() {
         </form>
       )}
 
+      {/* Unlike the dialog, keep the submitted token's retry controls after a failed first read. */}
       {connection?.connected === false && vm.listingSpaces && (
         <section className={section} aria-labelledby={`${id}-space-heading`}>
           <h2 className={heading} id={`${id}-space-heading`}>
             选择腾讯文档空间
           </h2>
-          {vm.spaces && vm.spaces.options.length === 0 && (
-            <p className={help} role="status">
-              {vm.spaces.nextPage === null
-                ? '没有找到可访问的空间。请检查令牌或腾讯文档空间权限。'
-                : '已加载的页面中暂无可访问的空间，还有下一页。'}
-            </p>
-          )}
-          {!!vm.spaces?.options.length && (
-            <RadioList
-              name={`${id}-space`}
-              legend="可访问的腾讯文档空间"
-              srLegend
-              items={vm.spaces.options}
-              selectedId={vm.selectedSpace?.id}
-              disabled={busy}
-              onSelect={(space) => vm.setSpaceId(space.id)}
-            />
-          )}
-          <div className="flex flex-wrap gap-2">
-            {!!vm.spaces?.options.length && (
-              <Button
-                type="button"
-                variant="solid"
-                className={touch}
-                disabled={busy || !vm.selectedSpace}
-                onClick={vm.connect}
-              >
-                确认连接
-              </Button>
-            )}
-            {vm.spaces?.nextPage != null && (
-              <Button
-                type="button"
-                variant="glass"
-                className={touch}
-                disabled={busy}
-                onClick={() => vm.loadSpaces(undefined, true)}
-              >
-                加载下一页
-              </Button>
-            )}
-            {(!vm.spaces || vm.spaces.nextPage === null || !!error) && (
-              <Button
-                type="button"
-                variant="glass"
-                className={touch}
-                disabled={busy}
-                onClick={() => vm.loadSpaces()}
-              >
-                重新列出空间
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="clear"
-              className={touch}
-              disabled={busy}
-              onClick={vm.editToken}
-            >
-              修改令牌
-            </Button>
-          </div>
+          <TencentDocsSpacePicker name={`${id}-space`} vm={vm} />
         </section>
       )}
 
@@ -314,7 +216,7 @@ export function TencentDocsConnectionScreen() {
                       : `没有找到标题包含“${search.query}”的文档。`}
                 </p>
                 {search.documents.length > 0 && (
-                  <RadioList
+                  <TencentDocsRadioList
                     name={`${id}-source`}
                     legend="选择一份会议原文"
                     items={search.documents}

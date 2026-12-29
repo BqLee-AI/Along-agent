@@ -5,7 +5,7 @@ import { Window } from 'happy-dom';
 import { useTencentDocs } from '../src/features/capabilities/viewmodel/use-tencent-docs';
 import { isSettingsPath } from '../src/features/capabilities/model/capabilities';
 import { workspaceHref } from '../src/shell/model/navigation';
-import { clickButtonByText, createDomHarness } from './helpers/dom';
+import { clickButtonByText, createDomHarness, setControlValue } from './helpers/dom';
 import { errorEnvelope, meEnvelope, okEnvelope } from './helpers/envelopes';
 
 const endpoint = '/api/v1/office/tencent-docs';
@@ -96,6 +96,7 @@ async function prepareDraft(model: Awaited<ReturnType<typeof mount>>) {
 describe('Tencent Docs connectors screen', () => {
   it('registers settings route, preserves conversation context, and opens onboarding dialog', async () => {
     browser = dom.installWindow(new Window({ url: 'http://web.test/connectors' }));
+    // Dialog portals need the test DOM installed before loading the connector route.
     const { default: ConnectorsPage } = await import('../src/app/connectors/page');
     const pendingStatus = Promise.withResolvers<Response>();
     let statusReads = 0;
@@ -139,6 +140,94 @@ describe('Tencent Docs connectors screen', () => {
       ),
     ).toContain('腾讯文档');
   });
+
+  it.each([
+    { entry: 'catalog dialog', dialog: true, bindLabel: '确认并连接空间' },
+    { entry: 'management page', dialog: false, bindLabel: '确认连接' },
+  ])(
+    'recovers and binds an explicitly chosen space from the $entry',
+    async ({ dialog, bindLabel }) => {
+      const page = dom.install({
+        url: `http://web.test/connectors${dialog ? '' : '?app=tencent-docs'}`,
+      });
+      // Import after installing the test DOM so the dialog can use its portal.
+      const { default: ConnectorsPage } = await import('../src/app/connectors/page');
+      const revision = 'previous-revision';
+      let statusReads = 0;
+      let firstReads = 0;
+      const connections: unknown[] = [];
+      dom.setFetch(async (input, init) => {
+        const path = String(input);
+        if (path === '/api/v1/me') return signedIn();
+        if (path === '/api/v1/office/feishu/bot') return ok({ state: 'idle' });
+        if (path === endpoint)
+          return ++statusReads === 1
+            ? failure(502, 'BAD_GATEWAY')
+            : statusFor({ connected: false, revision });
+        if (path === `${endpoint}/spaces`) {
+          const body = JSON.parse(String(init?.body));
+          if (body.page === 1) return ok({ spaces: [space], nextPage: null });
+          return ++firstReads === 1
+            ? failure(502, 'BAD_GATEWAY', 'TENCENT_DOCS_UNAVAILABLE')
+            : ok({ spaces: [], nextPage: 1 });
+        }
+        if (path === `${endpoint}/connect`) {
+          connections.push(JSON.parse(String(init?.body)));
+          return ok(connected);
+        }
+        return Response.error();
+      });
+      const { container } = await dom.mount(
+        await ConnectorsPage({
+          searchParams: Promise.resolve(dialog ? {} : { app: 'tencent-docs' }),
+        }),
+      );
+      let scope: Element = container;
+      if (dialog) {
+        await run(() =>
+          container.querySelector<HTMLButtonElement>('button[aria-label="连接腾讯文档"]')!.click(),
+        );
+        scope = document.querySelector('[data-testid="tencent-docs-onboarding-dialog"]')!;
+        await clickButtonByText(scope, '同意边界并继续');
+      }
+      await clickButtonByText(scope, '重新查看连接状态');
+
+      const passwordInput = 'input[type="password"]';
+      async function submitToken() {
+        await setControlValue(
+          page,
+          scope.querySelector<HTMLInputElement>(passwordInput)!,
+          'space-token',
+        );
+        await clickButtonByText(scope, dialog ? '验证并列出空间' : '列出空间');
+      }
+
+      await submitToken();
+      expect(scope.textContent).toContain('腾讯文档暂时无法完成操作');
+      if (dialog) {
+        expect(scope.querySelector<HTMLInputElement>(passwordInput)?.value).toBe('');
+        await submitToken();
+      } else {
+        expect(scope.querySelector(passwordInput)).toBeNull();
+        await clickButtonByText(scope, '重新列出空间');
+      }
+      expect(scope.textContent).toContain('暂无可访问的空间');
+      expect(scope.querySelector('input[type="radio"]')).toBeNull();
+
+      await clickButtonByText(scope, '加载下一页');
+      const radio = scope.querySelector<HTMLInputElement>('input[type="radio"]')!;
+      expect(radio.closest('label')?.textContent?.trim()).toBe(space.title);
+      expect(radio.checked).toBe(false);
+      await clickButtonByText(scope, bindLabel);
+      expect(connections).toEqual([]);
+      await run(() => radio.click());
+      await clickButtonByText(scope, bindLabel);
+      expect(connections).toEqual([
+        { token: 'space-token', revision, spaceId: space.id, spacePage: 1 },
+      ]);
+      expect(scope.textContent).toContain(space.title);
+    },
+  );
 
   it('paginates spaces with retry/CSRF, requires explicit selection, and aborts listing on unmount', async () => {
     let p0 = 0,
