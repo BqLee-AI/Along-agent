@@ -57,7 +57,6 @@ import {
   type ConversationTaskRefs,
   type PendingSendRecord,
 } from './conversation-task-types';
-import { useBrowserEnabled } from './use-browser-enabled';
 import { useConversationAttachments } from './use-conversation-attachments';
 import { useConversationCompact } from './use-conversation-compact';
 import { useConversationComposer } from './use-conversation-composer';
@@ -244,19 +243,17 @@ export function useConversationTask({
   const reminderAllowed = canUseReminderShortcut(toolIds);
   const documentAllowed =
     workspaceIds.length > 0 && toolIds.some((tool) => tool.startsWith('workspace_'));
-  const browserAllowed = useBrowserEnabled(toolIds.includes(browserToolId));
-  const { storageEnabled, modelImageInput } = useMultimodalCapabilities(modelSelection, true);
+  const { storageEnabled, modelImageInput, browserEnabled } =
+    useMultimodalCapabilities(modelSelection);
+  const browserAllowed = browserEnabled && toolIds.includes(browserToolId);
   const [browserUrl, setBrowserUrl] = useState('');
   const [admitting, setAdmitting] = useState(false);
-  const [clarificationDismissedFor, setClarificationDismissedFor] = useState<string | null>(null);
 
-  const {
-    workspaces: registered,
-    workspaceState,
-    workspaceError,
-    readWorkspaces,
-  } = useWorkspaceRegistration(intent, setWorkspaceId, workspaceIds);
-  const workspaces = registered.filter((w) => workspaceIds.includes(w.workspace_id));
+  const { workspaces, workspaceState, workspaceError, readWorkspaces } = useWorkspaceRegistration(
+    intent,
+    setWorkspaceId,
+    workspaceIds,
+  );
 
   const [newsAdmitted, setNewsAdmitted] = useState(false);
   const [liveReply, setLiveReply] = useState(false);
@@ -358,7 +355,6 @@ export function useConversationTask({
     text?: string,
     idempotencyKey?: string,
     onAdmitted?: () => void,
-    rejectedRunId: string | null = null,
   ) {
     const request = new AbortController();
     refs.follow.current?.abort();
@@ -425,11 +421,8 @@ export function useConversationTask({
             if (refs.pendingStorage.current) sessionStorage.removeItem(refs.pendingStorage.current);
             refs.pendingStorage.current = null;
             setSendRetryEligible(false);
-            if (rejectedRunId) {
-              refs.selected.current = {
-                conversationId: refs.conversation.current,
-                runId: rejectedRunId,
-              };
+            if (runId) {
+              refs.selected.current = { conversationId: refs.conversation.current, runId };
               setSelected(refs.selected.current);
             }
             clearLiveTurn();
@@ -501,10 +494,7 @@ export function useConversationTask({
     selectedRunId: selected?.runId,
     run,
   });
-  const clarificationReply =
-    clarificationSourceId !== null &&
-    clarificationSourceId !== clarificationDismissedFor &&
-    !pendingNewsEditionId;
+  const clarificationReply = clarificationSourceId !== null && !pendingNewsEditionId;
   const browserUrlForAdmission = intent === 'browser' ? browserStartUrl(browserUrl) : null;
   const browserBlockedReason =
     intent !== 'browser'
@@ -654,11 +644,9 @@ export function useConversationTask({
             // Objects are now bound by server admission; hand preview URLs off to liveAttachments.
             attachmentsState.clearFiles({ keepPreviews: true, deleteUnboundAttachments: false });
           }
-          setClarificationDismissedFor(null);
           setAdmitting(false);
           onMessageAdmittedRef.current?.();
         },
-        runId,
       );
     } catch (failure) {
       if (refs.mounted.current && !authentication.signal.aborted)
@@ -759,7 +747,6 @@ export function useConversationTask({
     if (!sameConversation) setNewsAdmitted(false);
     setStreaming(false);
     setAdmitting(false);
-    setClarificationDismissedFor(null);
     setBusy(false);
     setStopping(false);
     clearLiveTurn(true);
@@ -899,9 +886,6 @@ export function useConversationTask({
     sendUncertain,
     sendRetryEligible,
     admitting,
-    clarificationSourceId,
-    clarificationReply,
-    setClarificationReply: (v) => setClarificationDismissedFor(v ? null : clarificationSourceId),
     ambiguousProposal,
     foldChoice,
     setFoldChoice,

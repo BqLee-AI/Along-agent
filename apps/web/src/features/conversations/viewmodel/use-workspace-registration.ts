@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { WorkspaceSummary } from '@along/contracts';
 import { queryKeys, useAppQuery } from '@/shared/http/query-client';
@@ -20,7 +20,10 @@ export function useWorkspaceRegistration(
     enabled: intent === 'document',
   });
 
-  const workspaces = query.data ?? emptyWorkspaces;
+  const workspaces = useMemo(
+    () => query.data?.filter((item) => workspaceIds.includes(item.workspace_id)) ?? emptyWorkspaces,
+    [query.data, workspaceIds],
+  );
   const workspaceState: 'loading' | 'ready' | 'error' = query.isError
     ? 'error'
     : query.isSuccess
@@ -32,15 +35,18 @@ export function useWorkspaceRegistration(
       : '资料登记读取失败。'
     : null;
 
-  const registered = query.isSuccess ? query.data : undefined;
   useEffect(() => {
+    // A failed registration read cannot revoke a selection, but a removed Bot grant can.
     setWorkspaceId((id) =>
-      workspaceIds.includes(id) &&
-      (!registered || registered.some((item) => item.workspace_id === id))
+      (
+        query.isSuccess
+          ? workspaces.some((item) => item.workspace_id === id)
+          : workspaceIds.includes(id)
+      )
         ? id
         : '',
     );
-  }, [registered, setWorkspaceId, workspaceIds]);
+  }, [query.isSuccess, setWorkspaceId, workspaceIds, workspaces]);
 
   const readWorkspaces = useCallback(async () => {
     await query.refetch();

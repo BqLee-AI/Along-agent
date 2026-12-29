@@ -139,9 +139,6 @@ export interface ConversationTask {
   sendUncertain: boolean;
   sendRetryEligible: boolean;
   admitting: boolean;
-  clarificationSourceId: string | null;
-  clarificationReply: boolean;
-  setClarificationReply: (value: boolean) => void;
   ambiguousProposal: AmbiguousProposal | null;
   foldChoice: 'first' | 'second' | '';
   setFoldChoice: (value: 'first' | 'second' | '') => void;

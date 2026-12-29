@@ -1,7 +1,7 @@
 'use client';
 
 import Link from '@/shell/view/workspace-link';
-import { memo, useMemo, type ComponentProps } from 'react';
+import { memo, useMemo } from 'react';
 import { conversationHref, modelSelectionLabel, runStatusLabel } from '../model/conversation-run';
 import type { RunTranscript } from '../model/conversation-run';
 import { runApprovalReferences } from '../model/presentation';
@@ -10,7 +10,11 @@ import type { ConversationTask } from '../viewmodel/use-conversation-task';
 import { AssistantMarkdown } from './assistant-markdown';
 import { PublicWebResearch } from './conversation-messages';
 import { ExternalActionProposalCard } from './external-action-proposal-card';
-import ApprovalHistory from './approval-history';
+import {
+  DocumentApprovalHistory,
+  TaskApprovalHistory,
+  type DocumentRead,
+} from './approval-history';
 import { GoalResultPanel } from './task-views';
 
 const RunHistoryRow = memo(function RunHistoryRow({
@@ -31,7 +35,7 @@ const RunHistoryRow = memo(function RunHistoryRow({
   needsAction: boolean;
   task?: ConversationTask;
   documents: ConversationTask['documentResults'];
-  documentRead?: ComponentProps<typeof ApprovalHistory>['documentRead'];
+  documentRead?: DocumentRead;
   showResearch: boolean;
 }) {
   const waiting = task?.run?.waiting;
@@ -148,17 +152,20 @@ const RunHistoryRow = memo(function RunHistoryRow({
         </details>
         {approvals.length && documentRead ? (
           <ul className="divide-y divide-separator">
-            {approvals.map((reference) => (
-              <ApprovalHistory
-                key={`${reference.kind}:${reference.approvalId}`}
-                reference={reference}
-                conversationId={conversationId}
-                runId={entry.runId}
-                documentDetail={documents[reference.approvalId]}
-                documentRead={documentRead}
-                task={task}
-              />
-            ))}
+            {approvals.map((reference) => {
+              const props = { reference, conversationId, runId: entry.runId, task };
+              const key = `${reference.kind}:${reference.approvalId}`;
+              return reference.kind === 'task' ? (
+                <TaskApprovalHistory key={key} {...props} />
+              ) : (
+                <DocumentApprovalHistory
+                  key={key}
+                  {...props}
+                  documentDetail={documents[reference.approvalId]}
+                  documentRead={documentRead}
+                />
+              );
+            })}
           </ul>
         ) : (
           <p className="text-sm leading-[22px] text-secondary-foreground">
@@ -184,7 +191,7 @@ export function RunResults({
   needsAction: boolean;
 }) {
   const { selected, reading, busy, stopping, readError, refresh } = task;
-  const documentRead = useMemo<ComponentProps<typeof ApprovalHistory>['documentRead']>(
+  const documentRead = useMemo<DocumentRead>(
     () => ({ reading, busy, stopping, readError, refresh }),
     [reading, busy, stopping, readError, refresh],
   );
