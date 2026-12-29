@@ -65,12 +65,23 @@ docker exec "$release" bash -ec '
   wait "$pid"
   test "$result" = 0
 
-  ROLE=worker bun --no-env-file apps/api/src/main.ts &
+  # main.ts registers SIGTERM only after async startup. A live PID is not readiness.
+  ROLE=worker READY_FILE="$tls/worker-ready" bun --no-env-file -e "
+    await import(\"./apps/api/src/main.ts\");
+    await Bun.write(process.env.READY_FILE, \"ready\");
+  " &
   worker_pid=$!
-  sleep 2
-  kill -0 "$worker_pid"
+  for ((i=0; ; i++)); do
+    [[ -s "$tls/worker-ready" ]] && break
+    if ! kill -0 "$worker_pid" 2>/dev/null; then
+      echo "Worker exited before startup completed" >&2
+      exit 1
+    fi
+    if ((i == 300)); then echo "Worker startup timed out" >&2; exit 1; fi
+    sleep 0.1
+  done
   kill -TERM "$worker_pid"
-  wait "$worker_pid"
+  wait "$worker_pid" || { status=$?; echo "Worker SIGTERM exit: $status" >&2; exit "$status"; }
 '
 printf '%s\n' 'TLS probe and ROLE=worker boot/SIGTERM passed.'
 
