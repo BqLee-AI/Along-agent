@@ -1,83 +1,50 @@
 import {
   AvatarDataUrlSchema,
   ConversationListPageSchema,
-  ModelSelectionSchema,
-  PersonalBotMcpBindingsSchema,
-  workspaceSummarySchema,
+  type ModelSelection,
+  type PersonalBotMcpBinding,
 } from '@along/contracts';
-import { z } from 'zod';
-import { ApiReadError, readEnvelope } from '@/shared/http/client';
-import { api, writeOptions, type ApiClient } from '@/shared/http/eden';
+import { ApiReadError, csrfWriteOptions, readEnvelope } from '@/shared/http/client';
+import { api, type ApiClient } from '@/shared/http/eden';
 import { readHistoryCollectionPage } from '@/shared/http/page';
-import { MeSchema } from '@/shared/session/identity';
 import { prepareAvatar } from '@/shared/media/avatar-image';
 import type { TaskIntent } from './task';
 
-const id = z.string().uuid();
-const BotConfigSchema = z
-  .object({
-    name: z.string(),
-    avatar: AvatarDataUrlSchema.optional(),
-    introduction: z.string(),
-    role: z.string(),
-    instructions: z.string(),
-    model_selection: ModelSelectionSchema.nullable(),
-    tool_ids: z.array(z.string()),
-    workspace_ids: z.array(workspaceSummarySchema.shape.workspace_id),
-    skill_ids: z.array(id).optional(),
-    // Optional for legacy Bots; keep stale bindings until the user explicitly removes them.
-    mcp_bindings: PersonalBotMcpBindingsSchema.optional(),
-  })
-  .strict();
-const BotSchema = z
-  .object({
-    id,
-    revision: z.number().int().positive(),
-    config: BotConfigSchema,
-    read_only: z.literal(true).optional(),
-  })
-  .strict();
 const botFormat = 'avatars-v1' as const;
 const botQuery = { format: botFormat };
-const LegacyBotSchema = BotSchema.extend({ config: BotConfigSchema.omit({ avatar: true }) });
-const BotReplySchema = z.union([
-  BotSchema.extend({ format: z.literal(botFormat) }),
-  LegacyBotSchema,
-]);
-const CreatedBotReplySchema = z.union([
-  BotSchema.extend({ format: z.literal(botFormat), opening_conversation_id: id }),
-  LegacyBotSchema.extend({ opening_conversation_id: id }),
-  BotReplySchema,
-]);
-const BotOpeningSchema = z
-  .object({
-    conversation_id: id.nullable(),
-    pending: z.boolean(),
-    memory_status: z.enum(['available', 'partial']).nullable(),
-    memory_refs: z
-      .array(z.object({ id, revision: z.number().int().positive() }).strict())
-      .nullable(),
-  })
-  .strict();
-const BotListSchema = z.union([
-  z
-    .object({ format: z.literal(botFormat), items: z.array(BotSchema), next_cursor: id.optional() })
-    .strict(),
-  z.object({ items: z.array(LegacyBotSchema) }).strict(),
-]);
-const ConversationKindSchema = z.enum(['ordinary', 'proactive']);
-const BotRelationSchema = z.object({ bot_id: id, kind: ConversationKindSchema }).strict();
-const ConversationCreatedSchema = z.object({ conversation_id: id }).strict();
 const botRequestLimit = 128 * 1024;
 const botSizeMessage = 'Bot 配置超过 128 KiB。请缩短设置中的文字，或移除头像后再保存。';
 
-export type PersonalBotConfig = z.infer<typeof BotConfigSchema>;
-export type PersonalBot = z.infer<typeof BotSchema>;
+export type PersonalBotConfig = {
+  name: string;
+  avatar?: string;
+  introduction: string;
+  role: string;
+  instructions: string;
+  model_selection: ModelSelection | null;
+  tool_ids: string[];
+  workspace_ids: string[];
+  skill_ids?: string[];
+  mcp_bindings?: PersonalBotMcpBinding[];
+};
+export type PersonalBot = {
+  id: string;
+  revision: number;
+  config: PersonalBotConfig;
+  read_only?: true;
+};
 export type SavedPersonalBot = PersonalBot & { opening_conversation_id?: string };
-export type ConversationKind = z.infer<typeof ConversationKindSchema>;
+export type ConversationKind = 'ordinary' | 'proactive';
 
-function botFromReply(reply: z.infer<typeof BotReplySchema>): PersonalBot {
-  if (!('format' in reply)) return reply;
+type BotReply = PersonalBot & { format?: typeof botFormat; opening_conversation_id?: string };
+type BotOpening = {
+  conversation_id: string | null;
+  pending: boolean;
+  memory_status: 'available' | 'partial' | null;
+  memory_refs: { id: string; revision: number }[] | null;
+};
+
+function botFromReply(reply: BotReply): PersonalBot {
   const { id, revision, config, read_only } = reply;
   return { id, revision, config, ...(read_only ? { read_only } : {}) };
 }
@@ -106,12 +73,13 @@ export async function readBots(
       query: { ...botQuery, ...(cursor ? { cursor } : {}) },
       fetch: { signal },
     });
-    const page = BotListSchema.parse(await readEnvelope(result));
-    // The old API ignores query parameters and returns the entire list, even
-    // if a request with a cursor arrives during a version change.
-    if (!('format' in page)) return { items: page.items, nextCursor: null };
+    const page = (await readEnvelope(result)) as {
+      format?: typeof botFormat;
+      items: PersonalBot[];
+      next_cursor?: string;
+    };
     for (const item of page.items) items.push(item);
-    cursor = page.next_cursor;
+    cursor = page.format === botFormat ? page.next_cursor : undefined;
   } while (cursor !== undefined);
   return { items, nextCursor: null };
 }
@@ -127,7 +95,7 @@ export async function readBotSelection(
     const result = await client.api.v1
       .conversations({ id: conversationId })
       .bot.get({ query: { include_kind: '1' }, fetch: { signal } });
-    const relation = BotRelationSchema.parse(await readEnvelope(result));
+    const relation = (await readEnvelope(result)) as { bot_id: string; kind: ConversationKind };
     if (botId && botId !== relation.bot_id) throw new Error('此会话不属于所选的 Bot。');
     return {
       bot: await readBot(relation.bot_id, signal, client),
@@ -140,15 +108,18 @@ export async function readBotSelection(
 export async function readBot(botId: string, signal: AbortSignal, client: ApiClient = api) {
   signal.throwIfAborted();
   const result = await client.api.v1.bots({ botId }).get({ query: botQuery, fetch: { signal } });
-  const bot = botFromReply(BotReplySchema.parse(await readEnvelope(result)));
+  const bot = botFromReply((await readEnvelope(result)) as BotReply);
   if (bot.id !== botId) throw new Error('返回的 Bot 与读取地址不匹配。');
   return bot;
 }
 
-export async function readBotOpening(botId: string, signal: AbortSignal) {
+export async function readBotOpening(
+  botId: string,
+  signal: AbortSignal,
+): Promise<BotOpening | null> {
   try {
     const result = await api.api.v1.bots({ botId }).opening.get({ fetch: { signal } });
-    return BotOpeningSchema.parse(await readEnvelope(result));
+    return (await readEnvelope(result)) as BotOpening;
   } catch (error) {
     if (error instanceof ApiReadError && error.status === 404) return null;
     throw error;
@@ -168,12 +139,6 @@ export function readBotConversations(
     }),
     ConversationListPageSchema,
   );
-}
-
-async function botWriteOptions(client: ApiClient, signal: AbortSignal, key?: string) {
-  const me = MeSchema.parse(await readEnvelope(await client.api.v1.me.get({ fetch: { signal } })));
-  signal.throwIfAborted();
-  return writeOptions(me.csrf_token, signal, key);
 }
 
 export async function saveBot(
@@ -205,35 +170,29 @@ export async function saveBot(
     config = { ...config, avatar: compressed };
   }
   const options = {
-    ...(await botWriteOptions(client, signal, previous ? undefined : creationKey)),
+    ...(await csrfWriteOptions(client, signal, previous ? undefined : creationKey)),
     query: botQuery,
   };
-  let data: unknown;
+  let reply: BotReply;
   try {
-    data = previous
-      ? await readEnvelope(
-          await client.api.v1
-            .bots({ botId: previous.id })
-            .post({ ...config, revision: previous.revision }, options),
-        )
-      : await readEnvelope(await client.api.v1.bots.post(config, options));
+    reply = (
+      previous
+        ? await readEnvelope(
+            await client.api.v1
+              .bots({ botId: previous.id })
+              .post({ ...config, revision: previous.revision }, options),
+          )
+        : await readEnvelope(await client.api.v1.bots.post(config, options))
+    ) as BotReply;
   } catch (error) {
     if (error instanceof ApiReadError && error.status === 413) {
       throw new Error(botSizeMessage, { cause: error });
     }
     throw error;
   }
-  const reply = (previous ? BotReplySchema : CreatedBotReplySchema).parse(data);
-  if (
-    !('format' in reply) &&
-    (config.avatar !== undefined || previous?.config.avatar !== undefined)
-  )
-    throw new Error('当前服务尚未确认 Bot 头像变更，请重新读取 Bot 设置。');
   const saved = botFromReply(reply);
   const opened =
-    !previous &&
-    'opening_conversation_id' in reply &&
-    typeof reply.opening_conversation_id === 'string'
+    !previous && typeof reply.opening_conversation_id === 'string'
       ? reply.opening_conversation_id
       : undefined;
   if ((!opened || saved.revision === 1) && saved.config.avatar !== config.avatar)
@@ -249,7 +208,7 @@ export async function createBotConversation(
   signal: AbortSignal,
   client: ApiClient = api,
 ) {
-  const options = await botWriteOptions(client, signal, key);
+  const options = await csrfWriteOptions(client, signal, key);
   const result = await client.api.v1.bots({ botId }).conversations.post({}, options);
-  return ConversationCreatedSchema.parse(await readEnvelope(result)).conversation_id;
+  return ((await readEnvelope(result)) as { conversation_id: string }).conversation_id;
 }

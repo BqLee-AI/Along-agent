@@ -1,6 +1,5 @@
 import { expect, it } from 'bun:test';
 import {
-  readBot,
   readBotSelection,
   readBots,
   saveBot,
@@ -67,60 +66,19 @@ it('resolves the owning Bot when opening a conversation link', async () => {
   ).resolves.toEqual({ bot, conversationKind: 'ordinary' });
 });
 
-const legacyConfig = { ...config, avatar: undefined };
-
-it.each([false, true])('uses the full legacy list even during pagination (%s)', async (partial) => {
-  const legacyItems = [
-    { ...bot, config: legacyConfig },
-    { ...bot, id: otherId, config: legacyConfig },
-  ];
-  const paths: string[] = [];
-  const client = createBrowserApi(async (input) => {
-    const url = String(input);
-    paths.push(url);
-    if (partial && url === path) return ok({ format, items: [bot], next_cursor: id });
-    return ok({ items: legacyItems });
-  });
-  expect(await readBots(null, new AbortController().signal, client)).toEqual({
-    items: legacyItems,
-    nextCursor: null,
-  });
-  expect(paths).toEqual(partial ? [path, `${path}&cursor=${id}`] : [path]);
-});
-
-it('accepts legacy Bot reads and text saves but never confirms an unacknowledged avatar change', async () => {
-  const legacy = { ...bot, config: legacyConfig };
-  const signal = new AbortController().signal;
-  const client = createBrowserApi(async (input, init) => {
-    if (input === '/api/v1/me') return ok(me);
-    expect(input).toBe(detail);
-    if (init?.method === 'GET') return ok(legacy);
-    return ok({ ...legacy, revision: 2 });
-  });
-  await expect(readBot(id, signal, client)).resolves.toEqual(legacy);
-  await expect(saveBot(legacy, legacyConfig, signal, client)).resolves.toEqual({
-    ...legacy,
-    revision: 2,
-  });
-  await expect(saveBot(legacy, config, signal, client)).rejects.toThrow('尚未确认 Bot 头像变更');
-  await expect(saveBot(bot, legacyConfig, signal, client)).rejects.toThrow('尚未确认 Bot 头像变更');
-});
-
-it('preserves an avatar that already fits, and rejects non-JPEG avatars at the read and save boundaries', async () => {
+it('preserves an avatar that already fits and rejects non-JPEG avatars at the save boundary', async () => {
   let writes = 0;
   const signal = new AbortController().signal;
   const invalid = { ...config, avatar: 'https://example.com/image.jpg' };
   const client = createBrowserApi(async (input, init) => {
     if (input === '/api/v1/me') return ok(me);
     expect(input).toBe(path);
-    if (init?.method === 'GET') return ok({ format, items: [{ ...bot, config: invalid }] });
     writes++;
     expect(JSON.parse(String(init?.body))).toEqual(config);
     return ok({ ...bot, format });
   });
   await expect(saveBot(null, config, signal, client)).resolves.toEqual(bot);
   await expect(saveBot(null, invalid, signal, client)).rejects.toThrow('JPEG');
-  await expect(readBots(null, signal, client)).rejects.toThrow();
   expect(writes).toBe(1);
 });
 

@@ -50,11 +50,6 @@ const reservationSchema = z.object({
   headers: z.record(z.string(), z.string()),
 });
 
-const commitSchema = z.object({
-  object_id: z.string().uuid(),
-  status: z.literal('committed'),
-});
-
 export interface StagedChatAttachment {
   objectId: string;
   filename: string;
@@ -159,7 +154,7 @@ export async function uploadChatAttachment(
         headers: commitOpts.headers,
       },
     );
-    commitSchema.parse(await readEnvelope(commitRes));
+    await readEnvelope(commitRes);
   } catch (error) {
     reclaimIfCancelled();
     throw error;

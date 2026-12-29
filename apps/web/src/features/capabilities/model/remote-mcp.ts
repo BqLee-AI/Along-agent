@@ -1,31 +1,23 @@
 import {
   McpServerCreateSchema,
-  McpServerListSchema,
-  McpServerSyncResultSchema,
   McpServerUpdateSchema,
-  McpServerViewSchema,
   type McpServerCreateInput,
   type McpServerUpdateInput,
   type McpServerView,
 } from '@along/contracts';
-import { z } from 'zod';
-import { ApiReadError, readEnvelope } from '@/shared/http/client';
-import { api, writeOptions, type ApiClient } from '@/shared/http/eden';
-import { MeSchema } from '@/shared/session/identity';
+import { ApiReadError, csrfWriteOptions, readEnvelope } from '@/shared/http/client';
+import { api, type ApiClient } from '@/shared/http/eden';
 
 export async function readMcpServers(
   _cursor: string | null,
   signal: AbortSignal,
   client: ApiClient = api,
-) {
-  const data = McpServerListSchema.parse(
-    await readEnvelope(await client.api.v1['mcp-servers'].get({ fetch: { signal } })),
-  );
+): Promise<{ items: McpServerView[]; nextCursor: null }> {
+  const data = await readEnvelope(await client.api.v1['mcp-servers'].get({ fetch: { signal } }));
   return { items: data.items, nextCursor: null };
 }
 
-function serverReply(value: unknown, id?: string) {
-  const server = McpServerViewSchema.parse(value);
+function serverReply(server: McpServerView, id?: string): McpServerView {
   if (id && server.id !== id) throw new Error('MCP 服务回执与所选服务不匹配。');
   return server;
 }
@@ -37,12 +29,6 @@ export async function readMcpServer(id: string, signal: AbortSignal, client: Api
   );
 }
 
-async function signedOptions(client: ApiClient, signal: AbortSignal) {
-  const me = MeSchema.parse(await readEnvelope(await client.api.v1.me.get({ fetch: { signal } })));
-  signal.throwIfAborted();
-  return writeOptions(me.csrf_token, signal);
-}
-
 export async function registerMcpServer(
   input: McpServerCreateInput,
   signal: AbortSignal,
@@ -52,7 +38,7 @@ export async function registerMcpServer(
     await readEnvelope(
       await client.api.v1['mcp-servers'].post(
         McpServerCreateSchema.parse(input),
-        await signedOptions(client, signal),
+        await csrfWriteOptions(client, signal),
       ),
     ),
   );
@@ -68,7 +54,7 @@ export async function updateMcpServer(
     await readEnvelope(
       await client.api.v1['mcp-servers']({ id }).patch(
         McpServerUpdateSchema.parse(input),
-        await signedOptions(client, signal),
+        await csrfWriteOptions(client, signal),
       ),
     ),
     id,
@@ -83,16 +69,14 @@ export async function actOnMcpServer(
 ) {
   const actions = client.api.v1['mcp-servers']({ id: server.id }).actions;
   const input = { expected_revision: server.revision };
-  const options = await signedOptions(client, signal);
+  const options = await csrfWriteOptions(client, signal);
   if (action === 'delete') {
-    z.strictObject({ deleted: z.literal(true) }).parse(
-      await readEnvelope(await actions.delete.post(input, options)),
-    );
+    await readEnvelope(await actions.delete.post(input, options));
     return null;
   }
   if (action === 'sync') {
-    const { server: updated, snapshot } = McpServerSyncResultSchema.parse(
-      await readEnvelope(await actions.sync.post(input, options)),
+    const { server: updated, snapshot } = await readEnvelope(
+      await actions.sync.post(input, options),
     );
     if (updated.latest_snapshot?.id !== snapshot.id) throw new Error('MCP 同步回执不一致。');
     return serverReply(updated, server.id);

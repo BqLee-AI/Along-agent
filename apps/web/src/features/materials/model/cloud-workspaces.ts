@@ -1,8 +1,4 @@
-import {
-  EntitlementsViewSchema,
-  workspaceSummarySchema,
-  type WorkspaceSummary,
-} from '@along/contracts';
+import type { EntitlementsViewSchema, WorkspaceSummary } from '@along/contracts';
 import { z } from 'zod';
 import { ApiReadError, getEnvelope, sendEnvelope } from '@/shared/http/client';
 import { MeSchema } from '@/shared/session/identity';
@@ -12,8 +8,6 @@ export const MAX_WORKSPACE_FILE_BYTES = 5 * 1024 ** 3;
 
 const workspacesPath = '/api/v1/workspaces';
 const storagePath = '/api/v1/storage';
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const workspaceListSchema = z.object({ items: z.array(workspaceSummarySchema) });
 const storageUrlSchema = z
   .string()
   .url()
@@ -64,22 +58,11 @@ export function isCloudUnavailable(error: unknown): boolean {
 export async function readCloudWorkspaces(signal?: AbortSignal): Promise<CloudWorkspaces> {
   const [usage, entitlements, list, me] = await Promise.all([
     getEnvelope<CloudWorkspaces['usage']>(`${storagePath}/usage`, signal),
-    getEnvelope('/api/v1/me/entitlements', signal).then((d) => EntitlementsViewSchema.parse(d)),
-    getEnvelope(workspacesPath, signal).then((d) => workspaceListSchema.parse(d)),
+    getEnvelope<CloudWorkspaces['entitlements']>('/api/v1/me/entitlements', signal),
+    getEnvelope<{ items: WorkspaceSummary[] }>(workspacesPath, signal),
     getEnvelope('/api/v1/me', signal).then((d) => MeSchema.parse(d)),
   ]);
-  const workspaces = list.items.filter((item) => {
-    if (item.source !== undefined) return item.source === 'cloud';
-    // Older servers omit source. Only for those summaries, infer candidates from
-    // the legacy shape; the files endpoint still has to confirm cloud access.
-    return (
-      uuid.test(item.workspace_id) &&
-      item.output_directories?.length === 1 &&
-      item.output_directories[0] === '' &&
-      item.readable_paths.length === item.writable_paths.length &&
-      item.readable_paths.every((path, index) => item.writable_paths[index] === path)
-    );
-  });
+  const workspaces = list.items.filter((item) => item.source === 'cloud');
   return { usage, entitlements, workspaces, csrfToken: me.csrf_token };
 }
 
@@ -88,9 +71,7 @@ export async function readCloudFiles(workspaceId: string, signal?: AbortSignal) 
 }
 
 export async function createCloudWorkspace(label: string, csrf: string, signal?: AbortSignal) {
-  return workspaceSummarySchema.parse(
-    await write(workspacesPath, 'POST', csrf, signal, { label: label.trim() }),
-  );
+  return write<WorkspaceSummary>(workspacesPath, 'POST', csrf, signal, { label: label.trim() });
 }
 
 const uploadTypes: Record<string, true> = {

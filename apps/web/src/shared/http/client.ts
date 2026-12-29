@@ -1,7 +1,7 @@
 import { EnvelopeSchema } from '@along/contracts';
 import { MeSchema } from '../session/identity';
 import { requireClientSession } from '../session/navigation';
-import { api, type JsonResult } from './eden';
+import { api, writeOptions, type ApiClient, type JsonResult } from './eden';
 
 export class ApiReadError extends Error {
   constructor(
@@ -90,7 +90,7 @@ export async function getEnvelope<T>(
   signal?: AbortSignal,
   options?: { onUnauthorized?: () => never },
 ): Promise<T> {
-  const response = await fetch(path, { cache: 'no-store', signal });
+  const response = await fetch(path, { cache: 'no-store', credentials: 'same-origin', signal });
   if (response.status === 401 && options?.onUnauthorized) options.onUnauthorized();
   return (await readEnvelope(response)) as T;
 }
@@ -149,6 +149,17 @@ export async function requireOwnerCsrf(
   if (!csrf_token) throw onSessionChanged('请先登录 Along。');
   if (user.id !== expectedOwnerId) throw onSessionChanged(mismatchMessage);
   return csrf_token;
+}
+
+export async function csrfWriteOptions(
+  client: ApiClient = api,
+  signal?: AbortSignal,
+  key?: string,
+) {
+  const me = MeSchema.parse(await readEnvelope(await client.api.v1.me.get({ fetch: { signal } })));
+  signal?.throwIfAborted();
+  if (!me.csrf_token) throw new Error('当前会话没有 CSRF 凭据，请重新登录。');
+  return writeOptions(me.csrf_token, signal, key);
 }
 
 export async function postWithCsrf<T = unknown>(

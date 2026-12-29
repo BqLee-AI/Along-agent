@@ -1,9 +1,8 @@
-import { ApprovalStatusSchema, EnvelopeSchema } from '@along/contracts';
+import { ApprovalStatusSchema } from '@along/contracts';
 import type { ApprovalDetail } from '@along/contracts';
 import { z } from 'zod';
-import { ApiReadError } from '@/shared/http/client';
-import { api, writeOptions } from '@/shared/http/eden';
-import { requireClientSession } from '@/shared/session/navigation';
+import { ApiReadError, readEnvelope } from '@/shared/http/client';
+import { api, writeOptions, type JsonResult } from '@/shared/http/eden';
 
 export const approvalStatusLabels = {
   pending: '待确认',
@@ -125,20 +124,22 @@ export async function postReminderDecision(
           ? await endpoint.reject.post({ idempotency_key: body.idempotency_key }, options)
           : null;
   if (!resultResponse) throw new Error('决议输入与操作不匹配。');
-  const { response } = resultResponse;
-  requireClientSession(response);
-  const payload = EnvelopeSchema.parse(
-    resultResponse.error ? resultResponse.error.value : resultResponse.data,
-  );
-  if (!response.ok || payload.code !== 0)
-    throw new ApprovalActionFailure(
-      response.status,
-      payload.error?.code ?? null,
-      payload.request_id,
-      payload.error?.message ?? '请求失败。',
-      payload.error?.details,
-    );
-  const result = ReminderResultSchema.parse(payload.data);
+  let raw: unknown;
+  try {
+    raw = await readEnvelope(resultResponse as JsonResult<unknown>);
+  } catch (error) {
+    if (error instanceof ApiReadError) {
+      throw new ApprovalActionFailure(
+        error.status,
+        error.code,
+        error.requestId,
+        error.publicMessage,
+        error.details,
+      );
+    }
+    throw error;
+  }
+  const result = ReminderResultSchema.parse(raw);
   if (
     result.approval_id !== detail.approval_id ||
     (action === 'confirm' && !('status' in result && result.status === 'consumed')) ||

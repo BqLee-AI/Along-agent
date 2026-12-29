@@ -1,19 +1,17 @@
-import {
+import type {
+  ModelSelection,
   ProviderListSchema,
   ProviderModelContextWindowSchema,
+  ProviderRealtimeProtocol,
+  ProviderRealtimeTest,
   ProviderRealtimeTestResultSchema,
   ProviderTestResultSchema,
-  ProviderViewSchema,
-  type ModelSelection,
-  type ProviderRealtimeProtocol,
-  type ProviderRealtimeTest,
-  type ProviderUpdate as SharedProviderUpdate,
-  type ProviderView,
+  ProviderUpdate as SharedProviderUpdate,
+  ProviderView,
 } from '@along/contracts';
-import { z } from 'zod';
-import { readEnvelope } from '@/shared/http/client';
-import { api, writeOptions } from '@/shared/http/eden';
-import { MeSchema } from '@/shared/session/identity';
+import type { z } from 'zod';
+import { csrfWriteOptions, readEnvelope } from '@/shared/http/client';
+import { api } from '@/shared/http/eden';
 
 export type Provider = ProviderView;
 export type Selection = ModelSelection;
@@ -25,118 +23,77 @@ export type TestResult = z.infer<typeof ProviderTestResultSchema>;
 export type ProviderUpdate = SharedProviderUpdate;
 export type Credential = NonNullable<ProviderUpdate['credential']>;
 export type Draft = { base_url: string; credential: Credential };
-const ConnectionResultSchema = z.object({ status: z.literal('passed'), latency_ms: z.number() });
-export type ConnectionResult = z.infer<typeof ConnectionResultSchema>;
+export type ConnectionResult = { status: 'passed'; latency_ms: number };
 export type ModelSettings = Required<
   Omit<z.infer<typeof ProviderModelContextWindowSchema>, 'model_id'>
 >;
 
-async function csrfOptions() {
-  const me = MeSchema.parse(await readEnvelope(await api.api.v1.me.get()));
-  if (!me.csrf_token) throw new Error('当前会话没有 CSRF 凭据，请重新登录。');
-  return writeOptions(me.csrf_token);
+const provider = (id: string) => api.api.v1['model-providers']({ id: encodeURIComponent(id) });
+
+export async function listModelProviders(): Promise<ProviderList> {
+  return readEnvelope(await api.api.v1['model-providers'].get());
 }
-export async function listModelProviders() {
-  return ProviderListSchema.parse(await readEnvelope(await api.api.v1['model-providers'].get()));
+export async function updateProvider(id: string, body: ProviderUpdate): Promise<Provider> {
+  return readEnvelope(await provider(id).actions.update.post(body, await csrfWriteOptions()));
 }
-export async function updateProvider(id: string, body: ProviderUpdate) {
-  return ProviderViewSchema.parse(
-    await readEnvelope(
-      await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).actions.update.post(
-        body,
-        await csrfOptions(),
-      ),
+export async function createProvider(name: string): Promise<Provider> {
+  return readEnvelope(await api.api.v1['model-providers'].post({ name }, await csrfWriteOptions()));
+}
+export async function deleteProvider(id: string): Promise<{ deleted: true }> {
+  return readEnvelope(await provider(id).actions.delete.post({}, await csrfWriteOptions()));
+}
+export async function syncModels(
+  id: string,
+): Promise<{ provider: Provider; added_model_ids: string[] }> {
+  return readEnvelope(await provider(id).models.actions.sync.post({}, await csrfWriteOptions()));
+}
+export async function addModel(
+  id: string,
+  model_id: string,
+  settings: ModelSettings,
+): Promise<Provider> {
+  return readEnvelope(
+    await provider(id).models.post({ model_id, ...settings }, await csrfWriteOptions()),
+  );
+}
+export async function updateModelSettings(
+  id: string,
+  model_id: string,
+  settings: ModelSettings,
+): Promise<Provider> {
+  return readEnvelope(
+    await provider(id).models.actions['context-window'].post(
+      { model_id, ...settings },
+      await csrfWriteOptions(),
     ),
   );
 }
-export async function createProvider(name: string) {
-  return ProviderViewSchema.parse(
-    await readEnvelope(await api.api.v1['model-providers'].post({ name }, await csrfOptions())),
+export async function removeModel(id: string, model_id: string): Promise<Provider> {
+  return readEnvelope(
+    await provider(id).models.actions.remove.post({ model_id }, await csrfWriteOptions()),
   );
 }
-export async function deleteProvider(id: string) {
-  return z
-    .object({ deleted: z.literal(true) })
-    .parse(
-      await readEnvelope(
-        await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).actions.delete.post(
-          {},
-          await csrfOptions(),
-        ),
-      ),
-    );
-}
-export async function syncModels(id: string) {
-  return z.object({ provider: ProviderViewSchema, added_model_ids: z.array(z.string()) }).parse(
-    await readEnvelope(
-      await api.api.v1['model-providers']({
-        id: encodeURIComponent(id),
-      }).models.actions.sync.post({}, await csrfOptions()),
-    ),
+export async function testConnection(id: string, draft: Draft): Promise<ConnectionResult> {
+  return readEnvelope(
+    await provider(id).actions['test-connection'].post(draft, await csrfWriteOptions()),
   );
 }
-export async function addModel(id: string, model_id: string, settings: ModelSettings) {
-  return ProviderViewSchema.parse(
-    await readEnvelope(
-      await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).models.post(
-        { model_id, ...settings },
-        await csrfOptions(),
-      ),
-    ),
+export async function testRealtime(
+  id: string,
+  draft: RealtimeTestDraft,
+): Promise<RealtimeTestResult> {
+  return readEnvelope(
+    await provider(id).actions['test-realtime'].post(draft, await csrfWriteOptions()),
   );
 }
-export async function updateModelSettings(id: string, model_id: string, settings: ModelSettings) {
-  return ProviderViewSchema.parse(
-    await readEnvelope(
-      await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).models.actions[
-        'context-window'
-      ].post({ model_id, ...settings }, await csrfOptions()),
-    ),
-  );
+export async function testModel(
+  id: string,
+  draft: Draft & { model_id: string },
+): Promise<TestResult> {
+  return readEnvelope(await provider(id).actions.test.post(draft, await csrfWriteOptions()));
 }
-export async function removeModel(id: string, model_id: string) {
-  return ProviderViewSchema.parse(
-    await readEnvelope(
-      await api.api.v1['model-providers']({
-        id: encodeURIComponent(id),
-      }).models.actions.remove.post({ model_id }, await csrfOptions()),
-    ),
-  );
-}
-export async function testConnection(id: string, draft: Draft) {
-  return ConnectionResultSchema.parse(
-    await readEnvelope(
-      await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).actions[
-        'test-connection'
-      ].post(draft, await csrfOptions()),
-    ),
-  );
-}
-export async function testRealtime(id: string, draft: RealtimeTestDraft) {
-  return ProviderRealtimeTestResultSchema.parse(
-    await readEnvelope(
-      await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).actions[
-        'test-realtime'
-      ].post(draft, await csrfOptions()),
-    ),
-  );
-}
-export async function testModel(id: string, draft: Draft & { model_id: string }) {
-  return ProviderTestResultSchema.parse(
-    await readEnvelope(
-      await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).actions.test.post(
-        draft,
-        await csrfOptions(),
-      ),
-    ),
-  );
-}
-export async function setDefault(id: string, model_id: string | null) {
-  return ProviderViewSchema.parse(
-    await readEnvelope(
-      await api.api.v1['model-providers']({ id: encodeURIComponent(id) }).actions[
-        'default-model'
-      ].post({ model_id }, await csrfOptions()),
-    ),
+export async function setDefault(id: string, model_id: string | null): Promise<Provider> {
+  return readEnvelope(
+    await provider(id).actions['default-model'].post({ model_id }, await csrfWriteOptions()),
   );
 }
