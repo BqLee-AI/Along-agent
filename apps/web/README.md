@@ -12,7 +12,7 @@ Next.js App Router、React 19、LumenUI、Tailwind CSS v4 构成 Along 的 Web �
 
 ## 本地开发
 
-正式本机安装使用根目录 `local:init`、`local:start`、`local:stop`、`local:upgrade` 等入口。以下只用于独立开发环境，先依 [API 说明](../api/README.md) 配置开发库、环境和认证，再在仓库根目录运行：
+正式安装在根目录执行 `docker compose up -d --build --wait`。以下只用于独立开发环境，先依 [API 说明](../api/README.md) 配置开发库、环境和认证，再在仓库根目录运行：
 
 ```bash
 bun install --frozen-lockfile

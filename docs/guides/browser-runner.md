@@ -1,10 +1,10 @@
 # 网页读取、搜索、任务报告与通用浏览器操作
 
-浏览器 runner 是可选的 Docker Compose 服务。静态网页读取和固定 CSV 点击各用一次性浏览器上下文；通用浏览器操作在一次用户明确发起的 Run 内保留独立上下文，不共享个人浏览器或登录态。 部署结构见 [runner 说明](../../apps/browser-runner/README.md)，授权、接手与下载见[浏览器操作](../design/26-general-browser-use.md)。
+[根 Compose](local-lifecycle.md) 默认运行隔离浏览器、独立出口和仅供 API 使用的 SearXNG，使用者仍需授权工具。静态网页读取和固定 CSV 点击各用一次性浏览器上下文；通用浏览器操作在一次用户明确发起的 Run 内保留独立上下文，不共享个人浏览器或登录态。部署结构见 [runner 说明](../../apps/browser-runner/README.md)，授权、接手与下载见[浏览器操作](../design/26-general-browser-use.md)。
 
 ## 启用
 
-在已有 Compose 部署的同一环境中保留原有数据库、认证和模型配置，以 Linux Docker Engine 的 Chromium 沙箱运行：
+正式部署不需要下面的命令。仅在独立开发环境使用 `infra/compose/compose.yaml` 时，保留原有开发数据库、认证和模型配置，以 Linux Docker Engine 的 Chromium 沙箱运行：
 
 ```sh
 COMPOSE_DISABLE_ENV_FILE=1 BROWSER_RUNNER_SOCKET=/run/along-browser/runner.sock \

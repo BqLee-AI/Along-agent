@@ -530,10 +530,10 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
                 htmlFor="provider-realtime-protocol"
               >
                 <Radio className="size-3.5 text-brand-ink" aria-hidden="true" />
-                实时语音与看屏协议（Skydive）
+                实时连接协议
               </Label>
               <p className="text-xs leading-5 text-muted-foreground">
-                供桌面伴侣实时指导（skydive_guide）复用当前加密密钥连接上游实时流，密钥仅在服务端使用。
+                仅检测实时 WebSocket 连接，不会开启语音或共享屏幕。密钥仅在服务端使用。
               </p>
             </div>
             <FlatSelect

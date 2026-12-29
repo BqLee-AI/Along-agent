@@ -105,21 +105,18 @@ DB trigger 冻结身份/上下文并拒绝非法迁移、已完成结果改写�
 
 0029 的 `harness_pauses` 记录 owner/会话/Run/attempt、幂等键、原因/用途、状态及持久安全点；部分唯一索引限制每 Run 一个 pending 或 paused。`harness_pause_resumes` 只追加原暂停及唯一后继 attempt、owner/key。0033 允许 runtime/manual_compact 或 runtime/automatic_compact 的运行时暂停组合；用户暂停仍独立。请求暂停与真正到达安全点不同；取消或终态使尚未消费的暂停失效，显式继续按当前协议与真实资格裁决。
 
-## R3 本人短期记忆与账号记忆
+## 账号共享记忆
 
-memory 持有两类存储，不把推断当作原始用户消息：
+memory 持有账号共享记忆；会话压缩另有独立存储，不属于长期记忆。旧 `r3_memories*` 便签表已由迁移 `0006` 移除：
 
-| 关系                                                                                                          | 职责                                                                                                                                                 |
-| ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `r3_memories`、`r3_memory_revisions`（0030、0044）                                                            | owner、active/stopped 与当前修订；修订不可改删，来源 explicit/compact/manual，人工类别 project/preference/goal，来源会话、消息、摘要与期限按类型约束 |
-| `r3_memory_requests`、`r3_memory_recall_receipts`（0030、0031）                                               | 保存幂等身份与 invocation 召回修订回执；回执不可改删，读取/重放须复核来源当前资格                                                                    |
-| `r3_memory_vectors`（0032）                                                                                   | `(owner_id,memory_id,revision,binding_sha256)` 派生索引、512 维 real 数组，可重建，不安装 pgvector                                                   |
-| `account_memory_settings`（0062）                                                                             | 本人级学习开关及授权代次、来源/办公扫描进度                                                                                                          |
-| `account_memory_items`、`account_memory_revisions`（0062）                                                    | owner/topic 唯一稳定主题与版本，保存项目、人物、目标、偏好、责任分类及真实来源引用                                                                   |
-| `account_memory_learning_jobs`、`account_memory_suppressed_sources`、`account_memory_manual_requests`（0062） | 来源去重、学习进度、遗忘防重放、本人请求结果；遗忘擦除文本但保留身份及来源摘要，不因再开启学习复活                                                   |
-| `account_memory_run_context`（0062）                                                                          | Run 唯一，用实际选取的账号记忆修订和授权信息限制后续发送/首次披露                                                                                    |
+| 关系                                                                                                          | 职责                                                                                               |
+| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `account_memory_settings`（0062）                                                                             | 本人级学习开关及授权代次、来源/办公扫描进度                                                        |
+| `account_memory_items`、`account_memory_revisions`（0062）                                                    | owner/topic 唯一稳定主题与版本，保存项目、人物、目标、偏好、责任分类及真实来源引用                 |
+| `account_memory_learning_jobs`、`account_memory_suppressed_sources`、`account_memory_manual_requests`（0062） | 来源去重、学习进度、遗忘防重放、本人请求结果；遗忘擦除文本但保留身份及来源摘要，不因再开启学习复活 |
+| `account_memory_run_context`（0062）                                                                          | Run 唯一，用实际选取的账号记忆修订和授权信息限制后续发送/首次披露                                  |
 
-短期记忆从本人消息或受控摘要等派生；账号记忆有独立学习授权，其事实与当前授权分开。更正、停止或遗忘不覆写原对话和工具回执。发送或披露前重新核验授权代次、模型资格和真实来源。日额度及后台模型计量属于 model-providers。
+账号记忆有独立学习授权，其事实与当前授权分开。更正或遗忘不覆写原对话和工具回执。发送或披露前重新核验授权代次、模型资格和真实来源。日额度及后台模型计量属于 model-providers。
 
 ## R3 compact 与冻结上下文
 

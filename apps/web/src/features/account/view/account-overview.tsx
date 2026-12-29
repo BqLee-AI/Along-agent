@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ArrowUpRight, Check, ChevronRight, Copy, LoaderCircle, X } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, LoaderCircle, X } from 'lucide-react';
 import type { AccountView as AccountProfile, WorkspaceSummary } from '@along/contracts';
 import { Alert } from '@lorelum/lumen-ui/components/alert';
 import { Button } from '@lorelum/lumen-ui/components/button';
@@ -78,7 +78,6 @@ const DASHBOARD_SECTIONS = new Set<AccountPanelSection>([
   'admin',
   'deletion',
 ]);
-const REGISTER_CMD = 'bun --no-env-file run local:account --workspace --config "<安装配置文件>"';
 
 function resolveInitialSection(
   requested: string | null,
@@ -95,19 +94,6 @@ function resolveInitialSection(
 }
 
 function WorkspacePanelContent({ workspaces }: { workspaces: readonly WorkspaceSummary[] | null }) {
-  const [copiedCmd, setCopiedCmd] = useState(false);
-
-  async function copyCommand() {
-    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
-    try {
-      await navigator.clipboard.writeText(REGISTER_CMD);
-      setCopiedCmd(true);
-      setTimeout(() => setCopiedCmd(false), 1800);
-    } catch {
-      // Ignore clipboard failures in restricted environments.
-    }
-  }
-
   return (
     <div id="workspace-registration" className="space-y-4">
       {workspaces === null ? (
@@ -118,7 +104,7 @@ function WorkspacePanelContent({ workspaces }: { workspaces: readonly WorkspaceS
         <div className="rounded-2xl border border-dashed border-separator p-6 text-center">
           <p className="type-title-sm text-foreground">还没有登记工作区</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            由本机维护入口登记后，授权目录会在此显示。
+            这里仅显示部署者已授权的本机目录。上传文件无需登记本机目录。
           </p>
         </div>
       ) : (
@@ -168,31 +154,9 @@ function WorkspacePanelContent({ workspaces }: { workspaces: readonly WorkspaceS
         </ul>
       )}
 
-      <details className="rounded-2xl border border-separator/80 bg-muted/25 px-4 py-3 text-xs">
-        <summary className="cursor-pointer font-medium text-secondary-foreground">
-          在本机新增或核对目录登记
-        </summary>
-        <div className="space-y-2 pt-2.5">
-          <p className="text-muted-foreground">
-            在 Along 所在主机终端运行以下命令，按提示选择账户与授权目录：
-          </p>
-          <div className="flex items-center gap-2 rounded-xl border border-separator/70 bg-surface px-3 py-2">
-            <code className="min-w-0 flex-1 truncate font-mono text-[11px]">{REGISTER_CMD}</code>
-            <button
-              type="button"
-              onClick={() => void copyCommand()}
-              aria-label="复制命令"
-              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
-            >
-              {copiedCmd ? (
-                <Check className="size-3.5 text-brand-ink" aria-hidden="true" />
-              ) : (
-                <Copy className="size-3.5" aria-hidden="true" />
-              )}
-            </button>
-          </div>
-        </div>
-      </details>
+      <WorkspaceLink href="/materials" className="text-sm text-brand-ink underline">
+        前往资料，查看云端工作区
+      </WorkspaceLink>
     </div>
   );
 }

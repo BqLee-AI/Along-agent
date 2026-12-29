@@ -23,7 +23,7 @@
 | [bots](../../apps/api/src/features/bots/controller.ts)：`/bots`                                                                               | A；POST C                                                            | 个人 Bot、头像、技能、开场及会话，[对话](conversations/conversations_routes.md)                             |
 | [skills](../../apps/api/src/features/skills/controller.ts)：`/skills`                                                                         | A；POST/PATCH C                                                      | 文本技能、导入预览、版本与停用，§14                                                                         |
 | [tasks](../../apps/api/src/features/tasks/controller.ts)：`/tasks`、`/recurring-reminders`                                                    | `/tasks` A；POST C；`/recurring-reminders` S；POST C+O               | 一次性提醒、重复提醒管理、取消、事件账及站内通知投影，[任务](tasks/tasks_routes.md)                         |
-| [memory](../../apps/api/src/features/memory/controller.ts)：`/memories`                                                                       | A；POST C                                                            | 本人记忆与账号共享记忆，§12                                                                                 |
+| [memory](../../apps/api/src/features/memory/controller.ts)：`/memories`                                                                       | A；POST C                                                            | 账号共享记忆，§12                                                                                           |
 | [feishu](../../apps/api/src/features/office-connectors/controller.ts)：`/office/feishu/bot`                                                   | S；POST C+O                                                          | 飞书机器人配对与撤销，§7.1                                                                                  |
 | [office-learning](../../apps/api/src/features/office-connectors/learning/controller.ts)：`/office/learning`                                   | S；POST C+O；OAuth 回调验证原会话                                    | 本人飞书资料、日历授权及范围，§7.2                                                                          |
 | [email-connectors](../../apps/api/src/features/email-connectors/controller.ts)：`/connectors/email`                                           | S；POST C+O；凭据入口另验安全连接                                    | 只读 IMAP，§19                                                                                              |
@@ -147,13 +147,9 @@ JSON 之外有探针、SSE、OAuth 回调 303 及授权的文件附件下载。�
 
 只读展示冻结时间、内容和实际回执。401 才引导安全重登；403、404、503 或不完整响应不伪装为空集合。授权、效果与运行状态独立读取；URL 参数不赋予授权。
 
-## 12. 本人短期记忆
+## 12. 账号共享记忆
 
-`/memories` 支持列表、详情、手动创建（category、content、idempotencyKey），以及 `/actions/correct-manual`、`/actions/correct`、`/actions/stop-recall`。更正与停止召回带 `expectedRevision`；聊天来源校验本人原用户消息，手动来源独立。`category` 为 project/preference/goal（聊天来源为 null）。停止召回不删除原消息及已接受事实。索引管理无 HTTP 入口。
-
-### 12.1 账号共享记忆
-
-`GET/POST /memories/account/settings` 管理用途、学习开关及模型版本；`GET/POST /memories/account` 列表及显式手动创建，`GET /memories/account/items/{id}` 返回修订与可披露来源，`POST .../correct` 或 `/forget` 按修订修改。撤权或无法核验的来源不披露内容。记忆是低信任历史，不是授权或当前事实。详见 [记忆设计](../design/23-r3-short-term-memory-and-compact.md)。
+`GET/POST /memories/account/settings` 管理用途、学习开关及模型版本；`GET/POST /memories/account` 列表及手动创建，`GET /memories/account/items/{id}` 返回修订与可披露来源，`POST .../correct` 或 `/forget` 按修订修改。`GET /memories/search` 查询已授权的账号记忆。撤权或无法核验的来源不披露内容。记忆是低信任历史，不是授权或当前事实。详见[账号记忆设计](../design/27-memory-layer-unification.md)。
 
 ## 13. 每日新闻简报和微信绑定
 

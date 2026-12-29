@@ -1,0 +1,228 @@
+name: along
+
+x-database: &database
+  build:
+    context: .
+    dockerfile: infra/docker/Database.Dockerfile
+
+x-health: &health
+  interval: 5s
+  timeout: 4s
+  retries: 18
+  start_period: 10s
+
+services:
+  prepare:
+    <<: *database
+    network_mode: none
+    entrypoint: [sh, infra/docker/prepare-install.sh]
+    volumes:
+      - database:/database:ro
+      - objects:/objects
+      - admin:/admin
+      - runtime:/runtime
+      - sandbox_key:/sandbox
+      - storage_key:/s3
+      - proxy_key:/proxy
+
+  postgres:
+    image: postgres:16-alpine
+    depends_on:
+      prepare: { condition: service_completed_successfully }
+    environment:
+      PGDATA: /var/lib/postgresql/data/cluster
+      POSTGRES_USER: along
+      POSTGRES_DB: along
+      POSTGRES_PASSWORD_FILE: /admin/password
+    volumes:
+      - database:/var/lib/postgresql/data
+      - admin:/admin:ro
+    healthcheck:
+      <<: *health
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, along, -d, along]
+    networks: [db]
+
+  bootstrap:
+    <<: *database
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      PGHOST: postgres
+      PGDATABASE: along
+      PGUSER: along
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        PGPASSWORD=$$(cat /admin/password)
+        export PGPASSWORD
+        if [ -f /admin/installed ]; then export ALONG_VERIFY_ONLY=1; fi
+        sh infra/docker/bootstrap-db.sh
+        if [ ! -f /admin/installed ]; then touch /admin/installed; fi
+    volumes:
+      - admin:/admin
+      - runtime:/run/db-keys:ro
+    networks: [db]
+
+  storage:
+    image: chrislusf/seaweedfs@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
+    depends_on:
+      prepare: { condition: service_completed_successfully }
+    command:
+      [
+        mini,
+        -dir=/data,
+        -bucket=along,
+        -s3.config=/private/config.json,
+        -s3.allowedOrigins=http://localhost:3100,
+        -s3.iam=false,
+        -admin.ui=false,
+        -webdav=false,
+        -mq.broker=false,
+      ]
+    volumes:
+      # Do not seed the new volume with image-internal metadata before prepare inspects it.
+      - type: volume
+        source: objects
+        target: /data
+        volume: { nocopy: true }
+      - storage_key:/private:ro
+    # Browser uploads and downloads use short-lived, host-bound S3 signatures.
+    ports: ['127.0.0.1:8333:8333']
+    networks: [files]
+    healthcheck:
+      <<: *health
+      test: [CMD, wget, -qO-, http://127.0.0.1:8333/readyz]
+
+  search:
+    image: ghcr.io/searxng/searxng@sha256:7d1e975e820c560e7779ed6b6e60d813027211b43114f2cc2b41ce4b065f5f23
+    entrypoint:
+      [
+        sh,
+        -ec,
+        'SEARXNG_SECRET=$$(head -c 32 /dev/urandom | base64); export SEARXNG_SECRET; cp /defaults.yml /etc/searxng/settings.yml; exec /usr/local/searxng/entrypoint.sh',
+      ]
+    volumes:
+      - ./infra/compose/search.yml:/defaults.yml:ro
+    networks: [search]
+    healthcheck:
+      <<: *health
+      test: [CMD, wget, -qO-, http://127.0.0.1:8080/healthz]
+
+  browser-egress:
+    extends: { file: infra/compose/compose.yaml, service: browser-egress }
+    profiles: !reset []
+    restart: 'no'
+    healthcheck:
+      <<: *health
+      test: [CMD-SHELL, test -S /run/along-egress/egress.sock]
+
+  browser-runner:
+    extends: { file: infra/compose/compose.yaml, service: browser-runner }
+    profiles: !reset []
+    restart: 'no'
+    environment: !override {}
+    security_opt:
+      !override [no-new-privileges:true, seccomp=./apps/browser-runner/seccomp-chromium.json]
+    depends_on:
+      browser-egress: { condition: service_healthy }
+    healthcheck:
+      <<: *health
+      test: [CMD-SHELL, test -S /run/along-browser/runner.sock]
+
+  code-runner:
+    extends: { file: infra/compose/compose.yaml, service: code-runner }
+    profiles: !reset []
+    restart: 'no'
+    depends_on:
+      prepare: { condition: service_completed_successfully }
+    environment: !override {}
+    security_opt:
+      !override [no-new-privileges:true, seccomp=./apps/code-runner/seccomp-sandbox.json]
+    command:
+      [
+        sh,
+        -ec,
+        'SANDBOX_RUNNER_AUTH_SECRET=$$(cat /private/secret); export SANDBOX_RUNNER_AUTH_SECRET; exec node runner.mjs',
+      ]
+    volumes:
+      - sandbox_key:/private:ro
+    healthcheck:
+      <<: *health
+      test: [CMD-SHELL, test -S /run/along-sandbox/runner.sock]
+
+  api:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile
+      target: release
+    command: [sh, infra/docker/start-installed-api.sh]
+    environment:
+      ROLE: all
+      TZDB_VERSION: fixture-v1
+      APP_ORIGIN: http://localhost:3100
+      WEB_SEARCH_FREE_URL: http://search:8080/search
+      BROWSER_RUNNER_SOCKET: /run/along-browser/runner.sock
+      SANDBOX_RUNNER_SOCKET: /run/along-sandbox/runner.sock
+      OBJECT_STORAGE_ENDPOINT: http://storage:8333
+      OBJECT_STORAGE_PUBLIC_ENDPOINT: http://localhost:8333
+      OBJECT_STORAGE_REGION: us-east-1
+      OBJECT_STORAGE_ACCESS_KEY_ID: along
+      OBJECT_STORAGE_BUCKET: along
+    group_add: ['10004']
+    networks: [default, db, files, search]
+    volumes:
+      - runtime:/run/db-keys:ro
+      - proxy_key:/proxy:ro
+      - browser_runner_socket:/run/along-browser:ro
+      - sandbox_runner_socket:/run/along-sandbox:ro
+    depends_on:
+      bootstrap: { condition: service_completed_successfully }
+      storage: { condition: service_healthy }
+      search: { condition: service_healthy }
+      browser-runner: { condition: service_healthy }
+      code-runner: { condition: service_healthy }
+    healthcheck:
+      <<: *health
+      test: [CMD, bun, -e, "process.exit((await fetch('http://127.0.0.1:3000/readyz')).ok ? 0 : 1)"]
+
+  web:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile
+      target: web
+    command:
+      [
+        sh,
+        -ec,
+        'ALONG_LOCAL_MODEL_PROXY_TOKEN=$$(cat /proxy/token); export ALONG_LOCAL_MODEL_PROXY_TOKEN; exec node apps/web/server.js',
+      ]
+    volumes:
+      - proxy_key:/proxy:ro
+    environment:
+      API_BASE: http://api:3000
+      APP_ORIGIN: http://localhost:3100
+    ports: ['127.0.0.1:3100:3100']
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      <<: *health
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3100/').then(r=>process.exit(r.ok ? 0 : 1))"]
+
+networks:
+  db: { internal: true }
+  search:
+  files:
+  browser_internet:
+
+volumes:
+  database:
+  objects:
+  admin:
+  runtime:
+  sandbox_key:
+  proxy_key:
+  storage_key:
+  browser_runner_socket:
+  browser_egress_socket:
+  sandbox_runner_socket:
