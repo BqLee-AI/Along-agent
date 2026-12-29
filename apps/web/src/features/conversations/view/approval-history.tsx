@@ -5,11 +5,15 @@ import { Alert } from '@lorelum/lumen-ui/components/alert';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Card } from '@lorelum/lumen-ui/components/card';
 import { Bell, Files } from 'lucide-react';
+import type { ApprovalDetail, DocumentApprovalDetail } from '@along/contracts';
 import { approvalStatusLabels } from '@/features/approvals/model/approval';
 import { documentEffectLabel } from '@/features/approvals/model/document-loop';
+import { inlineDocumentWaiting } from '@/features/approvals/model/inline-document';
 import { useApprovalHistory, useTaskHistoryResult } from '../viewmodel/use-approval-history';
-import type { ApprovalHistoryOptions } from '../viewmodel/use-approval-history';
+import type { ConversationTask } from '../viewmodel/use-conversation-task';
+import type { HistoryApprovalReference } from '../model/conversation-run';
 import { ReadControls } from '@/shared/ui/read-controls';
+import type { ComponentProps } from 'react';
 
 function TaskHistoryResult({ taskId }: { taskId: string }) {
   const { state, read, task } = useTaskHistoryResult(taskId);
@@ -34,10 +38,70 @@ function TaskHistoryResult({ taskId }: { taskId: string }) {
   );
 }
 
-export default function ApprovalHistory(props: ApprovalHistoryOptions) {
-  const { reference, runId, task } = props;
-  const { kind, approvalId, path, query, state, read, item, currentDocument, documentError } =
-    useApprovalHistory(props);
+type DocumentRead = Pick<
+  ConversationTask,
+  'reading' | 'busy' | 'stopping' | 'readError' | 'refresh'
+>;
+type ApprovalHistoryOptions = {
+  reference: HistoryApprovalReference;
+  conversationId: string;
+  runId: string;
+  task?: ConversationTask;
+};
+
+export default function ApprovalHistory({
+  documentDetail,
+  documentRead,
+  ...props
+}: ApprovalHistoryOptions & {
+  documentDetail?: DocumentApprovalDetail;
+  documentRead: DocumentRead;
+}) {
+  if (props.reference.kind === 'task') return <TaskApprovalHistory {...props} />;
+  const detail =
+    documentDetail?.approval_id === props.reference.approvalId &&
+    documentDetail.conversation_id === props.conversationId &&
+    documentDetail.run_id === props.runId
+      ? documentDetail
+      : undefined;
+  return <ApprovalHistoryCard {...props} source={{ kind: 'document', detail, documentRead }} />;
+}
+
+function TaskApprovalHistory(props: ApprovalHistoryOptions) {
+  const { state, read, detail } = useApprovalHistory(props.reference.approvalId);
+  return <ApprovalHistoryCard {...props} source={{ kind: 'task', detail, state, read }} />;
+}
+
+function ApprovalHistoryCard({
+  reference,
+  conversationId,
+  runId,
+  task,
+  source: item,
+}: ApprovalHistoryOptions & {
+  source:
+    | ({ kind: 'task'; detail?: ApprovalDetail } & Pick<
+        ComponentProps<typeof ReadControls>,
+        'state' | 'read'
+      >)
+    | { kind: 'document'; detail?: DocumentApprovalDetail; documentRead: DocumentRead };
+}) {
+  const { kind, approvalId } = reference;
+  const path = `/${kind === 'document' ? 'document-approvals' : 'approvals'}/${encodeURIComponent(approvalId)}`;
+  const query = new URLSearchParams({ conversation_id: conversationId, run_id: runId });
+  const currentDocument = Boolean(
+    kind === 'document' &&
+    task?.selected?.conversationId === conversationId &&
+    task.selected.runId === runId &&
+    inlineDocumentWaiting(task.run, approvalId),
+  );
+  const readError = item.kind === 'document' ? item.documentRead.readError : item.state.error;
+  const documentError =
+    item.kind === 'document' &&
+    item.detail?.state === 'pending' &&
+    task?.documentError?.approvalId === approvalId
+      ? task.documentError.message
+      : null;
   return (
     <li className="min-w-0 py-3 [overflow-wrap:anywhere]">
       <Card material="panel" size="sm" className="space-y-4 px-5 py-5">
@@ -49,7 +113,7 @@ export default function ApprovalHistory(props: ApprovalHistoryOptions) {
               <Bell className="size-4 shrink-0 text-primary" aria-hidden="true" />
             )}
             {kind === 'document' ? '文档修改' : '提醒提议'}
-            {item?.kind === 'document' ? ` · ${item.detail.relative_path}` : ''}
+            {item.kind === 'document' && item.detail ? ` · ${item.detail.relative_path}` : ''}
           </h3>
           <Badge variant="glass">{kind === 'document' ? '文档批准' : '提醒确认'}</Badge>
         </div>
@@ -62,14 +126,14 @@ export default function ApprovalHistory(props: ApprovalHistoryOptions) {
           完整预览与批准结果 ↗ 新标签页
         </a>
         <p className="text-sm text-muted-foreground">
-          {currentDocument
+          {currentDocument && item.kind === 'document' && item.detail?.state === 'pending'
             ? '本次授权仅针对以下冻结内容，并在原等待点有效时继续同一运行。'
             : '本处只读。'}
-          {state.error
+          {readError
             ? '最新结果读取失败；下方仅保留上次获取的事实，当前效果尚未确认。'
             : '决议、工具效果与运行终态分别读取，不是原子快照。'}
         </p>
-        {item?.kind === 'task' ? (
+        {item.kind === 'task' && item.detail ? (
           <div className="space-y-4">
             <p>提醒决议：{approvalStatusLabels[item.detail.status]}</p>
             <dl className="grid gap-3 text-sm sm:grid-cols-2">
@@ -127,7 +191,7 @@ export default function ApprovalHistory(props: ApprovalHistoryOptions) {
             ) : null}
           </div>
         ) : null}
-        {item?.kind === 'document' ? (
+        {item.kind === 'document' && item.detail ? (
           <div className="space-y-4">
             <p>
               授权决议：
@@ -154,7 +218,9 @@ export default function ApprovalHistory(props: ApprovalHistoryOptions) {
                 }
               >
                 {item.detail.state === 'approved' && item.detail.effect.status === 'not_started'
-                  ? '已授权，尚无保存结果。回到原运行，读取当前资格后明确继续。'
+                  ? currentDocument && !task?.run?.can_resume
+                    ? '已授权，尚无保存结果。当前无法继续执行。'
+                    : '已授权，尚无保存结果。回到原运行，读取当前资格后明确继续。'
                   : item.detail.effect.status === 'applied'
                     ? '已记录写入，尚未完成后续全文核对。'
                     : item.detail.effect.status === 'verified'
@@ -198,12 +264,10 @@ export default function ApprovalHistory(props: ApprovalHistoryOptions) {
                     task.stopping ||
                     task.streaming ||
                     task.effectsUnknown ||
-                    Boolean(task.readError) ||
-                    state.reading ||
-                    Boolean(state.error)
+                    Boolean(task.readError)
                   }
                   data-testid="confirm-document-inline"
-                  onClick={() => void task.confirmDocument(item.detail)}
+                  onClick={task.confirmDocument.bind(null, item.detail)}
                 >
                   {task.busy
                     ? '正在授权并继续…'
@@ -263,13 +327,27 @@ export default function ApprovalHistory(props: ApprovalHistoryOptions) {
             ) : null}
           </div>
         ) : null}
-        <ReadControls state={state} read={read} label="本项批准与效果" />
+        {item.kind === 'task' ? (
+          <ReadControls state={item.state} read={item.read} label="本项批准与效果" />
+        ) : (
+          <Button
+            variant="glass"
+            color="default"
+            type="button"
+            disabled={
+              item.documentRead.reading || item.documentRead.busy || item.documentRead.stopping
+            }
+            onClick={() => void item.documentRead.refresh(true)}
+          >
+            {item.documentRead.reading ? '正在读取本项批准与效果…' : '刷新本项批准与效果'}
+          </Button>
+        )}
         <details className="along-disclosure text-sm text-muted-foreground">
           <summary className="along-control cursor-pointer py-2 hover:text-foreground">
             批准技术信息
           </summary>
           <p className="font-mono">{approvalId}</p>
-          {item?.kind === 'task' ? (
+          {item.kind === 'task' && item.detail ? (
             <dl className="mt-3 space-y-2">
               <div>
                 <dt>展示模板</dt>

@@ -320,6 +320,7 @@ export function useConversationTask({
   const history = useConversationHistoryLoader({
     refs,
     conversationId,
+    setDocumentResults,
     setSelected,
     setRun,
     setError,
@@ -907,7 +908,6 @@ export function useConversationTask({
     eligibility,
     active,
     effectsUnknown: history.effectsUnknown,
-    observeEffect: history.observeEffect,
     transcript,
     send,
     documentResults,

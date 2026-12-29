@@ -2,7 +2,12 @@ import { describe, expect, it } from 'bun:test';
 import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Window } from 'happy-dom';
-import { ConversationRunPageSchema, RunViewSchema, type GoalResult } from '@along/contracts';
+import {
+  ConversationRunPageSchema,
+  DocumentApprovalDetailSchema,
+  RunViewSchema,
+  type GoalResult,
+} from '@along/contracts';
 import { withTestDom } from './helpers/dom';
 import { archivedReplyRuns } from '../src/features/conversations/model/presentation';
 import { AssistantMarkdown } from '../src/features/conversations/view/assistant-markdown';
@@ -109,7 +114,6 @@ function composerTask(overrides: Partial<ConversationTask> = {}): ConversationTa
     eligibility: { allowed: true, reason: null },
     active: false,
     effectsUnknown: false,
-    observeEffect: noop,
     transcript: new Map(),
     send: asyncNoop,
     documentResults: {},
@@ -651,6 +655,66 @@ describe('durable goal result, composer states, and interactive callbacks', () =
     expect(
       renderComposer({ selected, run: { ...run, status: 'running', goal_result: undefined } }),
     ).toContain('读取最新状态');
+  });
+
+  it('shows approved but unavailable separately from waiting for a decision', () => {
+    const detail = DocumentApprovalDetailSchema.parse({
+      kind: 'document_replace',
+      approval_id: receipt,
+      run_id: rid,
+      conversation_id: cid,
+      workspace_id: 'managed-copy',
+      relative_path: 'notes.md',
+      base_read_invocation_id: cid,
+      base_version: 'a'.repeat(64),
+      new_version: 'b'.repeat(64),
+      exact_new_content: 'After',
+      presentation_version: 'document_replace.v1',
+      presentation_hash: 'c'.repeat(64),
+      preview: { before: 'Before', after: 'After', body: 'Frozen' },
+      replaces_approval_id: null,
+      state: 'approved',
+      apply_invocation_id: null,
+      effect: {
+        status: 'not_started',
+        apply_invocation_id: null,
+        read_invocation_id: null,
+        successor_approval_id: null,
+      },
+    });
+    const waiting = {
+      ...run,
+      status: 'suspended_approval' as const,
+      waiting: {
+        checkpoint_id: cid,
+        invocation_id: rid,
+        approval_id: receipt,
+        approval_kind: 'document' as const,
+      },
+      goal_result: null,
+    };
+    const overrides = { selected, run: waiting, documentResults: { [receipt]: detail } };
+    const status = renderStatus(overrides);
+    expect(status).toContain('已授权，当前无法继续执行');
+    expect(status).not.toContain('等待确认后继续');
+    expect(openingTag(status, 'resume-run')).toMatch(/\sdisabled(?:=|[\s>])/);
+
+    const history = renderToStaticMarkup(
+      createElement(RunResults, {
+        task: composerTask(overrides),
+        conversationId: cid,
+        entries: [{ runId: rid }],
+        needsAction: true,
+      }),
+    );
+    expect(history).toContain('已授权，尚无保存结果。当前无法继续执行。');
+    expect(history).not.toContain('confirm-document-inline');
+    expect(
+      renderStatus({
+        ...overrides,
+        documentResults: { [receipt]: { ...detail, run_id: cid } },
+      }),
+    ).not.toContain('已授权');
   });
 
   it('shows single pause/stop/continue composer action matching run state', () => {

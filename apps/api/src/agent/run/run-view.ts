@@ -199,7 +199,10 @@ export async function viewOf(
       run.status === 'paused' &&
       pause?.state === 'paused' &&
       pause.reason === 'user' &&
-      pause.purpose === 'none',
+      pause.purpose === 'none' &&
+      modelTransportAvailable &&
+      modelSelection.state === 'available' &&
+      (await isRunSelectionUsable(client, run.owner_id, run.id)),
     can_authorize_waiting:
       run.execution === 'harness' &&
       run.frozen_context?.authorization_revision === 'delegation/1' &&

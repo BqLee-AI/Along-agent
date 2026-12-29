@@ -1,7 +1,7 @@
 'use client';
 
 import Link from '@/shell/view/workspace-link';
-import { memo, useMemo } from 'react';
+import { memo, useMemo, type ComponentProps } from 'react';
 import { conversationHref, modelSelectionLabel, runStatusLabel } from '../model/conversation-run';
 import type { RunTranscript } from '../model/conversation-run';
 import { runApprovalReferences } from '../model/presentation';
@@ -20,7 +20,8 @@ const RunHistoryRow = memo(function RunHistoryRow({
   isSelected,
   needsAction,
   task,
-  observeEffect,
+  documents,
+  documentRead,
   showResearch,
 }: {
   entry: RunHistoryEntry;
@@ -29,7 +30,8 @@ const RunHistoryRow = memo(function RunHistoryRow({
   isSelected: boolean;
   needsAction: boolean;
   task?: ConversationTask;
-  observeEffect: ConversationTask['observeEffect'];
+  documents: ConversationTask['documentResults'];
+  documentRead?: ComponentProps<typeof ApprovalHistory>['documentRead'];
   showResearch: boolean;
 }) {
   const waiting = task?.run?.waiting;
@@ -144,7 +146,7 @@ const RunHistoryRow = memo(function RunHistoryRow({
             {reply?.text ? <AssistantMarkdown text={reply.text} /> : null}
           </div>
         </details>
-        {approvals.length ? (
+        {approvals.length && documentRead ? (
           <ul className="divide-y divide-separator">
             {approvals.map((reference) => (
               <ApprovalHistory
@@ -152,7 +154,8 @@ const RunHistoryRow = memo(function RunHistoryRow({
                 reference={reference}
                 conversationId={conversationId}
                 runId={entry.runId}
-                onUnknownEffect={observeEffect}
+                documentDetail={documents[reference.approvalId]}
+                documentRead={documentRead}
                 task={task}
               />
             ))}
@@ -180,7 +183,11 @@ export function RunResults({
   researchInChat?: ReadonlySet<string>;
   needsAction: boolean;
 }) {
-  const selected = task.selected;
+  const { selected, reading, busy, stopping, readError, refresh } = task;
+  const documentRead = useMemo<ComponentProps<typeof ApprovalHistory>['documentRead']>(
+    () => ({ reading, busy, stopping, readError, refresh }),
+    [reading, busy, stopping, readError, refresh],
+  );
   if (!entries.length || !conversationId) return null;
   return (
     <section
@@ -191,17 +198,20 @@ export function RunResults({
     >
       {entries.map((entry) => {
         const isSelected = entry.runId === selected?.runId;
+        const reply = task.transcript.get(entry.runId);
         return (
           <RunHistoryRow
             key={entry.runId}
             entry={entry}
-            reply={task.transcript.get(entry.runId)}
+            reply={reply}
             conversationId={conversationId}
             isSelected={isSelected}
             showResearch={!researchInChat?.has(entry.runId)}
             needsAction={isSelected && needsAction}
             task={isSelected ? task : undefined}
-            observeEffect={task.observeEffect}
+            documents={task.documentResults}
+            // Keep the changing refresh callback out of unrelated memoized rows.
+            documentRead={isSelected || reply?.approvals.length ? documentRead : undefined}
           />
         );
       })}
