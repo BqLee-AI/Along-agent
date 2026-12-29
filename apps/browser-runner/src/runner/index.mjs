@@ -9,12 +9,12 @@ import {
   postInteractive,
   postRead,
   readBytes,
-} from './http.mjs';
-import { publicUrl } from './public-page.mjs';
-import { runnerTransport } from './auth.mjs';
+} from '../shared/http.mjs';
+import { publicUrl } from '../egress/public-page.mjs';
+import { runnerTransport } from '../shared/auth.mjs';
 import { clickDownload, launchChromium, renderPage } from './render.mjs';
-import { InteractiveBrowser } from './interactive.mjs';
-import { MAX_NETWORK_BYTES } from './interactive-egress.mjs';
+import { InteractiveBrowser } from './interactive/index.mjs';
+import { MAX_NETWORK_BYTES } from '../egress/interactive.mjs';
 
 // Validate before loading Playwright and keep the signing key out of all child environments.
 const { endpoint, authenticate } = runnerTransport(process.env);

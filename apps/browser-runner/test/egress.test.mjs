@@ -3,14 +3,14 @@ import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
 import test from 'node:test';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
-import { MAX_DOWNLOAD_BYTES, MAX_PAGE_BYTES } from '../http.mjs';
+import { MAX_DOWNLOAD_BYTES, MAX_PAGE_BYTES } from '../src/shared/http.mjs';
 import {
   deploymentBlockList,
   fetchPublicDownload,
   fetchPublicPage,
   openPinnedHttps,
-} from '../public-page.mjs';
-import { fetchInteractive, formPreview, MAX_NETWORK_BYTES } from '../interactive-egress.mjs';
+} from '../src/egress/public-page.mjs';
+import { fetchInteractive, formPreview, MAX_NETWORK_BYTES } from '../src/egress/interactive.mjs';
 
 const signal = AbortSignal.timeout(5_000);
 const source = 'https://source.example/';

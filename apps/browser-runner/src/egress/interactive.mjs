@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { validateHeaderName, validateHeaderValue } from 'node:http';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
-import { HttpError, readBytes } from './http.mjs';
+import { HttpError, readBytes } from '../shared/http.mjs';
 import { openPinnedHttps, publicUrl, resolvePublicAddress } from './public-page.mjs';
 
 export const MAX_EFFECT_BYTES = 4096;

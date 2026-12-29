@@ -7,8 +7,8 @@ import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { interactiveAuthority } from '../interactive-egress.mjs';
-import { openPinnedHttps } from '../public-page.mjs';
+import { interactiveAuthority } from '../src/egress/interactive.mjs';
+import { openPinnedHttps } from '../src/egress/public-page.mjs';
 
 const [dir, sessionId] = process.argv.slice(2);
 const key = join(dir, 'site.key'),

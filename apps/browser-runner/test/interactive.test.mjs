@@ -6,9 +6,9 @@ import { networkInterfaces } from 'node:os';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
-import { InteractiveBrowser, viewport } from '../interactive.mjs';
-import { fetchInteractive, interactiveAuthority } from '../interactive-egress.mjs';
-import { readProcessUsage } from '../render.mjs';
+import { InteractiveBrowser, viewport } from '../src/runner/interactive/index.mjs';
+import { fetchInteractive, interactiveAuthority } from '../src/egress/interactive.mjs';
+import { readProcessUsage } from '../src/runner/render.mjs';
 
 const source = 'https://site.example';
 const cdn = 'https://cdn.example';

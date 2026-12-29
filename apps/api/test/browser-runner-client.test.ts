@@ -32,7 +32,7 @@ test('HTTP read, download, qualification and interactive operations verify again
   // Exercise the deployment boundary: the Node-only runner is not a TypeScript
   // workspace dependency and must not be linked into the API build.
   const { runnerTransport } = await import(
-    new URL('../../browser-runner/auth.mjs', import.meta.url).href
+    new URL('../../browser-runner/src/shared/auth.mjs', import.meta.url).href
   );
   const ownerId = randomUUID();
   const routed = new Map<string, Set<string>>();

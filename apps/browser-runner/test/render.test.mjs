@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { request } from 'node:http';
 import { networkInterfaces } from 'node:os';
-import { postRead } from '../http.mjs';
-import { clickDownload, launchChromium, renderPage } from '../render.mjs';
+import { postRead } from '../src/shared/http.mjs';
+import { clickDownload, launchChromium, renderPage } from '../src/runner/render.mjs';
 
 let browser;
 before(async () => {

@@ -3,8 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { runnerTransport } from '../auth.mjs';
-import { listen } from '../http.mjs';
+import { runnerTransport } from '../src/shared/auth.mjs';
+import { listen } from '../src/shared/http.mjs';
 
 const secret = randomUUID();
 const owner = randomUUID();
@@ -27,7 +27,7 @@ function signed(body = payload, time = Date.now(), nonce = randomUUID(), runId =
 test('TCP refuses to start without a secret, before Chromium is launched', () => {
   const result = spawnSync(
     process.execPath,
-    [fileURLToPath(new URL('../runner.mjs', import.meta.url))],
+    [fileURLToPath(new URL('../src/runner/index.mjs', import.meta.url))],
     {
       env: {
         ...process.env,

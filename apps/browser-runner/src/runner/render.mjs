@@ -1,7 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { HttpError } from './http.mjs';
-import { publicUrl } from './public-page.mjs';
+import { HttpError } from '../shared/http.mjs';
+import { publicUrl } from '../egress/public-page.mjs';
 
 export function chromiumEnvironment(home = tmpdir()) {
   // Never inherit runner authentication keys, tokens, or unrelated app config.
