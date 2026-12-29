@@ -188,16 +188,23 @@ export function useConversationHistoryLoader({
           if (refs.admissionRead.current === request) refs.admissionRead.current = null;
         });
     }
-    refs.cursors.current.set(rid, Math.max(refs.cursors.current.get(rid) ?? 0, event.seq));
-    refs.events.current = mergeThreadEvents(refs.events.current, [event]);
-    setEvents(refs.events.current);
-    if (event.type === 'thread.failed') {
+    acceptBatch(rid, [event], text);
+  }
+
+  // History pages are identity-checked as a unit. Publish once, but preserve every
+  // failure signal, including unknown effects on Runs other than the selected one.
+  function acceptBatch(rid: string, incoming: ThreadEvent[], text?: string) {
+    if (!incoming.length) return;
+    let cursor = refs.cursors.current.get(rid) ?? 0;
+    for (const event of incoming) {
+      cursor = Math.max(cursor, event.seq);
+      if (event.type !== 'thread.failed') continue;
       const detail = event.payload.error;
       if (detail.code === 'TOOL_EFFECT_UNKNOWN') {
         refs.unknown.current = true;
         setEffectsUnknown(true);
       }
-      if (refs.selected.current?.runId !== rid) return;
+      if (refs.selected.current?.runId !== rid) continue;
       const friendlyMessage =
         detail.code === 'HARNESS_CONTEXT_LIMIT'
           ? '本轮对话或工具调用内容较多，已超出本次容量限制，请新建对话或重试。'
@@ -217,6 +224,11 @@ export function useConversationHistoryLoader({
         }
       }
     }
+    refs.cursors.current.set(rid, cursor);
+    const merged = mergeThreadEvents(refs.events.current, incoming);
+    if (merged === refs.events.current) return;
+    refs.events.current = merged;
+    setEvents(merged);
   }
 
   async function refresh(clearError = false) {
@@ -267,7 +279,7 @@ export function useConversationHistoryLoader({
         for (;;) {
           const page = await readHistoryEventPage(cid, item.run_id, after, request.signal);
           if (!valid()) return;
-          for (const event of page.items) acceptEvent(event);
+          acceptBatch(item.run_id, page.items);
           if (page.nextCursor === null) break;
           after = Number(page.nextCursor);
         }

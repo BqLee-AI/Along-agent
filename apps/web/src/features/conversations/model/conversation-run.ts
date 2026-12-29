@@ -167,9 +167,21 @@ export async function readHistoryEventPage(
 // One persisted seq identifies one event, including across resume attempts.
 // Internal checkpoint gaps are legal; never infer missing events from seq + 1.
 export function mergeThreadEvents(current: ThreadEvent[], incoming: ThreadEvent[]): ThreadEvent[] {
-  const events = new Map(current.map((event) => [event.seq, event]));
-  for (const event of incoming) if (!events.has(event.seq)) events.set(event.seq, event);
-  return [...events.values()].sort((a, b) => a.seq - b.seq);
+  if (!incoming.length) return current;
+  // Published snapshots are already ordered. Most SSE frames and pages extend the tail.
+  let last = current.at(-1)?.seq ?? -1;
+  for (const event of incoming) {
+    if (event.seq <= last) {
+      // Replays and interleaved Runs can fill earlier gaps. First observation wins.
+      const events = new Map<number, ThreadEvent>();
+      for (const item of current) events.set(item.seq, item);
+      for (const item of incoming) if (!events.has(item.seq)) events.set(item.seq, item);
+      if (events.size === current.length) return current;
+      return [...events.values()].sort((a, b) => a.seq - b.seq);
+    }
+    last = event.seq;
+  }
+  return current.concat(incoming);
 }
 
 export async function consumeThreadStream(

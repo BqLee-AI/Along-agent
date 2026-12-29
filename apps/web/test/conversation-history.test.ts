@@ -170,6 +170,32 @@ describe('history page reducer, transcript projection, and retry storage', () =>
     expect([...collectRunTranscripts([])]).toEqual([]);
   });
 
+  it('keeps live deltas when overlapping history fills gaps and another Run arrives late', () => {
+    const live = [
+      event(2, 'message.delta', { delta: '甲' }),
+      event(8, 'message.delta', { delta: '丁' }),
+    ];
+    const page = [
+      event(2, 'message.delta', { delta: '不覆盖' }),
+      event(5, 'message.delta', { delta: '乙' }),
+      event(9, 'message.delta', { delta: '戊' }),
+    ];
+    const restored = mergeThreadEvents(live, page);
+    const interleaved = mergeThreadEvents(restored, [
+      event(6, 'message.delta', { run_id: otherRunId, delta: '丙' }),
+    ]);
+    const resumed = mergeThreadEvents(interleaved, [
+      event(11, 'message.delta', { delta: '己' }),
+      event(14, 'message.delta', { delta: '庚' }),
+      event(14, 'message.delta', { delta: '不重复' }),
+    ]);
+    expect(live.map((e) => e.seq)).toEqual([2, 8]);
+    expect(resumed.map((e) => e.seq)).toEqual([2, 5, 6, 8, 9, 11, 14]);
+    expect(collectRunTranscripts(resumed).get(rid)?.text).toBe('甲乙丁戊己庚');
+    expect(mergeThreadEvents(resumed, page)).toBe(resumed);
+    expect(mergeThreadEvents(resumed, [])).toBe(resumed);
+  });
+
   it.each([403, 404, 503])(
     'preserves HTTP %s, public code, and requestId in ApiReadError',
     async (status) => {
