@@ -3,14 +3,13 @@
 import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { Check, Copy, Globe, LoaderCircle, UserRound } from 'lucide-react';
-import { authAccountProfileSchema, authAccountProfileUpdateSchema } from '@along/contracts';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
 import { prepareAvatar } from '@/shared/media/avatar-image';
 import { AvatarPicker } from '@/shared/ui/avatar-picker';
 import { UserAvatar } from '@/shared/ui/workspace-icons';
-import { submitAccountAction } from '../model/account-actions';
+import { accountActions } from '../model/account-actions';
 
 export function AccountProfileForm({
   displayName,
@@ -66,7 +65,7 @@ export function AccountProfileForm({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending || preparing || !changed) return;
-    const input = authAccountProfileUpdateSchema.safeParse({
+    const input = accountActions.profile.input.safeParse({
       ...(name !== saved.name ? { display_name: name } : {}),
       ...(zone !== saved.zone ? { timezone_id: zone || null } : {}),
       ...(draft.avatar !== saved.avatar ? { avatar: draft.avatar } : {}),
@@ -77,12 +76,7 @@ export function AccountProfileForm({
     }
     setPending(true);
     setMessage(null);
-    const result = await submitAccountAction(
-      'account/profile',
-      input.data,
-      csrfToken,
-      authAccountProfileSchema,
-    );
+    const result = await accountActions.profile.submit(input.data, csrfToken);
     setPending(false);
     if (result.kind === 'success') {
       const next = {

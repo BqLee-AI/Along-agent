@@ -51,7 +51,7 @@ export function useAccountOperation({
     setBusy(true);
     setFailure(null);
     try {
-      const outcome = await submitAccountOperation(operation, parsed.body, csrfToken);
+      const outcome = await submitAccountOperation(parsed, csrfToken);
       // A completed POST is never replayed or reclassified after leaving this form.
       if (!active.current) return;
       if (outcome.kind === 'signed-out') {

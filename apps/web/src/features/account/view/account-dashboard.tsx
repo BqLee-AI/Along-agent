@@ -6,7 +6,7 @@ import { LoaderCircle, RefreshCw } from 'lucide-react';
 import type { z } from 'zod';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { useAccountCollection } from '../viewmodel/use-account-collection';
-import type { AccountCollection } from '../model/account-actions';
+import { accountActions, type AccountCollection } from '../model/account-actions';
 import AccountActionForm from './account-action-form';
 
 const currentPassword = {
@@ -213,12 +213,10 @@ function InvitationCard({
             <div className="rounded-xl border border-separator/70 bg-surface p-3.5">
               {action === 'resend' ? (
                 <AccountActionForm
-                  path={{ kind: 'invitation-resend', id: invitation.id }}
+                  action={accountActions.resendInvitation(invitation.id)}
                   title="确认重发邀请"
                   values={{ idempotency_key: null }}
                   fields={[currentPassword]}
-                  inputSchema={auth.authInvitationResendSchema}
-                  resultSchema={auth.authInvitationCreatedSchema}
                   csrfToken={csrfToken}
                   onBusyChange={handleBusy}
                   onCancel={() => {
@@ -228,12 +226,10 @@ function InvitationCard({
                 />
               ) : (
                 <AccountActionForm
-                  path={{ kind: 'invitation-revoke', id: invitation.id }}
+                  action={accountActions.revokeInvitation(invitation.id)}
                   title="确认撤销邀请"
                   danger
                   fields={[currentPassword]}
-                  inputSchema={auth.authInvitationRevokeSchema}
-                  resultSchema={auth.authInvitationRevokedSchema}
                   csrfToken={csrfToken}
                   onBusyChange={handleBusy}
                   onCancel={() => {
@@ -301,12 +297,10 @@ function ManagedUserCard({
       ) : confirmDisable && user.status === 'active' ? (
         <div className="rounded-xl border border-destructive/25 bg-surface p-3.5">
           <AccountActionForm
-            path={{ kind: 'user-disable', id: user.id }}
+            action={accountActions.disableUser(user.id)}
             title="停用此账户"
             danger
             fields={[currentPassword, confirmed]}
-            inputSchema={auth.authDisableUserSchema}
-            resultSchema={auth.authUserDisabledSchema}
             csrfToken={csrfToken}
             onBusyChange={handleBusy}
             onCancel={() => {
@@ -379,7 +373,7 @@ function AdminTabs({
       {tab === 'invite' ? (
         account.contact.state === 'verified' ? (
           <AccountActionForm
-            path="invitations"
+            action={accountActions.createInvitation}
             title="发送邀请"
             description="受邀者将独立设置密码并登录，不会获得你的个人资料访问权限。"
             values={{ idempotency_key: null }}
@@ -387,8 +381,6 @@ function AdminTabs({
               { name: 'email', label: '受邀邮箱', type: 'email', autoComplete: 'email' },
               currentPassword,
             ]}
-            inputSchema={auth.authInvitationCreateSchema}
-            resultSchema={auth.authInvitationCreatedSchema}
             csrfToken={csrfToken}
             onBusyChange={(next) => setKeyBusy('invite', next)}
             success="邀请已创建。请切换到「邀请记录」查看邮件状态，不代表已送达。"
@@ -495,12 +487,10 @@ function SessionsPanel({
       <AccountActionForm
         key={scope}
         danger={isAll}
-        path="sessions/revoke"
+        action={accountActions.revokeSessions}
         title={isAll ? '撤销全部会话' : '撤销其他会话'}
         values={{ scope }}
         fields={[currentPassword]}
-        inputSchema={auth.authSessionsRevokeSchema}
-        resultSchema={auth.authSessionRevokedSchema}
         csrfToken={csrfToken}
         onBusyChange={handleRevoking}
         footerNote={isAll ? '提交后当前页面将立即失效。' : '当前浏览器会话将继续保持登录。'}
@@ -563,15 +553,13 @@ export default function AccountDashboard({
         ) : null}
 
         <AccountActionForm
-          path="contact/request"
+          action={accountActions.requestContact}
           title={account.pending_contact ? '重发验证邮件' : '发送验证邮件'}
           description="我们会向该地址发送一封验证邮件，验证完成后生效。"
           fields={[
             { name: 'email', label: '联系邮箱', type: 'email', autoComplete: 'email' },
             currentPassword,
           ]}
-          inputSchema={auth.authContactRequestSchema}
-          resultSchema={auth.authContactRequestedSchema}
           csrfToken={csrfToken}
           onBusyChange={onBusyChange}
           success="验证请求已接受。请检查邮件；目前无法确认是否送达。"
@@ -587,7 +575,8 @@ export default function AccountDashboard({
           保存新密码后，所有设备的登录会话都将退出，需要使用新密码重新登录。
         </p>
         <AccountActionForm
-          path="password/change"
+          action={accountActions.changePassword}
+          signInLabel="重新登录"
           title="更新密码"
           fields={[
             currentPassword,
@@ -598,8 +587,6 @@ export default function AccountDashboard({
               autoComplete: 'new-password',
             },
           ]}
-          inputSchema={auth.authPasswordChangeSchema}
-          resultSchema={auth.authPasswordChangedSchema}
           csrfToken={csrfToken}
           onBusyChange={onBusyChange}
           success="密码已更新，所有会话已撤销。请重新登录。"
@@ -633,12 +620,11 @@ export default function AccountDashboard({
         提交申请后，账户会立即失去访问资格并退出所有会话；历史数据的物理清理由部署者另外处理。
       </p>
       <AccountActionForm
-        path="deletion-request"
+        action={accountActions.requestDeletion}
+        signInLabel="重新登录"
         title="提交删除申请并退出"
         danger
         fields={[currentPassword, confirmed]}
-        inputSchema={auth.authDeletionRequestSchema}
-        resultSchema={auth.authDeletionRequestedSchema}
         csrfToken={csrfToken}
         onBusyChange={onBusyChange}
         success="删除申请已记录，所有会话已撤销。此回执不是物理删除完成证明。"
