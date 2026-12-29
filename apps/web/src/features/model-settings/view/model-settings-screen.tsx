@@ -18,8 +18,9 @@ import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
 import { Skeleton } from '@lorelum/lumen-ui/components/skeleton';
 import { Switch } from '@lorelum/lumen-ui/components/switch';
+import type { ProviderView } from '@along/contracts';
 import { ErrorNotice, PageHeading, StatusNotice } from '@/shared/ui/page';
-import { isConfigured, modelLabel, type Provider } from '../model/model-config';
+import { isConfigured, modelLabel } from '../model/model-config';
 import { availablePresets } from '../model/provider-presets';
 import { useModelSettings } from '../viewmodel/use-model-settings';
 import { ProviderDetail } from './provider-detail';
@@ -52,7 +53,7 @@ function displayHost(rawUrl: string | null | undefined): string {
   }
 }
 
-function ProviderStatusPill({ provider }: { provider: Provider }) {
+function ProviderStatusPill({ provider }: { provider: ProviderView }) {
   const { label, dot, shell } =
     STATUS_STYLE[!isConfigured(provider) ? 'warn' : provider.enabled ? 'ok' : 'muted'];
   return (
@@ -127,7 +128,7 @@ function ModalShell(p: {
 }
 
 function ProviderCard(p: {
-  provider: Provider;
+  provider: ProviderView;
   defaultModelId: string | null;
   working: boolean;
   onOpen: () => void;
@@ -150,7 +151,7 @@ function ProviderCard(p: {
               <ProviderStatusPill provider={provider} />
             </div>
             <p className="truncate font-mono text-[11px] text-muted-foreground">
-              {displayHost(provider.apiHost)}
+              {displayHost(provider.base_url)}
             </p>
           </div>
         </button>
@@ -170,7 +171,7 @@ function ProviderCard(p: {
         </span>
         <span className={CHIP_CLS}>
           <KeyRound className="size-3 text-muted-foreground" aria-hidden="true" />
-          {provider.hasApiKey ? '已存密钥' : '未填密钥'}
+          {provider.has_api_key ? '已存密钥' : '未填密钥'}
         </span>
         {defaultModelId && (
           <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-(--along-selection) px-2.5 py-0.5 text-[11px] font-medium text-brand-ink">
@@ -216,9 +217,9 @@ function ProviderCard(p: {
 }
 
 export default function ModelSettingsScreen() {
-  const vm = useModelSettings();
-  const [query, setQuery] = useState('');
   const [configOpen, setConfigOpen] = useState(false);
+  const vm = useModelSettings(configOpen);
+  const [query, setQuery] = useState('');
   const [addingPreset, setAddingPreset] = useState<string | null>(null);
   const [customOpen, setCustomOpen] = useState(false);
   const [customName, setCustomName] = useState('');
@@ -447,7 +448,7 @@ export default function ModelSettingsScreen() {
           icon={<ProviderIcon name={vm.selected.name} />}
           title={vm.selected.name}
           badge={<ProviderStatusPill provider={vm.selected} />}
-          description={displayHost(vm.selected.apiHost || vm.draft.apiHost)}
+          description={displayHost(vm.selected.base_url || vm.draft?.apiHost)}
           descriptionMono
           closeLabel={`关闭 ${vm.selected.name} 配置`}
           headerActions={
@@ -464,7 +465,14 @@ export default function ModelSettingsScreen() {
           }
         >
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5">
-            <ProviderDetail key={vm.selected.id} provider={vm.selected} vm={vm} />
+            {vm.draft && (
+              <ProviderDetail
+                key={vm.selected.id}
+                provider={vm.selected}
+                draft={vm.draft}
+                vm={vm}
+              />
+            )}
           </div>
         </ModalShell>
       )}

@@ -1,25 +1,6 @@
-import type {
-  Provider as ApiProvider,
-  RealtimeProtocol,
-  Selection,
-  TestResult,
-} from './http-gateway';
+import type { ProviderView } from '@along/contracts';
+import type { Credential, RealtimeProtocol, Selection, TestResult } from './http-gateway';
 import { providerPresets } from './provider-presets';
-
-export interface Provider {
-  id: string;
-  name: string;
-  enabled: boolean;
-  apiHost: string;
-  hasApiKey: boolean;
-  models: string[];
-  defaultModelId: string | null;
-  modelContextWindows: Record<string, number | null>;
-  modelParameters: NonNullable<ApiProvider['model_parameters']>;
-  realtimeProtocol: RealtimeProtocol;
-  realtimeWsUrl: string | null;
-  realtimeModel: string | null;
-}
 
 export interface ProviderDraft {
   apiHost: string;
@@ -33,28 +14,27 @@ export type DraftField = keyof ProviderDraft;
 export type DraftErrors = Partial<Record<DraftField, string>>;
 export type DefaultSelection = Selection | null;
 
-export function draftFrom(provider: Provider | null): ProviderDraft {
-  const preset = providerPresets.find((item) => item.name === provider?.name);
+export function draftFrom(provider: ProviderView): ProviderDraft {
   return {
-    apiHost: provider?.apiHost || (!provider?.hasApiKey ? (preset?.apiHost ?? '') : ''),
+    apiHost:
+      provider.base_url ||
+      (!provider.has_api_key
+        ? (providerPresets.find((item) => item.name === provider.name)?.apiHost ?? '')
+        : ''),
     apiKey: '',
     credentialAction: 'keep',
-    realtimeProtocol: provider?.realtimeProtocol ?? 'none',
-    realtimeWsUrl: provider?.realtimeWsUrl ?? '',
-    realtimeModel: provider?.realtimeModel ?? '',
+    realtimeProtocol: provider.realtime_protocol ?? 'none',
+    realtimeWsUrl: provider.realtime_ws_url ?? '',
+    realtimeModel: provider.realtime_model ?? '',
   };
 }
-type ProviderAddress = Pick<Provider, 'apiHost'> | Pick<ApiProvider, 'base_url'>;
 
-export function isConfigured<T extends ProviderAddress>(provider: T): boolean {
-  return Boolean(('apiHost' in provider ? provider.apiHost : provider.base_url)?.trim());
+export function isConfigured(provider: ProviderView): boolean {
+  return Boolean(provider.base_url.trim());
 }
 
 // Local endpoints may be keyless. A null model checks the provider as a whole.
-export function canSetDefault(
-  provider: ProviderAddress & Pick<Provider, 'enabled' | 'models'>,
-  modelId: string | null,
-): boolean {
+export function canSetDefault(provider: ProviderView, modelId: string | null): boolean {
   return (
     provider.enabled &&
     isConfigured(provider) &&
@@ -73,39 +53,50 @@ export function selectionAfterDefaultChange(
       ? null
       : current;
 }
-export function validateDraft(draft: ProviderDraft, saved: Provider | null): DraftErrors {
+export function compareDraft(draft: ProviderDraft, saved: ProviderView) {
+  const base_url = draft.apiHost.trim();
+  const realtime_ws_url = draft.realtimeWsUrl.trim();
+  const realtime_model = draft.realtimeModel.trim();
+  const realtime_protocol = draft.realtimeProtocol;
+  const endpointChanged =
+    base_url !== saved.base_url || realtime_ws_url !== (saved.realtime_ws_url ?? '');
+  const { credentialAction, apiKey } = draft;
   const errors: DraftErrors = {};
-  const apiHostChanged = draft.apiHost.trim() !== (saved?.apiHost ?? '');
-  const realtimeWsUrlTrimmed = draft.realtimeWsUrl.trim();
-  const realtimeWsUrlChanged = realtimeWsUrlTrimmed !== (saved?.realtimeWsUrl ?? '');
-  if (
-    (apiHostChanged || realtimeWsUrlChanged) &&
-    saved?.hasApiKey &&
-    draft.credentialAction === 'keep'
-  )
+  if (endpointChanged && saved.has_api_key && credentialAction === 'keep')
     errors.apiKey = '地址已更改，请替换或清除密钥，不能沿用旧地址的密钥。';
-  else if (draft.credentialAction === 'replace' && !draft.apiKey)
-    errors.apiKey = '请输入用于替换的密钥。';
-  if (realtimeWsUrlTrimmed && !/^wss?:\/\//i.test(realtimeWsUrlTrimmed))
+  else if (credentialAction === 'replace' && !apiKey) errors.apiKey = '请输入用于替换的密钥。';
+  if (realtime_ws_url && !/^wss?:\/\//i.test(realtime_ws_url))
     errors.realtimeWsUrl = '实时 WebSocket 地址须以 wss:// 或 ws:// 开头。';
-  return errors;
+
+  // An endpoint change in a keyless snapshot still sends an explicit no-key action.
+  const credential: Credential =
+    credentialAction === 'replace'
+      ? { action: 'replace', api_key: apiKey }
+      : { action: endpointChanged && !saved.has_api_key ? 'clear' : credentialAction };
+
+  return {
+    errors,
+    dirty:
+      endpointChanged ||
+      credentialAction !== 'keep' ||
+      realtime_protocol !== (saved.realtime_protocol ?? 'none') ||
+      realtime_model !== (saved.realtime_model ?? ''),
+    request: {
+      base_url,
+      credential,
+      realtime_protocol,
+      realtime_ws_url: realtime_ws_url || null,
+      realtime_model: realtime_model || null,
+    },
+  };
 }
-export function isDirty(draft: ProviderDraft, saved: Provider | null): boolean {
-  return (
-    draft.apiHost.trim() !== (saved?.apiHost ?? '') ||
-    draft.credentialAction !== 'keep' ||
-    draft.realtimeProtocol !== (saved?.realtimeProtocol ?? 'none') ||
-    draft.realtimeWsUrl.trim() !== (saved?.realtimeWsUrl ?? '') ||
-    draft.realtimeModel.trim() !== (saved?.realtimeModel ?? '')
-  );
-}
-export function validateModelId(modelId: string, provider: Provider): string | null {
+export function validateModelId(modelId: string, provider: ProviderView): string | null {
   const id = modelId.trim();
   if (!id) return '请填写模型 ID。';
   if (provider.models.includes(id)) return '这个模型已经在列表里了。';
   return null;
 }
-export function groupModels(provider: Provider): { group: string; models: string[] }[] {
+export function groupModels(provider: ProviderView): { group: string; models: string[] }[] {
   const groups = new Map<string, string[]>();
   for (const id of provider.models) {
     const slash = id.indexOf('/');

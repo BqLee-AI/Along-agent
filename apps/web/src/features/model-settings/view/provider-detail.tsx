@@ -24,6 +24,7 @@ import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
 import { Select } from '@lorelum/lumen-ui/components/select';
 import { Toast, useToastManager } from '@lorelum/lumen-ui/components/toast';
+import type { ProviderView } from '@along/contracts';
 import { ErrorNotice, StatusNotice } from '@/shared/ui/page';
 import { SecretInput } from '@/shared/ui/secret-input';
 import {
@@ -32,7 +33,7 @@ import {
   groupModels,
   isConfigured,
   modelLabel,
-  type Provider,
+  type ProviderDraft,
 } from '../model/model-config';
 import type { Notice, TestState, useModelSettings } from '../viewmodel/use-model-settings';
 import { ModelPanel } from './model-panel';
@@ -146,7 +147,7 @@ function ProbeButton(p: {
   );
 }
 
-function ModelListSection({ provider, vm }: { provider: Provider; vm: Vm }) {
+function ModelListSection({ provider, vm }: { provider: ProviderView; vm: Vm }) {
   const [panel, setPanel] = useState<{ modelId: string | null } | null>(null);
   const [closed, setClosed] = useState<Record<string, boolean>>({});
   const modelId = panel?.modelId ?? null;
@@ -196,7 +197,7 @@ function ModelListSection({ provider, vm }: { provider: Provider; vm: Vm }) {
         <FlatSelect
           id="default-model"
           items={defaultItems}
-          value={provider.defaultModelId ?? ''}
+          value={provider.default_model_id ?? ''}
           disabled={vm.working || !canSetDefault(provider, null)}
           onValueChange={(value) => void vm.setDefault(value || null)}
         />
@@ -248,7 +249,7 @@ function ModelListSection({ provider, vm }: { provider: Provider; vm: Vm }) {
                           >
                             {modelLabel(id)}
                           </span>
-                          {id === provider.defaultModelId && (
+                          {id === provider.default_model_id && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-(--along-selection) px-2 py-0.5 text-[11px] font-medium text-brand-ink">
                               <span className="size-1.5 rounded-full bg-brand" aria-hidden="true" />
                               默认
@@ -397,7 +398,9 @@ function useTestResultToasts(vm: Vm) {
   }, [toast, vm.connectionTest, vm.realtimeTest, vm.modelTests]);
 }
 
-export function ProviderDetail(props: { provider: Provider; vm: Vm }) {
+type ProviderDetailProps = { provider: ProviderView; draft: ProviderDraft; vm: Vm };
+
+export function ProviderDetail(props: ProviderDetailProps) {
   return (
     <Toast.Provider placement="top-end" timeout={10000} variant="solid">
       <ProviderDetailContent {...props} />
@@ -405,7 +408,7 @@ export function ProviderDetail(props: { provider: Provider; vm: Vm }) {
   );
 }
 
-function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm }) {
+function ProviderDetailContent({ provider, draft, vm }: ProviderDetailProps) {
   const [tab, setTab] = useState<ProviderTab>('connection');
   const configured = isConfigured(provider);
   useTestResultToasts(vm);
@@ -459,7 +462,7 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
             label="API 密钥"
             error={vm.errors.apiKey}
             action={
-              provider.hasApiKey && (
+              provider.has_api_key && (
                 <button
                   type="button"
                   disabled={vm.working}
@@ -485,9 +488,9 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
               data-lpignore="true"
               data-form-type="other"
               spellCheck={false}
-              value={vm.draft.apiKey}
+              value={draft.apiKey}
               readOnly={vm.working}
-              placeholder={provider.hasApiKey ? '已保存密钥（留空沿用当前密钥）' : 'sk-…'}
+              placeholder={provider.has_api_key ? '已保存密钥（留空沿用当前密钥）' : 'sk-…'}
               aria-invalid={Boolean(vm.errors.apiKey)}
               aria-describedby={vm.errors.apiKey ? 'provider-api-key-error' : undefined}
               variant="flat"
@@ -514,7 +517,7 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
               autoComplete="off"
               spellCheck={false}
               variant="flat"
-              value={vm.draft.apiHost}
+              value={draft.apiHost}
               readOnly={vm.working}
               placeholder="https://api.example.com/v1"
               aria-invalid={Boolean(vm.errors.apiHost)}
@@ -539,14 +542,14 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
             <FlatSelect
               id="provider-realtime-protocol"
               items={REALTIME_PROTOCOLS}
-              value={vm.draft.realtimeProtocol}
+              value={draft.realtimeProtocol}
               disabled={vm.working}
               onValueChange={(value) => {
                 if (value && REALTIME_PROTOCOLS.some((item) => item.value === value))
                   vm.edit('realtimeProtocol', value);
               }}
             />
-            {vm.draft.realtimeProtocol !== 'none' && (
+            {draft.realtimeProtocol !== 'none' && (
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field id="provider-realtime-model" label="实时模型 ID">
                   <Input
@@ -555,10 +558,10 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
                     autoComplete="off"
                     spellCheck={false}
                     variant="flat"
-                    value={vm.draft.realtimeModel}
+                    value={draft.realtimeModel}
                     readOnly={vm.working}
                     placeholder={
-                      vm.draft.realtimeProtocol === 'gemini_live_ws'
+                      draft.realtimeProtocol === 'gemini_live_ws'
                         ? 'gemini-2.5-flash-native-audio-latest'
                         : 'gpt-realtime-mini'
                     }
@@ -577,7 +580,7 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
                     autoComplete="off"
                     spellCheck={false}
                     variant="flat"
-                    value={vm.draft.realtimeWsUrl}
+                    value={draft.realtimeWsUrl}
                     readOnly={vm.working}
                     placeholder="留空则由 baseURL 自动推导 wss:// 端点"
                     aria-invalid={Boolean(vm.errors.realtimeWsUrl)}
@@ -602,7 +605,7 @@ function ProviderDetailContent({ provider, vm }: { provider: Provider; vm: Vm })
                 label="检测连接"
                 onClick={() => void vm.runTest()}
               />
-              {vm.draft.realtimeProtocol !== 'none' && (
+              {draft.realtimeProtocol !== 'none' && (
                 <ProbeButton
                   testing={vm.realtimeTest.kind === 'testing'}
                   disabled={vm.working}
