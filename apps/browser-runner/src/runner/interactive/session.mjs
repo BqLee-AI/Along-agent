@@ -70,7 +70,7 @@ export class BrowserSession {
     }
   }
   privateDocument(tab) {
-    return Boolean(tab?.privateView || (tab && tab.privateDocSeq === tab.docSeq));
+    return Boolean(tab && tab.privateDocSeq !== undefined && tab.privateDocSeq === tab.docSeq);
   }
   markPrivate(tab) {
     tab.privateDocSeq = tab.docSeq;
@@ -169,6 +169,7 @@ export class BrowserSession {
   }
 
   attachPage(page, isPopup = false) {
+    if (this.byPage.has(page)) return this.byPage.get(page);
     if (this.ended.signal.aborted || this.tabs.size >= maxTabs) {
       void page.close().catch(() => {});
       return undefined;
