@@ -1,10 +1,8 @@
 import Link from '@/shell/view/workspace-link';
 import { Bell, CheckCircle2, ChevronRight, Clock3, Link2, Repeat, Send } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
-import type { ApiResult } from '@/shared/http/result';
-import type { Me } from '@/shared/session/identity';
 import type { TaskDetail } from '../model/types';
-import type { CancelSyncVersion } from '../viewmodel/use-cancel-reminder';
+import type { ReminderDetailController } from '../viewmodel/use-reminder-detail';
 import CancelAction from './cancel-action';
 import { formatFrozenUtc, formatFrozenWallTime, taskScheduleSummary } from '../model/data';
 import { TaskState } from './resource-ui';
@@ -112,20 +110,14 @@ export function TaskSummary({ task, compact = false }: { task: TaskDetail; compa
 }
 
 export function TaskContent({
-  task,
-  meResult,
+  controller,
   compact = false,
-  syncVersion,
-  onStateChange,
-  onMutationBusyChange,
 }: {
-  task: TaskDetail;
-  meResult: ApiResult<Me>;
+  controller: ReminderDetailController;
   compact?: boolean;
-  syncVersion?: CancelSyncVersion;
-  onStateChange?: (state: string, scheduleReceipt?: string | null) => void;
-  onMutationBusyChange?: (busy: boolean) => void;
 }) {
+  const { task } = controller;
+  if (!task) return null;
   const deliveries = task.external_deliveries ?? [];
   const hasAnyDelivery = task.notifications.length > 0 || deliveries.length > 0;
 
@@ -280,16 +272,7 @@ export function TaskContent({
       </section>
 
       <section className="min-w-0 space-y-3" aria-label="提醒操作与技术信息">
-        <CancelAction
-          key={task.task_id}
-          taskId={task.task_id}
-          state={task.state}
-          recurring={Boolean(task.series_id)}
-          meResult={meResult}
-          syncVersion={syncVersion}
-          onStateChange={onStateChange}
-          onMutationBusyChange={onMutationBusyChange}
-        />
+        <CancelAction controller={controller} />
 
         <details className="along-disclosure rounded-2xl border border-separator/70 bg-muted/15 px-3.5 py-2.5 text-xs [overflow-wrap:anywhere]">
           <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">

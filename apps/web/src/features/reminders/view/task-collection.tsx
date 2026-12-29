@@ -1,11 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import Link from '@/shell/view/workspace-link';
 import {
   AlertTriangle,
   Bell,
-  CalendarDays,
   CheckCircle2,
   ChevronRight,
   Clock3,
@@ -15,8 +13,6 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
-import { Badge } from '@lorelum/lumen-ui/components/badge';
-import { WorkspaceEmpty } from '@/shared/ui/workspace-icons';
 import type { TaskListItem } from '../model/types';
 import {
   formatFrozenWallTime,
@@ -26,7 +22,7 @@ import {
   taskStateLabel,
 } from '../model/data';
 import type { PageSnapshot, TaskFilter } from '../model/data';
-import { PageControls, ResourceError, TaskState } from './resource-ui';
+import { PageControls, ResourceError } from './resource-ui';
 import { ElapsedBasis } from './elapsed-basis';
 import {
   ReminderDetailDialog,
@@ -74,16 +70,12 @@ function reminderVisual(state: string): {
 export function TaskCollection({
   initial,
   status = 'all',
-  index = false,
-  selectedId,
   returnTo,
   initialTaskId = null,
   initialDialogTab = 'overview',
 }: {
   initial: PageSnapshot<TaskListItem>;
   status?: TaskFilter;
-  index?: boolean;
-  selectedId?: string;
   returnTo: string;
   initialTaskId?: string | null;
   initialDialogTab?: ReminderDialogTab;
@@ -173,23 +165,21 @@ export function TaskCollection({
 
   return (
     <div className="min-w-0 space-y-4" aria-busy={busy}>
-      {!index ? (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="type-label-sm tracking-wide text-muted-foreground">一次性提醒</span>
-          <button
-            type="button"
-            disabled={creating}
-            onClick={() => {
-              setCreating(true);
-              setNotice('');
-            }}
-            className="along-control inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-brand bg-brand px-3.5 text-xs font-medium text-primary-foreground hover:opacity-95 disabled:opacity-50"
-          >
-            <Plus className="size-3.5" aria-hidden="true" />
-            新建提醒
-          </button>
-        </div>
-      ) : null}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="type-label-sm tracking-wide text-muted-foreground">一次性提醒</span>
+        <button
+          type="button"
+          disabled={creating}
+          onClick={() => {
+            setCreating(true);
+            setNotice('');
+          }}
+          className="along-control inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-brand bg-brand px-3.5 text-xs font-medium text-primary-foreground hover:opacity-95 disabled:opacity-50"
+        >
+          <Plus className="size-3.5" aria-hidden="true" />
+          新建提醒
+        </button>
+      </div>
       {notice ? (
         <p role="status" className="along-toast-enter text-xs font-medium text-brand-ink">
           {notice}
@@ -208,37 +198,25 @@ export function TaskCollection({
           onCancel={() => setCreating(false)}
         />
       ) : null}
-      {index && (
-        <p className="text-[13px] leading-5 text-muted-foreground">
-          当前获取的提醒范围。选择一项才读取其事件，不代表全局活动。
-        </p>
-      )}
       {mergedItems.length === 0 && page ? (
-        index ? (
-          <WorkspaceEmpty
-            icon={CalendarDays}
-            title={status === 'all' ? '暂无提醒' : '此状态暂无提醒'}
-          />
-        ) : (
-          <div className="along-panel-switch flex flex-col items-center justify-center rounded-[22px] border border-dashed border-border/85 bg-muted/20 px-6 py-10 text-center">
-            <div
-              className="grid size-14 place-items-center rounded-full bg-(--along-selection)/45"
-              aria-hidden="true"
-            >
-              <div className="grid size-10 place-items-center rounded-full bg-surface text-brand-ink shadow-2xs">
-                <Bell className="size-5" strokeWidth={1.8} />
-              </div>
+        <div className="along-panel-switch flex flex-col items-center justify-center rounded-[22px] border border-dashed border-border/85 bg-muted/20 px-6 py-10 text-center">
+          <div
+            className="grid size-14 place-items-center rounded-full bg-(--along-selection)/45"
+            aria-hidden="true"
+          >
+            <div className="grid size-10 place-items-center rounded-full bg-surface text-brand-ink shadow-2xs">
+              <Bell className="size-5" strokeWidth={1.8} />
             </div>
-            <p className="mt-3 text-xs font-medium text-foreground" role="status">
-              {status === 'all' ? '暂无提醒' : '此状态暂无提醒'}
-            </p>
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              点右上角「新建提醒」手动添加，或直接在对话里告诉助手。
-            </p>
           </div>
-        )
+          <p className="mt-3 text-xs font-medium text-foreground" role="status">
+            {status === 'all' ? '暂无提醒' : '此状态暂无提醒'}
+          </p>
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            点右上角「新建提醒」手动添加，或直接在对话里告诉助手。
+          </p>
+        </div>
       ) : null}
-      {mergedItems.length > 0 && !index ? (
+      {mergedItems.length > 0 ? (
         <ul className="along-stagger space-y-2.5">
           {mergedItems.map((task) => {
             const override = taskOverrides[task.task_id];
@@ -323,74 +301,6 @@ export function TaskCollection({
           })}
         </ul>
       ) : null}
-      {page && page.items.length > 0 && index ? (
-        <ul className="along-stagger space-y-3">
-          {page.items.map((task) => (
-            <li key={task.task_id} className="min-w-0">
-              <article className="along-workspace-card along-card-interactive min-w-0 p-4">
-                <div className="flex min-w-0 flex-wrap items-start justify-between gap-4">
-                  <div className="flex min-w-0 items-start gap-3 [overflow-wrap:anywhere]">
-                    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-(--along-selection) text-brand">
-                      <Clock3 className="size-4" strokeWidth={1.75} aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="flex flex-wrap items-center gap-2 text-sm leading-5 font-semibold">
-                        <span className="font-mono tabular-nums">
-                          {formatFrozenWallTime(task.fire_at_local)}
-                        </span>
-                        {selectedId === task.task_id ? (
-                          <Badge variant="glass" color="primary">
-                            当前任务
-                          </Badge>
-                        ) : null}
-                      </p>
-                      <p className="mt-0.5 text-[13px] leading-5 text-muted-foreground">
-                        {task.timezone_id}
-                      </p>
-                      <ElapsedBasis basis={task.time_basis} />
-                    </div>
-                  </div>
-                  <div className="flex min-w-0 flex-col items-end gap-1">
-                    <TaskState state={task.state} />
-                    <p className="text-[13px] leading-5 text-muted-foreground">
-                      {task.schedule_receipt ? '有调度登记回执' : '无调度登记回执'}
-                    </p>
-                  </div>
-                </div>
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-separator pt-3">
-                  <details className="along-disclosure min-w-0 text-[13px] text-muted-foreground">
-                    <summary className="cursor-pointer py-1">
-                      技术信息 · {task.task_id.slice(0, 8)}
-                    </summary>
-                    <p className="select-text font-mono [overflow-wrap:anywhere]">
-                      task_id: {task.task_id}
-                    </p>
-                  </details>
-                  <Button
-                    variant="clear"
-                    color="default"
-                    className="along-control shrink-0 justify-between aria-[current=true]:text-primary"
-                    role="link"
-                    nativeButton={false}
-                    render={
-                      <Link
-                        aria-current={selectedId === task.task_id ? 'true' : undefined}
-                        href={`/tasks?${new URLSearchParams({ task_id: task.task_id })}`}
-                      />
-                    }
-                  >
-                    查看此任务事件
-                    <span className="sr-only">
-                      {' '}
-                      · {task.fire_at_local} · {task.task_id}
-                    </span>
-                  </Button>
-                </div>
-              </article>
-            </li>
-          ))}
-        </ul>
-      ) : null}
       {error ? (
         <ResourceError error={error} returnTo={returnTo}>
           <Button variant="glass" color="default" disabled={busy} onClick={() => void load()}>
@@ -398,7 +308,7 @@ export function TaskCollection({
           </Button>
         </ResourceError>
       ) : null}
-      {page && (index || page.next_cursor !== null) ? (
+      {page && page.next_cursor !== null ? (
         <PageControls
           count={page.items.length}
           nextCursor={page.next_cursor}
@@ -408,16 +318,14 @@ export function TaskCollection({
         />
       ) : null}
 
-      {!index ? (
-        <ReminderDetailDialog
-          taskId={dialogState?.taskId ?? null}
-          preview={activePreview}
-          initialTab={dialogState?.tab ?? 'overview'}
-          returnTo={returnTo}
-          onTaskObserved={handleTaskObserved}
-          onClose={() => setDialogState(null)}
-        />
-      ) : null}
+      <ReminderDetailDialog
+        taskId={dialogState?.taskId ?? null}
+        preview={activePreview}
+        initialTab={dialogState?.tab ?? 'overview'}
+        returnTo={returnTo}
+        onTaskObserved={handleTaskObserved}
+        onClose={() => setDialogState(null)}
+      />
     </div>
   );
 }

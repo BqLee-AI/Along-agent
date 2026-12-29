@@ -47,7 +47,7 @@
 
 ## 3. 提醒：先移除取消操作中的任务副本
 
-用户从列表打开详情，取消后关闭再打开。沿途[列表覆盖项](../../apps/web/src/features/reminders/view/task-collection.tsx)、[上次核验的详情](../../apps/web/src/features/reminders/view/reminder-detail-dialog.tsx)和[取消操作](../../apps/web/src/features/reminders/viewmodel/use-cancel-reminder.ts)都参与维护当前状态。先把**同一详情范围内**的两个可写任务状态收为一个，不追求所有页面只有一份对象。
+用户从列表打开详情，取消后关闭再打开。[列表覆盖项](../../apps/web/src/features/reminders/view/task-collection.tsx)只更新对应行；[详情弹窗](../../apps/web/src/features/reminders/view/reminder-detail-dialog.tsx)和独立页各由[详情宿主](../../apps/web/src/features/reminders/viewmodel/use-reminder-detail.ts)维护本次核验的任务状态。取消操作不另存任务副本，重新打开时重新核验。
 
 - 详情宿主持有任务 ID、最近一次核验的快照及其新鲜度。弹窗和独立详情使用相同的回执解释；首次加载失败与刷新失败分开。刷新失败不把旧状态当成新证据，也不卸载仍持有未知结果的操作。
 - 取消操作只保留本次目标、幂等键、在途或未知结果及错误。成功回传实际回执，宿主只更新回执证明的字段，通知列表更新对应行；不虚构版本、撤销回执或冻结时间。列表仍持有分页顺序和筛选结果，详情不依赖目标恰好在当前页。

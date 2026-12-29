@@ -7,7 +7,7 @@ import {
   formatUtcOffset,
 } from '@/shared/time/frozen-format';
 import type { ApiResult } from '@/shared/http/result';
-import { api } from '@/shared/http/eden';
+import { api, writeOptions } from '@/shared/http/eden';
 import type { ApiClient, JsonCall, JsonResult } from '@/shared/http/eden';
 import { TaskDetailSchema, TaskListItemSchema } from './types';
 
@@ -89,7 +89,8 @@ const CancelReceiptSchema = z
     duplicate: z.boolean(),
   })
   .strict();
-export function cancelReceipt(data: unknown, taskId: string) {
+type CancelReceipt = z.infer<typeof CancelReceiptSchema>;
+export function cancelReceipt(data: unknown, taskId: string): CancelReceipt | null {
   const parsed = CancelReceiptSchema.safeParse(data);
   return parsed.success && parsed.data.task_id === taskId ? parsed.data : null;
 }
@@ -196,4 +197,35 @@ export async function readTask(id: string, signal?: AbortSignal) {
     signal,
   );
   return result.ok && result.data.task_id !== id ? invalidResponse : result;
+}
+
+export async function submitCancellation(
+  taskId: string,
+  key: string,
+  csrf: string | null,
+  signal: AbortSignal,
+): Promise<ApiResult<CancelReceipt>> {
+  try {
+    const result = await api.api.v1
+      .tasks({ id: encodeURIComponent(taskId) })
+      .actions.cancel.post({ idempotency_key: key }, writeOptions(csrf, signal));
+    signal.throwIfAborted();
+    const { response } = result;
+    requireClientSession(response);
+    const envelope = EnvelopeSchema.safeParse(result.error ? result.error.value : result.data);
+    if (response.ok && envelope.success && envelope.data.code === 0) {
+      const receipt = cancelReceipt(envelope.data.data, taskId);
+      return receipt ? { ok: true, data: receipt } : invalidResponse;
+    }
+    return {
+      ok: false,
+      status: response.status,
+      code: envelope.success ? (envelope.data.error?.code ?? null) : null,
+      requestId: envelope.success ? envelope.data.request_id : response.headers.get('x-request-id'),
+      message: '取消请求未确认。',
+    };
+  } catch (cause) {
+    if (signal.aborted) throw cause;
+    return { ok: false, status: 0, code: null, requestId: null, message: '取消结果未知。' };
+  }
 }
