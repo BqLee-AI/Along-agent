@@ -123,4 +123,21 @@ BEGIN
     EXECUTE format('REVOKE ALL ON TABLE %I.desktop_action_events FROM along_app, along_worker', target_schema);
     EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.desktop_action_events TO along_app, along_worker', target_schema);
   END IF;
+  -- 0011: standing_task_runs least-privilege guards (along_app cannot mutate lifecycle/action_blocks).
+  IF EXISTS (
+    SELECT FROM information_schema.columns
+    WHERE table_schema=target_schema AND table_name='standing_task_runs' AND column_name='action_blocks'
+  ) THEN
+    EXECUTE format('REVOKE ALL ON TABLE %I.standing_task_runs FROM along_app, along_worker', target_schema);
+    EXECUTE format('GRANT SELECT ON TABLE %I.standing_task_runs TO along_app', target_schema);
+    EXECUTE format(
+      'GRANT INSERT (owner_id, id, standing_task_id, revision, generation, trigger_kind, slot_at, slot_display, slot_end, created_at) ON TABLE %I.standing_task_runs TO along_app',
+      target_schema
+    );
+    EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.standing_task_runs TO along_worker', target_schema);
+    EXECUTE format(
+      'GRANT UPDATE (handoff_started_at, handoff_lease_until, result_status, result_reason, result_basis, result_recorded_at, draft_content, draft_digest, draft_authority, draft_proof, draft_object_id, delivery_channel, delivery_status, delivery_due_at, delivery_retry_at, delivery_permitted_at, delivery_recorded_at, delivery_reason, delivery_conversation_id, action_blocks) ON TABLE %I.standing_task_runs TO along_worker',
+      target_schema
+    );
+  END IF;
 END $$;

@@ -500,6 +500,18 @@ import {
         id,
       ]),
     ).rejects.toThrow('standing task history is append-only');
+    await expect(
+      db.pool.query(
+        "UPDATE standing_task_runs SET result_status='failed' WHERE owner_id=$1 AND id=$2",
+        [actor.ownerId, id],
+      ),
+    ).rejects.toThrow('standing task history is append-only');
+    await expect(
+      db.pool.query('UPDATE standing_task_runs SET revision=99 WHERE owner_id=$1 AND id=$2', [
+        actor.ownerId,
+        id,
+      ]),
+    ).rejects.toThrow('standing task history is append-only');
     expect((await run(id))?.status).toBe('draft');
     await expect(
       db.pool.query('DELETE FROM standing_tasks WHERE owner_id=$1 AND id=$2', [
