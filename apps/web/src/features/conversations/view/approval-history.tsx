@@ -38,7 +38,7 @@ function TaskHistoryResult({ taskId }: { taskId: string }) {
   );
 }
 
-type DocumentRead = Pick<
+export type DocumentRead = Pick<
   ConversationTask,
   'reading' | 'busy' | 'stopping' | 'readError' | 'refresh'
 >;
@@ -49,7 +49,7 @@ type ApprovalHistoryOptions = {
   task?: ConversationTask;
 };
 
-export default function ApprovalHistory({
+export function DocumentApprovalHistory({
   documentDetail,
   documentRead,
   ...props
@@ -57,7 +57,6 @@ export default function ApprovalHistory({
   documentDetail?: DocumentApprovalDetail;
   documentRead: DocumentRead;
 }) {
-  if (props.reference.kind === 'task') return <TaskApprovalHistory {...props} />;
   const detail =
     documentDetail?.approval_id === props.reference.approvalId &&
     documentDetail.conversation_id === props.conversationId &&
@@ -67,7 +66,7 @@ export default function ApprovalHistory({
   return <ApprovalHistoryCard {...props} source={{ kind: 'document', detail, documentRead }} />;
 }
 
-function TaskApprovalHistory(props: ApprovalHistoryOptions) {
+export function TaskApprovalHistory(props: ApprovalHistoryOptions) {
   const { state, read, detail } = useApprovalHistory(props.reference.approvalId);
   return <ApprovalHistoryCard {...props} source={{ kind: 'task', detail, state, read }} />;
 }

@@ -7,6 +7,7 @@ import { resolveModelImageInput } from '@/features/model-settings/model/model-re
 
 export interface MultimodalCapabilities {
   storageEnabled: boolean;
+  browserEnabled: boolean;
   /** null = unknown/not declared, false = explicitly disabled, true = supports image input. */
   modelImageInput: boolean | null;
 }
@@ -17,26 +18,23 @@ export interface MultimodalCapabilities {
  */
 export function useMultimodalCapabilities(
   botModelSelection: ModelSelection | null | undefined,
-  enabled = true,
 ): MultimodalCapabilities {
   const meQuery = useAppQuery({
     queryKey: queryKeys.meFlags,
     queryFn: ({ signal }) => readMeFlags(signal),
-    enabled,
     staleTime: 60_000,
   });
   const providersQuery = useAppQuery({
     queryKey: queryKeys.modelProviders,
     queryFn: ({ signal }) => readModelProviders(signal),
-    enabled,
     staleTime: 60_000,
   });
 
   return {
-    storageEnabled: enabled && meQuery.data?.storage_enabled === true,
-    modelImageInput:
-      enabled && providersQuery.isSuccess
-        ? resolveModelImageInput(providersQuery.data, botModelSelection ?? null)
-        : null,
+    storageEnabled: meQuery.data?.storage_enabled === true,
+    browserEnabled: meQuery.data?.interactive_browser_enabled === true,
+    modelImageInput: providersQuery.isSuccess
+      ? resolveModelImageInput(providersQuery.data, botModelSelection ?? null)
+      : null,
   };
 }

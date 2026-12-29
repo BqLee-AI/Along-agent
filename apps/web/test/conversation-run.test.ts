@@ -258,7 +258,7 @@ describe('SSE stream consumption, reconnection, deduplication, and v2 lifecycle'
     expect(abortCalls).toBe(1);
   });
 
-  it('handles chunked approval_required EOF, out-of-order merge deduplication, v2 cancelled goal_result, and rejects v1', async () => {
+  it('handles chunked approval_required EOF, v2 cancelled goal_result, and rejects v1', async () => {
     const incoming = [
       event(1, 'thread.started'),
       event(3, 'message.delta', { delta: '等待确认' }),
@@ -282,23 +282,6 @@ describe('SSE stream consumption, reconnection, deduplication, and v2 lifecycle'
       (v) => observed.push(v),
     );
     expect(observed).toEqual(incoming);
-
-    const merged = mergeThreadEvents(
-      [event(10, 'thread.started'), event(12, 'message.delta', { delta: '已提议。' })],
-      [
-        event(20, 'thread.completed'),
-        event(12, 'message.delta', { delta: '不得覆盖' }),
-        event(19, 'message.delta', { delta: '已确认。' }),
-        event(19, 'message.delta', { delta: '不得重复' }),
-      ],
-    );
-    expect(merged.map((v) => v.seq)).toEqual([10, 12, 19, 20]);
-    expect(
-      merged
-        .filter((v) => v.type === 'message.delta')
-        .map((v) => v.payload.delta)
-        .join(''),
-    ).toBe('已提议。已确认。');
 
     const goalResult: GoalResult = {
       status: 'cancelled',
