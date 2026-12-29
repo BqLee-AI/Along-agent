@@ -13,7 +13,7 @@ import {
   type Provider,
   type ProviderDraft,
 } from '../model/model-config';
-import { useModelCatalog } from './model-catalog-context';
+import { useModelCatalog, type CatalogChange } from './model-catalog-context';
 
 export type LoadState =
   | { kind: 'loading' }
@@ -75,10 +75,6 @@ export function useModelSettings() {
       mounted.current = false;
     };
   }, []);
-  const publish = (change: Parameters<typeof catalog.update>[0]) => {
-    if (mounted.current) catalog.update(change);
-    else void catalog.refresh();
-  };
   const providers = useMemo(() => catalog.snapshot.items.map(fromApi), [catalog.snapshot.items]);
   const selection = catalog.snapshot.default_selection;
   const load: LoadState =
@@ -114,25 +110,32 @@ export function useModelSettings() {
   const errors = validateDraft(draft, selected);
   const dirty = isDirty(draft, selected);
   const working = busy !== 'idle';
-  const replace = (
-    value: api.Provider,
-    resetDraft = false,
-    changeSelection: (current: api.Selection | null) => api.Selection | null = (current) => current,
-  ) => {
-    const provider = fromApi(value);
-    publish((current) => replaceCatalogProvider(current, value, changeSelection));
-    if (resetDraft) setDrafts((all) => ({ ...all, [provider.id]: draftFrom(provider) }));
+  const replace =
+    (
+      value: api.Provider,
+      changeSelection?: (current: api.Selection | null) => api.Selection | null,
+    ): CatalogChange =>
+    (current) =>
+      replaceCatalogProvider(current, value, changeSelection);
+  const discardDraft = (id: string) => {
+    setDrafts((all) => {
+      const next = { ...all };
+      delete next[id];
+      return next;
+    });
   };
   const run = async (
     kind: Exclude<Busy, 'idle'>,
-    action: () => Promise<void>,
+    action: () => Promise<CatalogChange>,
     message: string,
   ): Promise<boolean> => {
     if (working) return false;
+    const publish = catalog.prepareUpdate();
     setBusy(kind);
     setNotice(null);
     try {
-      await action();
+      const change = await action();
+      publish(mounted.current ? change : undefined);
       setNotice({ kind: 'ok', message });
       return true;
     } catch (error) {
@@ -169,16 +172,15 @@ export function useModelSettings() {
       await run(
         'saving',
         async () => {
-          replace(
-            await api.updateProvider(selectedId, {
-              base_url: draft.apiHost.trim(),
-              credential: credential(draft, selected),
-              realtime_protocol: draft.realtimeProtocol,
-              realtime_ws_url: draft.realtimeWsUrl.trim() || null,
-              realtime_model: draft.realtimeModel.trim() || null,
-            }),
-            true,
-          );
+          const saved = await api.updateProvider(selectedId, {
+            base_url: draft.apiHost.trim(),
+            credential: credential(draft, selected),
+            realtime_protocol: draft.realtimeProtocol,
+            realtime_ws_url: draft.realtimeWsUrl.trim() || null,
+            realtime_model: draft.realtimeModel.trim() || null,
+          });
+          discardDraft(selectedId);
+          return replace(saved);
         },
         '已保存。',
       )
@@ -265,11 +267,12 @@ export function useModelSettings() {
       await run(
         'clearing',
         async () => {
-          replace(await api.updateProvider(selectedId, { credential: { action: 'clear' } }));
+          const saved = await api.updateProvider(selectedId, { credential: { action: 'clear' } });
           setDrafts((all) => ({
             ...all,
             [selectedId]: { ...draft, apiKey: '', credentialAction: 'keep' },
           }));
+          return replace(saved);
         },
         '密钥已清除。',
       )
@@ -282,11 +285,10 @@ export function useModelSettings() {
     if (!targetId) return;
     await run(
       'toggling',
-      async () => {
-        replace(await api.updateProvider(targetId, { enabled }), false, (current) =>
+      async () =>
+        replace(await api.updateProvider(targetId, { enabled }), (current) =>
           !enabled && current?.provider_id === targetId ? null : current,
-        );
-      },
+        ),
       enabled ? '已启用。' : '已停用；如为全局默认，已清除全局默认。',
     );
   };
@@ -294,9 +296,7 @@ export function useModelSettings() {
     selectedId
       ? run(
           'models',
-          async () => {
-            replace(await api.addModel(selectedId, id.trim(), settings));
-          },
+          async () => replace(await api.addModel(selectedId, id.trim(), settings)),
           '已添加模型。',
         )
       : false;
@@ -304,9 +304,7 @@ export function useModelSettings() {
     selectedId
       ? run(
           'models',
-          async () => {
-            replace(await api.updateModelSettings(selectedId, id, settings));
-          },
+          async () => replace(await api.updateModelSettings(selectedId, id, settings)),
           '模型设置已保存。',
         )
       : false;
@@ -315,14 +313,15 @@ export function useModelSettings() {
     await run(
       'models',
       async () => {
-        replace(await api.removeModel(selectedId, id), false, (current) =>
-          current?.provider_id === selectedId && current.model_id === id ? null : current,
-        );
+        const saved = await api.removeModel(selectedId, id);
         setModelTests((all) => {
           const next = { ...all };
           delete next[id];
           return next;
         });
+        return replace(saved, (current) =>
+          current?.provider_id === selectedId && current.model_id === id ? null : current,
+        );
       },
       '已移除模型。',
     );
@@ -331,9 +330,7 @@ export function useModelSettings() {
     if (selectedId)
       await run(
         'syncing',
-        async () => {
-          replace((await api.syncModels(selectedId)).provider);
-        },
+        async () => replace((await api.syncModels(selectedId)).provider),
         '模型已同步。',
       );
   };
@@ -342,16 +339,18 @@ export function useModelSettings() {
       'adding',
       async () => {
         const saved = await api.createProvider(name.trim());
-        const provider = fromApi(saved);
-        publish((current) => ({ ...current, items: [...current.items, saved] }));
         if (apiHost)
           setDrafts((all) => ({
             ...all,
-            [provider.id]: { ...draftFrom(provider), apiHost },
+            [saved.id]: { ...draftFrom(fromApi(saved)), apiHost },
           }));
-        setSelectedId(provider.id);
+        setSelectedId(saved.id);
         setShowErrors(false);
         clearTests();
+        return (current) =>
+          current.items.some((item) => item.id === saved.id)
+            ? current
+            : { ...current, items: [...current.items, saved] };
       },
       '接入已创建，请填写配置。',
     );
@@ -361,16 +360,12 @@ export function useModelSettings() {
       'deleting',
       async () => {
         await api.deleteProvider(targetId);
-        publish((current) => removeCatalogProvider(current, targetId));
         if (selectedId === targetId) {
           setSelectedId(null);
           clearTests();
         }
-        setDrafts((all) => {
-          const next = { ...all };
-          delete next[targetId];
-          return next;
-        });
+        discardDraft(targetId);
+        return (current) => removeCatalogProvider(current, targetId);
       },
       '接入已删除。',
     );
@@ -379,12 +374,10 @@ export function useModelSettings() {
     if (!selectedId || !selected || !canSetDefault(selected, modelId)) return;
     await run(
       'default',
-      async () => {
-        const updated = await api.setDefault(selectedId, modelId);
-        replace(updated, false, (current) =>
+      async () =>
+        replace(await api.setDefault(selectedId, modelId), (current) =>
           selectionAfterDefaultChange(current, selectedId, modelId),
-        );
-      },
+        ),
       modelId !== null ? '默认模型已设置。' : '默认模型已清除。',
     );
   };

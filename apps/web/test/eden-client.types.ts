@@ -2,7 +2,7 @@
 import type { Treaty } from '@elysia/eden';
 import type { ApiClient, ApiError } from '../src/shared/http/eden';
 import type { ProviderUpdate } from '@along/contracts';
-import type { ProviderList } from '../src/features/model-settings/model/http-gateway';
+import type { ProviderList } from '../src/shared/http/read-queries';
 
 type Assert<T extends true> = T;
 type IsAny<T> = 0 extends 1 & T ? true : false;

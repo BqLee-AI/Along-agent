@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { act, createElement, type ReactNode } from 'react';
+import { act, createElement, Fragment } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ProviderView } from '@along/contracts';
 import { TaskComposer } from '../src/features/conversations/view/task-views';
@@ -7,11 +7,11 @@ import {
   useConversationTask,
   type ConversationTask,
 } from '../src/features/conversations/viewmodel/use-conversation-task';
+import { useMultimodalCapabilities } from '../src/features/conversations/viewmodel/use-multimodal-capabilities';
 import {
   addModel,
   createProvider,
   deleteProvider,
-  listModelProviders,
   removeModel,
   setDefault,
   syncModels,
@@ -43,12 +43,10 @@ import {
 } from '../src/features/model-settings/model/model-readiness';
 import { availablePresets } from '../src/features/model-settings/model/provider-presets';
 import { ModelSetupGuide } from '../src/features/model-settings/view/model-setup-guide';
-import {
-  ModelCatalogProvider,
-  useModelCatalog,
-} from '../src/features/model-settings/viewmodel/model-catalog-context';
+import { ModelCatalogProvider } from '../src/features/model-settings/viewmodel/model-catalog-context';
 import { useModelSettings } from '../src/features/model-settings/viewmodel/use-model-settings';
 import { ApiReadError } from '../src/shared/http/client';
+import { readModelProviders } from '../src/shared/http/read-queries';
 import { createDomHarness } from './helpers/dom';
 import { errorEnvelope, meEnvelope, okEnvelope } from './helpers/envelopes';
 
@@ -87,7 +85,7 @@ function installFetch(result: unknown, status = 200, csrf: string | null = 'csrf
 describe('model settings HTTP contract', () => {
   it('handles list, create, delete, update, test, connection/realtime probes, sync, model settings, default, 409, and CSRF guard', async () => {
     let calls = installFetch({ items: [provider], default_selection: null });
-    expect(await listModelProviders()).toEqual({ items: [provider], default_selection: null });
+    expect(await readModelProviders()).toEqual({ items: [provider], default_selection: null });
     expect(calls[0]?.init?.cache).toBe('no-store');
 
     calls = installFetch(provider);
@@ -252,6 +250,40 @@ describe('model settings form helpers and shared catalog', () => {
   });
 });
 
+async function mountCatalogSettings() {
+  let vm!: ReturnType<typeof useModelSettings>;
+  let imageInput: boolean | null = null;
+  function Settings() {
+    vm = useModelSettings();
+    return null;
+  }
+  function ComposerCapabilities() {
+    imageInput = useMultimodalCapabilities(null).modelImageInput;
+    return null;
+  }
+  const tree = (key: string) =>
+    createElement(
+      ModelCatalogProvider,
+      null,
+      createElement(
+        Fragment,
+        null,
+        createElement(ComposerCapabilities),
+        createElement(Settings, { key }),
+      ),
+    );
+  const { root } = await dom.mount(tree('first'));
+  return {
+    get vm() {
+      return vm;
+    },
+    get imageInput() {
+      return imageInput;
+    },
+    remount: () => act(async () => root.render(tree('second'))),
+  };
+}
+
 describe('model readiness, pre-admission guidance, and catalog race protection', () => {
   const enabledProvider: ProviderView = {
     id: providerId,
@@ -370,9 +402,148 @@ describe('model readiness, pre-admission guidance, and catalog race protection',
     expect(edited).toBe(1);
   });
 
-  it.each(['before', 'after'] as const)(
-    'reconciles catalog race when old save commits %s new save',
-    async (oldCommit) => {
+  const secondProviderId = '22222222-2222-4222-8222-222222222222';
+
+  it.each(['pending', 'failed'])(
+    'reconciles both providers after a %s default refresh',
+    async (readState) => {
+      const vision = 'vision-model';
+      const text = 'text-model';
+      const previousDefault = { provider_id: providerId, model_id: text };
+      const nextDefault = { provider_id: providerId, model_id: vision };
+      let defaultSelection = previousDefault;
+      let firstProvider = {
+        ...provider,
+        default_model_id: text,
+        models: [text, vision],
+        model_parameters: {
+          [text]: { max_output_tokens: null, image_input: false },
+          [vision]: { max_output_tokens: null, image_input: true },
+        },
+      };
+      let secondProvider = { ...provider, id: secondProviderId };
+      const defaultResponse = Promise.withResolvers<Response>();
+      const toggleResponse = Promise.withResolvers<Response>();
+      const staleRead = Promise.withResolvers<Response>();
+      const catalogResponse = () =>
+        okEnvelope({ items: [firstProvider, secondProvider], default_selection: defaultSelection });
+      const reads: Response[] = [];
+
+      dom.install({
+        fetch: async (input) => {
+          const url = String(input);
+          if (url.endsWith('/me')) return meEnvelope({ id: providerId });
+          if (url.endsWith('/model-providers')) {
+            reads.push(catalogResponse());
+            return reads.length === 2 ? staleRead.promise : reads.at(-1)!;
+          }
+          if (url.endsWith(`/model-providers/${providerId}/actions/default-model`)) {
+            firstProvider = { ...firstProvider, default_model_id: vision };
+            defaultSelection = nextDefault;
+            return defaultResponse.promise;
+          }
+          if (url.endsWith(`/model-providers/${secondProviderId}/actions/update`))
+            return toggleResponse.promise;
+          throw new Error(`Unexpected: ${url}`);
+        },
+      });
+
+      const settings = await mountCatalogSettings();
+      expect(settings.imageInput).toBe(false);
+      let oldWrite!: Promise<void>;
+      await act(async () => {
+        oldWrite = settings.vm.setDefault(vision);
+      });
+      await settings.remount();
+      let newWrite!: Promise<void>;
+      await act(async () => {
+        newWrite = settings.vm.setEnabled(false, secondProviderId);
+      });
+      await act(async () => {
+        defaultResponse.resolve(okEnvelope(firstProvider));
+        await oldWrite;
+      });
+      expect(reads).toHaveLength(2);
+      if (readState === 'failed') {
+        await act(async () => staleRead.resolve(Response.error()));
+        expect(settings.imageInput).toBeNull();
+      }
+      secondProvider = { ...secondProvider, enabled: false };
+      await act(async () => {
+        toggleResponse.resolve(okEnvelope(secondProvider));
+        await newWrite;
+      });
+      if (readState === 'pending') await act(async () => staleRead.resolve(reads[1]!));
+
+      expect(settings.vm.selection).toEqual(nextDefault);
+      expect(settings.vm.providers.find((item) => item.id === secondProviderId)?.enabled).toBe(
+        false,
+      );
+      expect(settings.imageInput).toBe(true);
+      expect(reads).toHaveLength(3);
+    },
+  );
+
+  it('keeps one selectable provider when a refresh sees the creation before the POST returns', async () => {
+    const created = { ...provider, id: secondProviderId, base_url: '' };
+    const configured = { ...created, base_url: 'https://configured.test/v1' };
+    const oldResponse = Promise.withResolvers<Response>();
+    const createResponse = Promise.withResolvers<Response>();
+    let items = [provider];
+    let reads = 0;
+    dom.install({
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/me')) return meEnvelope({ id: providerId });
+        if (url.endsWith('/model-providers')) {
+          if (init?.method === 'POST') {
+            items = [...items, configured];
+            return createResponse.promise;
+          }
+          reads++;
+          return okEnvelope({ items, default_selection: null });
+        }
+        if (url.endsWith(`/model-providers/${providerId}/actions/update`)) {
+          items = [{ ...provider, enabled: false }];
+          return oldResponse.promise;
+        }
+        throw new Error(`Unexpected: ${url}`);
+      },
+    });
+
+    const settings = await mountCatalogSettings();
+    let oldWrite!: Promise<void>;
+    await act(async () => {
+      oldWrite = settings.vm.setEnabled(false);
+    });
+    await settings.remount();
+    let create!: Promise<boolean>;
+    await act(async () => {
+      create = settings.vm.addProvider('New provider');
+    });
+    await act(async () => {
+      oldResponse.resolve(okEnvelope({ ...provider, enabled: false }));
+      await oldWrite;
+    });
+    expect(settings.vm.providers.map((item) => item.id)).toEqual([providerId, secondProviderId]);
+    await act(async () => {
+      createResponse.resolve(okEnvelope(created));
+      expect(await create).toBe(true);
+    });
+
+    expect(settings.vm.providers.map((item) => item.id)).toEqual([providerId, secondProviderId]);
+    expect(settings.vm.selected?.id).toBe(secondProviderId);
+    expect(settings.vm.draft.apiHost).toBe(configured.base_url);
+    expect(reads).toBe(2);
+  });
+
+  it.each([
+    { oldCommit: 'before', oldResponseFirst: false },
+    { oldCommit: 'after', oldResponseFirst: false },
+    { oldCommit: 'after', oldResponseFirst: true },
+  ])(
+    'reconciles same-provider saves (old commits $oldCommit new; old response first: $oldResponseFirst)',
+    async ({ oldCommit, oldResponseFirst }) => {
       let saved = {
         ...provider,
         has_api_key: false,
@@ -380,58 +551,65 @@ describe('model readiness, pre-admission guidance, and catalog race protection',
         base_url: 'https://old.example',
       };
       const firstResponse = Promise.withResolvers<Response>();
+      const secondResponse = Promise.withResolvers<Response>();
       let updates = 0;
+      let reads = 0;
       dom.install({
         url: 'http://web.test/',
         fetch: async (input, init) => {
           const url = String(input);
           if (url.endsWith('/me')) return meEnvelope({ id: providerId, csrfToken: 'csrf' });
-          if (url.endsWith('/model-providers'))
+          if (url.endsWith('/model-providers')) {
+            reads++;
             return okEnvelope({ items: [saved], default_selection: null });
+          }
           if (url.endsWith('/actions/update')) {
-            saved = { ...saved, base_url: JSON.parse(String(init?.body)).base_url };
-            return ++updates === 1 ? firstResponse.promise : okEnvelope(saved);
+            const response = { ...saved, base_url: JSON.parse(String(init?.body)).base_url };
+            if (++updates === 1) {
+              if (oldCommit === 'before') saved = response;
+              return firstResponse.promise;
+            }
+            saved = response;
+            return oldResponseFirst ? secondResponse.promise : okEnvelope(saved);
           }
           throw new Error(`Unexpected: ${url}`);
         },
       });
-      let vm!: ReturnType<typeof useModelSettings>;
-      let visibleHost = '';
-      function Settings() {
-        vm = useModelSettings();
-        return null;
-      }
-      function Consumer({ children }: { children?: ReactNode }) {
-        visibleHost = useModelCatalog().snapshot.items[0]?.base_url ?? '';
-        return children;
-      }
-      const tree = (key: string) =>
-        createElement(
-          ModelCatalogProvider,
-          null,
-          createElement(Consumer, null, createElement(Settings, { key })),
-        );
-      const { root } = await dom.mount(tree('first'));
-      await act(async () => vm.edit('apiHost', 'https://first.example'));
+      const settings = await mountCatalogSettings();
+      await act(async () => settings.vm.edit('apiHost', 'https://first.example'));
       let first!: Promise<void>;
       await act(async () => {
-        first = vm.save();
-        await Promise.resolve();
+        first = settings.vm.save();
       });
-      await act(async () => root.render(tree('second')));
-      await act(async () => vm.edit('apiHost', 'https://second.example'));
-      await act(async () => vm.save());
-      expect(visibleHost).toBe('https://second.example');
-      await act(async () => vm.edit('apiHost', 'https://unsaved.example'));
+      await settings.remount();
+      await act(async () => settings.vm.edit('apiHost', 'https://second.example'));
+      let second!: Promise<void>;
+      await act(async () => {
+        second = settings.vm.save();
+        if (!oldResponseFirst) await second;
+      });
+      const secondSaved = saved;
+      if (!oldResponseFirst) {
+        expect(settings.vm.selected?.apiHost).toBe('https://second.example');
+        expect(reads).toBe(1);
+        await act(async () => settings.vm.edit('apiHost', 'https://unsaved.example'));
+      }
       if (oldCommit === 'after') saved = { ...saved, base_url: 'https://first.example' };
       await act(async () => {
         firstResponse.resolve(okEnvelope({ ...saved, base_url: 'https://first.example' }));
         await first;
       });
-      expect(visibleHost).toBe(
-        oldCommit === 'before' ? 'https://second.example' : 'https://first.example',
+      if (oldResponseFirst) {
+        expect(settings.vm.selected?.apiHost).toBe('https://first.example');
+        await act(async () => {
+          secondResponse.resolve(okEnvelope(secondSaved));
+          await second;
+        });
+      }
+      expect(settings.vm.selected?.apiHost).toBe(saved.base_url);
+      expect(settings.vm.draft.apiHost).toBe(
+        oldResponseFirst ? saved.base_url : 'https://unsaved.example',
       );
-      expect(vm.draft.apiHost).toBe('https://unsaved.example');
     },
   );
 });
