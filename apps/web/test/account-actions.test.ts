@@ -844,8 +844,24 @@ describe('registration, signup verify, profile/overview/audit, search budget and
     );
   });
 
-  it('enforces CancelAction non-cancellable states, CSRF gate, two-step abort, D10 wording and UUID idempotency reuse', async () => {
-    const { default: CancelAction } = await import('../src/features/reminders/view/cancel-action');
+  it('enforces reminder detail non-cancellable states, CSRF gate, two-step abort, D10 wording and UUID idempotency reuse', async () => {
+    const task = {
+      task_id: taskId,
+      kind: 'reminder',
+      state: 'scheduled',
+      state_version: 1,
+      fire_at_local: '2026-12-20T09:00:00',
+      timezone_id: 'Asia/Shanghai',
+      resolved_utc_offset_seconds: 28800,
+      fire_at_utc: '2026-12-20T01:00:00Z',
+      source_approval_id: null,
+      source_invocation_id: null,
+      schedule_receipt: 'receipt-1',
+      recreated_from: null,
+      created_at: '2026-12-16T00:00:00Z',
+      notifications: [],
+    };
+    const returnTo = `/tasks/${taskId}`;
     const cancelKeys: string[] = [];
     let attempt = 0;
     await withTestDom(
@@ -855,22 +871,7 @@ describe('registration, signup verify, profile/overview/audit, search budget and
           const url = String(input);
           if (url === '/api/v1/me') return meEnvelope({ id: ownerId, csrfToken: 'csrf-recovered' });
           if (url === `/api/v1/tasks/${taskId}` && (!init?.method || init.method === 'GET')) {
-            return okEnvelope({
-              task_id: taskId,
-              kind: 'reminder',
-              state: 'scheduled',
-              state_version: 1,
-              fire_at_local: '2026-12-20T09:00:00',
-              timezone_id: 'Asia/Shanghai',
-              resolved_utc_offset_seconds: 28800,
-              fire_at_utc: '2026-12-20T01:00:00Z',
-              source_approval_id: null,
-              source_invocation_id: null,
-              schedule_receipt: 'receipt-1',
-              recreated_from: null,
-              created_at: '2026-12-16T00:00:00Z',
-              notifications: [],
-            });
+            return okEnvelope(task);
           }
           cancelKeys.push(JSON.parse(String(init?.body)).idempotency_key);
           expect(new Headers(init?.headers).get('x-csrf-token')).toBe('csrf-recovered');
@@ -879,11 +880,15 @@ describe('registration, signup verify, profile/overview/audit, search budget and
         },
       },
       async ({ dom }) => {
+        // UI dependencies detect DOM support on first import, including the account dialogs.
+        const { ReminderDetailBody } =
+          await import('../src/features/reminders/view/reminder-detail-body');
         for (const state of ['cancelled', 'fired', 'missed', 'cancel_pending'] as const) {
           const m = await dom.mount(
-            createElement(CancelAction, {
+            createElement(ReminderDetailBody, {
               taskId,
-              state,
+              initialDetail: { ok: true, data: { ...task, state } },
+              returnTo,
               meResult: {
                 ok: true,
                 data: {
@@ -901,9 +906,10 @@ describe('registration, signup verify, profile/overview/audit, search budget and
           ).toBe(true);
         }
         const { container } = await dom.mount(
-          createElement(CancelAction, {
+          createElement(ReminderDetailBody, {
             taskId,
-            state: 'scheduled',
+            initialDetail: { ok: true, data: task },
+            returnTo,
             meResult: {
               ok: true,
               data: {
@@ -935,6 +941,8 @@ describe('registration, signup verify, profile/overview/audit, search budget and
         expect(cancelKeys).toHaveLength(2);
         expect(cancelKeys[1]).toBe(cancelKeys[0]);
         expect(container.textContent).toContain('不能视作已取消');
+        expect(container.textContent).toContain('取消处理中');
+        expect(container.textContent).not.toContain('已确认排期');
       },
     );
   });

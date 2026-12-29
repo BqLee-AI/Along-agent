@@ -2,9 +2,8 @@ import Link from '@/shell/view/workspace-link';
 import { ArrowLeft } from 'lucide-react';
 import type { PageQuery } from '@/shared/session/navigation';
 import { loadReminderDetail } from '../model/reminder-server';
-import { TaskContent } from './task-content';
+import { ReminderDetailBody } from './reminder-detail-body';
 import { TaskEvents } from './task-events';
-import { TaskRecovery } from './task-recovery';
 
 export async function ReminderDetailScreen({ id, query }: { id: string; query: PageQuery }) {
   const { returnTo, detail, events, me } = await loadReminderDetail(id, query);
@@ -23,18 +22,14 @@ export async function ReminderDetailScreen({ id, query }: { id: string; query: P
           <h1 className="type-title-md truncate text-foreground">提醒详情</h1>
         </div>
       </div>
-      {detail.ok ? (
-        <TaskContent task={detail.data} meResult={me} />
-      ) : (
-        <TaskRecovery
-          key={id}
-          taskId={id}
-          initialError={detail}
-          meResult={me}
-          returnTo={returnTo}
-        />
-      )}
-      <TaskEvents key={id} taskId={id} initial={events} returnTo={returnTo} />
+      <ReminderDetailBody
+        key={`detail-${id}`}
+        taskId={id}
+        initialDetail={detail}
+        meResult={me}
+        returnTo={returnTo}
+      />
+      <TaskEvents key={`events-${id}`} taskId={id} initial={events} returnTo={returnTo} />
     </div>
   );
 }

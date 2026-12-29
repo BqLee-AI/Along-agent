@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { TaskSummary } from '../src/features/reminders/view/task-content';
+import type { ObservedTaskUpdate } from '../src/features/reminders/view/reminder-detail-dialog';
 import {
   cancellationAllowed,
   cancelReceipt,
@@ -18,7 +18,8 @@ import type { PageSnapshot } from '../src/features/reminders/model/data';
 import { TaskDetailSchema } from '../src/features/reminders/model/types';
 import type { TaskEventItem, TaskListItem } from '../src/features/reminders/model/types';
 import { createBrowserApi } from '../src/shared/http/eden';
-import { errorEnvelope, okEnvelope } from './helpers/envelopes';
+import { errorEnvelope, meEnvelope, okEnvelope } from './helpers/envelopes';
+import { clickButtonByText, withTestDom } from './helpers/dom';
 
 const taskId = '11111111-1111-4111-8111-111111111111';
 const otherId = '22222222-2222-4222-8222-222222222222';
@@ -52,7 +53,7 @@ const mockClient = (handler: (url: URL, method: string) => Response) =>
     ),
   );
 
-it('preserves elapsed time_basis, recurring links, and rejects unknown elapsed revisions', () => {
+it('preserves elapsed time_basis, recurring links, and rejects unknown elapsed revisions', async () => {
   const time_basis = {
     kind: 'elapsed' as const,
     anchor_utc: '2026-11-01T05:00:00Z',
@@ -81,9 +82,13 @@ it('preserves elapsed time_basis, recurring links, and rejects unknown elapsed r
   };
   const parsed = TaskDetailSchema.parse(detail);
   expect(parsed).toEqual(detail);
-  expect(renderToStaticMarkup(createElement(TaskSummary, { task: parsed }))).toContain(
-    'href="/tasks?tab=recurring"',
-  );
+  await withTestDom({}, async () => {
+    // Load the shared UI package with DOM globals, as required by its dialog portals.
+    const { TaskSummary } = await import('../src/features/reminders/view/task-content');
+    expect(renderToStaticMarkup(createElement(TaskSummary, { task: parsed }))).toContain(
+      'href="/tasks?tab=recurring"',
+    );
+  });
   expect(
     TaskDetailSchema.safeParse({ ...detail, time_basis: { ...time_basis, revision: 'elapsed/2' } })
       .success,
@@ -223,4 +228,119 @@ it('enforces cancellation receipt ownership, cancellable states, finite filters,
   );
   expect(list.ok && list.data.items[0]?.fire_at_local).toBe(frozenLocal);
   if (list.ok) expect(list.data.items[0]).not.toHaveProperty('title');
+});
+
+it('keeps an unverified cancellation through refresh failure and rejects a late pre-cancel read', async () => {
+  const task = {
+    ...tasks[0]!,
+    task_id: taskId,
+    kind: 'reminder',
+    state_version: 7,
+    recreated_from: null,
+    created_at: frozenUtc,
+    notifications: [],
+  };
+  const delayed = Promise.withResolvers<Response>();
+  const switched = Promise.withResolvers<Response>();
+  const observed: ObservedTaskUpdate[] = [];
+  const keys: string[] = [];
+  let nextRead: 'fail' | 'delay' | 'switch' | undefined;
+  await withTestDom(
+    {
+      fetch: (input, init) => {
+        const pathname = new URL(String(input), 'http://web.test').pathname;
+        if (pathname === '/api/v1/me') return meEnvelope();
+        if (pathname.endsWith('/events')) return okEnvelope({ items: [], next_cursor: null });
+        if (pathname === `/api/v1/tasks/${taskId}`) {
+          const read = nextRead;
+          nextRead = undefined;
+          if (read === 'fail') return errorEnvelope(503, 'NOT_READY');
+          if (read === 'delay') return delayed.promise;
+          if (read === 'switch') return switched.promise;
+          return okEnvelope(keys.length === 2 ? { ...task, state: 'cancel_pending' } : task);
+        }
+        if (pathname === `/api/v1/tasks/${otherId}`) {
+          return okEnvelope({ ...task, task_id: otherId, state: 'fired' });
+        }
+        if (pathname !== `/api/v1/tasks/${taskId}/actions/cancel`) {
+          throw new Error(`Unexpected reminder request: ${pathname}`);
+        }
+        keys.push(JSON.parse(String(init?.body)).idempotency_key);
+        return okEnvelope(
+          keys.length === 1
+            ? { task_id: otherId, state: 'cancelled', duplicate: false }
+            : { task_id: taskId, state: 'cancel_pending', duplicate: true },
+        );
+      },
+    },
+    async ({ dom }) => {
+      // Dialog portals need the test DOM installed before loading the component.
+      const { ReminderDetailDialog } =
+        await import('../src/features/reminders/view/reminder-detail-dialog');
+      const dialog = (target: string | null) =>
+        createElement(ReminderDetailDialog, {
+          taskId: target,
+          returnTo: '/tasks',
+          onClose: () => {},
+          onTaskObserved: (update) => observed.push(update),
+        });
+      const { root } = await dom.mount(dialog(null));
+      await act(async () => root.render(dialog(taskId)));
+      const panel = document.querySelector('[data-testid="reminder-detail-dialog"]')!;
+      const refresh = panel.querySelector<HTMLButtonElement>('[aria-label="刷新提醒详情与事件"]')!;
+      const cancelButton = () =>
+        [...panel.querySelectorAll<HTMLButtonElement>('button')].find(
+          (button) => button.textContent?.trim() === '取消这条提醒',
+        )!;
+      expect(panel.textContent).toContain('已确认排期');
+
+      await clickButtonByText(panel, '取消这条提醒');
+      await clickButtonByText(panel, '确认取消此提醒');
+      expect(panel.textContent).toContain('取消结果待确认');
+      expect(observed.at(-1)?.state).toBe('scheduled');
+
+      nextRead = 'fail';
+      await act(async () => refresh.click());
+      expect(panel.textContent).toContain('重新读取提醒');
+      expect(panel.textContent).toContain('取消结果待确认');
+      expect(panel.textContent).toContain('已确认排期');
+      expect(cancelButton().disabled).toBe(true);
+      expect(keys).toHaveLength(1);
+
+      await clickButtonByText(panel, '读取取消状态');
+      nextRead = 'delay';
+      await act(async () => refresh.click());
+      await clickButtonByText(panel, '取消这条提醒');
+      await clickButtonByText(panel, '确认取消此提醒');
+      await act(async () => delayed.resolve(okEnvelope({ ...task, state_version: 6 })));
+
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+      expect(keys[1]).toBe(keys[0]);
+      expect(panel.textContent).toContain('已提交取消申请');
+      expect(panel.textContent).not.toContain('已确认排期');
+      expect(panel.textContent).not.toContain('提醒已取消');
+      expect(observed.at(-1)).toEqual({ taskId, state: 'cancel_pending' });
+      expect(
+        [...panel.querySelectorAll('dt')].find(
+          (term) => term.textContent?.trim() === 'state_version:',
+        )?.nextElementSibling?.textContent,
+      ).toBe('7');
+
+      nextRead = 'switch';
+      await act(async () => refresh.click());
+      await act(async () => root.render(dialog(otherId)));
+      await act(async () => switched.resolve(okEnvelope({ ...task, state: 'scheduled' })));
+      expect(observed.at(-1)).toMatchObject({ taskId: otherId, state: 'fired' });
+      expect(panel.textContent).toContain('已触发');
+
+      await act(async () => root.render(dialog(null)));
+      await act(async () => root.render(dialog(taskId)));
+      expect(observed.at(-1)).toMatchObject({ taskId, state: 'cancel_pending' });
+      expect(
+        document.querySelector('[data-testid="reminder-detail-dialog"]')?.textContent,
+      ).toContain('取消处理中');
+      expect(keys).toHaveLength(2);
+    },
+  );
 });
