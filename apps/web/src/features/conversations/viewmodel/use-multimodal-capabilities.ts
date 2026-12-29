@@ -35,7 +35,7 @@ export function useMultimodalCapabilities(
   return {
     storageEnabled: enabled && meQuery.data?.storage_enabled === true,
     modelImageInput:
-      enabled && providersQuery.data
+      enabled && providersQuery.isSuccess
         ? resolveModelImageInput(providersQuery.data, botModelSelection ?? null)
         : null,
   };

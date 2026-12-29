@@ -1,6 +1,5 @@
 import type {
   ModelSelection,
-  ProviderListSchema,
   ProviderModelContextWindowSchema,
   ProviderRealtimeProtocol,
   ProviderRealtimeTest,
@@ -18,7 +17,6 @@ export type Selection = ModelSelection;
 export type RealtimeProtocol = ProviderRealtimeProtocol;
 export type RealtimeTestDraft = ProviderRealtimeTest;
 export type RealtimeTestResult = z.infer<typeof ProviderRealtimeTestResultSchema>;
-export type ProviderList = z.infer<typeof ProviderListSchema>;
 export type TestResult = z.infer<typeof ProviderTestResultSchema>;
 export type ProviderUpdate = SharedProviderUpdate;
 export type Credential = NonNullable<ProviderUpdate['credential']>;
@@ -30,9 +28,6 @@ export type ModelSettings = Required<
 
 const provider = (id: string) => api.api.v1['model-providers']({ id: encodeURIComponent(id) });
 
-export async function listModelProviders(): Promise<ProviderList> {
-  return readEnvelope(await api.api.v1['model-providers'].get());
-}
 export async function updateProvider(id: string, body: ProviderUpdate): Promise<Provider> {
   return readEnvelope(await provider(id).actions.update.post(body, await csrfWriteOptions()));
 }
