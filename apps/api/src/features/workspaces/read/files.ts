@@ -179,19 +179,42 @@ export async function canOpenWorkspaceFile(
   }
 }
 
-export async function readWorkspaceBytes(
+class WorkspaceRangeTooLargeError extends Error {}
+
+async function readBoundedHandleBytes(
+  handle: Awaited<ReturnType<typeof open>>,
+  maxBytes: number,
+  onExceeded: () => Error,
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  while (total <= maxBytes) {
+    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes - total + 1));
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, total);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+    if (total > maxBytes) throw onExceeded();
+    chunks.push(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+  }
+  return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+}
+
+async function readWorkspaceBytesInternal(
   ownerId: string,
   grant: WorkspaceGrant,
   relative: string,
-  write = false,
-  authorizedCreatedPaths: AuthorizedCreatedPath[] = [],
-  maxBytes?: number,
+  write: boolean,
+  authorizedCreatedPaths: AuthorizedCreatedPath[],
+  maxBytes: number | undefined,
+  throwRangeTooLarge: boolean,
 ): Promise<WorkspaceFileBytes> {
   const target = await checkedTarget(ownerId, grant, relative, write, authorizedCreatedPaths);
   const handle = await open(
     target.absolute,
     constants.O_RDONLY | (process.platform === 'linux' ? constants.O_NOFOLLOW : 0),
   );
+  const exceededError = () =>
+    throwRangeTooLarge ? new WorkspaceRangeTooLargeError() : new WorkspaceDeniedError();
   try {
     const stat = await handle.stat({ bigint: true });
     if (
@@ -201,7 +224,7 @@ export async function readWorkspaceBytes(
     )
       throw new WorkspaceDeniedError();
     if (maxBytes !== undefined && stat.size > BigInt(maxBytes)) {
-      throw new WorkspaceDeniedError();
+      throw exceededError();
     }
     if (
       !write &&
@@ -214,7 +237,10 @@ export async function readWorkspaceBytes(
       )
     )
       throw new WorkspaceDeniedError();
-    const bytes = await handle.readFile();
+    const bytes =
+      maxBytes !== undefined
+        ? await readBoundedHandleBytes(handle, maxBytes, exceededError)
+        : await handle.readFile();
     if (
       !write &&
       !selected(ownerId, grant).readable_paths.includes(relative) &&
@@ -232,8 +258,30 @@ export async function readWorkspaceBytes(
     await handle.close();
   }
 }
+
+export async function readWorkspaceBytes(
+  ownerId: string,
+  grant: WorkspaceGrant,
+  relative: string,
+  write = false,
+  authorizedCreatedPaths: AuthorizedCreatedPath[] = [],
+  maxBytes?: number,
+) {
+  return readWorkspaceBytesInternal(
+    ownerId,
+    grant,
+    relative,
+    write,
+    authorizedCreatedPaths,
+    maxBytes,
+    false,
+  );
+}
 export function operationFailure(relative: string, error: unknown): WorkspaceOperationError {
   if (error instanceof WorkspaceDeniedError) throw error;
+  if (error instanceof WorkspaceRangeTooLargeError) {
+    return { kind: 'operation_error', path: relative, reason: 'range_too_large' };
+  }
   return {
     kind: 'operation_error',
     path: relative,
@@ -252,15 +300,15 @@ export async function readWorkspaceFile(
   authorizedCreatedPaths: AuthorizedCreatedPath[] = [],
 ): Promise<WorkspaceReadResult | WorkspaceOperationError> {
   try {
-    const { bytes } = await readWorkspaceBytes(
+    const { bytes } = await readWorkspaceBytesInternal(
       ownerId,
       grant,
       relative,
       false,
       authorizedCreatedPaths,
+      WORKSPACE_MAX_RESULT_BYTES,
+      true,
     );
-    if (bytes.length > WORKSPACE_MAX_RESULT_BYTES)
-      return { kind: 'operation_error', path: relative, reason: 'range_too_large' };
     return {
       kind: 'read',
       path: relative,

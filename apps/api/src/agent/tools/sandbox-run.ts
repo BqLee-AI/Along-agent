@@ -112,7 +112,7 @@ export function ownerSandboxLockKeys(ownerId: string): readonly [number, number]
 }
 
 function raceWithDeadline<T>(
-  promise: Promise<T>,
+  start: () => Promise<T>,
   timeoutMs: number,
   signal: AbortSignal,
   timeoutMessage: string,
@@ -145,7 +145,7 @@ function raceWithDeadline<T>(
     );
     timer.unref?.();
     signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
+    start().then(
       (value) => {
         if (settled) {
           callbacks?.onLateResolve?.(value);
@@ -200,7 +200,7 @@ export async function acquireOwnerSandboxSlot(
     throw new ApplicationError(429, 'BUDGET', '沙箱并发槽排队超时，未消耗执行许可。');
   }
   const client = await raceWithDeadline(
-    dedicated.connect(),
+    () => dedicated.connect(),
     remainingConnect,
     signal,
     '沙箱并发槽排队超时，未消耗执行许可。',
@@ -262,10 +262,11 @@ export async function acquireOwnerSandboxSlot(
         throw new ApplicationError(429, 'BUDGET', '当前账号已有运行中的沙箱任务，请稍后重试。');
       }
       const { rows } = await raceWithDeadline(
-        client.query<{ acquired: boolean }>(
-          'SELECT pg_try_advisory_lock($1::int, $2::int) AS acquired',
-          [keys[0], keys[1]],
-        ),
+        () =>
+          client.query<{ acquired: boolean }>(
+            'SELECT pg_try_advisory_lock($1::int, $2::int) AS acquired',
+            [keys[0], keys[1]],
+          ),
         remainingBeforeQuery,
         signal,
         '当前账号已有运行中的沙箱任务，请稍后重试。',
