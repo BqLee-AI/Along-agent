@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { formatBytes } from '@/shared/format/bytes';
+import { useEntitlements } from '@/features/billing/viewmodel/use-entitlements';
 import { ApiReadError } from '@/shared/http/client';
 import {
   archiveCloudWorkspace,
@@ -71,6 +72,12 @@ function errorNotice(error: unknown, operation: Operation): Notice {
 }
 
 export function useCloudWorkspaces() {
+  const {
+    data: entitlements,
+    sessionChanged,
+    read: readEntitlements,
+    refresh: refreshEntitlements,
+  } = useEntitlements();
   const [snapshot, setSnapshot] = useState<CloudWorkspaces | null>(null);
   const [selectedId, setSelectedId] = useState('');
   const [files, setFiles] = useState<CloudFile[] | null>(null);
@@ -118,14 +125,17 @@ export function useCloudWorkspaces() {
     async (
       signal: AbortSignal,
       preferred: string,
-      mode: 'reload' | 'select' | 'afterWrite' = 'reload',
+      mode: 'initial' | 'reload' | 'select' | 'afterWrite' = 'reload',
     ) => {
       setBusy(mode === 'select' ? 'select' : 'load');
       setFailure(null);
       let id = preferred;
       try {
         if (mode !== 'select') {
-          const next = await readCloudWorkspaces(signal);
+          const [next] = await Promise.all([
+            readCloudWorkspaces(signal),
+            mode === 'initial' ? readEntitlements() : refreshEntitlements(),
+          ]);
           signal.throwIfAborted();
           setSnapshot(next);
           id =
@@ -163,11 +173,11 @@ export function useCloudWorkspaces() {
         return false;
       }
     },
-    [clearUpload],
+    [clearUpload, readEntitlements, refreshEntitlements],
   );
 
   useEffect(() => {
-    void run('load', (signal) => load(signal, '').then(() => undefined));
+    void run('load', (signal) => load(signal, '', 'initial').then(() => undefined));
     return () => {
       active.current?.abort();
       active.current = null;
@@ -223,6 +233,8 @@ export function useCloudWorkspaces() {
 
   return {
     snapshot,
+    entitlements,
+    sessionChanged,
     selected,
     selectedId,
     files,

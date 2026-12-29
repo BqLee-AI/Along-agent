@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'bun:test';
 import { act, createElement } from 'react';
-import { PLAN_CATALOG, type UsageSummary } from '@along/contracts';
+import { PLAN_CATALOG, type McpServerView, type UsageSummary } from '@along/contracts';
+import { focusManager } from '@tanstack/react-query';
+import { AccountOverview } from '../src/features/account/view/account-overview';
 import { BillingScreen } from '../src/features/billing/view/billing-screen';
 import { formatBytes, quotaPercent } from '../src/shared/format/bytes';
 import { groupUsage, writeBilling } from '../src/features/billing/model/billing';
 import { isSettingsPath } from '../src/features/capabilities/model/capabilities';
+import { McpServerScreen } from '../src/features/capabilities/view/mcp-server-screen';
+import { AppQueryProvider } from '../src/shared/http/query-client';
 import { isWorkspacePath, shellLocation, workspaceHref } from '../src/shell/model/navigation';
 import { clickButtonByText, withTestDom } from './helpers/dom';
 import { errorEnvelope, meEnvelope, okEnvelope } from './helpers/envelopes';
@@ -120,6 +124,145 @@ describe('billing helpers, routing and safeHttpsUrl', () => {
       },
     );
   });
+});
+
+it('rechecks shared plan rights on MCP refresh and foreground, updating add and enable controls', async () => {
+  let effective: 'free' | 'pro' = 'free';
+  let entitlementReads = 0;
+  let serverReads = 0;
+  let entitlementFailed = false;
+  let ownerId = workspaceId;
+  const active: McpServerView = {
+    id: workspaceId,
+    slug: 'active-one',
+    display_name: 'Active one',
+    endpoint_url: 'https://example.test/mcp',
+    auth_kind: 'none',
+    auth_header_name: null,
+    has_credential: false,
+    status: 'active',
+    revision: 1,
+    grant_revision: 1,
+    latest_catalog_revision: 0,
+    last_synced_at: null,
+    last_sync_error_code: null,
+    created_at: '2026-11-26T12:00:00.000Z',
+    updated_at: '2026-11-26T12:00:00.000Z',
+    latest_snapshot: null,
+  };
+  await withTestDom(
+    {
+      fetch: async (input) => {
+        const path = String(input);
+        if (path.endsWith('/mcp-servers')) {
+          serverReads++;
+          return okEnvelope({
+            items: [
+              active,
+              { ...active, id: '22222222-2222-4222-8222-222222222222', slug: 'active-two' },
+              {
+                ...active,
+                id: '33333333-3333-4333-8333-333333333333',
+                slug: 'paused',
+                display_name: 'Paused',
+                status: 'disabled',
+              },
+            ],
+          });
+        }
+        if (path.endsWith('/me')) return meEnvelope({ id: ownerId });
+        if (path.endsWith('/subscription')) return okEnvelope(baseSub);
+        if (path.endsWith('/entitlements')) {
+          entitlementReads++;
+          return entitlementFailed ? errorEnvelope(503, 'NOT_READY') : quotas(effective);
+        }
+        return errorEnvelope(503, 'NOT_READY');
+      },
+    },
+    async ({ dom }) => {
+      let visibility: DocumentVisibilityState = 'visible';
+      Object.defineProperty(document, 'visibilityState', { get: () => visibility });
+      const { container } = await dom.mount(
+        createElement(
+          AppQueryProvider,
+          { ownerId: workspaceId },
+          createElement(BillingScreen),
+          createElement(McpServerScreen),
+          createElement(AccountOverview, {
+            actor: {
+              user: { id: workspaceId, display_name: 'Owner' },
+              csrf_token: 'csrf-test',
+              confirmed_timezone: null,
+            },
+            account: null,
+            workspaces: null,
+            canSignOut: true,
+            initialSection: null,
+          }),
+        ),
+      );
+      const refresh = container.querySelector<HTMLButtonElement>('[aria-label="刷新服务列表"]')!;
+      const add = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (button) => button.textContent?.trim() === '添加服务',
+      )!;
+      const paused = container.querySelector('[role=switch][aria-label="启用 Paused"]')!;
+      function expectPlan(name: string, atLimit: boolean) {
+        expect(container.querySelector('[aria-label="当前套餐"] h2')?.textContent).toBe(name);
+        expect(container.querySelector('[aria-label^="当前套餐："]')?.textContent).toBe(name);
+        expect([add.disabled, paused.getAttribute('aria-disabled') === 'true']).toEqual([
+          atLimit,
+          atLimit,
+        ]);
+      }
+      expect([entitlementReads, serverReads]).toEqual([1, 1]);
+      expectPlan('Free', true);
+
+      effective = 'pro';
+      await act(async () => refresh.click());
+      expect([entitlementReads, serverReads]).toEqual([2, 2]);
+      expectPlan('Pro', false);
+
+      effective = 'free';
+      visibility = 'hidden';
+      await act(async () => focusManager.setFocused(false));
+      expect(entitlementReads).toBe(2);
+      visibility = 'visible';
+      await act(async () => focusManager.setFocused(true));
+      expect([entitlementReads, serverReads]).toEqual([3, 2]);
+      expectPlan('Free', true);
+
+      entitlementFailed = true;
+      await act(async () => refresh.click());
+      expect(container.querySelector('[aria-label="当前套餐"] h2')?.textContent).toBe(
+        '套餐暂不可用',
+      );
+      expect(container.querySelector('[aria-label^="当前套餐："]')).toBeNull();
+      expect(container.textContent).toContain('暂时无法读取 MCP 额度');
+      expect(container.textContent).not.toContain('2 / 2 启用');
+      expect(add.disabled).toBe(true);
+      expect(paused.getAttribute('aria-disabled')).toBe('true');
+      const enabled = container.querySelector('[role=switch][aria-label="启用 Active one"]')!;
+      expect(enabled.getAttribute('aria-disabled')).not.toBe('true');
+
+      entitlementFailed = false;
+      ownerId = '44444444-4444-4444-8444-444444444444';
+      effective = 'pro';
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      expect(container.textContent).toContain('登录会话已更改');
+      expect(container.querySelector('[aria-label^="当前套餐："]')).toBeNull();
+      expect(container.querySelector('[aria-label="当前套餐"]')).toBeNull();
+      expect(add.disabled).toBe(true);
+      expect(entitlementReads).toBe(5);
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      expect(entitlementReads).toBe(5);
+    },
+  ).finally(() => focusManager.setFocused(undefined));
 });
 
 describe('BillingScreen subscription action resolution and resilience', () => {

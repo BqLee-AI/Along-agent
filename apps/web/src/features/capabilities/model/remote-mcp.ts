@@ -5,8 +5,15 @@ import {
   type McpServerUpdateInput,
   type McpServerView,
 } from '@along/contracts';
-import { ApiReadError, csrfWriteOptions, readEnvelope } from '@/shared/http/client';
-import { api, type ApiClient } from '@/shared/http/eden';
+import {
+  ApiReadError,
+  csrfWriteOptions,
+  readEnvelope,
+  requireOwnerCsrf,
+} from '@/shared/http/client';
+import { api, writeOptions, type ApiClient } from '@/shared/http/eden';
+
+export class McpDraftSessionChanged extends Error {}
 
 export async function readMcpServers(
   _cursor: string | null,
@@ -31,14 +38,23 @@ export async function readMcpServer(id: string, signal: AbortSignal, client: Api
 
 export async function registerMcpServer(
   input: McpServerCreateInput,
+  ownerId: string,
   signal: AbortSignal,
   client: ApiClient = api,
 ) {
+  const csrf = await requireOwnerCsrf(
+    ownerId,
+    signal,
+    (message) => new McpDraftSessionChanged(message),
+    undefined,
+    client,
+  );
+  signal.throwIfAborted();
   return serverReply(
     await readEnvelope(
       await client.api.v1['mcp-servers'].post(
         McpServerCreateSchema.parse(input),
-        await csrfWriteOptions(client, signal),
+        writeOptions(csrf, signal),
       ),
     ),
   );
@@ -93,6 +109,9 @@ export async function actOnMcpServer(
 
 // Only display a closed set of error messages: transport errors may contain submitted credential data.
 export function mcpErrorMessage(error: unknown): string {
+  if (error instanceof McpDraftSessionChanged) {
+    return '登录会话已更改，未提交的草稿和凭据已清除。请刷新页面后重新添加服务。';
+  }
   if (error instanceof ApiReadError) {
     if (error.status === 409) return '服务已变更，请读取最新版本后重试。草稿未提交。';
     if (error.status === 429) return '已达到服务端配额或请求预算。';

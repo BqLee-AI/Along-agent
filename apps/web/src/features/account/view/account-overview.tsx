@@ -7,13 +7,13 @@ import { Alert } from '@lorelum/lumen-ui/components/alert';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import WorkspaceLink from '@/shell/view/workspace-link';
-import { queryKeys, useAppQuery } from '@/shared/http/query-client';
 import { loginHref } from '@/shared/session/navigation';
 import type { Me } from '@/shared/session/identity';
 import { PageHeading } from '@/shared/ui/page';
 import { UserAvatar } from '@/shared/ui/workspace-icons';
 import { useAccountOperation } from '../viewmodel/use-account-operation';
-import { planNames, readEntitlements } from '@/features/billing/model/billing';
+import { planNames } from '@/features/billing/model/billing';
+import { useEntitlements } from '@/features/billing/viewmodel/use-entitlements';
 import { AccountAuditLog } from './account-audit-log';
 import AccountDashboard from './account-dashboard';
 import { AccountProfileForm } from './account-profile-form';
@@ -279,11 +279,14 @@ function ActionRow({
 }
 
 function CurrentPlanBadge() {
-  const { data } = useAppQuery({
-    queryKey: queryKeys.entitlements,
-    queryFn: ({ signal }) => readEntitlements(signal),
-    staleTime: 60_000,
-  });
+  const { data, failed, sessionChanged } = useEntitlements();
+  if (failed) {
+    return (
+      <span className="text-xs text-secondary-foreground">
+        {sessionChanged ? '登录会话已更改，请刷新页面。' : '套餐暂不可用'}
+      </span>
+    );
+  }
   const name = data ? planNames[data.planCode] : null;
   if (!name) return null;
   return (

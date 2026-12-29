@@ -1,5 +1,6 @@
 import { expect, it } from 'bun:test';
-import type { McpServerView } from '@along/contracts';
+import { createElement } from 'react';
+import { PLAN_CATALOG, type McpServerView } from '@along/contracts';
 import {
   actOnMcpServer,
   currentMcpSnapshot,
@@ -9,8 +10,11 @@ import {
   registerMcpServer,
   updateMcpServer,
 } from '../src/features/capabilities/model/remote-mcp';
+import { useMcpServers } from '../src/features/capabilities/viewmodel/use-mcp-servers';
 import { createBrowserApi } from '../src/shared/http/eden';
-import { errorEnvelope, okEnvelope } from './helpers/envelopes';
+import { AppQueryProvider } from '../src/shared/http/query-client';
+import { clickButtonByText, withTestDom } from './helpers/dom';
+import { errorEnvelope, meEnvelope, okEnvelope } from './helpers/envelopes';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const snapshotId = '22222222-2222-4222-8222-222222222222';
@@ -51,6 +55,74 @@ const synced = {
   latest_snapshot: snapshot,
 };
 const ok = (data: unknown) => okEnvelope(data, { requestId: 'mcp-web' });
+
+it('discards a new service draft and its credential if the write-time session no longer owns it', async () => {
+  let signedIn = true;
+  const requests: string[] = [];
+  await withTestDom(
+    {
+      fetch: async (input, init) => {
+        const path = String(input);
+        if (path.endsWith('/entitlements')) return ok({ limits: PLAN_CATALOG.free });
+        if (path === '/api/v1/mcp-servers' && init?.method === 'GET') return ok({ items: [] });
+        requests.push(`${init?.method} ${path}`);
+        if (path === '/api/v1/me')
+          return meEnvelope({ id: signedIn ? id : snapshotId, csrfToken: 'current-csrf' });
+        throw new Error('Unexpected mutation');
+      },
+    },
+    async ({ dom }) => {
+      function Editor() {
+        const vm = useMcpServers();
+        return createElement(
+          'div',
+          null,
+          createElement(
+            'button',
+            { onClick: vm.openCreateDialog, disabled: !vm.canOpenCreate },
+            'Open',
+          ),
+          vm.dialogOpen &&
+            createElement(
+              'button',
+              {
+                onClick() {
+                  vm.patchDraft({
+                    slug: server.slug,
+                    display_name: server.display_name,
+                    endpoint_url: server.endpoint_url,
+                  });
+                  vm.changeAuthKind('bearer');
+                  vm.setCredential(secret);
+                },
+              },
+              'Fill',
+            ),
+          vm.dialogOpen && createElement('button', { onClick: vm.submitDraft }, 'Submit'),
+          createElement('output', null, JSON.stringify([vm.draft, vm.credential])),
+          vm.error && createElement('p', { role: 'alert' }, vm.error),
+        );
+      }
+      const { container } = await dom.mount(
+        createElement(AppQueryProvider, { ownerId: id }, createElement(Editor)),
+      );
+      const initial = container.querySelector('output')?.textContent;
+      await clickButtonByText(container, 'Open');
+      await clickButtonByText(container, 'Fill');
+      expect(container.querySelector('output')?.textContent).toContain(secret);
+      signedIn = false;
+      await clickButtonByText(container, 'Submit');
+
+      expect(requests).toEqual(['GET /api/v1/me', 'GET /api/v1/me']);
+      expect(container.textContent).not.toContain('Submit');
+      expect(container.querySelector('output')?.textContent).toBe(initial);
+      expect(container.querySelector('button')?.disabled).toBe(true);
+      expect(container.querySelector('[role=alert]')?.textContent).toContain(
+        '请刷新页面后重新添加服务',
+      );
+    },
+  );
+});
 
 it('uses signed same-origin routes and revisions for all MCP writes without returning credentials', async () => {
   const requests: string[] = [];
@@ -95,6 +167,7 @@ it('uses signed same-origin routes and revisions for all MCP writes without retu
       auth_kind: 'bearer',
       credential: secret,
     },
+    id,
     signal,
     client,
   );

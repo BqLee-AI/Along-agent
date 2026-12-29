@@ -75,7 +75,7 @@ export function McpServerScreen({
               variant="glass"
               color="default"
               size="icon"
-              disabled={vm.busy || vm.list.state.reading}
+              disabled={vm.busy || vm.sessionChanged || vm.list.state.reading}
               onClick={vm.refreshList}
               aria-label="刷新服务列表"
               title="刷新"
@@ -90,7 +90,7 @@ export function McpServerScreen({
               type="button"
               variant="solid"
               size="sm"
-              disabled={vm.busy || vm.atLimit}
+              disabled={vm.busy || !vm.canOpenCreate}
               onClick={vm.openCreateDialog}
               className="along-brand-action along-control min-h-9 gap-1.5 rounded-control! px-3.5!"
             >
@@ -101,9 +101,14 @@ export function McpServerScreen({
         }
       />
 
-      {vm.list.state.error ? <ErrorNotice message={vm.list.state.error} /> : null}
+      {vm.list.state.error && !vm.sessionChanged ? (
+        <ErrorNotice message={vm.list.state.error} />
+      ) : null}
+      {vm.quotaFailed && !vm.sessionChanged && !vm.dialogOpen ? (
+        <ErrorNotice message="暂时无法读取 MCP 额度。请刷新服务列表后再添加或启用服务。" />
+      ) : null}
 
-      <div className="space-y-2.5">
+      <div hidden={vm.sessionChanged} className="space-y-2.5">
         <div className="flex items-center justify-between gap-2 px-0.5">
           <h2 className="type-label-md text-muted-foreground">已接入服务</h2>
           <div className="flex items-center gap-2 text-xs tabular-nums text-muted-foreground">
@@ -210,7 +215,7 @@ export function McpServerScreen({
                       color="success"
                       aria-label={`启用 ${server.display_name}`}
                       checked={active}
-                      disabled={vm.busy || toggling || (!active && vm.atLimit)}
+                      disabled={vm.busy || toggling || (!active && !vm.canEnable)}
                       onCheckedChange={(checked) => vm.toggleServerStatus(server, checked)}
                     />
                     <Button
@@ -271,6 +276,9 @@ export function McpServerScreen({
             </div>
 
             {vm.error ? <ErrorNotice message={vm.error} /> : null}
+            {vm.quotaFailed && !vm.sessionChanged ? (
+              <ErrorNotice message="暂时无法读取 MCP 额度。请关闭弹窗并刷新服务列表后再添加或启用服务。" />
+            ) : null}
             {vm.notice ? (
               <p
                 role="status"
@@ -534,7 +542,7 @@ export function McpServerScreen({
                       type="submit"
                       variant="solid"
                       size="sm"
-                      disabled={vm.busy || vm.conflict || (!vm.base && vm.atLimit)}
+                      disabled={vm.busy || vm.conflict || (!vm.base && !vm.canOpenCreate)}
                       className="along-brand-action along-control min-h-9 gap-1.5 rounded-control! px-4!"
                     >
                       {vm.busy ? (
@@ -592,7 +600,7 @@ export function McpServerScreen({
                       color="default"
                       size="sm"
                       disabled={
-                        vm.busy || vm.conflict || (vm.base.status !== 'active' && vm.atLimit)
+                        vm.busy || vm.conflict || (vm.base.status !== 'active' && !vm.canEnable)
                       }
                       onClick={() =>
                         vm.runServerAction(vm.base!.status === 'active' ? 'disable' : 'enable')
