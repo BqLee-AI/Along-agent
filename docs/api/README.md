@@ -121,7 +121,9 @@ JSON 之外有探针、SSE、OAuth 回调 303 及授权的文件附件下载。�
 
 `GET /me/entitlements` 的 `usage.storageBytesUsed` 包含已提交和预留的字节，`usage.cloudWorkspacesCount` 只统计本人的活跃云工作区。启用计费后，存储总量、单个 `attachment` 和活跃云工作区数量分别受 `maxStorageBytes`、`maxAttachmentBytes` 和 `maxCloudWorkspaces` 限制。超限返回 429 `BUDGET_EXCEEDED`，`details.quota_key` 指明命中的额度。关闭计费时不限制套餐用量，存储仍受部署的 `MAX_STORAGE_BYTES_PER_OWNER` 限制（默认 1 GiB）。
 
-`GET /storage/usage` 返回本人已提交字节、预留字节及已提交对象数。`GET /storage/objects/{object_id}/download-url` 返回有效期 120 秒的下载链接，不应记录或转发签名地址。私人草稿和浏览器产物仍须从原功能入口核验权限后下载。`DELETE /storage/objects/{object_id}` 释放未绑定对象的用量，实际字节异步回收。已绑定的对象随所属资料管理。
+`GET /storage/usage` 返回本人已提交字节、预留字节及已提交对象数。`GET /storage/objects/{object_id}/download-url` 返回有效期 120 秒的下载链接，不应记录或转发签名地址。私人草稿和浏览器产物仍须从原功能入口核验权限后下载。
+
+`DELETE /storage/objects/{object_id}` 需要登录和 CSRF 校验。本人未绑定的 `attachment` 可在 `pending` 或 `committed` 状态下回收；其他用途仍仅允许删除本人已提交、未绑定的对象。成功返回 `{object_id, status:"deleted"}` 并立即释放对应存储用量；他人对象、已绑定对象、其他用途的预留或不存在的对象返回 404。逻辑删除后不能再提交，实际字节由 worker 异步回收；已发签名不会被撤销，worker 会在许可窗口结束后补扫。
 
 <a id="8-r1-工作区与文档批准-required"></a>
 

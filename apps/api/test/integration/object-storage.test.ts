@@ -12,8 +12,10 @@ import {
   runStorageGcTick,
   storeBytes,
 } from '../../src/features/storage/public.js';
+import { reclaimUnboundObject } from '../../src/features/storage/service.js';
 import { serve } from '../../src/http/server.js';
 import { configuredStorage, storageKey } from '../../src/platform/object-storage/index.js';
+import { waitForPgBlocker } from '../helpers/channels-fixture.js';
 import { createRlsTestDatabase, createSecondaryPool } from '../helpers/pg.js';
 import { databaseUrl, seedAdmittedSession } from './setup.js';
 
@@ -56,10 +58,18 @@ async function fixture() {
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
   }
-  async function reserve() {
-    const response = await call('/uploads', 'POST', a, reservation);
+  async function reserve(category = reservation.category) {
+    const response = await call('/uploads', 'POST', a, { ...reservation, category });
     expect(response.status).toBe(200);
     return ((await response.json()) as { data: Ticket }).data;
+  }
+  async function put(ticket: Ticket) {
+    const response = await fetch(ticket.upload_url, {
+      method: ticket.method,
+      headers: ticket.headers,
+      body: text,
+    });
+    expect(response.status).toBe(200);
   }
   async function usage(committed: number, pending: number, count: number) {
     const response = await call('/usage');
@@ -74,6 +84,7 @@ async function fixture() {
     b,
     call,
     reserve,
+    put,
     usage,
     storage: configuredStorage()!,
     async close() {
@@ -89,7 +100,7 @@ integration(
   'PG16 + MinIO: signed upload, single commit, restricted RLS, download, soft delete and purge',
   async () => {
     const f = await fixture();
-    const { db, storage, a, b, call, reserve, usage } = f;
+    const { db, storage, a, b, call, reserve, put, usage } = f;
     try {
       expect((await call('/uploads', 'POST', a, reservation, false)).status).toBe(403);
       expect(
@@ -110,12 +121,7 @@ integration(
         body: Buffer.alloc(text.length),
       });
       expect(bad.ok).toBe(false);
-      const put = await fetch(ticket.upload_url, {
-        method: ticket.method,
-        headers: ticket.headers,
-        body: text,
-      });
-      expect(put.status).toBe(200);
+      await put(ticket);
       expect((await call(commit, 'POST', b)).status).toBe(404);
       const race = await Promise.all([call(commit, 'POST'), call(commit, 'POST')]);
       expect(race.map((r) => r.status).sort()).toEqual([200, 409]);
@@ -154,6 +160,93 @@ integration(
       expect(await storage.head(key)).toBeNull();
     } finally {
       await f.close();
+    }
+  },
+  30000,
+);
+
+integration(
+  'PG16 + MinIO: cancelling an unbound attachment refunds only its reservation and late signed PUT bytes are purged',
+  async () => {
+    const f = await fixture();
+    const { a, b, call, db, reserve, put, storage, usage } = f;
+    const ticket = await reserve();
+    const id = ticket.object_id;
+    const key = storageKey(a.userId, 'attachment', id);
+    try {
+      const workspace = await reserve('workspace_file');
+      expect((await call(`/objects/${workspace.object_id}`, 'DELETE')).status).toBe(404);
+      expect((await call(`/objects/${id}`, 'DELETE', b)).status).toBe(404);
+      await usage(0, 2 * text.length, 0);
+
+      const deleted = await call(`/objects/${id}`, 'DELETE');
+      expect(deleted.status).toBe(200);
+      expect(await deleted.json()).toMatchObject({ data: { object_id: id, status: 'deleted' } });
+      await usage(0, text.length, 0);
+      expect((await call(`/objects/${id}`, 'DELETE')).status).toBe(404);
+
+      await db.pool.query(
+        "UPDATE stored_objects SET deleted_at=now()-interval '61 seconds' WHERE id=$1",
+        [id],
+      );
+      await runStorageGcTick(db.pool, storage);
+      expect(await storage.head(key)).toBeNull();
+
+      // Reuse the genuine signed PUT after GC acknowledged an empty key.
+      await put(ticket);
+      expect((await storage.head(key))?.byteSize).toBe(text.length);
+      expect((await call(`/uploads/${id}/commit`, 'POST')).status).toBe(409);
+      await usage(0, text.length, 0);
+
+      // Model a purge after the reservation deadline but before the cleanup
+      // window closed. A purge logged then is not a final acknowledgement.
+      const aged = await db.pool.query(
+        `UPDATE stored_objects SET expires_at=now()-interval '75 seconds',
+           purged_at=now()-interval '30 seconds' WHERE id=$1 AND purged_at IS NOT NULL`,
+        [id],
+      );
+      expect(aged.rowCount).toBe(1);
+      await runStorageGcTick(db.pool, storage);
+      expect(await storage.head(key)).toBeNull();
+    } finally {
+      try {
+        await storage.delete(key);
+      } finally {
+        await f.close();
+      }
+    }
+  },
+  30000,
+);
+
+integration(
+  'PG16 + MinIO: a commit blocked after HEAD cannot resurrect a reclaimed attachment',
+  async () => {
+    const f = await fixture();
+    const { a, call, db, reserve, put, storage, usage } = f;
+    const ticket = await reserve();
+    const id = ticket.object_id;
+    const key = storageKey(a.userId, 'attachment', id);
+    try {
+      await put(ticket);
+      const { pendingCommit } = await withOwnerTransaction(db.appPool, a.userId, async (client) => {
+        const { rows } = await client.query<{ pid: number }>(
+          'SELECT pg_backend_pid() AS pid FROM stored_objects WHERE id=$1 FOR UPDATE',
+          [id],
+        );
+        const pendingCommit = call(`/uploads/${id}/commit`, 'POST');
+        expect(await waitForPgBlocker(db.pool, rows[0]!.pid)).toBe(true);
+        await reclaimUnboundObject(client, a.userId, id);
+        return { pendingCommit };
+      });
+      expect((await pendingCommit).status).toBe(409);
+      await usage(0, 0, 0);
+    } finally {
+      try {
+        await storage.delete(key);
+      } finally {
+        await f.close();
+      }
     }
   },
   30000,

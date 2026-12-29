@@ -6,8 +6,8 @@ import { withOwnerTransaction } from '../../db/transaction.js';
 import { isUuid, notFound, notReady, validationError } from '../../platform/errors.js';
 import {
   commitUpload,
-  deleteObjectsInTx,
   downloadUrl,
+  reclaimUnboundObject,
   reserveUpload,
   storageUsage,
   uploadSchema,
@@ -53,7 +53,7 @@ export function createStorageController(pool: Pool | null, access: HttpAccess) {
       async ({ request, params }) => {
         const { db, owner, requestId } = await context(request, params.objectId);
         await withOwnerTransaction(db, owner, (client) =>
-          deleteObjectsInTx(client, owner, [params.objectId], false),
+          reclaimUnboundObject(client, owner, params.objectId),
         );
         return okEnvelope({ object_id: params.objectId, status: 'deleted' as const }, requestId);
       },

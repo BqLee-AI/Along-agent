@@ -121,19 +121,8 @@ export async function uploadChatAttachment(
   });
   const reservation = reservationSchema.parse(await readEnvelope(reserveRes));
 
-  // Once reservation.object_id is known, any explicit cancellation (during PUT, commit,
-  // or commit response reading) must reclaim the unbound object without passing the aborted signal (P2-3).
-  const reclaimIfCancelled = () => {
-    if (!signal?.aborted) return false;
-    void deleteUnboundChatAttachment(reservation.object_id, csrf, fetchAction);
-    return true;
-  };
-
-  if (reclaimIfCancelled()) {
-    throw new DOMException('Aborted', 'AbortError');
-  }
-
   try {
+    signal?.throwIfAborted();
     const putRes = await fetchAction(reservation.upload_url, {
       method: 'PUT',
       headers: reservation.headers,
@@ -155,13 +144,11 @@ export async function uploadChatAttachment(
       },
     );
     await readEnvelope(commitRes);
+    signal?.throwIfAborted();
   } catch (error) {
-    reclaimIfCancelled();
+    // Commit may have landed without a reply. No draft owns this reservation yet.
+    void deleteUnboundChatAttachment(reservation.object_id, csrf, fetchAction);
     throw error;
-  }
-
-  if (reclaimIfCancelled()) {
-    throw new DOMException('Aborted', 'AbortError');
   }
 
   return {

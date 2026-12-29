@@ -347,19 +347,25 @@ export async function claimWorkspaceObject(client: PoolClient, ownerId: string, 
   return { sha256: rows[0].sha256, byte_size: Number(rows[0].byte_size) };
 }
 
-export async function deleteObjectsInTx(
-  client: PoolClient,
-  ownerId: string,
-  ids: string[],
-  bound = true,
-) {
+export async function deleteObjectsInTx(client: PoolClient, ownerId: string, ids: string[]) {
   if (!ids.length) return;
   const { rowCount } = await client.query(
     `UPDATE stored_objects SET status='deleted',deleted_at=now()
-     WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND status='committed' AND bound=$3`,
-    [ownerId, ids, bound],
+     WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND status='committed' AND bound`,
+    [ownerId, ids],
   );
   if (rowCount !== ids.length) throw notFound();
+}
+
+export async function reclaimUnboundObject(client: PoolClient, ownerId: string, id: string) {
+  // Recheck eligibility in the write itself: commit and admission compete on this row.
+  const { rowCount } = await client.query(
+    `UPDATE stored_objects SET status='deleted',deleted_at=now()
+     WHERE owner_id=$1 AND id=$2 AND NOT bound
+       AND (status='committed' OR (category='attachment' AND status='pending'))`,
+    [ownerId, id],
+  );
+  if (!rowCount) throw notFound();
 }
 
 const reservationPools = new WeakMap<Pool, Pool>();
@@ -598,15 +604,17 @@ export async function runStorageGcTick(
       UPDATE stored_objects SET status='deleted',deleted_at=now()
       FROM due WHERE stored_objects.id=due.id`);
   });
-  // Only acknowledge successful deletions. An earlier signed PUT can still
-  // recreate the same bytes after early deletion, so purge again at expiry.
+  // Only acknowledge successful deletions. A signed PUT can recreate the bytes
+  // after an early purge. Allow the cleanup grace period for signing skew and
+  // in-flight PUTs before treating a purge as final.
   const failures = await withSystemTransaction(pool, async (client) => {
     // A path reader may still be fetching the previous version of a file.
     // Keep retired keys briefly without keeping their bytes billable.
     const { rows } = await client.query<{ id: string; storage_key: string }>(
       `SELECT id,storage_key FROM stored_objects WHERE status='deleted'
         AND deleted_at<=now()-$1*interval '1 second'
-        AND (purged_at IS NULL OR (purged_at<expires_at AND expires_at<=now()))
+        AND (purged_at IS NULL OR
+          (purged_at<expires_at+$1*interval '1 second' AND expires_at<=now()-$1*interval '1 second'))
       ORDER BY deleted_at,id LIMIT 50 FOR UPDATE SKIP LOCKED`,
       [options.deleteGraceSeconds ?? 60],
     );
