@@ -61,7 +61,7 @@ const telemetryHost =
 const telemetryPath =
   /(?:^|\/)(?:telemetry|beacon|csp-report|report-uri|cdn-cgi\/rum|_vercel\/(?:insights|speed-insights)\/)(?:\/|$|\.)/iu;
 const redactSelector =
-  'input:not([type=button i]):not([type=submit i]):not([type=reset i]):not([type=image i]):not([type=checkbox i]):not([type=radio i]):not([type=hidden i]),textarea,select,[contenteditable]:not([contenteditable=false]),iframe,frame';
+  'input:not([type="button" i]):not([type="submit" i]):not([type="reset" i]):not([type="image" i]):not([type="checkbox" i]):not([type="radio" i]):not([type="hidden" i]),textarea,select,[contenteditable]:not([contenteditable="false" i]),iframe,frame';
 const secretKey =
   /(?:password|passcode|passwd|credential|csrf|xsrf|otp|token|secret|signature|api.?key|auth|session)/iu;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -881,7 +881,6 @@ class BrowserSession {
       tab.loading = false;
       tab.privateView = this.mode === 'human';
       tab.title = '';
-      if (tab === this.active) this.blockedResources.clear();
       if (this.pending?.tab === tab) void this.dropPending();
       this.invalidate();
       this.bump();
@@ -1114,7 +1113,10 @@ class BrowserSession {
       this.bump();
       return fail();
     }
-    if (isMain && type === 'Document') tab.loading = true;
+    if (isMain && type === 'Document') {
+      tab.loading = true;
+      if (tab === this.active) this.blockedResources.clear();
+    }
     const rawHeaders = { ...request.headers() };
     if (scope === 'site' && !rawHeaders.cookie) {
       try {
@@ -1561,14 +1563,14 @@ class BrowserSession {
       const before = await fp();
       const mask = [tab.page.locator(redactSelector)];
       const redactedCount = await mask[0].count().catch(() => 0);
+      const screenshotMask = redactedCount > 0 ? { mask, maskColor: '#000000' } : {};
       let captured;
       if (before && !before.challenge) {
         const png = await raceSignal(
           tab.page.screenshot({
             type: 'png',
             fullPage: false,
-            mask,
-            maskColor: '#000000',
+            ...screenshotMask,
             timeout: 5000,
           }),
           signal,
@@ -1581,8 +1583,7 @@ class BrowserSession {
               type: 'jpeg',
               quality: 80,
               fullPage: false,
-              mask,
-              maskColor: '#000000',
+              ...screenshotMask,
               timeout: 5000,
             }),
             signal,
