@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { workspaceGrantSchema } from '@along/contracts';
+import { workspaceGrantSchema, type WorkspaceResult } from '@along/contracts';
 import { withOwnerRead, withOwnerTransaction, withSessionClient } from '../../../db/transaction.js';
 import { ApplicationError } from '../../../platform/errors.js';
 import {
@@ -266,6 +266,29 @@ export function invokeWorkspaceCreate(
   });
 }
 
+function boundWorkspaceReadResult(
+  path: string,
+  workspaceId: string,
+  result: WorkspaceResult,
+): ToolResult {
+  const observed = { ...result, workspace_id: workspaceId };
+  if (
+    Buffer.byteLength(JSON.stringify({ status: 'ok', result: observed })) >
+    WORKSPACE_MAX_RESULT_BYTES
+  ) {
+    return {
+      status: 'ok',
+      result: {
+        kind: 'operation_error',
+        path,
+        workspace_id: workspaceId,
+        reason: 'range_too_large',
+      },
+    };
+  }
+  return { status: 'ok', result: observed };
+}
+
 export function invokeWorkspaceRead(
   pool: Pool,
   ctx: ToolContext,
@@ -285,8 +308,8 @@ export function invokeWorkspaceRead(
       if (!grant) return workspaceDenied();
       const backend = workspaceBackend(grant);
       if (backend.kind === 'cloud-object') {
-        // Like MCP, S3 reads run outside the Run/attempt lock. The invocation
-        // ledger rechecks authority before accepting or replaying this result.
+        // S3 reads run outside the Run/attempt lock. The invocation ledger
+        // rechecks authority before accepting or replaying this result.
         const result = await withOwnerRead(pool, frozen.ownerId, async (client) => {
           if (toolId === 'workspace_list')
             return backend.listWorkspaceFiles(client, frozen.ownerId, grant, path);
@@ -303,21 +326,7 @@ export function invokeWorkspaceRead(
             return backend.readWorkspaceFile(client, frozen.ownerId, grant, path, frozen.signal);
           throw new WorkspaceDeniedError();
         });
-        const observed = { ...result, workspace_id: grant.workspace_id };
-        if (
-          Buffer.byteLength(JSON.stringify({ status: 'ok', result: observed })) >
-          WORKSPACE_MAX_RESULT_BYTES
-        )
-          return {
-            status: 'ok',
-            result: {
-              kind: 'operation_error',
-              path,
-              workspace_id: grant.workspace_id,
-              reason: 'range_too_large',
-            },
-          };
-        return { status: 'ok', result: observed };
+        return boundWorkspaceReadResult(path, grant.workspace_id, result);
       }
       const authorizedCreatedPaths: Array<{
         path: string;
@@ -403,21 +412,7 @@ export function invokeWorkspaceRead(
         }
       });
       const result = await callWorkspaceMcp(frozen, toolId, mcpArgs, authorizedCreatedPaths);
-      const observed = { ...result, workspace_id: grant.workspace_id };
-      if (
-        Buffer.byteLength(JSON.stringify({ status: 'ok', result: observed })) >
-        WORKSPACE_MAX_RESULT_BYTES
-      )
-        return {
-          status: 'ok',
-          result: {
-            kind: 'operation_error',
-            path,
-            workspace_id: grant.workspace_id,
-            reason: 'range_too_large',
-          },
-        };
-      return { status: 'ok', result: observed };
+      return boundWorkspaceReadResult(path, grant.workspace_id, result);
     } catch (error) {
       if (error instanceof WorkspaceDeniedError) return workspaceDenied();
       throw error;

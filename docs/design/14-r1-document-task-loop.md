@@ -75,9 +75,9 @@
 
 待决时暂停在原快照。批准后由本人显式恢复原 Run，只有一个后继 attempt 能继续；仍待决或已经拒绝时不能恢复。历史读取不会触发写入。执行器的内部核对不替代助理用新 `workspace_read` 对实际内容的独立核验。
 
-## 8. MCP 连接
+## 8. 只读工作区访问
 
-[只读服务](../../apps/api/src/features/workspaces/mcp/mcp-server.ts)只提供 `list_files`、`search_files`、`read_file`。客户端初始化、发现及调用后检查返回结构和范围。写入不经 MCP，模型不能换入口、注册新工具或指定宿主根。
+[工作区只读入口](../../apps/api/src/agent/tools/workspace/mcp-workspace.ts)在进程内直接调用 `features/workspaces` 的 `listWorkspaceFiles`、`searchWorkspaceFiles`、`readWorkspaceFile`，并在入口处校验冻结授权、规范路径与单次响应体积上限。写入不经此只读入口，模型不能换入口、注册新工具或指定宿主根。
 
 ## 9. 模型与预算
 

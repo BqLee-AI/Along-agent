@@ -1,7 +1,6 @@
 export {
   validateWorkspaceGrant,
   isWorkspaceOutputDirectory,
-  getWorkspaceMcpConfiguration,
   isWorkspaceReadableDirectory,
   isWorkspaceReadablePath,
   getWorkspaceGrant,

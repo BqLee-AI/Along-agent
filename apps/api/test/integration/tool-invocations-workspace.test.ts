@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DocumentApprovalReceipt } from '@along/contracts';
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { withTransaction } from '../../src/db/transaction.js';
 import {
   addModel,
@@ -197,87 +196,6 @@ maybe('real SDK workspace gateway and document invocation ledger', () => {
     } finally {
       release.resolve();
       await slow;
-    }
-  });
-
-  it('cancellation commits while an actual SDK tool request is waiting and accepts no late file data', async () => {
-    const f = await fresh();
-    const controller = new AbortController();
-    const ctx = { ...f.ctx, signal: controller.signal };
-    const input = await f.reserve('workspace_read', {
-      workspace_id: 'gateway-test',
-      path: 'memo.txt',
-    });
-    const waiting = Promise.withResolvers<void>();
-    const send = StdioClientTransport.prototype.send;
-    let serverPid: number | null = null;
-    const intercepted = spyOn(StdioClientTransport.prototype, 'send').mockImplementation(
-      async function (this: StdioClientTransport, message) {
-        if ('method' in message && message.method === 'tools/call') {
-          serverPid = this.pid;
-          if (serverPid === null) throw new Error('MCP child must exist before tools/call');
-          process.kill(serverPid, 'SIGSTOP');
-          await send.call(this, message);
-          waiting.resolve();
-          return;
-        }
-        await send.call(this, message);
-      },
-    );
-    const pending = invokeTool(database.pool, ctx, input);
-    const client = await database.pool.connect();
-    const releaseChild = () => {
-      if (serverPid === null) return;
-      try {
-        process.kill(serverPid, 'SIGCONT');
-      } catch {
-        // The abort path may already have reaped this test-owned child.
-      }
-      serverPid = null;
-    };
-    try {
-      await Promise.race([
-        waiting.promise,
-        pending.then(() => {
-          throw new Error('workspace read ended before the actual MCP request could wait');
-        }),
-      ]);
-      await client.query('BEGIN');
-      await client.query("SET LOCAL lock_timeout='1000ms'");
-      await client.query(
-        "UPDATE run_attempts SET status='fenced_out',ended_at=clock_timestamp() WHERE id=$1",
-        [ctx.attemptId],
-      );
-      await client.query(
-        "UPDATE agent_runs SET status='cancelled',ended_at=clock_timestamp() WHERE id=$1",
-        [ctx.runId],
-      );
-      await client.query('COMMIT');
-      expect(
-        (await database.pool.query('SELECT status FROM agent_runs WHERE id=$1', [ctx.runId]))
-          .rows[0]?.status,
-      ).toBe('cancelled');
-      controller.abort();
-      releaseChild();
-      const outcome = await pending;
-      expect(outcome.status).toBe('denied');
-      expect('result' in outcome).toBe(false);
-      expect(
-        (
-          await database.pool.query(
-            'SELECT state,accepted_result FROM tool_invocations WHERE invocation_id=$1',
-            [input.invocationId],
-          )
-        ).rows[0],
-      ).toEqual({ state: 'reserved', accepted_result: null });
-      expect(await readFile(join(f.root, 'memo.txt'), 'utf8')).toBe(initial);
-    } finally {
-      await client.query('ROLLBACK');
-      client.release();
-      controller.abort();
-      releaseChild();
-      await pending.catch(() => undefined);
-      intercepted.mockRestore();
     }
   });
 

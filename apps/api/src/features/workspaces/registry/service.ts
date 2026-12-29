@@ -269,21 +269,6 @@ export interface AuthorizedCreatedPath {
   file_identity: string;
   version: string;
 }
-export function getWorkspaceMcpConfiguration(
-  ownerId: string,
-  grant: WorkspaceGrant,
-  authorizedCreatedPaths: AuthorizedCreatedPath[] = [],
-): string {
-  const item = selected(ownerId, grant);
-  // Strip API-only `source` so the MCP child server's strict host-registration allowlist accepts it.
-  const registrationSummary = summary(item);
-  delete registrationSummary.source;
-  return JSON.stringify({
-    registration: { ...registrationSummary, owner_id: item.owner_id, root: item.root },
-    grant,
-    authorizedCreatedPaths,
-  });
-}
 export function withinOutput(relative: string, directory: string): boolean {
   return directory === '' ? relative !== '' : relative.startsWith(`${directory}/`);
 }
