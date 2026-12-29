@@ -1,11 +1,11 @@
 # 文档中心
 
-| 你要做什么             | 从这里开始                                                                                                                  |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| 安装、登录或接入原部署 | [快速开始](../README.md) · [初始化、升级与账户维护](guides/local-lifecycle.md) · [浏览器服务部署](guides/browser-runner.md) |
-| 判断助理能做什么       | [产品范围](prd/README.md) · [待决事项与重开条件](prd/04-acceptance-open-questions.md) · [术语表](references/glossary.md)    |
-| 开发一个功能           | [贡献指南](../CONTRIBUTING.md) · [行为契约](../openspec/README.md) · [接口](api/README.md) · [数据所有权](schema/README.md) |
-| 复核架构与安全         | [决策记录](adr/README.md) · [安全政策](../SECURITY.md) · [机器约束](../AGENTS.md)                                           |
+| 你要做什么       | 从这里开始                                                                                                                      |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| 安装、登录与维护 | [快速开始](../README.md) · [Compose 整套部署与数据保护](guides/local-lifecycle.md) · [浏览器服务部署](guides/browser-runner.md) |
+| 判断助理能做什么 | [产品范围](prd/README.md) · [待决事项与重开条件](prd/04-acceptance-open-questions.md) · [术语表](references/glossary.md)        |
+| 开发一个功能     | [贡献指南](../CONTRIBUTING.md) · [行为契约](../openspec/README.md) · [接口](api/README.md) · [数据所有权](schema/README.md)     |
+| 复核架构与安全   | [决策记录](adr/README.md) · [安全政策](../SECURITY.md) · [机器约束](../AGENTS.md)                                               |
 
 ## 平台与服务边界
 
@@ -17,7 +17,7 @@
 
 - [运行时与检查点](design/09-agent-runtime-and-checkpoint.md)、[历史读取](design/17-r1-conversation-history.md)：何时只是重放记录，何时获得新的执行资格。
 - [工具边界](design/04-five-seams-contract.md)、[本人目标内委托](design/20-goal-scoped-delegation.md)：谁能提议、批准和执行操作。
-- [单次运行上下文](design/18-r2a-harness-context.md)、[记忆、暂停与压缩](design/23-r3-short-term-memory-and-compact.md)、[记忆层统一与演进](design/27-memory-layer-unification.md)：哪些事实能被后续请求使用、双库统一读取与工具安全边界。
+- [单次运行上下文](design/18-r2a-harness-context.md)、[会话暂停与压缩](design/23-r3-short-term-memory-and-compact.md)、[账号记忆检索与披露](design/27-memory-layer-unification.md)：哪些事实能被后续请求使用，以及账号记忆进入工具型任务后的披露限制。
 - [个人 Bot 与技能](design/bots-and-skills.md)、[模型接入与选择](design/22-model-provider-settings.md)：配置如何进入一次运行，显式选择与按需加载如何约束工具范围。
 
 ## 时间、提醒与回执
@@ -30,7 +30,7 @@
 - [受管文档任务](design/14-r1-document-task-loop.md)、[纪要与任务表](design/24-native-office-delivery.md)、[办公与连接器](design/connectors-and-office.md)：资料来源、独立写授权提案、审批摘要披露与单次执行回执，固定 Learn 检索与受控远程 MCP 提案的边界。
 - [多模态附件与代码沙箱](design/28-multimodal-attachments-and-code-sandbox.md)：聊天图片与办公文档受控解析、分页回取及无外网代码沙箱产物交付。
 - [通用浏览器操作](design/26-general-browser-use.md)：云端隔离浏览器、融合感知与脱敏视觉、一键批准恢复与受限公网出口边界。
-- [本机桌面控制与实时协同](design/desktop-computer-use.md)：Windows 伴侣端配对、回合制 Computer Use、全局 Overlay 与实时流式 Skydive（设计提案）。
+- [本机桌面伴侣（已退场）](design/desktop-computer-use.md)：不再提供本机操控；模型接入的实时连接探测独立保留。
 
 ## 主动服务与后台工作
 

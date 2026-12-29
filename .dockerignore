@@ -8,12 +8,12 @@ coverage/
 *.log
 *.sqlite
 *.sqlite-*
-.env
-.env.*
+**/.env
+**/.env.*
 !.env.example
 .git/
 
-# Exclude docs, specs, and non-API assets not required by API build or container contract checks.
+# Exclude docs, specs, and assets not required by either image or container contract checks.
 # Keep apps/web/src (imported by scripts/ci/host-*-smoke.ts inside the release container),
 # apps/web/package.json, apps/web/test/presentation.test.ts, and
 # apps/browser-runner/test/ (spawned by harness-native.test.ts).
@@ -22,7 +22,6 @@ openspec/
 apps/browser-runner/runtime-manifest/
 apps/web/browser-test/
 apps/web/e2e/
-apps/web/public/
 .github/ISSUE_TEMPLATE/
 .github/PULL_REQUEST_TEMPLATE.md
 .github/CODEOWNERS

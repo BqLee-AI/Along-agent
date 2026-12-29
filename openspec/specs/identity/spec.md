@@ -51,7 +51,7 @@
 
 ### Requirement: 本机已准入账户口令重置
 
-系统 SHALL 在邮箱找回不可用时，仅允许部署者经受信本机交互维护入口（`local:account --reset-password`）显式选择 active、已准入且恰有一个 credential 的账户重置口令；新口令经同一库哈希/credential 写路径，并与撤销该用户全部会话、递增 credential revision、作废未消费挑战及排队邮件同属一个事务。不新增表、迁移或环境变量，不接受 argv 口令或远程/非交互重置。详见 design/16 §3（#131）。
+系统 SHALL 在邮箱找回不可用时，仅允许部署者经受信本机交互维护入口（`docker compose exec api sh infra/docker/start-installed-api.sh reset`）显式选择 active、已准入且恰有一个 credential 的账户重置口令；新口令经同一库哈希/credential 写路径，并与撤销该用户全部会话、递增 credential revision、作废未消费挑战及排队邮件同属一个事务。不新增表、迁移或环境变量，不接受 argv 口令或远程/非交互重置。详见 design/16 §3（#131）。
 
 #### Scenario: 明确选择并重置
 

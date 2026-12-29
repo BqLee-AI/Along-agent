@@ -149,7 +149,7 @@ export function LoginFlow({
           <Alert.Content>
             <Alert.Title>账户设置已接受，当前会话已核验</Alert.Title>
             <Alert.Description>
-              原身份和历史继续保留。接下来由部署者完成本机资料登记，而不是再次提交账户表单。
+              账户已保存，无需再次提交。可前往设置查看资料与工作区。
             </Alert.Description>
           </Alert.Content>
         </Alert>

@@ -7,19 +7,13 @@ export function AccountMaintenance({ pending = false }: { pending?: boolean }) {
   return (
     <details className="along-disclosure min-w-0 border-t border-border/60 pt-3">
       <summary className="min-h-8 max-lg:min-h-11 cursor-pointer content-center text-sm font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-        {pending ? '资料位置待部署者设置' : '需要部署者处理时'}
+        {pending ? '如何使用工作区' : '需要部署者处理时'}
       </summary>
       <div className="space-y-4 pb-2 pt-3">
         <p className="text-sm leading-6 text-muted-foreground">
           {pending
-            ? '账户已经保存，资料位置还要部署者另外设置。请保留当前账户，不要重新建号。'
-            : '资料位置只能由部署者在服务所在的机器上设置，这里不接收文件路径或密钥。请部署者运行下面的命令检查账户和资料位置。'}
-        </p>
-        <pre className="whitespace-pre-wrap rounded-lg bg-muted/40 p-3 font-mono text-sm leading-[22px] [overflow-wrap:anywhere]">
-          {'bun --no-env-file run local:account --config <原私有配置>'}
-        </pre>
-        <p className="text-sm leading-[22px] text-muted-foreground">
-          请使用安装时的同一份配置。不要重新初始化，也不要把密码写在命令里。
+            ? '如已启用对象存储，可在「设置 → 资料」创建云端工作区并上传文件。访问本机目录需另行授权。'
+            : '请部署者按安装指南核对原账户和资料权限。不要重新初始化，也不要把密码写在命令里。'}
         </p>
       </div>
     </details>

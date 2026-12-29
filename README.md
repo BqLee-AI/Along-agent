@@ -16,30 +16,27 @@ Along-agent 是自托管的个人 AI 助理。你可以在 Web 工作台里发�
 
 ## 快速开始
 
-安装 Git 和 **Bun 1.5.0**，在终端执行：
+### 一键部署
+
+准备 Git、Docker（Linux x64 容器，支持 Chromium 用户命名空间沙箱）和 Compose 2.35+。首次构建需要联网。**已有其他部署或需要保留历史时，先读[维护边界](docs/guides/local-lifecycle.md)，不要用新项目代替原安装。**
 
 ```sh
 git clone https://github.com/BqLee-AI/Along-agent.git
 cd Along-agent
-bun install --frozen-lockfile
+docker compose up -d --build --wait
 ```
 
-### A. Windows 本机安装
+默认一起启动生产 Web、API 和 Worker、PostgreSQL 16、SeaweedFS 对象存储、SearXNG 搜索、隔离浏览器与公网出口、代码沙箱。不需要宿主 Bun、手填数据库密码、复制环境文件或额外开启 profile。
 
-准备 Docker Desktop（Linux x64 引擎）和 Docker Compose 2.24.4+。首次构建需要联网。**只有没有旧安装需要保留时才使用 `--new`**：
+1. 打开 [http://localhost:3100](http://localhost:3100)，选择「首次建号」创建管理员。使用同一地址登录，别混用 `127.0.0.1`。
+2. 到「设置 → 模型服务」添加自己的模型接入并设为默认。服务启动不会自动调用模型或授权工具。
+3. 在工作区上传资料或试试上面的提醒。文件直传另用本机 `8333` 端口；数据库、API、搜索与执行器不发布宿主端口。
 
-```powershell
-bun --no-env-file run local:init --new
-bun --no-env-file run local:start
-```
+日常停止用 `docker compose down`（不加 `-v`），同版本再次启动用 `docker compose up -d --wait`。启动只初始化新库或核验原库，不执行跨版本升级。
 
-1. 打开命令输出的 Web 地址（默认端口 3100），不要混用 `localhost` 和 `127.0.0.1`。选择「首次建号」，创建管理员并登录。
-2. 到「设置 → 模型服务」添加接入，配置默认模型，或在 Bot 设置里指定模型。登录成功不等于模型调用成功。
-3. 发送上面的提醒，再到任务页核对。处理本机文件前，请先按[使用指南](docs/guides/local-lifecycle.md)登记工作区。
+### 开发进程
 
-私有配置默认在 `%LOCALAPPDATA%\Along-agent\local.json`，不读仓库 `.env`。已有安装先备份，再按指南接管；启停、账户维护与升级使用同一份配置。使用 `bun --no-env-file run local:stop` 停止，显式运行 `bun --no-env-file run local:upgrade` 升级，启动不代替迁移。
-
-### B. 开发进程
+开发环境另需 Git、Bun 1.5.0；在源码根目录先执行 `bun install --frozen-lockfile`。
 
 准备 PostgreSQL 16、`psql` 和 Bash。按[变量示例](.env.example)设置进程环境：显式指定空的独立开发库 `DATABASE_URL`、`TZDB_VERSION=fixture-v1`、开发认证密钥、Web 来源 `APP_ORIGIN` 与服务端 `API_BASE`。保存模型凭据还需要独立的加密密钥。不要把真实值提交到仓库。
 
@@ -48,7 +45,7 @@ bash scripts/db/apply.sh
 bun run dev
 ```
 
-确认迁移成功后再启动。`dev` 构建共享包并启动 API（3000，`ROLE=all`）和 Web（3100）。访问与 `APP_ORIGIN` 一致的地址；时间资源缺失或版本不匹配时 `/readyz` 返回 `503 TZDB_UNAVAILABLE`。浏览器服务需要单独配置。
+确认迁移成功后再启动。`dev` 启动 API（3000，`ROLE=all`）和 Web（3100），共享包直接使用源码。访问与 `APP_ORIGIN` 一致的地址；时间资源缺失或版本不匹配时 `/readyz` 返回 `503 TZDB_UNAVAILABLE`。开发进程需单独配置浏览器服务。
 
 ### 可选：BYOK 订阅
 
@@ -91,7 +88,8 @@ packages/
   time-core/       确定性时间归一
   office-materials/ 纪要与任务表处理
 infra/             compose、docker、migrations
-scripts/           本机生命周期、数据库、测试与 CI
+compose.yaml       正式本机部署
+scripts/           数据库、测试与 CI
 openspec/          行为规范与变更提案
 docs/              使用指南、设计、API、数据与决策
 ```

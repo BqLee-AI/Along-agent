@@ -115,7 +115,7 @@ export default function AccountScreen({
           </div>
         )}
         <p className="text-sm leading-[22px] text-muted-foreground">
-          账户建立后，再由部署者完成本机资料登记。这里不设置模型或宿主资料路径。
+          建号不会自动授权本机目录。登录后可在设置中管理资料和模型。
         </p>
       </AccountFrame>
     );

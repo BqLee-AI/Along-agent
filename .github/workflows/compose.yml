@@ -1,0 +1,41 @@
+name: Compose installation
+
+on:
+  pull_request:
+    paths:
+      - compose.yaml
+      - infra/compose/**
+      - infra/docker/**
+      - infra/db/**
+      - infra/migrations/**
+      - scripts/db/*.sh
+      - apps/web/next.config.*
+      - .dockerignore
+      - .github/workflows/compose.yml
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Reject incompatible PostgreSQL installations without modifying them
+        run: bash scripts/db/bootstrap-db.test.sh
+      - name: Install the default stack and restart with the same volumes
+        run: |
+          docker compose up -d --build --wait
+          curl -fsSL http://localhost:3100/ -o /dev/null
+          docker compose down
+          docker compose up -d --wait
+          curl -fsSL http://localhost:3100/ -o /dev/null
+          if docker compose run --rm --no-deps -T -v /runtime prepare; then
+            echo 'Startup accepted a missing runtime key volume' >&2
+            exit 1
+          fi
+      - if: always()
+        run: docker compose ps -a

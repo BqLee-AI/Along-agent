@@ -1,12 +1,10 @@
 # 23. 对话记忆、同 Run 暂停与 compact
 
-> 术语说明：本文件及数据库表名前缀 `r3_*` 源于早期第 3 阶段（Release 3）排期代号，并非独立业务分层。其中 `r3_context_freezes` 属于会话压缩上下文（compact context），`r3_memories*` 属于显式/便签记忆（manual、对话工具写入及 compact 候选），`account_memory_*` 属于跨会话账号共享记忆。
-
-现役 `compact-memory/1` Harness 支持安全点暂停/继续、活动 Run 和空闲会话的手动 compact、合格 server-owned Run 的自动 compact，以及显式/便签记忆。账号共享记忆另有独立来源、学习授权、推理目的地和遗忘合同。原消息和领域回执始终权威；摘要、记忆及召回候选是低信任派生资料，不能授予操作权限。
+`r3_context_freezes` 是保留历史命名的会话上下文冻结表，不是长期记忆表。现役 `compact-memory/1` Harness 支持安全点暂停/继续、活动 Run 和空闲会话的手动 compact，以及合格 server-owned Run 的自动 compact。[账号共享记忆](27-memory-layer-unification.md)采用独立的来源、学习授权、推理目的地和遗忘规则。原消息和领域回执始终权威；摘要与记忆是低信任派生资料，不能授予操作权限。
 
 ## 1. 决定与实现范围
 
-仅扩长模型窗口无法无限容纳历史；工具观察投影也不是对话摘要。运行时复用 [18](18-r2a-harness-context.md) 的有界装配，在安全点委托隔离的摘要用例；不借批准等待模拟普通暂停，不在每轮普通聊天中隐式执行短期记忆提取。账本、权限及预算仍属于原 Run。账号级学习是另一条明确授权的后台流程，不能与本次 compact 的记忆候选混为一谈。
+仅扩长模型窗口无法无限容纳历史；工具观察投影也不是对话摘要。运行时复用 [18](18-r2a-harness-context.md) 的有界装配，在安全点委托隔离的摘要用例；不借批准等待模拟普通暂停。账本、权限及预算仍属于原 Run。账号记忆学习是另行授权的后台流程，compact 不写入长期记忆。
 
 ## 2. 责任与接口合同
 
@@ -15,7 +13,7 @@
 | `agent/run/pause.ts`、`agent/runtime/pause.ts`      | 请求、确认安全点、唯一继续及当前运行资格                     |
 | `agent/compact/`、`features/conversations/compact/` | 手动/自动压缩、隔离模型调用、摘要发布、覆盖冻结与接续        |
 | `agent/runtime/`                                    | 单 Run 模型/工具步骤、上下文装配、预算与状态，不把记忆当授权 |
-| `features/memory/`                                  | 本人记忆条目/修订、来源与召回；账号共享记忆、学习与遗忘      |
+| `features/memory/`                                  | 账号共享记忆修订、来源与召回、学习与遗忘                     |
 | tools、approvals、领域模块                          | 原接受结果、批准、任务/文件等真实事实                        |
 | Web                                                 | 显式暂停/继续/压缩、真实状态与错误、只读加载                 |
 
@@ -29,7 +27,7 @@
 
 暂停、发布及唯一后继采用原 attempt→Run 资格锁及会话接纳/发布锁，不能持业务事务等待模型或 MCP。继续核验 pause_id、来源/用途、当前权限、取消、冻结生命周期、预算与真实容量。同点同键重放、不同键竞争最多一个后继；后继仍使用原 Run、原调用号和累计预算。已生成且符合条件的最终 `finish_goal` 可在迭代边界继续提交，不再安排模型请求。
 
-取消先提交则迟到发布及继续均失权；发布先提交的摘要/记忆仍是真实派生事实，随后的取消阻止继续。不以 abort 是否成功替代持久资格裁决。server-owned 可断订阅继续；request-bound 按冻结连接合同收尾（见 [20 §8](20-goal-scoped-delegation.md)）。暂停和 compact 不提供任意进程崩溃恢复。
+取消先提交则迟到发布及继续均失权；发布先提交的摘要仍是真实派生事实，随后的取消阻止继续。不以 abort 是否成功替代持久资格裁决。server-owned 可断订阅继续；request-bound 按冻结连接合同收尾（见 [20 §8](20-goal-scoped-delegation.md)）。暂停和 compact 不提供任意进程崩溃恢复。
 
 ## 4. 摘要、覆盖与继续
 
@@ -41,7 +39,7 @@
 
 ### 4.2 隔离调用和事务
 
-摘要请求使用原 Run 冻结本人模型绑定和独立专用 system，原消息为资料，不提供执行工具。原始专用 prompt、中间输出和响应不进入普通会话流或历史。解析严格结构和容量后，短事务复核资格、覆盖与来源，原子发布摘要；记忆候选随后按独立事务校验保存，候选错误可失败而保留已提交摘要，并如实返回候选状态，不能声称全部保存。
+摘要请求使用原 Run 冻结本人模型绑定和独立专用 system，原消息为资料，不提供执行工具。原始专用 prompt、中间输出和响应不进入普通会话流或历史。解析严格结构和容量后，短事务复核资格、覆盖与来源，原子发布摘要。
 
 摘要使用独立 `HARNESS_COMPACT_COMPLETION_CAP`，默认普通 cap 与 4096 的较大值，但实际调用消耗同 Run 累计迭代/usage 并为继续预留额度；空闲控制 Run 则用自身预算。未知 usage 仍 unknown，不能从估算补值。保留 1 MiB、消息数、独立输出和完整请求计量规则（见 [18 §2](18-r2a-harness-context.md#2-四种额度与计量)）。手动压缩失败只有原安全点、原预算/容量和权限仍满足时才允许按原视图接续；自动压缩失败不静默回退、不透明重试。空闲控制 Run 的失败不伪装正常压缩。失败、撤权、取消、容量和来源冲突如实记账。
 
@@ -55,26 +53,14 @@
 
 旧 `pause/1`、`pause-memory/1` 和旧协议等待点已退役，不补新摘要、新工具、预算或授权以恢复；按 [09 §3](09-agent-runtime-and-checkpoint.md#3-事件词汇与内部快照) 和 [20 §9](20-goal-scoped-delegation.md) 只读或显式停止。新 Run 或同 Run 的有效暂停点接续使用新摘要视图，原冻结事实不回写。
 
-## 6. 记忆写入、查找与生命周期
+## 6. 账号共享记忆
 
-### 6.1 本人短期记忆
-
-`r3_memories` 及修订表记录本人手动内容、用户明确要求记住的聊天来源、成功 compact 提取的原消息候选。普通发消息不触发这一路的抽取。记忆来源校验同 owner、实际会话/消息、摘要及当前资格，保存具有幂等身份；更正新增修订，停止召回及过期记录立即影响检索，管理动作不删除原消息或工具账。本人可经 `/api/v1/memories` 管理、查看来源；工具 `remember_memory`、`recall_memories`、`read_memory_source` 按冻结工具和现时资格开放。手动内容不要求配置模型，也不自动成为账号共享记忆。
-
-字面索引和 pgvector 是可重建派生索引，先过滤 owner、有效状态、可读来源和有效期才排序。精确编号优先于相近编号，语义候选结合字面结果；向量绑定实际修订、编码资产版本及维度。更正、停止召回或过期不能返回旧向量。`recall` 区分完整、降级和不完整：所需检索都成功且无候选才是真空；编码不可用但字面可用为 degraded，索引未覆盖全部或路径失败为 incomplete。top-k 不保证相关性或正确拒答，候选要结合来源核查。TTL 默认策略、全历史回填及代表性质量评估未确定，不承诺统一保存期限或全量自动学习。
-
-### 6.2 本人账号共享记忆
-
-`account-memory` 是账号级的可修订认识，由 `account-store.ts`、`account-learning.ts`、`account-recall.ts`、`account-run-memory.ts` 实现（迁移 `0062_account_memory.sql`），与短期条目及 compact 摘要分开。管理路由 `/api/v1/memories/account` 及 `/settings` 支持明确手动录入、查看、纠正、遗忘和学习设置。字段为 category、title、summary、scope，来源可为本人聊天、网页或可核验的办公资料。学习的 chat/office 开关和实际模型绑定分别保存 consent epoch、binding epoch；开启不默认回填全部历史，只有合格来源才进入带稳定来源指针的后台任务。模型只返回有来源摘录的有界结构化候选，不给业务工具；实际来源归属、当前 epoch、出站模型绑定、后台暂停/额度仍需复验。
-
-账号共享召回使用本人当前修订和来源资格、Bot 范围与模型目的地，按字面主题/上下文选候选（普通 Run 至多冻结 4 个精确 id/revision），不把私人 R3 条目自动提升为共享认识。办公来源须确认当前可访问版本；不可核验与已撤权分开，不能由已有摘要绕过。新 Run 冻结确切修订及绑定 epoch，出站/披露时再核验；旧修订不静默替换，未交付输出按 [09 §8](09-agent-runtime-and-checkpoint.md) 遮蔽。账号共享遗忘与普通 R3 停止召回不同：遗忘清除该条修订文本并保留条目身份及来源抑制指纹，防止同一材料在重新授权或不同模型标签下再次学习；纠正抑制原来源并建立新修订。原用户消息、办公材料和领域回执不因记忆遗忘而被删除。
+账号共享记忆的冻结引用独立保存，不由会话摘要或压缩冻结管理。本人录入、来源学习、账号内检索、逐修订复验与工具披露见[账号记忆设计](27-memory-layer-unification.md)；相关存储见[账号记忆 schema](../schema/conversation-and-runs-schema.md#账号共享记忆)。
 
 ## 7. 部署与数据边界
 
-PG 持久事实及前向迁移 `0029`–`0037`、`0044`、`0062` 等维护暂停、摘要/覆盖、记忆与索引。语义召回可选外部编码器（`features/memory/recall/semantic.ts` 读取 `MEMORY_ENCODER_URL`，经 `platform/encoder.ts`），不依赖仓内自带编码服务。模型资产绑定、维度、有效索引及部署扩展能力须匹配，失败降级如实报告，不把索引缺失写成空记忆。索引重建不改变原内容。升级遵循备份、停止旧写者、前向迁移和协议兼容检查；恢复需考虑摘要来源、修订及失效/遗忘事实，不能以重启冒充任意运行自动恢复。不记录明文 prompt、正文、向量或秘密到常规运行日志。
+PG 持久事实维护暂停、摘要及覆盖来源。升级遵循备份、停止旧写者、前向迁移和协议兼容检查；恢复需考虑摘要来源、修订及失效/遗忘事实，不能以重启冒充任意运行自动恢复。不记录明文 prompt、正文或秘密到常规运行日志。
 
 ## 8. 实现与待收口验收
 
-代码已有上述暂停、压缩、记忆与共享认识路径。`apps/api/test/integration/pause-http.test.ts`、`r3-compact-http.test.ts`、`r3-context.test.ts`、`compact-driver-recovery.test.ts` 及 `memory*.test.ts` 包含受控安全点、并发继续、取消、未执行提议、未知效果、覆盖、来源及降级用例。`account-memory.test.ts`、`account-memory-disclosure.test.ts` 等覆盖账号来源 epoch、精确修订、遗忘与未交付披露约束。
-
-[define-r3-short-term-memory/tasks.md](../../openspec/changes/define-r3-short-term-memory/tasks.md) 尚未收口，真实 Web/模型/PG、编码器与 pgvector 的端到端接续/召回、竞争组合覆盖、旧安装升级与备份恢复证据仍按该 change 清单核定。不能用已有代码、受控 transport 或小样本实验代替验收；代表性召回质量、统计保证、规模/性能、原安装数据恢复不由当前实现推定。
+[Compact 集成测试](../../apps/api/test/integration/compact.test.ts)覆盖摘要和接续；[账号记忆测试](../../apps/api/test/integration/account-memory.test.ts)与[披露测试](../../apps/api/test/integration/account-memory-disclosure.test.ts)覆盖来源代次、精确修订、遗忘与披露限制。受控测试不能替代真实接续、代表性召回质量、规模/性能或原安装数据恢复的验收。

@@ -1,0 +1,18 @@
+use_default_settings:
+  engines:
+    keep_only: [duckduckgo, bing, brave, mwmbl, hackernews]
+engines:
+  - name: bing
+    disabled: false
+  - name: brave
+    disabled: false
+  - name: mwmbl
+    disabled: false
+  - name: hackernews
+    disabled: false
+    categories: [general, it]
+search:
+  formats: [html, json]
+server:
+  limiter: false
+  image_proxy: false
