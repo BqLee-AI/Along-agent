@@ -23,6 +23,7 @@ import {
   WIZARD_BRAND_CTA_CLASS as brandCta,
   WIZARD_INPUT_CLASS as alongInput,
 } from './onboarding-wizard';
+import { TencentDocsSpacePicker } from './tencent-docs-space-picker';
 
 type TencentStep = 'intro' | 'token' | 'space' | 'done';
 
@@ -279,94 +280,7 @@ export function TencentDocsOnboardingDialog({
 
               {vm.error && <ErrorNotice message={vm.error} />}
 
-              {vm.spaces && vm.spaces.options.length === 0 && (
-                <p
-                  role="status"
-                  className="rounded-xl border border-separator bg-muted/35 px-4 py-3 text-xs text-muted-foreground"
-                >
-                  {vm.spaces.nextPage === null
-                    ? '没有找到可访问的空间。请检查令牌或腾讯文档空间权限。'
-                    : '当前页暂无可访问的空间，可点击加载下一页。'}
-                </p>
-              )}
-
-              {!!vm.spaces?.options.length && (
-                <fieldset
-                  disabled={busy}
-                  className="max-h-56 min-w-0 space-y-2 overflow-y-auto pr-0.5"
-                >
-                  <legend className="sr-only">可访问的腾讯文档空间</legend>
-                  {vm.spaces.options.map((space) => {
-                    const checked = vm.selectedSpace?.id === space.id;
-                    return (
-                      <label
-                        key={space.id}
-                        className={`along-control flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-2.5 text-sm transition-colors ${
-                          checked
-                            ? 'border-brand/55 bg-(--along-selection)/45 text-foreground'
-                            : 'border-separator bg-surface text-foreground hover:border-brand/35 hover:bg-muted/30'
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name={`${id}-space`}
-                          className="size-4 shrink-0 accent-(--brand)"
-                          checked={checked}
-                          onChange={() => vm.setSpaceId(space.id)}
-                        />
-                        <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
-                          {space.title}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </fieldset>
-              )}
-
-              <div className="space-y-2">
-                {!!vm.spaces?.options.length && (
-                  <Button
-                    type="button"
-                    variant="solid"
-                    disabled={busy || !vm.selectedSpace}
-                    className={brandCta}
-                    onClick={vm.connect}
-                  >
-                    {vm.pending === 'connect' ? (
-                      <>
-                        <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
-                        正在验证并连接空间…
-                      </>
-                    ) : (
-                      '确认并连接空间'
-                    )}
-                  </Button>
-                )}
-                <div className="flex flex-wrap items-center gap-2">
-                  {vm.spaces?.nextPage != null && (
-                    <Button
-                      type="button"
-                      variant="glass"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => vm.loadSpaces(undefined, true)}
-                    >
-                      加载下一页
-                    </Button>
-                  )}
-                  {(!vm.spaces || vm.spaces.nextPage === null || !!vm.error) && (
-                    <Button
-                      type="button"
-                      variant="glass"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => vm.loadSpaces()}
-                    >
-                      重新列出空间
-                    </Button>
-                  )}
-                </div>
-              </div>
+              <TencentDocsSpacePicker name={`${id}-space`} vm={vm} dialog />
             </div>
           )}
 
