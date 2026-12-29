@@ -1,8 +1,8 @@
 'use client';
 
-import * as auth from '@along/contracts';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import WorkspaceLink from '@/shell/view/workspace-link';
+import { accountActions } from '../model/account-actions';
 import type { AccountLinkPurpose } from '../model/account-link';
 import { useAccountLink } from '../viewmodel/use-account-link';
 import AccountActionForm from './account-action-form';
@@ -30,11 +30,10 @@ export default function AccountLinkPage({ purpose }: { purpose: AccountLinkPurpo
       ) : purpose === 'invitation' ? (
         <AccountActionForm
           key={token}
-          path="invitations/accept"
+          action={accountActions.acceptInvitation}
+          signInLabel="重新登录"
           title="确认创建账户"
           values={{ token }}
-          inputSchema={auth.authInvitationAcceptSchema}
-          resultSchema={auth.authInvitationAcceptedSchema}
           fields={[
             { name: 'login_name', label: '用户名', autoComplete: 'username' },
             { name: 'display_name', label: '展示名', autoComplete: 'name' },
@@ -50,11 +49,10 @@ export default function AccountLinkPage({ purpose }: { purpose: AccountLinkPurpo
       ) : purpose === 'reset' ? (
         <AccountActionForm
           key={token}
-          path="password/reset"
+          action={accountActions.resetPassword}
+          signInLabel="重新登录"
           title="确认重置密码"
           values={{ token }}
-          inputSchema={auth.authPasswordResetSchema}
-          resultSchema={auth.authPasswordResetResultSchema}
           fields={[
             {
               name: 'new_password',
@@ -68,22 +66,19 @@ export default function AccountLinkPage({ purpose }: { purpose: AccountLinkPurpo
       ) : purpose === 'signup' ? (
         <AccountActionForm
           key={token}
-          path="sign-up/verify"
+          action={accountActions.verifySignUp}
+          signInLabel="前往登录"
           title="确认邮箱并完成注册"
           values={{ token }}
-          inputSchema={auth.authSignUpVerifySchema}
-          resultSchema={auth.authSignUpVerifiedSchema}
           fields={[]}
           success="注册邮箱已验证，账户已创建。请使用邮箱和密码登录。"
         />
       ) : (
         <AccountActionForm
           key={token}
-          path="contact/verify"
+          action={accountActions.verifyContact}
           title="确认验证本人邮箱"
           values={{ token }}
-          inputSchema={auth.authContactVerifySchema}
-          resultSchema={auth.authContactVerifiedSchema}
           csrfToken={csrf}
           fields={[]}
           success="联系邮箱已验证。未建立新的会话。"

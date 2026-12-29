@@ -7,6 +7,7 @@ import {
   authSignedOutSchema,
   authSignOutSchema,
 } from '@along/contracts';
+import type { z } from 'zod';
 import { MeSchema } from '@/shared/session/identity';
 import { createBrowserApi, writeOptions } from '@/shared/http/eden';
 
@@ -26,53 +27,75 @@ export type AccountOutcome =
 
 export type SignInMethod = 'login_name' | 'email';
 
-/**
- * Client-side identifier check for step 1 of the multi-step sign-in flow.
- * Uses the same sign-in contract as final submission (with a dummy valid password)
- * so we never diverge on username/email rules and never probe the server for existence.
- */
+/** Check only the chosen identifier in step 1, using the field from the final sign-in contract. */
 export function validateSignInIdentifier(
   method: SignInMethod,
   rawValue: string,
 ): { ok: true; value: string } | { ok: false; message: string } {
-  const fields = new FormData();
-  fields.set('login_method', method);
-  fields.set(method, rawValue);
-  fields.set('password', 'placeholder-valid-password');
-  const parsed = validateAccountFields('sign-in', fields);
-  if (parsed.ok) return { ok: true, value: rawValue.trim() };
+  const schema =
+    method === 'login_name'
+      ? authSignInSchema.options[0].shape.login_name
+      : authSignInSchema.options[1].shape.email;
+  const value = rawValue.trim();
+  // Preserve the spelling shown in step 2; the final submission applies the contract's normalization.
+  if (schema.safeParse(rawValue).success) return { ok: true, value };
   const message =
-    parsed.fieldErrors[method] ??
-    parsed.fieldErrors.form ??
-    (method === 'email' ? '请输入有效的联系邮箱。' : '请输入用户名。');
+    method === 'email'
+      ? '请输入有效的联系邮箱。'
+      : value.length === 0
+        ? '请输入用户名。'
+        : '用户名过长，请检查输入。';
   return { ok: false, message };
 }
 
-export function validateAccountFields(operation: AccountOperation, fields: FormData) {
+type PreparedAccountOperation =
+  | { operation: 'initialize'; body: z.output<typeof authInitializeSchema> }
+  | { operation: 'claim'; body: z.output<typeof authClaimSchema> }
+  | { operation: 'sign-in'; body: z.output<typeof authSignInSchema> }
+  | { operation: 'sign-out'; body: z.output<typeof authSignOutSchema> };
+
+function parseOperation<Operation extends AccountOperation, Body>(
+  operation: Operation,
+  schema: z.ZodType<Body, z.ZodTypeDef, unknown>,
+  raw: unknown,
+) {
+  const parsed = schema.safeParse(raw);
+  return parsed.success
+    ? { ok: true as const, operation, body: parsed.data }
+    : { ok: false as const, issues: parsed.error.issues };
+}
+
+export function validateAccountFields(
+  operation: AccountOperation,
+  fields: FormData,
+): ({ ok: true } & PreparedAccountOperation) | { ok: false; fieldErrors: Record<string, string> } {
   const login_name = String(fields.get('login_name') ?? '');
   const password = String(fields.get('password') ?? '');
-  const body =
+  const parsed =
     operation === 'initialize'
-      ? { login_name, password, display_name: String(fields.get('display_name') ?? '') }
+      ? parseOperation(operation, authInitializeSchema, {
+          login_name,
+          password,
+          display_name: String(fields.get('display_name') ?? ''),
+        })
       : operation === 'claim'
-        ? { login_name, password, confirmed: fields.get('confirmed') === 'on' }
+        ? parseOperation(operation, authClaimSchema, {
+            login_name,
+            password,
+            confirmed: fields.get('confirmed') === 'on',
+          })
         : operation === 'sign-out'
-          ? {}
-          : fields.get('login_method') === 'email'
-            ? { email: String(fields.get('email') ?? ''), password }
-            : { login_name, password };
-  const schema =
-    operation === 'initialize'
-      ? authInitializeSchema
-      : operation === 'claim'
-        ? authClaimSchema
-        : operation === 'sign-out'
-          ? authSignOutSchema
-          : authSignInSchema;
-  const parsed = schema.safeParse(body);
+          ? parseOperation(operation, authSignOutSchema, {})
+          : parseOperation(
+              operation,
+              authSignInSchema,
+              fields.get('login_method') === 'email'
+                ? { email: String(fields.get('email') ?? ''), password }
+                : { login_name, password },
+            );
   const fieldErrors: Record<string, string> = {};
-  if (!parsed.success) {
-    for (const issue of parsed.error.issues) {
+  if (!parsed.ok) {
+    for (const issue of parsed.issues) {
       const name = String(issue.path[0] ?? 'form');
       fieldErrors[name] ??=
         name === 'password'
@@ -98,10 +121,10 @@ export function validateAccountFields(operation: AccountOperation, fields: FormD
   ) {
     fieldErrors.password_confirmation = '两次输入的密码不一致。';
   }
-  if (!parsed.success || Object.keys(fieldErrors).length) {
+  if (!parsed.ok || Object.keys(fieldErrors).length) {
     return { ok: false as const, fieldErrors };
   }
-  return { ok: true as const, body: parsed.data };
+  return parsed;
 }
 
 function rejectionMessage(operation: AccountOperation, status: number, reason: unknown): string {
@@ -127,8 +150,7 @@ function rejectionMessage(operation: AccountOperation, status: number, reason: u
 
 /** A single explicit account operation, followed only by a canonical identity GET. */
 export async function submitAccountOperation(
-  operation: AccountOperation,
-  body: object,
+  { operation, body }: PreparedAccountOperation,
   csrfToken: string | null,
   request: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ): Promise<AccountOutcome> {
@@ -138,12 +160,12 @@ export async function submitAccountOperation(
     const options = writeOptions(csrfToken);
     result =
       operation === 'initialize'
-        ? await api.auth.initialize.post(authInitializeSchema.parse(body), options)
+        ? await api.auth.initialize.post(body, options)
         : operation === 'claim'
-          ? await api.auth.claim.post(authClaimSchema.parse(body), options)
+          ? await api.auth.claim.post(body, options)
           : operation === 'sign-in'
-            ? await api.auth['sign-in'].post(authSignInSchema.parse(body), options)
-            : await api.auth['sign-out'].post(authSignOutSchema.parse(body), options);
+            ? await api.auth['sign-in'].post(body, options)
+            : await api.auth['sign-out'].post(body, options);
   } catch {
     return {
       kind: 'unconfirmed',

@@ -3,23 +3,18 @@ import { act, createElement, StrictMode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { z } from 'zod';
-import {
-  authAccountProfileSchema,
-  authInvitationAcceptedSchema,
-  authPasswordChangedSchema,
-  authPasswordForgottenSchema,
-  authSessionsSchema,
-  SEARCH_BUDGET_MAX_SETTING,
-} from '@along/contracts';
+import { authSessionsSchema, SEARCH_BUDGET_MAX_SETTING } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import {
+  accountActions,
   readAccountCollection,
-  submitAccountAction,
   takeFragmentToken,
 } from '../src/features/account/model/account-actions';
 import {
   submitAccountOperation,
   validateAccountFields,
+  validateSignInIdentifier,
+  type AccountOperation,
 } from '../src/features/account/model/account-operation';
 import { submitSignUp } from '../src/features/account/model/registration';
 import { consumeThreadStream } from '../src/features/conversations/model/conversation-run';
@@ -185,13 +180,20 @@ describe('safe returnTo and protected HTTP 401 vs stream error boundaries', () =
   });
 });
 
+function fd(entries: Record<string, string>) {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(entries)) form.set(key, value);
+  return form;
+}
+
+function checkedOperation(operation: AccountOperation, entries: Record<string, string>) {
+  const parsed = validateAccountFields(operation, fd(entries));
+  if (!parsed.ok) throw new Error(`Unexpected ${operation} validation failure`);
+  return parsed;
+}
+
 describe('account validation, fragment tokens, action/operation boundaries and collection GET', () => {
   it('validates fields without trimming passwords, enforces claim confirmation, and selects login_method explicitly', () => {
-    const fd = (entries: Record<string, string>) => {
-      const form = new FormData();
-      for (const [k, v] of Object.entries(entries)) form.set(k, v);
-      return form;
-    };
     expect(
       validateAccountFields(
         'initialize',
@@ -204,6 +206,7 @@ describe('account validation, fragment tokens, action/operation boundaries and c
       ),
     ).toEqual({
       ok: true,
+      operation: 'initialize',
       body: { display_name: '原用户', login_name: 'admin', password: ' password ' },
     });
     expect(
@@ -235,6 +238,7 @@ describe('account validation, fragment tokens, action/operation boundaries and c
       ),
     ).toEqual({
       ok: true,
+      operation: 'claim',
       body: { login_name: 'admin', password: 'password', confirmed: true },
     });
     expect(
@@ -249,6 +253,7 @@ describe('account validation, fragment tokens, action/operation boundaries and c
       ),
     ).toEqual({
       ok: true,
+      operation: 'sign-in',
       body: { email: 'Mixed@Example.COM', password: ' password ' },
     });
     expect(
@@ -258,7 +263,27 @@ describe('account validation, fragment tokens, action/operation boundaries and c
       ),
     ).toEqual({
       ok: true,
+      operation: 'sign-in',
       body: { login_name: 'user@name', password: ' password ' },
+    });
+  });
+
+  it('validates only the chosen identifier in the first login step and preserves its display spelling', () => {
+    expect(validateSignInIdentifier('login_name', ' User@Name ')).toEqual({
+      ok: true,
+      value: 'User@Name',
+    });
+    expect(validateSignInIdentifier('email', ' User@Name ')).toEqual({
+      ok: false,
+      message: '请输入有效的联系邮箱。',
+    });
+    expect(validateSignInIdentifier('login_name', ' '.repeat(130))).toEqual({
+      ok: false,
+      message: '请输入用户名。',
+    });
+    expect(validateSignInIdentifier('login_name', 'a'.repeat(129))).toEqual({
+      ok: false,
+      message: '用户名过长，请检查输入。',
     });
   });
 
@@ -294,11 +319,9 @@ describe('account validation, fragment tokens, action/operation boundaries and c
   it('keeps current-password 401 inline, handles 403/409/429/503/lost/malformed, and gates collection 401', async () => {
     const { navigations } = installMockLocation();
     let calls = 0;
-    const pw401 = await submitAccountAction(
-      'password/change',
+    const pw401 = await accountActions.changePassword.submit(
       { current_password: ' bad password ', new_password: ' new password ' },
       'csrf',
-      authPasswordChangedSchema,
       async (_p, init) => {
         calls++;
         expect(new Headers(init?.headers).get('x-csrf-token')).toBe('csrf');
@@ -314,54 +337,41 @@ describe('account validation, fragment tokens, action/operation boundaries and c
     expect([calls, navigations]).toEqual([1, []]);
 
     for (const status of [403, 409, 429, 503]) {
-      const res = await submitAccountAction(
-        'password/forgot',
+      const res = await accountActions.forgotPassword.submit(
         { email: 'a@example.com' },
         null,
-        authPasswordForgottenSchema,
         async () => statusResponse(status),
       );
       expect(res).toMatchObject({ kind: 'failure', status, uncertain: status === 503 });
     }
     expect(
-      await submitAccountAction(
-        'invitations/accept',
+      await accountActions.acceptInvitation.submit(
         { token: validToken, login_name: 'name', display_name: 'Name', password: 'password' },
         null,
-        authInvitationAcceptedSchema,
         async () => statusResponse(201, { account_created: true, authenticated: false }),
       ),
     ).toEqual({ kind: 'success', data: { account_created: true, authenticated: false } });
     expect(
-      await submitAccountAction(
-        'account/profile',
-        { avatar: null },
-        'csrf',
-        authAccountProfileSchema,
-        async () =>
-          statusResponse(200, { display_name: 'Renamed', timezone_id: null, avatar: null }),
+      await accountActions.profile.submit({ avatar: null }, 'csrf', async () =>
+        statusResponse(200, { display_name: 'Renamed', timezone_id: null, avatar: null }),
       ),
     ).toEqual({
       kind: 'success',
       data: { display_name: 'Renamed', timezone_id: null, avatar: null },
     });
     expect(
-      await submitAccountAction(
-        'password/change',
+      await accountActions.changePassword.submit(
         { current_password: 'password', new_password: 'new-password' },
         'csrf',
-        authPasswordChangedSchema,
         async () => {
           throw new Error('lost');
         },
       ),
     ).toMatchObject({ kind: 'failure', uncertain: true, status: null });
     expect(
-      await submitAccountAction(
-        'password/change',
+      await accountActions.changePassword.submit(
         { current_password: 'password', new_password: 'new-password' },
         'csrf',
-        authPasswordChangedSchema,
         async () => statusResponse(200, { password_changed: true }),
       ),
     ).toMatchObject({ kind: 'failure', uncertain: true, status: 200 });
@@ -378,37 +388,119 @@ describe('account validation, fragment tokens, action/operation boundaries and c
     expect(navigations).toEqual([]);
   });
 
+  it('blocks invalid fields and mismatched confirmation before writing and does not replay an unknown password change', async () => {
+    const writes: unknown[] = [];
+    await withTestDom(
+      {
+        fetch: async (input, init) => {
+          writes.push([String(input), JSON.parse(String(init?.body))]);
+          throw new Error('lost response');
+        },
+      },
+      async ({ page, dom }) => {
+        // The dialog primitives shared with AccountOverview detect the DOM on module load.
+        const { default: AccountDashboard } =
+          await import('../src/features/account/view/account-dashboard');
+        dom.setGlobal('FormData', page.FormData);
+        const { container } = await dom.mount(
+          createElement(AccountDashboard, {
+            account: {
+              user: { id: ownerId, display_name: 'Owner' },
+              account_status: 'active',
+              installation_admin: false,
+              contact: { state: 'unbound', masked_email: null, verified_at: null },
+              pending_contact: null,
+              workspace: { count: 0, state: 'none' },
+            },
+            section: 'password',
+            csrfToken: 'csrf',
+          }),
+        );
+        const input = (name: string) =>
+          container.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
+        const form = container.querySelector('form')!;
+        const submit = () =>
+          act(async () =>
+            form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
+          );
+        await submit();
+        expect(input('current_password').getAttribute('aria-invalid')).toBe('true');
+        expect(input('new_password').getAttribute('aria-invalid')).toBe('true');
+        expect(writes).toEqual([]);
+
+        await setControlValue(page, input('current_password'), ' old password ');
+        await setControlValue(page, input('new_password'), ' new password ');
+        await setControlValue(page, input('password_confirmation'), 'new password');
+        await submit();
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('两次密码不一致');
+        expect(writes).toEqual([]);
+
+        await setControlValue(page, input('password_confirmation'), ' new password ');
+        await submit();
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('结果未知');
+        await submit();
+        expect(writes).toEqual([
+          [
+            '/api/v1/auth/password/change',
+            { current_password: ' old password ', new_password: ' new password ' },
+          ],
+        ]);
+      },
+    );
+  });
+
   it('enforces sign-out/sign-in/claim/initialize contracts and sign-out return link', async () => {
     const b = installMockLocation();
     expect(
-      (await submitAccountOperation('sign-out', {}, 'csrf', async () => statusResponse(503))).kind,
+      (
+        await submitAccountOperation(checkedOperation('sign-out', {}), 'csrf', async () =>
+          statusResponse(503),
+        )
+      ).kind,
     ).toBe('unconfirmed');
     expect(
       (
-        await submitAccountOperation('sign-out', {}, 'csrf', async () =>
+        await submitAccountOperation(checkedOperation('sign-out', {}), 'csrf', async () =>
           statusResponse(200, { authenticated: true }),
         )
       ).kind,
     ).toBe('unconfirmed');
     expect(b.navigations).toEqual([]);
+    const signIn = checkedOperation('sign-in', { login_name: ' Admin ', password: ' password ' });
+    for (const [status, rereadRequired] of [
+      [401, false],
+      [403, true],
+    ] as const) {
+      const urls: string[] = [];
+      const outcome = await submitAccountOperation(signIn, null, async (url) => {
+        urls.push(url);
+        return statusResponse(status);
+      });
+      expect(outcome).toMatchObject({ kind: 'rejected', failure: { status }, rereadRequired });
+      expect(urls).toEqual(['/api/v1/auth/sign-in']);
+    }
     expect(
-      await submitAccountOperation(
-        'sign-in',
-        { login_name: 'admin', password: ' password ' },
-        null,
-        async (input, init) => {
-          if (String(input) === '/api/v1/me') {
-            expect(init?.body).toBeUndefined();
-            return meEnvelope({ id: ownerId });
-          }
-          return statusResponse(200, { authenticated: true });
-        },
-      ),
+      await submitAccountOperation(signIn, null, async (input, init) => {
+        if (String(input) === '/api/v1/me') {
+          expect(init?.body).toBeUndefined();
+          return meEnvelope({ id: ownerId });
+        }
+        expect(String(input)).toBe('/api/v1/auth/sign-in');
+        expect(JSON.parse(String(init.body))).toEqual({
+          login_name: 'admin',
+          password: ' password ',
+        });
+        return statusResponse(200, { authenticated: true });
+      }),
     ).toEqual({ kind: 'authenticated', workspacePending: false });
     expect(
       await submitAccountOperation(
-        'claim',
-        { login_name: 'admin', password: 'password', confirmed: true },
+        checkedOperation('claim', {
+          login_name: 'admin',
+          password: 'password',
+          password_confirmation: 'password',
+          confirmed: 'on',
+        }),
         'csrf',
         async (input) =>
           String(input) === '/api/v1/me'
@@ -421,8 +513,12 @@ describe('account validation, fragment tokens, action/operation boundaries and c
     ).toMatchObject({ kind: 'accepted-unverified', workspacePending: true });
     expect(
       await submitAccountOperation(
-        'initialize',
-        { display_name: 'U', login_name: 'admin', password: 'password' },
+        checkedOperation('initialize', {
+          display_name: 'U',
+          login_name: 'admin',
+          password: 'password',
+          password_confirmation: 'password',
+        }),
         null,
         async () => statusResponse(409),
       ),
@@ -601,11 +697,18 @@ describe('registration, signup verify, profile/overview/audit, search budget and
             .querySelector('form')!
             .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
         );
+        await setControlValue(page, tz, '');
+        await act(async () =>
+          prof.container
+            .querySelector('form')!
+            .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
+        );
         expect(profileCalls).toEqual([
           { csrf: 'csrf-profile', body: { timezone_id: 'Mars/Phobos' } },
           { csrf: 'csrf-profile', body: { timezone_id: 'Asia/Tokyo' } },
+          { csrf: 'csrf-profile', body: { timezone_id: null } },
         ]);
-        expect(refreshCalls).toBe(1);
+        expect(refreshCalls).toBe(2);
 
         const overview = await dom.mount(
           createElement(AccountOverview, {

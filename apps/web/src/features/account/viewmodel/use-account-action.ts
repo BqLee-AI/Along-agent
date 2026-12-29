@@ -2,9 +2,7 @@
 
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import type { z } from 'zod';
-import { submitAccountAction } from '../model/account-actions';
-import type { ActionState, AccountActionPath } from '../model/account-actions';
+import type { AccountAction, ActionState } from '../model/account-actions';
 
 export type AccountActionField = {
   name: string;
@@ -13,24 +11,20 @@ export type AccountActionField = {
   autoComplete?: string;
 };
 
-export type AccountActionConfig = {
-  path: AccountActionPath;
+type AccountActionConfig<Body> = {
+  action: AccountAction<Body>;
   fields: AccountActionField[];
-  inputSchema: z.ZodType;
-  resultSchema: z.ZodType;
   csrfToken: string | null;
   values: Record<string, unknown>;
 };
 
 /** Owns one explicit account write: validation, a stable idempotency key, and no automatic replay. */
-export function useAccountAction({
-  path,
+export function useAccountAction<Body>({
+  action,
   fields,
-  inputSchema,
-  resultSchema,
   csrfToken,
   values,
-}: AccountActionConfig) {
+}: AccountActionConfig<Body>) {
   const [state, setState] = useState<ActionState>({ kind: 'idle' });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
@@ -57,7 +51,7 @@ export function useAccountAction({
       setIdempotencyKey(key);
       body.idempotency_key = key;
     }
-    const parsed = inputSchema.safeParse(body);
+    const parsed = action.input.safeParse(body);
     const issues: Record<string, string> = {};
     if (!parsed.success)
       for (const issue of parsed.error.issues)
@@ -82,7 +76,7 @@ export function useAccountAction({
     }
     submitting.current = true;
     setState({ kind: 'submitting' });
-    const outcome = await submitAccountAction(path, parsed.data, csrfToken, resultSchema);
+    const outcome = await action.submit(parsed.data, csrfToken);
     submitting.current = false;
     if (outcome.kind === 'failure' && outcome.currentPassword)
       setErrors({ current_password: outcome.message });

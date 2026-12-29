@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import type { z } from 'zod';
 import { Eye, EyeOff, LoaderCircle } from 'lucide-react';
 import { Alert } from '@lorelum/lumen-ui/components/alert';
 import { Button } from '@lorelum/lumen-ui/components/button';
@@ -10,16 +9,15 @@ import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { useAccountAction, type AccountActionField } from '../viewmodel/use-account-action';
-import type { AccountActionPath } from '../model/account-actions';
+import type { AccountAction } from '../model/account-actions';
 
-export type AccountActionFormProps = {
-  path: AccountActionPath;
+type AccountActionFormProps<Body> = {
+  action: AccountAction<Body>;
   title: string;
   description?: string;
   danger?: boolean;
   fields: AccountActionField[];
-  inputSchema: z.ZodType;
-  resultSchema: z.ZodType;
+  signInLabel?: string;
   csrfToken?: string | null;
   values?: Record<string, unknown>;
   success: string;
@@ -28,29 +26,23 @@ export type AccountActionFormProps = {
   onBusyChange?: (busy: boolean) => void;
 };
 
-const SIGN_IN_AFTER =
-  /(?:password\/(?:reset|change)|deletion-request|invitations\/accept|sign-up\/verify)/;
-
-export default function AccountActionForm({
-  path,
+export default function AccountActionForm<Body>({
+  action,
   title,
   description,
   danger = false,
   fields,
-  inputSchema,
-  resultSchema,
+  signInLabel,
   csrfToken = null,
   values = {},
   success,
   footerNote,
   onCancel,
   onBusyChange,
-}: AccountActionFormProps) {
+}: AccountActionFormProps<Body>) {
   const { state, errors, blocked, submit } = useAccountAction({
-    path,
+    action,
     fields,
-    inputSchema,
-    resultSchema,
     csrfToken,
     values,
   });
@@ -73,7 +65,7 @@ export default function AccountActionForm({
   );
   const signInNext =
     state.kind === 'success' &&
-    ((typeof path === 'string' && SIGN_IN_AFTER.test(path)) ||
+    (signInLabel ||
       (typeof state.data === 'object' &&
         state.data !== null &&
         'signed_out' in state.data &&
@@ -127,7 +119,7 @@ export default function AccountActionForm({
                   nativeButton={false}
                   render={<WorkspaceLink href="/login?returnTo=%2Faccount" />}
                 >
-                  {path === 'sign-up/verify' ? '前往登录' : '重新登录'}
+                  {signInLabel ?? '重新登录'}
                 </Button>
               ) : null}
             </Alert.Description>
