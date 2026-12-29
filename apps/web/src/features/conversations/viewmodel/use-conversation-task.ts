@@ -1,12 +1,17 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChatFilesSchema, encodeChatMessage, SkillSelectionSchema } from '@along/contracts';
-import type { ModelSelection, RunView } from '@along/contracts';
+import {
+  ChatFilesSchema,
+  encodeChatMessage,
+  SkillSelectionSchema,
+  type ChatFile,
+  type ModelSelection,
+  type RunView,
+} from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { z } from 'zod';
-import { MeSchema } from '@/shared/session/identity';
-import type { Me } from '@/shared/session/identity';
+import { MeSchema, type Me } from '@/shared/session/identity';
 import { ApiReadError, readEnvelope } from '@/shared/http/client';
 import { api } from '@/shared/http/eden';
 import { useHistoryPage } from '@/shared/http/use-page';
@@ -24,8 +29,9 @@ import {
   consumeThreadStream,
   postRunStream,
   readRun,
+  type ResumeRequest,
+  type RunTranscript,
 } from '@/features/conversations/model/conversation-run';
-import type { ResumeRequest, RunTranscript } from '@/features/conversations/model/conversation-run';
 import {
   buildAdmissionMessageBody,
   canUseReminderShortcut,
@@ -35,20 +41,21 @@ import {
   isDelegatedPendingSendBody,
   taskScopeBlockedReason,
   taskSendEligibility,
+  type TaskIntent,
 } from '@/features/conversations/model/task';
-import type { TaskIntent } from '@/features/conversations/model/task';
 import { useConversationApprovalResults } from '@/features/approvals/viewmodel/use-conversation-approval-results';
 import { browserStartUrl, browserToolId } from '../model/browser-task';
+import type { StagedChatAttachment } from '../model/chat-attachments';
 import { extractMissingPermissionRejection } from '../view/bot-permission-guide';
-import { PendingSendSchema } from './conversation-task-types';
-import type {
-  AmbiguousProposal,
-  ChosenSkill,
-  ConversationIdentity,
-  ConversationTask,
-  ConversationTaskError,
-  ConversationTaskRefs,
-  PendingSendRecord,
+import {
+  PendingSendSchema,
+  type AmbiguousProposal,
+  type ChosenSkill,
+  type ConversationIdentity,
+  type ConversationTask,
+  type ConversationTaskError,
+  type ConversationTaskRefs,
+  type PendingSendRecord,
 } from './conversation-task-types';
 import { useBrowserEnabled } from './use-browser-enabled';
 import { useConversationAttachments } from './use-conversation-attachments';
@@ -63,6 +70,127 @@ import { useMultimodalCapabilities } from './use-multimodal-capabilities';
 import { useWorkspaceRegistration } from './use-workspace-registration';
 
 export type { ConversationTask } from './conversation-task-types';
+
+const r = <T>(current: T) => ({ current });
+
+function createTaskRefs(
+  conversationId: string,
+  selected: ConversationIdentity | null,
+): ConversationTaskRefs {
+  return {
+    mounted: r(false),
+    conversation: r(conversationId),
+    selected: r(selected),
+    selectionVersion: r(0),
+    me: r<Me | null>(null),
+    busy: r(false),
+    stop: r(false),
+    pauseAction: r(false),
+    unknown: r(false),
+    pauseController: r<AbortController | null>(null),
+    stream: r<AbortController | null>(null),
+    follow: r<AbortController | null>(null),
+    followed: r<string | null>(null),
+    read: r<AbortController | null>(null),
+    admissionRead: r<AbortController | null>(null),
+    receiptPoll: r<AbortController | null>(null),
+    cancel: r<AbortController | null>(null),
+    send: r<AbortController | null>(null),
+    reminderController: r<AbortController | null>(null),
+    pendingSend: r<PendingSendRecord | null>(null),
+    pendingStorage: r<string | null>(null),
+    cursors: r(new Map<string, number>()),
+    events: r<ThreadEvent[]>([]),
+  };
+}
+
+function abortTaskRequests(refs: ConversationTaskRefs, includeFollow = false) {
+  const controllers = [
+    refs.stream,
+    refs.read,
+    refs.admissionRead,
+    refs.receiptPoll,
+    refs.cancel,
+    refs.pauseController,
+    refs.send,
+    refs.reminderController,
+  ];
+  for (const ctrl of controllers) ctrl.current?.abort();
+  refs.stream.current = null;
+  if (includeFollow) refs.follow.current?.abort();
+}
+
+function sameRunIdentity(
+  actual: { conversation_id: string; run_id: string },
+  expected: ConversationIdentity,
+) {
+  return actual.conversation_id === expected.conversationId && actual.run_id === expected.runId;
+}
+
+function classifyStreamFailure(
+  failure: unknown,
+  isSend: boolean,
+): { error: ConversationTaskError; rejected: boolean } {
+  const skillConflict = isSend && skillAdmissionConflict(failure);
+  const modelConflict = isSend ? modelAdmissionConflict(failure) : null;
+  const missingPermissions = isSend ? extractMissingPermissionRejection(failure) : null;
+  const rejected =
+    skillConflict ||
+    modelConflict !== null ||
+    missingPermissions !== null ||
+    (failure instanceof ApiReadError &&
+      ([400, 401, 403, 404, 422].includes(failure.status) ||
+        (failure.status === 503 && failure.code === 'NOT_READY')));
+  const error: ConversationTaskError = modelConflict
+    ? { modelConflictKind: modelConflict }
+    : missingPermissions
+      ? {
+          missingPermissions,
+          message: `当前 Bot 尚未开启「${missingPermissions.map((item) => item.label).join('、')}」权限，原请求未被接受；可前往 Bot 设置开启后再试。`,
+        }
+      : `${failure instanceof Error ? failure.message : '连接中断。'}${skillConflict ? ' 原请求未被接受；请刷新技能、改选版本，或选择不使用技能后再发送。' : rejected ? ' 原请求未被接受；请核对输入、权限或资源后明确提交。' : ' 请读取原运行事实；连接中断不等于完成或取消。'}`;
+  return { error, rejected };
+}
+
+function resolveTaskError(error: ConversationTaskError) {
+  if (!error || typeof error !== 'object')
+    return { error, modelConflictKind: null, missingPermissionsRejection: null };
+  if ('modelConflictKind' in error)
+    return {
+      error: modelAdmissionConflictMessage(error.modelConflictKind),
+      modelConflictKind: error.modelConflictKind,
+      missingPermissionsRejection: null,
+    };
+  return {
+    error: error.message,
+    modelConflictKind: null,
+    missingPermissionsRejection: error.missingPermissions,
+  };
+}
+
+function matchesDraft(
+  input: string,
+  files: readonly ChatFile[],
+  attachments: readonly StagedChatAttachment[],
+  submittedText: string,
+  sentFiles: readonly ChatFile[],
+  sentAttachmentIds: readonly string[],
+) {
+  return (
+    input === submittedText &&
+    files.length === sentFiles.length &&
+    files.every((f, i) => f.name === sentFiles[i]?.name && f.text === sentFiles[i]?.text) &&
+    attachments.length === sentAttachmentIds.length &&
+    attachments.every((item, i) => item.objectId === sentAttachmentIds[i])
+  );
+}
+
+const terminalStreamEvents = new Set([
+  'approval_required',
+  'thread.completed',
+  'thread.failed',
+  'thread.cancelled',
+]);
 
 async function readAvailableSkills(botId: string, signal: AbortSignal) {
   return { items: botId ? await readBotSkills(botId, signal) : [], nextCursor: null };
@@ -108,9 +236,7 @@ export function useConversationTask({
   const readSkillChoices = skillPage.read;
   useEffect(() => {
     if (!availableSkillTarget) return;
-    const refreshSkills = () => {
-      void readSkillChoices(true);
-    };
+    const refreshSkills = () => void readSkillChoices(true);
     window.addEventListener(skillCatalogChanged, refreshSkills);
     return () => window.removeEventListener(skillCatalogChanged, refreshSkills);
   }, [availableSkillTarget, readSkillChoices]);
@@ -130,9 +256,7 @@ export function useConversationTask({
     workspaceError,
     readWorkspaces,
   } = useWorkspaceRegistration(intent, setWorkspaceId);
-  const workspaces = registered.filter((workspace) =>
-    workspaceIds.includes(workspace.workspace_id),
-  );
+  const workspaces = registered.filter((w) => workspaceIds.includes(w.workspace_id));
 
   const [newsAdmitted, setNewsAdmitted] = useState(false);
   const [liveReply, setLiveReply] = useState(false);
@@ -165,64 +289,13 @@ export function useConversationTask({
   } = useConversationApprovalResults();
 
   const leaveAction = useRef<(() => void) | null>(null);
-  const selectedRef = useRef(selected);
-  const conversationRef = useRef(conversationId);
-  const meRef = useRef<Me | null>(null);
-  const mounted = useRef(false);
-  const busyRef = useRef(false);
-  const stopRef = useRef(false);
-  const pauseActionRef = useRef(false);
-  const pauseController = useRef<AbortController | null>(null);
-  const streamRef = useRef<AbortController | null>(null);
-  const followRef = useRef<AbortController | null>(null);
-  const followed = useRef<string | null>(null);
-  const readRef = useRef<AbortController | null>(null);
-  const admissionReadRef = useRef<AbortController | null>(null);
-  const receiptPollRef = useRef<AbortController | null>(null);
-  const cancelRef = useRef<AbortController | null>(null);
-  const sendRef = useRef<AbortController | null>(null);
-  const reminderController = useRef<AbortController | null>(null);
-  const pendingSend = useRef<PendingSendRecord | null>(null);
-  const pendingStorage = useRef<string | null>(null);
-  const cursors = useRef(new Map<string, number>());
-  const eventsRef = useRef<ThreadEvent[]>([]);
-  const selectionVersion = useRef(0);
   const leaveAllowed = useRef(false);
-  const unknownRef = useRef(false);
-
-  const refs = useMemo<ConversationTaskRefs>(
-    () => ({
-      mounted,
-      conversation: conversationRef,
-      selected: selectedRef,
-      selectionVersion,
-      me: meRef,
-      busy: busyRef,
-      stop: stopRef,
-      pauseAction: pauseActionRef,
-      unknown: unknownRef,
-      pauseController,
-      stream: streamRef,
-      follow: followRef,
-      followed,
-      read: readRef,
-      admissionRead: admissionReadRef,
-      receiptPoll: receiptPollRef,
-      cancel: cancelRef,
-      send: sendRef,
-      reminderController,
-      pendingSend,
-      pendingStorage,
-      cursors,
-      events: eventsRef,
-    }),
-    [],
-  );
+  const [refs] = useState<ConversationTaskRefs>(() => createTaskRefs(conversationId, selected));
 
   async function loadMe(signal?: AbortSignal) {
-    if (meRef.current) return meRef.current;
+    if (refs.me.current) return refs.me.current;
     const me = MeSchema.parse(await readEnvelope(await api.api.v1.me.get({ fetch: { signal } })));
-    if (mounted.current && !signal?.aborted) meRef.current = me;
+    if (refs.mounted.current && !signal?.aborted) refs.me.current = me;
     return me;
   }
 
@@ -271,6 +344,13 @@ export function useConversationTask({
       : null;
   pendingNewsEditionIdRef.current = pendingNewsEditionId;
 
+  function clearLiveTurn(includeSkill = false) {
+    setLiveReply(false);
+    setLiveOriginal(null);
+    if (includeSkill) setLiveSkill(null);
+    attachmentsState.replaceLiveAttachments([]);
+  }
+
   async function stream(
     url: string,
     body: object,
@@ -279,10 +359,12 @@ export function useConversationTask({
     onAdmitted?: () => void,
   ) {
     const request = new AbortController();
-    followRef.current?.abort();
-    followed.current = null;
-    streamRef.current = request;
-    const version = selectionVersion.current;
+    refs.follow.current?.abort();
+    refs.followed.current = null;
+    refs.stream.current = request;
+    const version = refs.selectionVersion.current;
+    const isCurrent = () =>
+      refs.mounted.current && !request.signal.aborted && version === refs.selectionVersion.current;
     setStreaming(true);
     setLiveReply(true);
     setLiveOriginal(text ?? null);
@@ -291,8 +373,7 @@ export function useConversationTask({
     leaveAllowed.current = false;
     try {
       const me = await loadMe(request.signal);
-      if (!mounted.current || request.signal.aborted || version !== selectionVersion.current)
-        return;
+      if (!isCurrent()) return;
       const response = await postRunStream(
         url,
         body,
@@ -303,88 +384,52 @@ export function useConversationTask({
       if (
         response.ok &&
         response.headers.get('content-type')?.startsWith('text/event-stream') &&
-        mounted.current &&
-        !request.signal.aborted &&
-        version === selectionVersion.current
+        isCurrent()
       )
         onAdmitted?.();
-      if (idempotencyKey && response.ok && selectedRef.current) {
-        const target = selectedRef.current;
+      if (idempotencyKey && response.ok && refs.selected.current) {
+        const target = refs.selected.current;
         const current = await readRun(target.conversationId, target.runId, request.signal);
-        if (current.conversation_id !== target.conversationId || current.run_id !== target.runId)
-          throw new Error('运行身份不匹配。');
-        if (mounted.current && version === selectionVersion.current) setRun(current);
+        if (!sameRunIdentity(current, target)) throw new Error('运行身份不匹配。');
+        if (refs.mounted.current && version === refs.selectionVersion.current) setRun(current);
       }
       await consumeThreadStream(response, (event) => {
         if (
           idempotencyKey &&
-          selectedRef.current &&
-          (event.payload.conversation_id !== selectedRef.current.conversationId ||
-            event.payload.run_id !== selectedRef.current.runId)
+          refs.selected.current &&
+          !sameRunIdentity(event.payload, refs.selected.current)
         )
           throw new Error('继续事件与原运行不匹配。');
-        if (mounted.current && !request.signal.aborted && version === selectionVersion.current) {
-          if (
-            event.type === 'approval_required' ||
-            event.type === 'thread.completed' ||
-            event.type === 'thread.failed' ||
-            event.type === 'thread.cancelled'
-          )
-            expectedEof = true;
+        if (isCurrent()) {
+          if (terminalStreamEvents.has(event.type)) expectedEof = true;
           history.acceptEvent(event, text);
         }
       });
       if (!request.signal.aborted && !expectedEof) {
-        const target = selectedRef.current;
+        const target = refs.selected.current;
         const current =
           target && (await readRun(target.conversationId, target.runId, request.signal));
-        if (
-          !current ||
-          current.conversation_id !== target?.conversationId ||
-          current.run_id !== target.runId ||
-          current.status !== 'paused'
-        )
+        if (!current || !target || !sameRunIdentity(current, target) || current.status !== 'paused')
           throw new Error('执行连接提前结束，未收到终态或挂起状态。');
       }
     } catch (failure) {
-      if (mounted.current && !request.signal.aborted && version === selectionVersion.current) {
-        const skillConflict = text !== undefined && skillAdmissionConflict(failure);
-        const modelConflict = text !== undefined ? modelAdmissionConflict(failure) : null;
-        const missingPermissionRejection =
-          text !== undefined ? extractMissingPermissionRejection(failure) : null;
-        const rejected =
-          skillConflict ||
-          modelConflict !== null ||
-          missingPermissionRejection !== null ||
-          (failure instanceof ApiReadError &&
-            ([400, 401, 403, 404, 422].includes(failure.status) ||
-              (failure.status === 503 && failure.code === 'NOT_READY')));
-        setError(
-          modelConflict
-            ? { modelConflictKind: modelConflict }
-            : missingPermissionRejection
-              ? {
-                  missingPermissions: missingPermissionRejection,
-                  message: `当前 Bot 尚未开启「${missingPermissionRejection.map((item) => item.label).join('、')}」权限，原请求未被接受；可前往 Bot 设置开启后再试。`,
-                }
-              : `${failure instanceof Error ? failure.message : '连接中断。'}${skillConflict ? ' 原请求未被接受；请刷新技能、改选版本，或选择不使用技能后再发送。' : rejected ? ' 原请求未被接受；请核对输入、权限或资源后明确提交。' : ' 请读取原运行事实；连接中断不等于完成或取消。'}`,
-        );
-        if (text !== undefined && !selectedRef.current) {
+      if (isCurrent()) {
+        const { error: nextError, rejected } = classifyStreamFailure(failure, text !== undefined);
+        setError(nextError);
+        if (text !== undefined && !refs.selected.current) {
           setSendUncertain(!rejected);
           if (rejected) {
-            pendingSend.current = null;
-            if (pendingStorage.current) sessionStorage.removeItem(pendingStorage.current);
-            pendingStorage.current = null;
+            refs.pendingSend.current = null;
+            if (refs.pendingStorage.current) sessionStorage.removeItem(refs.pendingStorage.current);
+            refs.pendingStorage.current = null;
             setSendRetryEligible(false);
-            setLiveReply(false);
-            setLiveOriginal(null);
-            attachmentsState.replaceLiveAttachments([]);
+            clearLiveTurn();
           }
         }
       }
     } finally {
-      if (mounted.current && version === selectionVersion.current) {
-        if (streamRef.current === request) streamRef.current = null;
+      if (refs.mounted.current && version === refs.selectionVersion.current) {
+        if (refs.stream.current === request) refs.stream.current = null;
         setStreaming(false);
         setLeaving(false);
         leaveAction.current = null;
@@ -451,11 +496,6 @@ export function useConversationTask({
     clarificationSourceId !== null &&
     clarificationSourceId !== clarificationDismissedFor &&
     !pendingNewsEditionId;
-  const scopeBlockedReason = taskScopeBlockedReason({
-    intent,
-    reminderAllowed,
-    documentAllowed,
-  });
   const browserUrlForAdmission = intent === 'browser' ? browserStartUrl(browserUrl) : null;
   const browserBlockedReason =
     intent !== 'browser'
@@ -469,7 +509,7 @@ export function useConversationTask({
             : null;
   const blockedBeforeAdmission =
     attachmentsState.fileBlockedReason ??
-    scopeBlockedReason ??
+    taskScopeBlockedReason({ intent, reminderAllowed, documentAllowed }) ??
     browserBlockedReason ??
     (intent === 'document' && attachmentsState.hasAnyFiles
       ? '使用已登记资料时不能同时附带本地文件或附件，请先移除附件或切换到普通对话。'
@@ -489,7 +529,7 @@ export function useConversationTask({
       });
 
   async function send(retry = false) {
-    const command = compactCommand(retry ? (pendingSend.current?.text ?? '') : input);
+    const command = compactCommand(retry ? (refs.pendingSend.current?.text ?? '') : input);
     if (command && intent === 'browser' && !retry) {
       setError('请切换到普通对话后再使用 /compact。');
       return;
@@ -499,36 +539,34 @@ export function useConversationTask({
       return;
     }
     if (command) {
-      if (retry || command === 'invalid') {
-        setError(' /compact 不接受参数，也不能作为普通消息重试。'.trim());
-      } else {
-        await compactState.compact();
-      }
+      if (retry || command === 'invalid') setError('/compact 不接受参数，也不能作为普通消息重试。');
+      else await compactState.compact();
       return;
     }
     if (
-      busyRef.current ||
-      unknownRef.current ||
+      refs.busy.current ||
+      refs.unknown.current ||
       (!retry && !eligibility.allowed) ||
-      (retry && (!pendingSend.current || !isDelegatedPendingSendBody(pendingSend.current.body))) ||
+      (retry &&
+        (!refs.pendingSend.current ||
+          !isDelegatedPendingSendBody(refs.pendingSend.current.body))) ||
       (ambiguousProposal && !foldChoice)
     )
       return;
-    const cid = conversationRef.current;
-    busyRef.current = true;
+    const cid = refs.conversation.current;
+    refs.busy.current = true;
     setAdmitting(true);
     setBusy(true);
     setError(null);
     const authentication = new AbortController();
-    sendRef.current = authentication;
+    refs.send.current = authentication;
     try {
-      let pending = retry ? pendingSend.current : null;
+      let pending = retry ? refs.pendingSend.current : null;
       if (!pending) {
         // Keep pre-send /me verification so expired sessions fail before persisting a pending send.
         await loadMe(authentication.signal);
-        if (!mounted.current || authentication.signal.aborted) return;
-        const proposal = ambiguousProposal;
-        const text = proposal?.raw_text ?? input;
+        if (!refs.mounted.current || authentication.signal.aborted) return;
+        const text = ambiguousProposal?.raw_text ?? input;
         pending = {
           text,
           ...(skill ? { skillName: skill.name } : {}),
@@ -543,22 +581,22 @@ export function useConversationTask({
             pendingNewsEditionId,
             workspaceId,
             browserUrl: browserUrlForAdmission,
-            ambiguousProposal: proposal,
+            ambiguousProposal,
             foldChoice,
             clarificationReply,
             clarificationSourceId,
           }),
         };
-        pendingSend.current = pending;
+        refs.pendingSend.current = pending;
         setSendRetryEligible(true);
       }
       const storageKey = `conversation-send:${cid}`;
       sessionStorage.setItem(storageKey, JSON.stringify(pending));
-      pendingStorage.current = storageKey;
-      selectionVersion.current++;
-      readRef.current?.abort();
-      receiptPollRef.current?.abort();
-      selectedRef.current = null;
+      refs.pendingStorage.current = storageKey;
+      refs.selectionVersion.current++;
+      refs.read.current?.abort();
+      refs.receiptPoll.current?.abort();
+      refs.selected.current = null;
       setSelected(null);
       setRun(null);
       history.setReadError(null);
@@ -569,31 +607,23 @@ export function useConversationTask({
       const submittedText = pending.text;
       const submittedNews = Boolean(pending.body.news_edition_id);
       // Keep the submitted draft intact until the server accepts the request.
-      const submittedFiles = ChatFilesSchema.safeParse(pending.body.files);
-      const sentFiles = submittedFiles.success ? submittedFiles.data : [];
-      const submittedMessage = encodeChatMessage(submittedText, sentFiles);
+      const sentFiles = ChatFilesSchema.safeParse(pending.body.files).data ?? [];
       const submittedSkill = SkillSelectionSchema.safeParse(pending.body.skill).data;
-      const submittedSkillName = pending.skillName;
-      const submittedAttachmentIds = z
-        .array(z.string().uuid())
-        .safeParse(pending.body.attachment_ids);
-      const sentAttachmentIds = submittedAttachmentIds.success ? submittedAttachmentIds.data : [];
+      const sentAttachmentIds =
+        z.array(z.string().uuid()).safeParse(pending.body.attachment_ids).data ?? [];
       const submittedAttachmentsSnapshot = attachmentsState.attachments.slice();
-      const sameDraft =
-        input === submittedText &&
-        attachmentsState.files.length === sentFiles.length &&
-        attachmentsState.files.every((file, index) => {
-          const sent = sentFiles[index];
-          return file.name === sent?.name && file.text === sent.text;
-        }) &&
-        attachmentsState.attachments.length === sentAttachmentIds.length &&
-        attachmentsState.attachments.every(
-          (item, index) => item.objectId === sentAttachmentIds[index],
-        );
+      const sameDraft = matchesDraft(
+        input,
+        attachmentsState.files,
+        attachmentsState.attachments,
+        submittedText,
+        sentFiles,
+        sentAttachmentIds,
+      );
       await stream(
         '/api/v1/conversations/messages',
         pending.body,
-        submittedMessage,
+        encodeChatMessage(submittedText, sentFiles),
         undefined,
         () => {
           if (submittedNews) setNewsAdmitted(true);
@@ -601,12 +631,10 @@ export function useConversationTask({
             setBrowserUrl('');
             setIntent('chat');
           }
-          if (submittedSkill && submittedSkillName) {
-            setLiveSkill({ ...submittedSkill, name: submittedSkillName });
-            setSkill((current) =>
-              current?.id === submittedSkill.id && current.revision === submittedSkill.revision
-                ? null
-                : current,
+          if (submittedSkill && pending.skillName) {
+            setLiveSkill({ ...submittedSkill, name: pending.skillName });
+            setSkill((c) =>
+              c?.id === submittedSkill.id && c.revision === submittedSkill.revision ? null : c,
             );
           }
           if (sameDraft) {
@@ -621,12 +649,12 @@ export function useConversationTask({
         },
       );
     } catch (failure) {
-      if (mounted.current && !authentication.signal.aborted)
+      if (refs.mounted.current && !authentication.signal.aborted)
         setError(failure instanceof Error ? failure.message : '发送失败，请核实身份。');
     } finally {
-      if (sendRef.current === authentication) {
-        busyRef.current = false;
-        if (mounted.current && !authentication.signal.aborted) {
+      if (refs.send.current === authentication) {
+        refs.busy.current = false;
+        if (refs.mounted.current && !authentication.signal.aborted) {
           setAdmitting(false);
           setBusy(false);
         }
@@ -640,19 +668,19 @@ export function useConversationTask({
     if (!stored) return;
     setSendUncertain(true);
     setSendRetryEligible(false);
-    pendingStorage.current = storageKey;
+    refs.pendingStorage.current = storageKey;
     try {
       const pending = PendingSendSchema.parse(JSON.parse(stored));
       if (pending.body.conversation_id !== id) throw new Error('原发送的会话身份不匹配。');
       if (!isDelegatedPendingSendBody(pending.body)) {
         // Never auto-resend, rewrite authorization scope, or re-key a legacy pending record.
-        pendingSend.current = null;
+        refs.pendingSend.current = null;
         setError(
           '检测到旧版本遗留的待确认发送记录，当前不会自动重发、改写授权范围或换键重提。请先读取当前会话历史核实原请求结果，核实前不要重复发起同一目标。',
         );
         return;
       }
-      pendingSend.current = pending;
+      refs.pendingSend.current = pending;
       setSendRetryEligible(true);
       setInput(pending.text);
       const restoredFiles = ChatFilesSchema.safeParse(pending.body.files);
@@ -666,7 +694,7 @@ export function useConversationTask({
         setBrowserUrl(browser.data.url);
       }
     } catch (failure) {
-      pendingSend.current = null;
+      refs.pendingSend.current = null;
       setSendRetryEligible(false);
       setError(
         `原发送结果未知，不能创建另一条消息。${failure instanceof Error ? failure.message : '原请求记录无法读取。'}`,
@@ -675,56 +703,41 @@ export function useConversationTask({
   }
 
   useEffect(() => {
-    mounted.current = true;
+    refs.mounted.current = true;
     restorePendingSend(conversationId);
     void history.refresh();
     return () => {
-      mounted.current = false;
+      refs.mounted.current = false;
       attachmentsState.cleanupOnUnmount();
-      selectionVersion.current++;
-      streamRef.current?.abort();
-      followRef.current?.abort();
-      readRef.current?.abort();
-      admissionReadRef.current?.abort();
-      cancelRef.current?.abort();
-      pauseController.current?.abort();
-      sendRef.current?.abort();
-      reminderController.current?.abort();
-      meRef.current = null;
+      refs.selectionVersion.current++;
+      abortTaskRequests(refs, true);
+      refs.me.current = null;
     };
     // The persistent pane owns the controller; URL selection changes are handled below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    const sameConversation = conversationRef.current === conversationId;
-    if (sameConversation && (!runId || selectedRef.current?.runId === runId)) return;
-    selectionVersion.current++;
-    streamRef.current?.abort();
-    streamRef.current = null;
-    readRef.current?.abort();
-    admissionReadRef.current?.abort();
-    receiptPollRef.current?.abort();
-    cancelRef.current?.abort();
-    pauseController.current?.abort();
-    pauseActionRef.current = false;
-    setPauseBusy(false);
-    sendRef.current?.abort();
-    reminderController.current?.abort();
-    selectedRef.current = runId ? { conversationId, runId } : null;
-    conversationRef.current = conversationId;
-    eventsRef.current = [];
-    cursors.current.clear();
+    const sameConversation = refs.conversation.current === conversationId;
+    if (sameConversation && (!runId || refs.selected.current?.runId === runId)) return;
+    refs.selectionVersion.current++;
+    abortTaskRequests(refs);
+    refs.pauseAction.current = false;
+    refs.selected.current = runId ? { conversationId, runId } : null;
+    refs.conversation.current = conversationId;
+    refs.events.current = [];
+    refs.cursors.current.clear();
     // Clean up explicitly abandoned draft attachments BEFORE clearing pendingSend so
     // any attachment held by an uncertain send (awaiting same-key retry) stays protected.
     attachmentsState.clearFiles({ deleteUnboundAttachments: true });
-    pendingSend.current = null;
-    pendingStorage.current = null;
-    busyRef.current = false;
-    stopRef.current = false;
-    unknownRef.current = false;
+    refs.pendingSend.current = null;
+    refs.pendingStorage.current = null;
+    refs.busy.current = false;
+    refs.stop.current = false;
+    refs.unknown.current = false;
     leaveAllowed.current = false;
-    setSelected(selectedRef.current);
+    setPauseBusy(false);
+    setSelected(refs.selected.current);
     history.resetHistory(sameConversation);
     setRun(null);
     setInput('');
@@ -737,10 +750,7 @@ export function useConversationTask({
     setClarificationDismissedFor(null);
     setBusy(false);
     setStopping(false);
-    setLiveReply(false);
-    setLiveOriginal(null);
-    setLiveSkill(null);
-    attachmentsState.replaceLiveAttachments([]);
+    clearLiveTurn(true);
     setError(null);
     setRetryResume(null);
     setSendUncertain(false);
@@ -759,11 +769,11 @@ export function useConversationTask({
     run,
     streaming,
     generation: followGeneration,
-    followRef,
-    followed,
-    mounted,
-    selectionVersion,
-    cursors,
+    followRef: refs.follow,
+    followed: refs.followed,
+    mounted: refs.mounted,
+    selectionVersion: refs.selectionVersion,
+    cursors: refs.cursors,
     acceptEvent: history.acceptEvent,
     setLiveReply,
     setRun,
@@ -802,8 +812,8 @@ export function useConversationTask({
     botId,
     streaming,
     lifecycle,
-    conversation: conversationRef,
-    selected: selectedRef,
+    conversation: refs.conversation,
+    selected: refs.selected,
     leaveAllowed,
     leaveAction,
     setLeaving,
@@ -829,21 +839,15 @@ export function useConversationTask({
     },
     intent,
     setIntent: (next) => {
-      if (next !== 'chat') {
-        attachmentsState.clearFiles({ deleteUnboundAttachments: true });
-      }
-      if (next === 'browser') {
-        setSkill(null);
-      } else {
-        setBrowserUrl('');
-      }
+      if (next !== 'chat') attachmentsState.clearFiles({ deleteUnboundAttachments: true });
+      if (next === 'browser') setSkill(null);
+      else setBrowserUrl('');
       setIntent(next);
       clearAmbiguous();
     },
     skill,
     setSkill: (value) => {
-      if (busyRef.current || sendUncertain) return;
-      setSkill(value);
+      if (!refs.busy.current && !sendUncertain) setSkill(value);
     },
     browserAllowed,
     browserUrl,
@@ -873,20 +877,7 @@ export function useConversationTask({
     liveAttachments: attachmentsState.liveAttachments,
     run,
     selected,
-    error:
-      error && typeof error === 'object'
-        ? 'modelConflictKind' in error
-          ? modelAdmissionConflictMessage(error.modelConflictKind)
-          : error.message
-        : error,
-    modelConflictKind:
-      error && typeof error === 'object' && 'modelConflictKind' in error
-        ? error.modelConflictKind
-        : null,
-    missingPermissionsRejection:
-      error && typeof error === 'object' && 'missingPermissions' in error
-        ? error.missingPermissions
-        : null,
+    ...resolveTaskError(error),
     readError: history.readError,
     busy,
     reading: history.reading,
@@ -898,9 +889,7 @@ export function useConversationTask({
     admitting,
     clarificationSourceId,
     clarificationReply,
-    setClarificationReply: (value) => {
-      setClarificationDismissedFor(value ? null : clarificationSourceId);
-    },
+    setClarificationReply: (v) => setClarificationDismissedFor(v ? null : clarificationSourceId),
     ambiguousProposal,
     foldChoice,
     setFoldChoice,
@@ -926,13 +915,13 @@ export function useConversationTask({
     stop: actions.stop,
     refresh: async (clearError) => {
       await history.refresh(clearError);
-      if (mounted.current) setFollowGeneration((value) => value + 1);
+      if (refs.mounted.current) setFollowGeneration((v) => v + 1);
     },
     leaving,
     setLeaving,
     leave: () => {
       leaveAllowed.current = true;
-      streamRef.current?.abort();
+      refs.stream.current?.abort();
       setLeaving(false);
       leaveAction.current?.();
     },

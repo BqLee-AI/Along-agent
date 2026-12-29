@@ -1,18 +1,10 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useRef } from 'react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { ErrorNotice } from '@/shared/ui/page';
-import { ApiReadError } from '@/shared/http/client';
-import {
-  readBrowserTask,
-  summarizePendingBrowserRequest,
-  type BrowserBlockedResource,
-  type BrowserCommand,
-  type BrowserInput,
-  type BrowserTaskState,
-} from '../model/browser-task';
-import type { ConversationTask } from '../viewmodel/use-conversation-task';
+import type { BrowserBlockedResource, BrowserInput } from '../model/browser-task';
+import { useBrowserTask, type BrowserControls } from '../viewmodel/use-browser-task';
 
 const keys = {
   Tab: 'Tab',
@@ -59,21 +51,14 @@ function groupBlockedResources(resources: BrowserBlockedResource[]) {
     }
     counts.set(item.type, (counts.get(item.type) ?? 0) + 1);
   }
-  return [...byOrigin.entries()].map(([resourceOrigin, counts]) => {
-    const host = URL.parse(resourceOrigin)?.host ?? resourceOrigin;
-    const summary = resourceTypeOrder
+  return [...byOrigin.entries()].map(([resourceOrigin, counts]) => ({
+    origin: resourceOrigin,
+    host: URL.parse(resourceOrigin)?.host ?? resourceOrigin,
+    summary: resourceTypeOrder
       .filter((type) => counts.has(type))
       .map((type) => `${resourceTypeLabels[type]} ${counts.get(type)}`)
-      .join('、');
-    return { origin: resourceOrigin, host, summary };
-  });
-}
-
-function isBrowserBusy(error: unknown): boolean {
-  if (!(error instanceof ApiReadError) || error.status !== 409) return false;
-  const details = error.details;
-  if (!details || typeof details !== 'object' || !('reason' in details)) return false;
-  return details.reason === 'browser_busy' || details.reason === 'busy';
+      .join('、'),
+  }));
 }
 
 function PrivateViewport({
@@ -221,264 +206,32 @@ function PrivateViewport({
   );
 }
 
-type BrowserControls = Pick<
-  ConversationTask,
-  | 'selected'
-  | 'run'
-  | 'streaming'
-  | 'busy'
-  | 'reading'
-  | 'readError'
-  | 'effectsUnknown'
-  | 'stopping'
-  | 'controlBrowser'
-  | 'resumeBrowser'
-  | 'refresh'
-  | 'stop'
->;
-
 export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId: string }) {
-  const [snapshot, setSnapshot] = useState<BrowserTaskState | null>(null);
-  const [fresh, setFresh] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [resuming, setResuming] = useState(false);
-  const [readError, setReadError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
-  const mountedRef = useRef(true);
-  const readRef = useRef<AbortController | null>(null);
-  const actionRef = useRef<AbortController | null>(null);
+  const vm = useBrowserTask({ task, runId });
+  const {
+    snapshot,
+    fresh,
+    sending,
+    resuming,
+    readError,
+    actionError,
+    run,
+    waiting,
+    pending,
+    pendingSummary,
+    origin,
+    human,
+    humanGeneration,
+    blockedResources,
+    blockedOriginCovered,
+    blocked,
+    decided,
+    disabled,
+    approvalReady,
+    canManualResume,
+    viewport,
+  } = vm;
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      actionRef.current?.abort();
-    };
-  }, []);
-  useEffect(() => {
-    if (sending || resuming || task.stopping) return;
-    let active = true;
-    let timeout: number;
-    async function poll() {
-      const request = new AbortController();
-      readRef.current = request;
-      let delay = 1800;
-      try {
-        const state = await readBrowserTask(runId, request.signal);
-        if (!request.signal.aborted) {
-          setSnapshot(state);
-          setFresh(true);
-          setReadError(null);
-          if (state.state === 'human') delay = 1000;
-        }
-      } catch (failure) {
-        if (!request.signal.aborted) {
-          setFresh(false);
-          if (!isBrowserBusy(failure)) {
-            setSnapshot(null);
-            setReadError('无法读取当前浏览器，请刷新状态。');
-          }
-        }
-      } finally {
-        if (readRef.current === request) readRef.current = null;
-        if (active && !request.signal.aborted)
-          timeout = window.setTimeout(() => void poll(), delay);
-      }
-    }
-    void poll();
-    return () => {
-      active = false;
-      window.clearTimeout(timeout);
-      readRef.current?.abort();
-    };
-  }, [runId, sending, resuming, task.stopping, refreshKey]);
-
-  const target = task.selected;
-  const run = task.run?.run_id === runId ? task.run : null;
-  const waiting =
-    run?.status === 'suspended_approval' &&
-    run.waiting &&
-    'approval_kind' in run.waiting &&
-    run.waiting.approval_kind === 'browser'
-      ? run.waiting
-      : null;
-  const pending = snapshot?.pending;
-  const human = snapshot?.state === 'human';
-  const humanGeneration = human ? snapshot?.generation : undefined;
-  const blockedResources = snapshot?.blockedResources ?? [];
-  const blockedOriginCovered = Boolean(
-    snapshot?.blockedOrigin &&
-    blockedResources.some((item) => item.origin === snapshot.blockedOrigin),
-  );
-  const blocked = Boolean(snapshot?.blockedOrigin);
-  const decided = pending?.status === 'approved' || pending?.status === 'rejected';
-  const disabled = !fresh || sending || resuming || task.stopping;
-  const approvalReady = Boolean(
-    waiting &&
-    pending &&
-    !decided &&
-    waiting.approval_id === pending.requestId &&
-    !task.streaming &&
-    !task.busy &&
-    !task.reading &&
-    !task.readError &&
-    !task.effectsUnknown,
-  );
-  // Keep manual retry available whenever a model-mode request was approved (even if
-  // the second-phase resume failed before `run.can_resume` refreshed).
-  const canManualResume = Boolean(
-    target &&
-    waiting &&
-    snapshot?.state === 'model' &&
-    (run?.can_resume ||
-      (pending?.status === 'approved' && waiting.approval_id === pending.requestId)),
-  );
-  const pendingSummary = pending ? summarizePendingBrowserRequest(pending) : null;
-
-  async function command(action: BrowserCommand, next?: () => void) {
-    if (!target || target.runId !== runId || disabled || actionRef.current) return;
-    const request = new AbortController();
-    actionRef.current = request;
-    readRef.current?.abort();
-    setSending(true);
-    setActionError(null);
-    try {
-      const state = await task.controlBrowser(target, action, request.signal);
-      if (!request.signal.aborted) {
-        setSnapshot(state);
-        setFresh(true);
-        setReadError(null);
-        next?.();
-      }
-    } catch (failure) {
-      if (!request.signal.aborted) {
-        setFresh(false);
-        setActionError(
-          isBrowserBusy(failure)
-            ? '浏览器正在处理上一个操作。请核对最新画面和状态后再操作。'
-            : '没有确认此次浏览器操作。请核对当前状态，不要重复提交。',
-        );
-      }
-    } finally {
-      if (actionRef.current === request) actionRef.current = null;
-      if (!request.signal.aborted) {
-        setSending(false);
-        // Restart even when React batches both sending updates after a fast command.
-        setRefreshKey((value) => value + 1);
-      }
-    }
-  }
-
-  async function manualResume() {
-    if (!target || !waiting || resuming || sending || task.stopping) return;
-    setResuming(true);
-    setActionError(null);
-    try {
-      await task.resumeBrowser(target, waiting.checkpoint_id, waiting.approval_id);
-    } catch {
-      if (mountedRef.current) {
-        setActionError(
-          '已批准，但未能继续原浏览器任务。请核对状态后点击「继续原浏览器任务」重试。',
-        );
-      }
-    } finally {
-      if (mountedRef.current) {
-        setResuming(false);
-        setRefreshKey((value) => value + 1);
-      }
-    }
-  }
-
-  async function decide(decision: 'approve' | 'deny') {
-    if (
-      !pending ||
-      !target ||
-      decided ||
-      (!human && (!waiting || !approvalReady || run?.can_resume))
-    )
-      return;
-    if (human || decision === 'deny') {
-      void command(
-        { op: 'decide', requestId: pending.requestId, digest: pending.digest, decision },
-        !human && waiting ? () => void task.refresh(true) : undefined,
-      );
-      return;
-    }
-    // Model-mode one-click "批准并继续": Step 1 persists the exact frozen approval
-    // decision (requestId + digest), then Step 2 explicitly resumes the same waiting
-    // point in the same user click. Refresh/reconnect never auto-triggers either step.
-    if (!waiting || target.runId !== runId || disabled || actionRef.current) return;
-    const currentWaiting = waiting;
-    const request = new AbortController();
-    actionRef.current = request;
-    readRef.current?.abort();
-    setSending(true);
-    setActionError(null);
-    let approvedState: BrowserTaskState | null = null;
-    try {
-      const state = await task.controlBrowser(
-        target,
-        { op: 'decide', requestId: pending.requestId, digest: pending.digest, decision: 'approve' },
-        request.signal,
-      );
-      if (!request.signal.aborted) {
-        setSnapshot(state);
-        setFresh(true);
-        setReadError(null);
-        approvedState = state;
-      }
-    } catch (failure) {
-      if (!request.signal.aborted) {
-        setFresh(false);
-        setActionError(
-          isBrowserBusy(failure)
-            ? '浏览器正在处理上一个操作。请核对最新画面和状态后再操作。'
-            : '没有确认此次浏览器操作。请核对当前状态，不要重复提交。',
-        );
-      }
-    } finally {
-      if (actionRef.current === request) actionRef.current = null;
-      if (!request.signal.aborted) {
-        setSending(false);
-      }
-    }
-    if (
-      !approvedState ||
-      request.signal.aborted ||
-      !mountedRef.current ||
-      approvedState.state !== 'model' ||
-      approvedState.pending?.requestId !== currentWaiting.approval_id ||
-      approvedState.pending.status !== 'approved'
-    ) {
-      if (!request.signal.aborted && mountedRef.current) {
-        setRefreshKey((value) => value + 1);
-      }
-      return;
-    }
-    setResuming(true);
-    try {
-      await task.resumeBrowser(target, currentWaiting.checkpoint_id, currentWaiting.approval_id);
-    } catch {
-      if (mountedRef.current) {
-        setActionError(
-          '已批准，但未能继续原浏览器任务。请核对状态后点击「继续原浏览器任务」重试。',
-        );
-        void task.refresh(false);
-      }
-    } finally {
-      if (mountedRef.current) {
-        setResuming(false);
-        setRefreshKey((value) => value + 1);
-      }
-    }
-  }
-
-  const origin = snapshot?.origin;
-  const viewport =
-    human && origin && humanGeneration !== undefined && snapshot?.image
-      ? { image: snapshot.image, generation: humanGeneration, origin }
-      : null;
   return (
     <section
       className="min-w-0 space-y-3 border-y border-separator py-4 text-sm [overflow-wrap:anywhere]"
@@ -517,10 +270,7 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
           variant="glass"
           color="default"
           disabled={sending || resuming || task.stopping}
-          onClick={() => {
-            setRefreshKey((value) => value + 1);
-            void task.refresh(true);
-          }}
+          onClick={vm.refresh}
         >
           刷新浏览器状态
         </Button>
@@ -529,7 +279,7 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
           variant="clear"
           color="default"
           disabled={task.stopping}
-          onClick={() => void task.stop()}
+          onClick={vm.stop}
         >
           {task.stopping ? '正在停止…' : '停止此浏览器任务'}
         </Button>
@@ -539,22 +289,13 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
           <Button
             type="button"
             disabled={disabled || Boolean(waiting && !approvalReady)}
-            onClick={() => void command({ op: 'takeover' })}
+            onClick={vm.takeover}
           >
             {pending ? '拒绝请求并接手' : '接手浏览器'}
           </Button>
         ) : null}
         {humanGeneration !== undefined ? (
-          <Button
-            type="button"
-            disabled={disabled || Boolean(pending)}
-            onClick={() =>
-              void command(
-                { op: 'return', generation: humanGeneration },
-                waiting ? () => void task.refresh(true) : undefined,
-              )
-            }
-          >
+          <Button type="button" disabled={disabled || Boolean(pending)} onClick={vm.returnToModel}>
             交回 Along
           </Button>
         ) : null}
@@ -571,7 +312,7 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
               Boolean(task.readError) ||
               task.effectsUnknown
             }
-            onClick={() => void manualResume()}
+            onClick={() => void vm.manualResume()}
           >
             继续原浏览器任务
           </Button>
@@ -592,21 +333,7 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
             ))}
             。仅放行以上无凭据公开静态资源，不会授予站点操作或提交权限。
           </p>
-          <Button
-            type="button"
-            disabled={disabled}
-            onClick={() => {
-              if (!blockedResources.length) return;
-              void command({
-                op: 'grant',
-                scope: 'resources',
-                resources: blockedResources.map(({ origin: itemOrigin, url }) => ({
-                  origin: itemOrigin,
-                  url,
-                })),
-              });
-            }}
-          >
+          <Button type="button" disabled={disabled} onClick={vm.grantResources}>
             一键允许加载这些静态资源
           </Button>
           {blockedOriginCovered && snapshot?.blockedOrigin ? (
@@ -618,10 +345,7 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
                   variant="glass"
                   color="default"
                   disabled={disabled}
-                  onClick={() => {
-                    if (snapshot.blockedOrigin)
-                      void command({ op: 'grant', origin: snapshot.blockedOrigin, scope: 'site' });
-                  }}
+                  onClick={vm.grantSite}
                 >
                   允许操作此站点
                 </Button>
@@ -644,10 +368,7 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
             variant="glass"
             color="default"
             disabled={disabled}
-            onClick={() => {
-              if (snapshot.blockedOrigin)
-                void command({ op: 'grant', origin: snapshot.blockedOrigin, scope: 'site' });
-            }}
+            onClick={vm.grantSite}
           >
             允许操作此站点
           </Button>
@@ -733,7 +454,7 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
                   disabled ||
                   (human ? !origin || blocked : !approvalReady || Boolean(run?.can_resume))
                 }
-                onClick={() => void decide('approve')}
+                onClick={() => void vm.decide('approve')}
               >
                 {human ? '批准此次请求' : '批准并继续'}
               </Button>
@@ -742,7 +463,7 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
                 variant="glass"
                 color="default"
                 disabled={disabled || (!human && (!approvalReady || Boolean(run?.can_resume)))}
-                onClick={() => void decide('deny')}
+                onClick={() => void vm.decide('deny')}
               >
                 拒绝此次请求
               </Button>
@@ -755,14 +476,7 @@ export function BrowserTaskPanel({ task, runId }: { task: BrowserControls; runId
           key={`${viewport.generation}:${viewport.origin}`}
           image={viewport.image}
           disabled={disabled || blocked || Boolean(pending)}
-          send={(input) =>
-            void command({
-              op: 'human',
-              origin: viewport.origin,
-              generation: viewport.generation,
-              input,
-            })
-          }
+          send={vm.sendHumanInput}
         />
       ) : human ? (
         <p>未确认可信站点和浏览器画面，暂不能输入。</p>
