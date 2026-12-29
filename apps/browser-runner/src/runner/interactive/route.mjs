@@ -114,21 +114,63 @@ export async function forwardRoute(session, route, input, signal) {
     const headers = toPlaywrightHeaders(result.headers);
 
     if (result.status >= 300 && result.status < 400 && headers.location) {
+      let next;
       try {
-        const next = publicUrl(headers.location, input.url);
-        const allowed =
-          session.sites.get(next.origin) === 'site' ||
-          (session.resourceUrls.has(next.href) && resourceAllowed('GET', input.type));
-        if (!allowed) {
-          if (!session.blockedOrigin || input.type === 'Document')
-            session.blockedOrigin = next.origin;
+        next = publicUrl(headers.location, input.url);
+      } catch {
+        await route.abort('blockedbyclient').catch(() => {});
+        return result.status;
+      }
+      const allowed =
+        session.sites.get(next.origin) === 'site' ||
+        (session.resourceUrls.has(next.href) && resourceAllowed('GET', input.type));
+      if (!allowed) {
+        if (!session.blockedOrigin || input.type === 'Document')
+          session.blockedOrigin = next.origin;
+        session.bump();
+        await route.abort('blockedbyclient').catch(() => {});
+        return result.status;
+      }
+      if (
+        input.type === 'Document' &&
+        session.operation?.acceptsDownload &&
+        !session.operation.download &&
+        [301, 302, 303].includes(result.status) &&
+        !commandUrl(next)
+      ) {
+        const hopHeaders = { ...input.headers };
+        delete hopHeaders['content-type'];
+        delete hopHeaders['content-length'];
+        const hop = await session.browser.exchange(
+          {
+            url: next.href,
+            origin: next.origin,
+            scope: session.sites.get(next.origin) === 'site' ? 'site' : 'resource',
+            method: 'GET',
+            type: 'Document',
+            headers: hopHeaders,
+          },
+          signal,
+        );
+        const hopBody = Buffer.from(hop.body, 'base64');
+        session.sentBytes += hopBody.byteLength;
+        const hopResHeaders = toPlaywrightHeaders(hop.headers);
+        const hopDisp = hopResHeaders['content-disposition'] ?? '';
+        if (hop.status >= 200 && hop.status < 300 && /\battachment\b/iu.test(hopDisp)) {
+          session.operation.download =
+            hopBody.byteLength > MAX_DOWNLOAD_BYTES
+              ? { done: true, error: 'download_too_large' }
+              : {
+                  done: true,
+                  artifact: {
+                    name: parseAttachmentFilename(hopDisp, next.href),
+                    bytesBase64: hopBody.toString('base64'),
+                  },
+                };
           session.bump();
           await route.abort('blockedbyclient').catch(() => {});
           return result.status;
         }
-      } catch {
-        await route.abort('blockedbyclient').catch(() => {});
-        return result.status;
       }
     }
 
