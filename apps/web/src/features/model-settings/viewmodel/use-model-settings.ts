@@ -1,16 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from '../model/http-gateway';
 import { removeCatalogProvider, replaceCatalogProvider } from '../model/model-catalog';
 import {
   canSetDefault,
+  compareDraft,
   draftFrom,
-  isDirty,
   selectionAfterDefaultChange,
-  validateDraft,
   type DraftField,
-  type Provider,
   type ProviderDraft,
 } from '../model/model-config';
 import { useModelCatalog, type CatalogChange } from './model-catalog-context';
@@ -40,33 +38,8 @@ export type TestState<T> =
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : '操作没有完成，请稍后再试。';
 }
-function fromApi(provider: api.Provider): Provider {
-  return {
-    id: provider.id,
-    name: provider.name,
-    enabled: provider.enabled,
-    apiHost: provider.base_url,
-    hasApiKey: provider.has_api_key,
-    models: provider.models,
-    defaultModelId: provider.default_model_id,
-    modelContextWindows: provider.model_context_windows,
-    modelParameters: provider.model_parameters ?? {},
-    realtimeProtocol: provider.realtime_protocol ?? 'none',
-    realtimeWsUrl: provider.realtime_ws_url ?? null,
-    realtimeModel: provider.realtime_model ?? null,
-  };
-}
-function credential(draft: ProviderDraft, saved: Provider | null): api.Credential {
-  if (draft.credentialAction === 'replace') return { action: 'replace', api_key: draft.apiKey };
-  const endpointChanged =
-    draft.apiHost.trim() !== (saved?.apiHost ?? '') ||
-    draft.realtimeWsUrl.trim() !== (saved?.realtimeWsUrl ?? '');
-  if (draft.credentialAction === 'keep' && !saved?.hasApiKey && endpointChanged)
-    return { action: 'clear' };
-  return { action: draft.credentialAction };
-}
 
-export function useModelSettings() {
+export function useModelSettings(configOpen: boolean) {
   const catalog = useModelCatalog();
   const mounted = useRef(false);
   useEffect(() => {
@@ -75,7 +48,7 @@ export function useModelSettings() {
       mounted.current = false;
     };
   }, []);
-  const providers = useMemo(() => catalog.snapshot.items.map(fromApi), [catalog.snapshot.items]);
+  const providers = catalog.snapshot.items;
   const selection = catalog.snapshot.default_selection;
   const load: LoadState =
     catalog.state === 'loading'
@@ -106,9 +79,9 @@ export function useModelSettings() {
     );
   }, [providers]);
   const selected = providers.find((item) => item.id === selectedId) ?? null;
-  const draft = (selectedId && drafts[selectedId]) || draftFrom(selected);
-  const errors = validateDraft(draft, selected);
-  const dirty = isDirty(draft, selected);
+  const editTarget = configOpen ? selected : null;
+  const draft = editTarget ? (drafts[editTarget.id] ?? draftFrom(editTarget)) : null;
+  const comparison = draft && editTarget ? compareDraft(draft, editTarget) : null;
   const working = busy !== 'idle';
   const replace =
     (
@@ -153,7 +126,7 @@ export function useModelSettings() {
     clearTests();
   };
   const edit = (field: DraftField, value: string) => {
-    if (!selectedId) return;
+    if (!selectedId || !draft) return;
     setDrafts((all) => ({
       ...all,
       [selectedId]: {
@@ -167,18 +140,12 @@ export function useModelSettings() {
   };
   const save = async () => {
     setShowErrors(true);
-    if (!selectedId || Object.keys(errors).length) return;
+    if (!selectedId || !comparison || Object.keys(comparison.errors).length) return;
     if (
       await run(
         'saving',
         async () => {
-          const saved = await api.updateProvider(selectedId, {
-            base_url: draft.apiHost.trim(),
-            credential: credential(draft, selected),
-            realtime_protocol: draft.realtimeProtocol,
-            realtime_ws_url: draft.realtimeWsUrl.trim() || null,
-            realtime_model: draft.realtimeModel.trim() || null,
-          });
+          const saved = await api.updateProvider(selectedId, comparison.request);
           discardDraft(selectedId);
           return replace(saved);
         },
@@ -190,8 +157,12 @@ export function useModelSettings() {
     }
   };
   const runTest = async (modelId?: string) => {
-    if (!selectedId || working) return;
+    if (!selectedId || !comparison || working) return;
     setShowErrors(true);
+    const {
+      errors,
+      request: { base_url, credential },
+    } = comparison;
     if (Object.keys(errors).length) {
       if (modelId) {
         setModelTests((all) => ({
@@ -206,15 +177,11 @@ export function useModelSettings() {
     if (modelId) setModelTests((all) => ({ ...all, [modelId]: { kind: 'testing' } }));
     else setConnectionTest({ kind: 'testing' });
     try {
-      const request = {
-        base_url: draft.apiHost.trim(),
-        credential: credential(draft, selected),
-      };
       if (modelId) {
-        const result = await api.testModel(selectedId, { ...request, model_id: modelId });
+        const result = await api.testModel(selectedId, { base_url, credential, model_id: modelId });
         setModelTests((all) => ({ ...all, [modelId]: { kind: 'ok', result } }));
       } else {
-        const result = await api.testConnection(selectedId, request);
+        const result = await api.testConnection(selectedId, { base_url, credential });
         setConnectionTest({ kind: 'ok', result });
       }
     } catch (error) {
@@ -226,10 +193,10 @@ export function useModelSettings() {
     }
   };
   const runRealtimeTest = async () => {
-    if (!selectedId || working) return;
+    if (!selectedId || !comparison || working) return;
     setShowErrors(true);
-    if (Object.keys(errors).length) return;
-    if (draft.realtimeProtocol === 'none') {
+    if (Object.keys(comparison.errors).length) return;
+    if (comparison.request.realtime_protocol === 'none') {
       setRealtimeTest({
         kind: 'failed',
         message: '请先选择实时协议（OpenAI Realtime WS 或 Gemini Live WS）。',
@@ -240,13 +207,7 @@ export function useModelSettings() {
     setNotice(null);
     setRealtimeTest({ kind: 'testing' });
     try {
-      const result = await api.testRealtime(selectedId, {
-        base_url: draft.apiHost.trim(),
-        credential: credential(draft, selected),
-        realtime_protocol: draft.realtimeProtocol,
-        realtime_ws_url: draft.realtimeWsUrl.trim() || null,
-        realtime_model: draft.realtimeModel.trim() || null,
-      });
+      const result = await api.testRealtime(selectedId, comparison.request);
       setRealtimeTest({ kind: 'ok', result });
     } catch (error) {
       setRealtimeTest({ kind: 'failed', message: messageOf(error) });
@@ -255,14 +216,14 @@ export function useModelSettings() {
     }
   };
   const reset = () => {
-    if (!selectedId) return;
-    setDrafts((all) => ({ ...all, [selectedId]: draftFrom(selected) }));
+    if (!editTarget) return;
+    setDrafts((all) => ({ ...all, [editTarget.id]: draftFrom(editTarget) }));
     setShowErrors(false);
     setNotice(null);
     clearTests();
   };
   const clearKey = async () => {
-    if (!selectedId) return;
+    if (!selectedId || !draft) return;
     if (
       await run(
         'clearing',
@@ -342,7 +303,7 @@ export function useModelSettings() {
         if (apiHost)
           setDrafts((all) => ({
             ...all,
-            [saved.id]: { ...draftFrom(fromApi(saved)), apiHost },
+            [saved.id]: { ...draftFrom(saved), apiHost },
           }));
         setSelectedId(saved.id);
         setShowErrors(false);
@@ -387,8 +348,8 @@ export function useModelSettings() {
     selected,
     selection,
     draft,
-    errors: showErrors ? errors : {},
-    dirty,
+    errors: (showErrors && comparison?.errors) || {},
+    dirty: comparison?.dirty ?? false,
     busy,
     working,
     notice,

@@ -7,9 +7,10 @@ import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
 import { Select } from '@lorelum/lumen-ui/components/select';
+import type { ProviderView } from '@along/contracts';
 import { ErrorNotice } from '@/shared/ui/page';
 import type { ModelSettings, TestResult } from '../model/http-gateway';
-import { describeModelTest, validateModelId, type Provider } from '../model/model-config';
+import { describeModelTest, validateModelId } from '../model/model-config';
 import type { TestState } from '../viewmodel/use-model-settings';
 
 type ModelTests = {
@@ -87,7 +88,7 @@ export function ModelPanel({
   onSave,
   onClose,
 }: {
-  provider: Provider;
+  provider: ProviderView;
   modelId: string | null;
   working: boolean;
   error: string | null;
@@ -97,9 +98,9 @@ export function ModelPanel({
 }) {
   const [id, setId] = useState(modelId ?? '');
   const [windowTokens, setWindowTokens] = useState(
-    modelId ? String(provider.modelContextWindows[modelId] ?? '') : '',
+    modelId ? String(provider.model_context_windows[modelId] ?? '') : '',
   );
-  const savedParameters = modelId ? provider.modelParameters[modelId] : undefined;
+  const savedParameters = modelId ? provider.model_parameters?.[modelId] : undefined;
   const [outputTokens, setOutputTokens] = useState(
     String(savedParameters?.max_output_tokens ?? ''),
   );

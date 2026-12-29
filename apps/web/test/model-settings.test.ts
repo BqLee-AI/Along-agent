@@ -28,14 +28,12 @@ import {
 } from '../src/features/model-settings/model/model-catalog';
 import {
   canSetDefault,
+  compareDraft,
   draftFrom,
   groupModels,
   isConfigured,
-  isDirty,
   selectionAfterDefaultChange,
-  validateDraft,
   validateModelId,
-  type Provider as FormProvider,
 } from '../src/features/model-settings/model/model-config';
 import {
   modelAdmissionConflict,
@@ -176,54 +174,49 @@ describe('model settings HTTP contract', () => {
 });
 
 describe('model settings form helpers and shared catalog', () => {
-  const formProvider: FormProvider = {
-    id: 'p',
-    name: 'Example',
-    enabled: true,
-    apiHost: 'https://example.test/v1',
-    hasApiKey: true,
-    models: ['a/one', 'a/two', 'plain'],
-    defaultModelId: null,
-    modelContextWindows: {},
-    modelParameters: {},
-    realtimeProtocol: 'none',
-    realtimeWsUrl: null,
-    realtimeModel: null,
-  };
+  const formProvider: ProviderView = { ...provider, models: ['a/one', 'a/two', 'plain'] };
 
   it('validates presets, drafts, credential binding, dirty/configured state, defaults, and catalog updates', () => {
     expect(availablePresets([], '智谱').map((i) => i.name)).toContain('智谱 BigModel');
     expect(availablePresets([{ ...formProvider, name: '智谱 BigModel' }], 'bigmodel')).toEqual([]);
     expect(
-      draftFrom({ ...formProvider, name: 'Z.AI', apiHost: '', hasApiKey: false }).apiHost,
+      draftFrom({ ...formProvider, name: 'Z.AI', base_url: '', has_api_key: false }).apiHost,
     ).toBe('https://api.z.ai/api/paas/v4');
-    expect(draftFrom({ ...formProvider, name: 'Z.AI', apiHost: '', hasApiKey: true }).apiHost).toBe(
-      '',
-    );
+    expect(
+      draftFrom({ ...formProvider, name: 'Z.AI', base_url: '', has_api_key: true }).apiHost,
+    ).toBe('');
 
     const draft = draftFrom(formProvider);
-    expect(validateDraft(draft, formProvider)).toEqual({});
+    expect(compareDraft(draft, formProvider).errors).toEqual({});
     expect(
-      validateDraft({ ...draft, apiHost: 'https://new.test/v1' }, formProvider).apiKey,
+      compareDraft({ ...draft, apiHost: 'https://new.test/v1' }, formProvider).errors.apiKey,
     ).toBeDefined();
+    const cleared = compareDraft(
+      { ...draft, apiHost: 'https://new.test/v1', credentialAction: 'clear' },
+      formProvider,
+    );
+    expect(cleared.errors).toEqual({});
+    expect(cleared.request.credential).toEqual({ action: 'clear' });
     expect(
-      validateDraft(
-        { ...draft, apiHost: 'https://new.test/v1', credentialAction: 'clear' },
-        formProvider,
-      ),
-    ).toEqual({});
-    expect(
-      validateDraft({ ...draft, realtimeWsUrl: 'wss://relay.example.test/ws' }, formProvider)
+      compareDraft({ ...draft, realtimeWsUrl: 'wss://relay.example.test/ws' }, formProvider).errors
         .apiKey,
     ).toBeDefined();
     expect(
-      validateDraft({ ...draft, realtimeWsUrl: 'https://not-ws.test' }, formProvider).realtimeWsUrl,
+      compareDraft({ ...draft, realtimeWsUrl: 'https://not-ws.test' }, formProvider).errors
+        .realtimeWsUrl,
     ).toBeDefined();
 
-    expect(isDirty({ ...draft, apiHost: ` ${formProvider.apiHost} ` }, formProvider)).toBe(false);
-    expect(isDirty({ ...draft, realtimeProtocol: 'gemini_live_ws' }, formProvider)).toBe(true);
-    expect(isConfigured({ ...formProvider, apiHost: '' })).toBe(false);
-    expect(isConfigured({ ...formProvider, hasApiKey: false })).toBe(true);
+    const unchanged = compareDraft(
+      { ...draft, apiHost: ` ${formProvider.base_url} ` },
+      formProvider,
+    );
+    expect(unchanged.dirty).toBe(false);
+    expect(unchanged.request.credential).toEqual({ action: 'keep' });
+    expect(compareDraft({ ...draft, realtimeProtocol: 'gemini_live_ws' }, formProvider).dirty).toBe(
+      true,
+    );
+    expect(isConfigured({ ...formProvider, base_url: '' })).toBe(false);
+    expect(isConfigured({ ...formProvider, has_api_key: false })).toBe(true);
 
     expect(selectionAfterDefaultChange({ provider_id: 'other', model_id: 'm' }, 'p', null)).toEqual(
       { provider_id: 'other', model_id: 'm' },
@@ -253,15 +246,17 @@ describe('model settings form helpers and shared catalog', () => {
 async function mountCatalogSettings() {
   let vm!: ReturnType<typeof useModelSettings>;
   let imageInput: boolean | null = null;
-  function Settings() {
-    vm = useModelSettings();
+  let key = 'first';
+  let editing = true;
+  function Settings({ configOpen }: { configOpen: boolean }) {
+    vm = useModelSettings(configOpen);
     return null;
   }
   function ComposerCapabilities() {
     imageInput = useMultimodalCapabilities(null).modelImageInput;
     return null;
   }
-  const tree = (key: string) =>
+  const tree = () =>
     createElement(
       ModelCatalogProvider,
       null,
@@ -269,10 +264,10 @@ async function mountCatalogSettings() {
         Fragment,
         null,
         createElement(ComposerCapabilities),
-        createElement(Settings, { key }),
+        createElement(Settings, { key, configOpen: editing }),
       ),
     );
-  const { root } = await dom.mount(tree('first'));
+  const { root } = await dom.mount(tree());
   return {
     get vm() {
       return vm;
@@ -280,9 +275,103 @@ async function mountCatalogSettings() {
     get imageInput() {
       return imageInput;
     },
-    remount: () => act(async () => root.render(tree('second'))),
+    remount: () =>
+      act(async () => {
+        key = 'second';
+        root.render(tree());
+      }),
+    setEditing: (open: boolean) =>
+      act(async () => {
+        editing = open;
+        root.render(tree());
+      }),
   };
 }
+
+it('uses unsaved changes for each probe and updates saved configuration only on save or clear', async () => {
+  let saved = provider;
+  const writes: Array<{ action: string; body: Record<string, unknown> }> = [];
+  const connectionResult = { status: 'passed', latency_ms: 1 } as const;
+  const realtimeResult = { ...connectionResult, protocol: 'openai_realtime_ws' } as const;
+  const modelResult = {
+    text_stream: connectionResult,
+    tool_round_trip: { status: 'not_tested', latency_ms: null },
+    usage: connectionResult,
+  } as const;
+  dom.install({
+    fetch: async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/me')) return meEnvelope({ id: providerId });
+      if (url.endsWith('/model-providers'))
+        return okEnvelope({ items: [saved], default_selection: null });
+      const action = url.split('/').at(-1)!;
+      const body = JSON.parse(String(init?.body));
+      writes.push({ action, body });
+      if (action === 'test-connection') return okEnvelope(connectionResult);
+      if (action === 'test-realtime') return okEnvelope(realtimeResult);
+      if (action === 'test') return okEnvelope(modelResult);
+      if (action === 'update') {
+        const { credential, ...config } = body;
+        saved = { ...saved, ...config, has_api_key: credential.action === 'replace' };
+        return okEnvelope(saved);
+      }
+      throw new Error(`Unexpected: ${url}`);
+    },
+  });
+
+  const settings = await mountCatalogSettings();
+  await act(async () => settings.vm.edit('apiHost', 'https://discarded.test/v1'));
+  await settings.setEditing(false);
+  await settings.setEditing(true);
+  expect(settings.vm.draft?.apiHost).toBe('https://discarded.test/v1');
+  await act(async () => settings.vm.reset());
+  expect(settings.vm.draft?.apiHost).toBe(provider.base_url);
+  expect(settings.vm.dirty).toBe(false);
+  expect(writes).toEqual([]);
+
+  await act(async () => settings.vm.edit('apiHost', ' https://new.test/v1 '));
+  await act(async () => settings.vm.runTest());
+  expect(settings.vm.errors.apiKey).toBeDefined();
+  expect(writes).toEqual([]);
+
+  await act(async () => settings.vm.edit('apiKey', 'new-key'));
+  await act(async () => settings.vm.edit('realtimeProtocol', 'openai_realtime_ws'));
+  await act(async () => settings.vm.edit('realtimeWsUrl', ' wss://new.test/realtime '));
+  await act(async () => settings.vm.runTest());
+  await act(async () => settings.vm.runModelTest('vendor/model'));
+  await act(async () => settings.vm.runRealtimeTest());
+  expect(settings.vm.connectionTest).toEqual({ kind: 'ok', result: connectionResult });
+  expect(settings.vm.modelTests['vendor/model']).toEqual({ kind: 'ok', result: modelResult });
+  expect(settings.vm.realtimeTest).toEqual({ kind: 'ok', result: realtimeResult });
+  expect(settings.vm.selected?.base_url).toBe(provider.base_url);
+  expect(settings.vm.dirty).toBe(true);
+
+  const connection = {
+    base_url: 'https://new.test/v1',
+    credential: { action: 'replace', api_key: 'new-key' },
+  };
+  const realtime = {
+    ...connection,
+    realtime_protocol: 'openai_realtime_ws',
+    realtime_ws_url: 'wss://new.test/realtime',
+    realtime_model: null,
+  };
+  expect(writes).toEqual([
+    { action: 'test-connection', body: connection },
+    { action: 'test', body: { ...connection, model_id: 'vendor/model' } },
+    { action: 'test-realtime', body: realtime },
+  ]);
+
+  await act(async () => settings.vm.save());
+  expect(writes.at(-1)).toEqual({ action: 'update', body: realtime });
+  expect(settings.vm.selected?.base_url).toBe(connection.base_url);
+  expect(settings.vm.draft?.apiKey).toBe('');
+  expect(settings.vm.dirty).toBe(false);
+
+  await act(async () => settings.vm.clearKey());
+  expect(writes.at(-1)).toEqual({ action: 'update', body: { credential: { action: 'clear' } } });
+  expect(settings.vm.selected?.has_api_key).toBe(false);
+});
 
 describe('model readiness, pre-admission guidance, and catalog race protection', () => {
   const enabledProvider: ProviderView = {
@@ -455,6 +544,8 @@ describe('model readiness, pre-admission guidance, and catalog race protection',
         oldWrite = settings.vm.setDefault(vision);
       });
       await settings.remount();
+      await act(async () => settings.vm.select(secondProviderId));
+      await act(async () => settings.vm.edit('apiHost', 'https://unsaved.second.test/v1'));
       let newWrite!: Promise<void>;
       await act(async () => {
         newWrite = settings.vm.setEnabled(false, secondProviderId);
@@ -476,9 +567,9 @@ describe('model readiness, pre-admission guidance, and catalog race protection',
       if (readState === 'pending') await act(async () => staleRead.resolve(reads[1]!));
 
       expect(settings.vm.selection).toEqual(nextDefault);
-      expect(settings.vm.providers.find((item) => item.id === secondProviderId)?.enabled).toBe(
-        false,
-      );
+      expect(settings.vm.selected?.id).toBe(secondProviderId);
+      expect(settings.vm.selected?.enabled).toBe(false);
+      expect(settings.vm.draft?.apiHost).toBe('https://unsaved.second.test/v1');
       expect(settings.imageInput).toBe(true);
       expect(reads).toHaveLength(3);
     },
@@ -533,7 +624,7 @@ describe('model readiness, pre-admission guidance, and catalog race protection',
 
     expect(settings.vm.providers.map((item) => item.id)).toEqual([providerId, secondProviderId]);
     expect(settings.vm.selected?.id).toBe(secondProviderId);
-    expect(settings.vm.draft.apiHost).toBe(configured.base_url);
+    expect(settings.vm.draft?.apiHost).toBe(configured.base_url);
     expect(reads).toBe(2);
   });
 
@@ -590,7 +681,7 @@ describe('model readiness, pre-admission guidance, and catalog race protection',
       });
       const secondSaved = saved;
       if (!oldResponseFirst) {
-        expect(settings.vm.selected?.apiHost).toBe('https://second.example');
+        expect(settings.vm.selected?.base_url).toBe('https://second.example');
         expect(reads).toBe(1);
         await act(async () => settings.vm.edit('apiHost', 'https://unsaved.example'));
       }
@@ -600,14 +691,14 @@ describe('model readiness, pre-admission guidance, and catalog race protection',
         await first;
       });
       if (oldResponseFirst) {
-        expect(settings.vm.selected?.apiHost).toBe('https://first.example');
+        expect(settings.vm.selected?.base_url).toBe('https://first.example');
         await act(async () => {
           secondResponse.resolve(okEnvelope(secondSaved));
           await second;
         });
       }
-      expect(settings.vm.selected?.apiHost).toBe(saved.base_url);
-      expect(settings.vm.draft.apiHost).toBe(
+      expect(settings.vm.selected?.base_url).toBe(saved.base_url);
+      expect(settings.vm.draft?.apiHost).toBe(
         oldResponseFirst ? saved.base_url : 'https://unsaved.example',
       );
     },
