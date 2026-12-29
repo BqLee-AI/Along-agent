@@ -1,6 +1,6 @@
 import type { EntitlementsViewSchema, PlanCode, UsageSummary } from '@along/contracts';
 import type { z } from 'zod';
-import { readEnvelope } from '@/shared/http/client';
+import { ApiReadError, readEnvelope } from '@/shared/http/client';
 import { api, writeOptions, type ApiClient, type EdenData } from '@/shared/http/eden';
 import { safeHttpsUrl } from '@/shared/http/safe-url';
 import { MeSchema } from '@/shared/session/identity';
@@ -46,8 +46,25 @@ export function resolveSubscriptionActions(
   return { checkout, portal: portal_available };
 }
 
-export async function readEntitlements(signal: AbortSignal): Promise<Entitlements> {
-  return readEnvelope(await api.api.v1.me.entitlements.get({ fetch: { signal } }));
+export class EntitlementsSessionChanged extends Error {}
+
+export async function readEntitlements(
+  ownerId: string | null | undefined,
+  signal: AbortSignal,
+): Promise<Entitlements> {
+  if (ownerId === null) throw new EntitlementsSessionChanged();
+  try {
+    const data = await readEnvelope(await api.api.v1.me.entitlements.get({ fetch: { signal } }));
+    // Check the uncached identity after the read, before this response can reach the page's cache.
+    // These are separate HTTP requests: /me is not an atomic assertion of the response's owner.
+    if (ownerId && (await readBillingIdentity(signal)).user.id !== ownerId)
+      throw new EntitlementsSessionChanged();
+    return data;
+  } catch (error) {
+    if (error instanceof ApiReadError && error.status === 401)
+      throw new EntitlementsSessionChanged();
+    throw error;
+  }
 }
 
 export async function readSubscription(signal: AbortSignal): Promise<Subscription> {

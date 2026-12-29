@@ -1,4 +1,4 @@
-import type { EntitlementsViewSchema, WorkspaceSummary } from '@along/contracts';
+import type { WorkspaceSummary } from '@along/contracts';
 import { z } from 'zod';
 import { ApiReadError, getEnvelope, sendEnvelope } from '@/shared/http/client';
 import { MeSchema } from '@/shared/session/identity';
@@ -31,7 +31,6 @@ export type UploadStage = 1 | 2 | 3;
 
 export interface CloudWorkspaces {
   usage: { committed_bytes: number; pending_bytes: number; object_count: number };
-  entitlements: z.infer<typeof EntitlementsViewSchema>;
   workspaces: WorkspaceSummary[];
   csrfToken: string | null;
 }
@@ -56,14 +55,13 @@ export function isCloudUnavailable(error: unknown): boolean {
 }
 
 export async function readCloudWorkspaces(signal?: AbortSignal): Promise<CloudWorkspaces> {
-  const [usage, entitlements, list, me] = await Promise.all([
+  const [usage, list, me] = await Promise.all([
     getEnvelope<CloudWorkspaces['usage']>(`${storagePath}/usage`, signal),
-    getEnvelope<CloudWorkspaces['entitlements']>('/api/v1/me/entitlements', signal),
     getEnvelope<{ items: WorkspaceSummary[] }>(workspacesPath, signal),
     getEnvelope('/api/v1/me', signal).then((d) => MeSchema.parse(d)),
   ]);
   const workspaces = list.items.filter((item) => item.source === 'cloud');
-  return { usage, entitlements, workspaces, csrfToken: me.csrf_token };
+  return { usage, workspaces, csrfToken: me.csrf_token };
 }
 
 export async function readCloudFiles(workspaceId: string, signal?: AbortSignal) {

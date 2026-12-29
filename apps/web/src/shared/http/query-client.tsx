@@ -14,7 +14,14 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from '@tanstack/react-query';
-import { useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useState, type ReactNode } from 'react';
+
+// Undefined means there is no route identity (standalone consumers); null means signed out.
+const OwnerContext = createContext<string | null | undefined>(undefined);
+
+export function useAppOwnerId() {
+  return useContext(OwnerContext);
+}
 
 export const queryKeys = {
   /** Strictly read-only capability flags from `/api/v1/me`. Never use for CSRF or owner checks. */
@@ -61,11 +68,16 @@ export function AppQueryProvider({
   client?: QueryClient;
   ownerId?: string | null;
 }) {
-  if (client) {
-    return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
-  }
-  // Key by ownerId so switching signed-in identity discards all cached read queries.
-  return <OwnedQueryProvider key={ownerId ?? 'anon'}>{children}</OwnedQueryProvider>;
+  return (
+    <OwnerContext.Provider value={ownerId}>
+      {client ? (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ) : (
+        // Key by ownerId so switching signed-in identity discards all cached read queries.
+        <OwnedQueryProvider key={ownerId ?? 'anon'}>{children}</OwnedQueryProvider>
+      )}
+    </OwnerContext.Provider>
+  );
 }
 
 /**

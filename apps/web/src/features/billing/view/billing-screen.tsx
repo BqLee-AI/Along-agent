@@ -116,9 +116,9 @@ function Plan({ billing }: { billing: BillingPlan }) {
   const { identity, actions } = billing;
   const entitlements = billing.entitlements.data;
   const subscription = billing.subscription.data;
-  const plan = entitlements?.planCode ?? subscription?.plan_code;
+  const plan = entitlements?.planCode;
   const status = subscription?.billing_status ?? entitlements?.billingStatus;
-  const selfHosted = plan === 'self_hosted_unlimited' || subscription?.billing_enabled === false;
+  const selfHosted = plan === 'self_hosted_unlimited';
 
   const summaryText = selfHosted
     ? '当前为自托管部署，不限制套餐额度。模型调用继续使用你自己的密钥。'
@@ -139,7 +139,7 @@ function Plan({ billing }: { billing: BillingPlan }) {
               <h2 className="text-lg font-semibold tracking-tight text-foreground">
                 {plan
                   ? planNames[plan]
-                  : billing.subscription.loading || billing.entitlements.loading
+                  : !billing.entitlements.failed && billing.entitlements.loading
                     ? '正在读取套餐…'
                     : '套餐暂不可用'}
               </h2>
@@ -379,6 +379,7 @@ export function BillingScreen() {
             type="button"
             aria-label="刷新套餐与用量"
             title="刷新"
+            disabled={billing.sessionChanged}
             onClick={billing.refresh}
             className="along-control inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-separator bg-surface text-muted-foreground hover:border-brand/40 hover:text-foreground"
           >
@@ -389,24 +390,30 @@ export function BillingScreen() {
           </button>
         }
       />
-      <Plan billing={billing} />
-      {entitlements.data ? (
-        <Quotas {...entitlements.data} />
-      ) : entitlements.failed ? (
-        <ErrorNotice message="暂时无法读取资源额度，请刷新重试。" />
+      {billing.sessionChanged ? (
+        <ErrorNotice message="登录会话已更改，请刷新页面后查看套餐与用量。" />
       ) : (
-        <p role="status" className="type-body-sm text-muted-foreground">
-          正在读取资源额度…
-        </p>
-      )}
-      {usage.data ? (
-        <Telemetry summary={usage.data} />
-      ) : usage.failed ? (
-        <ErrorNotice message="暂时无法读取自带模型用量，请刷新重试。" />
-      ) : (
-        <p role="status" className="type-body-sm text-muted-foreground">
-          正在读取自带模型用量…
-        </p>
+        <>
+          <Plan billing={billing} />
+          {entitlements.data ? (
+            <Quotas {...entitlements.data} />
+          ) : entitlements.failed ? (
+            <ErrorNotice message="暂时无法读取资源额度，请刷新重试。" />
+          ) : (
+            <p role="status" className="type-body-sm text-muted-foreground">
+              正在读取资源额度…
+            </p>
+          )}
+          {usage.data ? (
+            <Telemetry summary={usage.data} />
+          ) : usage.failed ? (
+            <ErrorNotice message="暂时无法读取自带模型用量，请刷新重试。" />
+          ) : (
+            <p role="status" className="type-body-sm text-muted-foreground">
+              正在读取自带模型用量…
+            </p>
+          )}
+        </>
       )}
     </div>
   );

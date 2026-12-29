@@ -19,6 +19,7 @@ import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
+import type { Entitlements } from '@/features/billing/model/billing';
 import { formatBytes, quotaPercent } from '@/shared/format/bytes';
 import { EmptyState, ErrorNotice } from '@/shared/ui/page';
 import Link from '@/shell/view/workspace-link';
@@ -31,18 +32,19 @@ import { useCloudWorkspaces } from '../viewmodel/use-cloud-workspaces';
 import { CloudFilePreview } from './cloud-file-preview';
 
 function StorageHeader({
-  snapshot,
+  usage,
+  entitlements,
   spinning,
   disabled,
   onRefresh,
 }: {
-  snapshot: CloudWorkspaces;
+  usage: CloudWorkspaces['usage'];
+  entitlements: Entitlements | null;
   spinning: boolean;
   disabled: boolean;
   onRefresh: () => void;
 }) {
-  const { usage, entitlements } = snapshot;
-  const { maxStorageBytes, maxCloudWorkspaces } = entitlements.limits;
+  const maxStorageBytes = entitlements?.limits.maxStorageBytes;
   const total = usage.committed_bytes + usage.pending_bytes;
   const denominator = maxStorageBytes ?? total;
   const committed = total ? quotaPercent(usage.committed_bytes, denominator) : 0;
@@ -66,13 +68,17 @@ function StorageHeader({
               <span className="text-sm font-semibold text-foreground tabular-nums">
                 已用 {formatBytes(usage.committed_bytes)}
               </span>
-              <span className="text-xs text-muted-foreground tabular-nums">
-                / {formatBytes(maxStorageBytes)}
-              </span>
+              {maxStorageBytes !== undefined && (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  / {formatBytes(maxStorageBytes)}
+                </span>
+              )}
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-              {usage.object_count} 个对象 · 活跃工作区 {entitlements.usage.cloudWorkspacesCount} /{' '}
-              {maxCloudWorkspaces ?? '不限'}
+              {usage.object_count} 个对象
+              {entitlements
+                ? ` · 活跃工作区 ${entitlements.usage.cloudWorkspacesCount} / ${entitlements.limits.maxCloudWorkspaces ?? '不限'}`
+                : ' · 工作区和存储额度暂不可用'}
               {usage.pending_bytes > 0 ? ` · 待入账预留 ${formatBytes(usage.pending_bytes)}` : ''}
             </p>
             <p className="mt-0.5 text-xs text-muted-foreground">
@@ -103,13 +109,15 @@ function StorageHeader({
           </button>
         </div>
       </div>
-      <div
-        className="mt-3.5 flex h-1.5 overflow-hidden rounded-full bg-surface/85"
-        aria-hidden="true"
-      >
-        <span className="along-bar-fill bg-brand" style={{ width: `${committed}%` }} />
-        <span className="along-bar-fill bg-brand/40" style={{ width: `${reserved}%` }} />
-      </div>
+      {entitlements && (
+        <div
+          className="mt-3.5 flex h-1.5 overflow-hidden rounded-full bg-surface/85"
+          aria-hidden="true"
+        >
+          <span className="along-bar-fill bg-brand" style={{ width: `${committed}%` }} />
+          <span className="along-bar-fill bg-brand/40" style={{ width: `${reserved}%` }} />
+        </div>
+      )}
     </div>
   );
 }
@@ -149,6 +157,10 @@ export function CloudWorkspacesPanel() {
   const [preview, setPreview] = useState<CloudFile | null>(null);
   const showCreateForm = ws.creating || ws.snapshot?.workspaces.length === 0;
 
+  if (ws.sessionChanged) {
+    return <ErrorNotice message="登录会话已更改，请刷新页面后查看云端资料。" />;
+  }
+
   return (
     <section
       aria-label={ws.snapshot ? undefined : '云端工作区'}
@@ -158,7 +170,8 @@ export function CloudWorkspacesPanel() {
       {ws.snapshot ? (
         <>
           <StorageHeader
-            snapshot={ws.snapshot}
+            usage={ws.snapshot.usage}
+            entitlements={ws.entitlements}
             spinning={ws.status === 'refreshing'}
             disabled={ws.locked}
             onRefresh={ws.reload}

@@ -142,8 +142,9 @@ export async function requireOwnerCsrf(
   signal: AbortSignal | undefined,
   onSessionChanged: (message: string) => Error,
   mismatchMessage = 'Along 登录账号已切换，请刷新页面后重新操作。',
+  client: ApiClient = api,
 ): Promise<string> {
-  const result = await api.api.v1.me.get({ fetch: { signal } });
+  const result = await client.api.v1.me.get({ fetch: { signal } });
   if (result.response.status === 401) throw onSessionChanged('请先登录 Along。');
   const { user, csrf_token } = MeSchema.parse(await readEnvelope(result));
   if (!csrf_token) throw onSessionChanged('请先登录 Along。');

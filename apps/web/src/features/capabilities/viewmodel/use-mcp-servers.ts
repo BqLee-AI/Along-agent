@@ -1,14 +1,15 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { McpServerAuthKind, McpServerView } from '@along/contracts';
-import { readEntitlements } from '@/features/billing/model/billing';
-import { queryKeys, useAppQuery } from '@/shared/http/query-client';
+import { useEntitlements } from '@/features/billing/viewmodel/use-entitlements';
+import { useAppOwnerId } from '@/shared/http/query-client';
 import { useAsyncAction } from '@/shared/http/use-action';
 import { useHistoryPage } from '@/shared/http/use-page';
 import {
   actOnMcpServer,
   currentMcpSnapshot,
+  McpDraftSessionChanged,
   mcpErrorMessage,
   readMcpServer,
   readMcpServers,
@@ -37,13 +38,27 @@ const BLANK_DRAFT: McpServerDraft = {
 
 export function useMcpServers() {
   const list = useHistoryPage('mcp-servers', readMcpServers);
-  const { data: entitlements = null } = useAppQuery({
-    queryKey: queryKeys.entitlements,
-    queryFn: ({ signal }) => readEntitlements(signal),
-    staleTime: 60_000,
-  });
+  const {
+    data: entitlements,
+    failed: quotaFailed,
+    sessionChanged: quotaSessionChanged,
+    recheck,
+    refresh,
+  } = useEntitlements();
+  const ownerId = useAppOwnerId();
+  const [createOwnerId, setCreateOwnerId] = useState<string | null>(null);
+  const [writeSessionChanged, setWriteSessionChanged] = useState(false);
+  const sessionChanged = writeSessionChanged || quotaSessionChanged;
 
-  const action = useAsyncAction({ formatError: mcpErrorMessage });
+  const action = useAsyncAction({
+    formatError: mcpErrorMessage,
+    onError(error) {
+      if (!(error instanceof McpDraftSessionChanged)) return;
+      setDialogOpen(false);
+      resetEditor(false);
+      setWriteSessionChanged(true);
+    },
+  });
   const [base, setBase] = useState<McpServerView | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>('tools');
@@ -57,19 +72,33 @@ export function useMcpServers() {
   const quota = entitlements?.limits.maxMcpServers;
   const activeCount = list.state.items.filter((item) => item.status === 'active').length;
   const atLimit = typeof quota === 'number' && activeCount >= quota;
+  const canEnable = quota !== undefined && !atLimit;
+  const canOpenCreate = Boolean(ownerId && !sessionChanged && canEnable);
   const tools = base?.latest_snapshot?.tools ?? [];
   const snapshotCurrent = base ? Boolean(currentMcpSnapshot(base)) : false;
   const selectableCount = tools.filter((t) => t.selectable && snapshotCurrent).length;
 
-  const resetEditor = () => {
-    setCredential('');
-    setCredentialAction('keep');
-    setConfirmDelete(false);
-    action.clearStatus();
-    setBase(null);
-    setDraft(BLANK_DRAFT);
-    setDetailTab('tools');
-  };
+  const { abort, clearStatus } = action;
+  const resetEditor = useCallback(
+    (clear = true) => {
+      setCredential('');
+      setCreateOwnerId(null);
+      setCredentialAction('keep');
+      setConfirmDelete(false);
+      if (clear) clearStatus();
+      setBase(null);
+      setDraft(BLANK_DRAFT);
+      setDetailTab('tools');
+    },
+    [clearStatus],
+  );
+
+  useEffect(() => {
+    if (!quotaSessionChanged) return;
+    abort();
+    setDialogOpen(false);
+    resetEditor();
+  }, [abort, quotaSessionChanged, resetEditor]);
 
   const applyServer = (server: McpServerView, preserveDraft: boolean) => {
     setBase(server);
@@ -87,6 +116,7 @@ export function useMcpServers() {
   };
 
   const openDetail = (server: McpServerView, preserveDraft = false) => {
+    if (sessionChanged) return;
     if (!preserveDraft) {
       applyServer(server, false);
       setDetailTab('tools');
@@ -98,8 +128,14 @@ export function useMcpServers() {
     });
   };
 
+  const refreshUsage = () => {
+    void refresh().catch(() => {
+      // The shared query retains its read error; the server write succeeded.
+    });
+  };
+
   const toggleServerStatus = (server: McpServerView, nextActive: boolean) => {
-    if (action.busy || rowBusyId) return;
+    if (sessionChanged || action.busy || rowBusyId || (nextActive && !canEnable)) return;
     setRowBusyId(server.id);
     void action.run(async (signal) => {
       try {
@@ -110,6 +146,7 @@ export function useMcpServers() {
           nextActive ? `已启用「${server.display_name}」。` : `已停用「${server.display_name}」。`,
         );
         void list.read(true);
+        refreshUsage();
       } finally {
         setRowBusyId(null);
       }
@@ -117,7 +154,9 @@ export function useMcpServers() {
   };
 
   const submitDraft = () => {
-    if (action.conflict || action.busy) return;
+    const target = base ?? createOwnerId;
+    if (sessionChanged || action.conflict || action.busy || !target) return;
+    if (typeof target === 'string' && !canOpenCreate) return;
     void action.run(async (signal) => {
       const common = {
         display_name: draft.display_name,
@@ -125,34 +164,39 @@ export function useMcpServers() {
         auth_kind: draft.auth_kind,
         auth_header_name: draft.auth_kind === 'header' ? draft.auth_header_name : null,
       };
-      const isCreate = !base;
-      const server = base
-        ? await updateMcpServer(
-            base.id,
+      const isCreate = typeof target === 'string';
+      const server = isCreate
+        ? await registerMcpServer(
+            { ...common, slug: draft.slug, ...(draft.auth_kind !== 'none' ? { credential } : {}) },
+            target,
+            signal,
+          )
+        : await updateMcpServer(
+            target.id,
             {
               ...common,
-              expected_revision: base.revision,
+              expected_revision: target.revision,
               credential:
                 credentialAction === 'replace'
                   ? { action: 'replace', value: credential }
                   : { action: credentialAction },
             },
             signal,
-          )
-        : await registerMcpServer(
-            { ...common, slug: draft.slug, ...(draft.auth_kind !== 'none' ? { credential } : {}) },
-            signal,
           );
       if (signal.aborted) return;
       applyServer(server, false);
-      if (isCreate) setDetailTab('tools');
+      if (isCreate) {
+        setCreateOwnerId(null);
+        setDetailTab('tools');
+        refreshUsage();
+      }
       action.setNotice(isCreate ? '服务已添加，现在可以同步工具目录。' : '配置已保存。');
       void list.read(true);
     });
   };
 
   const runServerAction = (kind: 'sync' | 'enable' | 'disable' | 'delete') => {
-    if (!base || action.conflict) return;
+    if (sessionChanged || !base || action.conflict || (kind === 'enable' && !canEnable)) return;
     const name = base.display_name;
     void action.run(async (signal) => {
       const server = await actOnMcpServer(base, kind, signal);
@@ -173,6 +217,7 @@ export function useMcpServers() {
       }
       setConfirmDelete(false);
       void list.read(true);
+      if (kind !== 'sync') refreshUsage();
     });
   };
 
@@ -181,6 +226,8 @@ export function useMcpServers() {
     quota,
     activeCount,
     atLimit,
+    quotaFailed,
+    canEnable,
     base,
     tools,
     snapshotCurrent,
@@ -193,9 +240,11 @@ export function useMcpServers() {
     credential,
     setCredential,
     busy: action.busy,
+    sessionChanged,
+    canOpenCreate,
     rowBusyId,
     conflict: action.conflict,
-    error: action.error,
+    error: quotaSessionChanged ? '登录会话已更改，请刷新页面后管理 MCP 服务。' : action.error,
     notice: action.notice,
     confirmDelete,
     setConfirmDelete,
@@ -209,7 +258,9 @@ export function useMcpServers() {
       resetEditor();
     },
     openCreateDialog: () => {
+      if (!ownerId || !canOpenCreate) return;
       resetEditor();
+      setCreateOwnerId(ownerId);
       setDetailTab('config');
       setDialogOpen(true);
     },
@@ -224,6 +275,10 @@ export function useMcpServers() {
       setCredentialAction(next as CredentialAction);
       setCredential('');
     },
-    refreshList: () => void list.read(true),
+    refreshList: () => {
+      if (sessionChanged) return;
+      void list.read(true);
+      recheck();
+    },
   };
 }

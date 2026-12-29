@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'bun:test';
-import { act, createElement } from 'react';
+import { act, createElement, type ReactElement } from 'react';
 import { PLAN_CATALOG, type WorkspaceSummary } from '@along/contracts';
+import { focusManager } from '@tanstack/react-query';
+import { useEntitlements } from '../src/features/billing/viewmodel/use-entitlements';
 import {
   MAX_WORKSPACE_FILE_BYTES,
   deleteCloudFile,
@@ -115,12 +117,12 @@ function cloudApi(
   return { calls, state, fetch };
 }
 
-const mountPanel = async (dom: TestDomHarness) =>
-  dom.mount(
-    createElement(
-      (await import('../src/features/materials/view/cloud-workspaces-panel')).CloudWorkspacesPanel,
-    ),
-  );
+async function mountPanel(dom: TestDomHarness, sibling?: ReactElement) {
+  // The dialog primitives detect the DOM on import; load them after withTestDom installs it.
+  const { CloudWorkspacesPanel } =
+    await import('../src/features/materials/view/cloud-workspaces-panel');
+  return dom.mount(createElement('div', null, sibling, createElement(CloudWorkspacesPanel)));
+}
 async function choose(container: HTMLElement, target: File = file) {
   const input = container.querySelector<HTMLInputElement>('#cloud-upload-file')!;
   Object.defineProperty(input, 'files', { configurable: true, value: [target] });
@@ -249,6 +251,62 @@ describe('bounded SHA-256 and cloud workspace reads', () => {
       expect(container.querySelector('[role=alert] a')?.getAttribute('href')).toBe('/billing');
     });
   });
+});
+
+it('shares the entitlement read and reconciles workspace count after archive despite an in-flight read', async () => {
+  const beforeArchive = Promise.withResolvers<Response>();
+  let entitlementReads = 0;
+  let entitlementFailed = false;
+  const api = cloudApi((url) => {
+    if (url === '/api/v1/me/entitlements') {
+      if (++entitlementReads === 2) return beforeArchive.promise;
+      if (entitlementFailed) return errorEnvelope(503, 'NOT_READY');
+    }
+  });
+  function SharedCount() {
+    const { data } = useEntitlements();
+    return createElement('output', null, data?.usage.cloudWorkspacesCount);
+  }
+  await withTestDom(api, async ({ dom }) => {
+    Object.defineProperty(document, 'visibilityState', { value: 'visible' });
+    const { container } = await mountPanel(dom, createElement(SharedCount));
+    const sharedCount = () => container.querySelector('output')?.textContent;
+    expect(entitlementReads).toBe(1);
+    expect(sharedCount()).toBe('1');
+    expect(container.textContent).toContain('活跃工作区 1 / 1');
+
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    expect(entitlementReads).toBe(2);
+    await clickButtonByText(container, '归档');
+    await clickButtonByText(document.body, '确认归档');
+    expect(entitlementReads).toBe(3);
+    expect(container.textContent).toContain('活跃工作区 0 / 1');
+    expect(sharedCount()).toBe('0');
+
+    await act(
+      async () =>
+        void beforeArchive.resolve(
+          okEnvelope({
+            limits: PLAN_CATALOG.free,
+            usage: { cloudWorkspacesCount: 1 },
+          }),
+        ),
+    );
+    expect(container.textContent).toContain('活跃工作区 0 / 1');
+    expect(sharedCount()).toBe('0');
+
+    entitlementFailed = true;
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    expect(container.textContent).toContain('工作区和存储额度暂不可用');
+    expect(container.textContent).not.toContain('活跃工作区 0 / 1');
+    expect(sharedCount()).toBe('');
+  }).finally(() => focusManager.setFocused(undefined));
 });
 
 describe('signed cloud transfers, abort, and orphan cleanup', () => {

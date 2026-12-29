@@ -1,12 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiReadError } from '@/shared/http/client';
-import { queryKeys, useAppQuery } from '@/shared/http/query-client';
+import { queryKeys, useAppQuery, useAppQueryClient } from '@/shared/http/query-client';
 import type { Me } from '@/shared/session/identity';
 import {
   readBillingIdentity,
-  readEntitlements,
   readSubscription,
   readUsage,
   resolveSubscriptionActions,
@@ -15,6 +14,7 @@ import {
   type Entitlements,
   type Subscription,
 } from '../model/billing';
+import { useEntitlements } from './use-entitlements';
 
 interface BillingRead<T> {
   data: T | null;
@@ -26,74 +26,81 @@ export interface BillingPlan {
   subscription: BillingRead<Subscription>;
   identity: BillingRead<Me>;
   entitlements: BillingRead<Entitlements>;
+  sessionChanged: boolean;
   actions: { checkout: boolean; portal: boolean } | null;
 }
 
 function useBillingQuery<T>(
   queryKey: readonly unknown[],
   load: (signal: AbortSignal) => Promise<T>,
+  recheckOnFocus = false,
 ) {
   const query = useAppQuery({
     queryKey,
     queryFn: ({ signal }) => load(signal),
+    refetchOnWindowFocus: recheckOnFocus ? 'always' : false,
   });
-  const isFetchingRef = useRef(query.isFetching);
-  isFetchingRef.current = query.isFetching;
+  return { ...billingRead(query), refresh: query.refetch };
+}
 
-  const refresh = useCallback(
-    async (background = false) => {
-      // A slow read must not starve other panels or be restarted by every poll.
-      if (background && isFetchingRef.current) return;
-      await query.refetch();
-    },
-    [query.refetch],
-  );
-
+function billingRead<T>(query: {
+  data: T | undefined;
+  isError: boolean;
+  isPending: boolean;
+  isFetching: boolean;
+}): BillingRead<T> {
   return {
     data: query.isError ? null : (query.data ?? null),
     loading: query.isPending || query.isFetching,
     failed: query.isError,
-    refresh,
   };
 }
 
 export function useBilling() {
-  const subscription = useBillingQuery(queryKeys.subscription, readSubscription);
+  const entitlements = useEntitlements();
+  const { recheck, sessionChanged } = entitlements;
+  const subscription = useBillingQuery(queryKeys.subscription, readSubscription, !sessionChanged);
   const identity = useBillingQuery(queryKeys.billingIdentity, readBillingIdentity);
-  const entitlements = useBillingQuery(queryKeys.entitlements, readEntitlements);
   const usage = useBillingQuery(queryKeys.billingUsage, readUsage);
   const refreshSubscription = subscription.refresh;
-  const refreshEntitlements = entitlements.refresh;
 
   useEffect(() => {
-    // The subscription record and effective rights both change on renewal or
-    // downgrade. Inference history is independent and only refreshed on demand.
-    function poll() {
+    if (sessionChanged) return;
+    let timer: number | undefined;
+    function schedulePoll() {
+      window.clearInterval(timer);
       if (document.visibilityState !== 'visible') return;
-      void refreshSubscription(true);
-      void refreshEntitlements(true);
+      // Focus already rechecks both queries; space the next billing-only poll from that.
+      timer = window.setInterval(() => {
+        void refreshSubscription({ cancelRefetch: false });
+        recheck();
+      }, 30_000);
     }
-    const timer = window.setInterval(poll, 30_000);
-    document.addEventListener('visibilitychange', poll);
+    schedulePoll();
+    document.addEventListener('visibilitychange', schedulePoll);
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', poll);
+      document.removeEventListener('visibilitychange', schedulePoll);
     };
-  }, [refreshSubscription, refreshEntitlements]);
+  }, [refreshSubscription, recheck, sessionChanged]);
 
   function refresh() {
+    if (sessionChanged) return;
     void subscription.refresh();
     void identity.refresh();
-    void entitlements.refresh();
+    recheck();
     void usage.refresh();
   }
 
   const actions =
-    subscription.data && resolveSubscriptionActions(subscription.data, entitlements.data);
-  return { subscription, identity, entitlements, usage, actions, refresh };
+    !sessionChanged && subscription.data
+      ? resolveSubscriptionActions(subscription.data, entitlements.data)
+      : null;
+  return { subscription, identity, entitlements, usage, actions, refresh, sessionChanged };
 }
 
 export function useSubscriptionAction(csrf: string) {
+  const client = useAppQueryClient();
   const [interval, setInterval] = useState<'monthly' | 'yearly'>('monthly');
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
@@ -114,6 +121,8 @@ export function useSubscriptionAction(csrf: string) {
         window.location.assign(result.url);
         return;
       }
+      void client.invalidateQueries({ queryKey: queryKeys.subscription });
+      void client.invalidateQueries({ queryKey: queryKeys.entitlements });
       setConflict(false);
       setMessage(
         result.canceled
