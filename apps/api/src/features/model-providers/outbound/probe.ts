@@ -1,15 +1,10 @@
 import type { Pool } from 'pg';
 import { type ProviderConnectionTest, type ProviderTest } from '@along/contracts';
-import {
-  HarnessModelStepSchema,
-  type HarnessModelInput,
-  type HarnessModelReply,
-  type HarnessTool,
+import type {
+  HarnessModelInput,
+  HarnessModelReply,
+  HarnessTool,
 } from '../../../platform/harness-contracts';
-import { decryptCredential, credentialKey } from '../configuration/crypto.js';
-import { ownedProvider } from '../configuration/service.js';
-import { externalFailure } from './errors.js';
-import { outboundJson, OutboundError } from './outbound.js';
 import { withOwnerTransaction } from '../../../db/transaction.js';
 import {
   ApplicationError,
@@ -17,14 +12,16 @@ import {
   stateConflict,
   validationError,
 } from '../../../platform/errors.js';
+import { decryptCredential, credentialKey } from '../configuration/crypto.js';
+import { ownedProvider } from '../configuration/service.js';
 import type { ModelStepTransport, ModelTransportFactory } from '../inference/model-contract.js';
 import { lockOwner } from '../run-binding.js';
-type ProbeResult = {
-  text_stream: ProbeStatus;
-  tool_round_trip: ProbeStatus;
-  usage: ProbeStatus;
-};
+import { externalFailure } from './errors.js';
+import { outboundJson, OutboundError } from './outbound.js';
+
 type ProbeStatus = { status: 'passed' | 'failed' | 'not_tested'; latency_ms: number | null };
+type ProbeResult = { text_stream: ProbeStatus; tool_round_trip: ProbeStatus; usage: ProbeStatus };
+
 const untested = (): ProbeStatus => ({ status: 'not_tested', latency_ms: null });
 const probeTool: HarnessTool = {
   name: 'probe_echo',
@@ -104,72 +101,46 @@ export async function testProvider(
   const probeSignal = signal
     ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
     : AbortSignal.timeout(30_000);
-  const abortable = async <T>(promise: Promise<T>): Promise<T> => {
-    if (probeSignal.aborted) {
-      void promise.catch(() => undefined);
-      throw probeSignal.reason;
-    }
-    let onAbort: () => void = () => {};
-    const aborted = new Promise<never>((_, reject) => {
-      onAbort = () => reject(probeSignal.reason);
-      probeSignal.addEventListener('abort', onAbort, { once: true });
-    });
-    try {
-      return await Promise.race([promise, aborted]);
-    } finally {
-      probeSignal.removeEventListener('abort', onAbort);
-    }
-  };
+
   let model: ModelStepTransport;
   try {
-    if (probeSignal.aborted) throw probeSignal.reason;
-    model = (
-      await abortable(factory({ base_url: baseUrl, api_key: key, model_id: input.model_id }))
-    ).model;
+    probeSignal.throwIfAborted();
+    model = (await factory({ base_url: baseUrl, api_key: key, model_id: input.model_id })).model;
   } catch (error) {
     if (probeSignal.aborted)
       throw new ApplicationError(504, 'MODEL_PROVIDER_TIMEOUT', 'model provider request failed');
     if (error instanceof OutboundError) externalFailure(error);
     throw new ApplicationError(502, 'MODEL_PROVIDER_CONNECTION', 'model provider request failed');
   }
+
   const start = performance.now();
   const measured = (status: 'passed' | 'failed', since: number): ProbeStatus => ({
     status,
     latency_ms: Math.max(0, Math.round(performance.now() - since)),
   });
+
   const run = async (messages: HarnessModelInput['messages'], tools: readonly HarnessTool[]) => {
     let reply: HarnessModelReply | undefined;
     let delta = false;
-    const request: HarnessModelInput & { type: 'model' } = {
-      type: 'model',
-      messages,
-      remaining_tokens: 512,
-      max_output_tokens: 128,
-    };
     let size = 0;
-    const stream = model(request, tools, probeSignal);
-    try {
-      while (true) {
-        if (probeSignal.aborted) throw probeSignal.reason;
-        const step = await abortable(stream.next());
-        if (step.done) break;
-        const raw = step.value;
-        size += Buffer.byteLength(JSON.stringify(raw), 'utf8');
-        if (size > 1024 * 1024) throw new OutboundError('incompatible');
-        const parsed = HarnessModelStepSchema.safeParse(raw);
-        if (!parsed.success || reply || parsed.data.type === 'failed')
-          throw new OutboundError('incompatible');
-        if (parsed.data.type === 'delta') delta = true;
-        else reply = parsed.data.reply;
-      }
-    } finally {
-      void stream.return(undefined).catch(() => undefined);
+    for await (const step of model(
+      { type: 'model', messages, remaining_tokens: 512, max_output_tokens: 128 },
+      tools,
+      probeSignal,
+    )) {
+      probeSignal.throwIfAborted();
+      size += Buffer.byteLength(JSON.stringify(step), 'utf8');
+      if (size > 1024 * 1024 || reply || step.type === 'failed')
+        throw new OutboundError('incompatible');
+      if (step.type === 'delta') delta = true;
+      else reply = step.reply;
     }
     if (!reply) throw new OutboundError('incompatible');
     if (reply.usage !== null && result.usage.status !== 'passed')
       result.usage = measured('passed', start);
     return { reply, delta };
   };
+
   try {
     const text = await run([{ role: 'user', content: 'Reply with a short greeting.' }], []);
     result.text_stream = measured(text.delta ? 'passed' : 'failed', start);
@@ -181,6 +152,7 @@ export async function testProvider(
       'model provider request failed',
     );
   }
+
   const toolStart = performance.now();
   try {
     const initial = await run(

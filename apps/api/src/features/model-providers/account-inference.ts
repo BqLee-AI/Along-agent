@@ -19,8 +19,8 @@ import {
   reportedModelUsage,
   upstreamModelStatuses,
   type ModelTransportFactory,
+  type ReportedModelUsage,
 } from './inference/model-contract.js';
-import type { ReportedModelUsage } from './inference/model-stream.js';
 import { createUserModelTransport } from './inference/model-transport.js';
 import { lockOwner, resolveSelection, type ResolvedSelection } from './run-binding.js';
 import { dispatchAccountModel } from './account-dispatch.js';

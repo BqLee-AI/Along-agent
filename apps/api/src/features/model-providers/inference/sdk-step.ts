@@ -1,29 +1,18 @@
+import type { LanguageModelV2Usage } from '@ai-sdk/provider';
 import {
   HARNESS_MAX_FRAME_BYTES,
   HARNESS_MAX_MULTIMODAL_HTTP_BYTES,
   HarnessModelReplySchema,
 } from '../../../platform/harness-contracts';
+import { ApplicationError } from '../../../platform/errors.js';
+import { OutboundError, type AuthorizeDispatch } from '../outbound/outbound.js';
 import {
   reportedModelUsage,
   upstreamModelStatuses,
   type ModelStepTransport,
+  type ReportedModelUsage,
 } from './model-contract.js';
-import {
-  serializeSdkRequestWithMeta,
-  createSdkModel,
-  sdkCallOptions,
-  type SdkFetch,
-} from './sdk-context.js';
-import { ApplicationError } from '../../../platform/errors.js';
-import { OutboundError, type AuthorizeDispatch } from '../outbound/outbound.js';
-import {
-  ModelProtocolError,
-  contextLimit,
-  harnessUsage,
-  modelProtocolError,
-  normalizeResponse,
-  type UsageState,
-} from './model-stream.js';
+import { createSdkModel, sdkCallOptionsWithMeta, type SdkFetch } from './sdk-context.js';
 
 export const DEFAULT_STEP_IDLE_TIMEOUT_MS = 60_000;
 
@@ -50,6 +39,28 @@ class ModelUnavailableError extends ApplicationError {
   }
 }
 
+class ModelProtocolError extends ApplicationError {
+  constructor(readonly reason: string) {
+    super(502, 'HARNESS_PROTOCOL_ERROR', 'invalid model response');
+  }
+}
+
+const contextLimit = () =>
+  new ApplicationError(400009, 'HARNESS_CONTEXT_LIMIT', 'harness model context capacity exceeded');
+
+function extractUsage(u: LanguageModelV2Usage | undefined): ReportedModelUsage | null {
+  if (!u) return null;
+  const out: ReportedModelUsage = {};
+  if (Number.isSafeInteger(u.inputTokens) && u.inputTokens! >= 0) out.prompt_tokens = u.inputTokens;
+  if (Number.isSafeInteger(u.outputTokens) && u.outputTokens! >= 0)
+    out.completion_tokens = u.outputTokens;
+  if (Number.isSafeInteger(u.totalTokens) && u.totalTokens! >= 0) out.total_tokens = u.totalTokens;
+  return Object.keys(out).length ? out : null;
+}
+
+const harnessUsage = (usage: ReportedModelUsage | null) =>
+  usage?.total_tokens != null ? { total_tokens: usage.total_tokens } : null;
+
 function outboundFailure(error: unknown): ModelUnavailableError | undefined {
   if (
     error instanceof OutboundError &&
@@ -68,8 +79,7 @@ function outboundFailure(error: unknown): ModelUnavailableError | undefined {
   return undefined;
 }
 
-// Only structured provider codes count as a capacity rejection. Diagnostic prose
-// and arbitrary error bodies never enter either native frames or public output.
+// Only structured provider codes count as a capacity rejection.
 async function isWindowRejection(response: Response): Promise<boolean> {
   if (response.status !== 400 && response.status !== 413 && response.status !== 422) return false;
   const reader = response.body?.getReader();
@@ -102,26 +112,21 @@ export function createConfiguredSdkStep(
   network: SdkStepNetwork,
 ): ModelStepTransport {
   if (typeof network !== 'function') throw new TypeError('model network executor is required');
-  return createModelTransport(config, network);
-}
-
-/** Pull/ack transport: native alone chooses whether another model step is read. */
-function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): ModelStepTransport {
   const { baseUrl, model, apiKey, browserImages } = config;
   const diagnostic = config.diagnostic && { ...config.diagnostic };
+
   return async function* (request, tools, signal, authorizeDispatch) {
     if (request.remaining_tokens === 0)
       throw new ApplicationError(400008, 'BUDGET_EXCEEDED', 'harness token budget exhausted');
-    const { body, imageMeta } = await serializeSdkRequestWithMeta(
-      model,
-      request,
-      tools,
-      browserImages,
-    );
+
+    const { options, imageMeta } = sdkCallOptionsWithMeta(request, tools, browserImages);
     const httpLimit =
       imageMeta.imageCount > 0 ? HARNESS_MAX_MULTIMODAL_HTTP_BYTES : HARNESS_MAX_FRAME_BYTES;
-    if (Buffer.byteLength(body, 'utf8') > httpLimit) throw contextLimit();
-    const state: UsageState = { usage: null, sawContent: false, callOrder: [] };
+
+    let usage: ReportedModelUsage | null = null;
+    let failure: ApplicationError | undefined;
+    let finishReason: string | undefined;
+
     const idleTimeoutMs = config.idleTimeoutMs ?? DEFAULT_STEP_IDLE_TIMEOUT_MS;
     const transportAbort = new AbortController();
     const transportSignal = AbortSignal.any([signal, transportAbort.signal]);
@@ -138,15 +143,17 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
       idleTimer = setTimeout(() => {
         idleTimer = null;
         if (!signal.aborted && !transportAbort.signal.aborted) {
-          state.failure = new ModelUnavailableError('outbound_timeout');
+          failure = new ModelUnavailableError('outbound_timeout');
           transportAbort.abort();
         }
       }, idleTimeoutMs);
       idleTimer.unref?.();
     };
+
     const fetcher: SdkFetch = async (url, init) => {
       try {
-        if (init?.body !== body) throw modelProtocolError('request_body_mismatch');
+        if (typeof init?.body === 'string' && Buffer.byteLength(init.body, 'utf8') > httpLimit)
+          throw contextLimit();
         transportSignal.throwIfAborted();
         const response = await network(
           url,
@@ -162,27 +169,24 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
         }
         if (response.headers.get('content-type')?.split(';')[0]?.trim() !== 'text/event-stream') {
           await response.body?.cancel();
-          throw modelProtocolError('response_not_event_stream');
+          throw new ModelProtocolError('response_not_event_stream');
         }
-        return normalizeResponse(response, transportSignal, state);
+        return response;
       } catch (error) {
-        if (!state.failure) {
-          if (error instanceof ApplicationError) {
-            state.failure = error;
-          } else {
-            state.failure = outboundFailure(error) ?? new ModelUnavailableError('network_error');
-          }
+        if (!failure) {
+          failure =
+            error instanceof ApplicationError
+              ? error
+              : (outboundFailure(error) ?? new ModelUnavailableError('network_error'));
         }
         throw error;
       }
     };
+
     try {
       armIdleTimer();
       const sdk = createSdkModel(baseUrl, model, apiKey, fetcher, request.parallel_tool_calls);
-      const result = await sdk.doStream({
-        ...sdkCallOptions(request, tools, browserImages),
-        abortSignal: transportSignal,
-      });
+      const result = await sdk.doStream({ ...options, abortSignal: transportSignal });
       const content: string[] = [];
       const calls: Array<{
         id: string;
@@ -190,7 +194,7 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
         function: { name: string; arguments: string };
       }> = [];
       let hasContent = false;
-      let finish = false;
+      let finished = false;
       const reader = result.stream.getReader();
       try {
         while (true) {
@@ -200,7 +204,7 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
           if (next.done) break;
           const part = next.value;
           if (signal.aborted) throw signal.reason;
-          if (part.type === 'error') throw modelProtocolError('sdk_stream_error');
+          if (part.type === 'error') throw new ModelProtocolError('sdk_stream_error');
           if (part.type === 'text-delta') {
             hasContent = true;
             content.push(part.delta);
@@ -208,93 +212,89 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
               let end = Math.min(offset + 4000, part.delta.length);
               if (end < part.delta.length && /[\uD800-\uDBFF]/.test(part.delta[end - 1]!)) end--;
               const delta = part.delta.slice(offset, end);
-              if (!delta.isWellFormed()) throw modelProtocolError('sdk_invalid_unicode');
+              if (!delta.isWellFormed()) throw new ModelProtocolError('sdk_invalid_unicode');
               yield { type: 'delta', delta };
               offset = end;
             }
           }
-          if (part.type === 'tool-call')
+          if (part.type === 'tool-call') {
             calls.push({
               id: part.toolCallId,
               type: 'function',
               function: { name: part.toolName, arguments: part.input },
             });
-          if (part.type === 'finish') finish = true;
+          }
+          if (part.type === 'finish') {
+            finished = true;
+            finishReason = part.finishReason;
+            usage = extractUsage(part.usage);
+          }
         }
       } finally {
         clearIdleTimer();
-        // SDK transforms may be pulling the provider while native is paused.
-        // Abort first: cancelling a transform otherwise waits on that read.
         transportAbort.abort();
         await reader.cancel().catch(() => undefined);
         reader.releaseLock();
       }
-      if (!finish) throw modelProtocolError('sdk_finish_missing');
-      calls.sort((a, b) => state.callOrder.indexOf(a.id) - state.callOrder.indexOf(b.id));
+
+      if (!finished) throw new ModelProtocolError('sdk_finish_missing');
+      if (finishReason === 'length') throw contextLimit();
+      if (finishReason === 'content-filter' || finishReason === 'error')
+        throw new ModelProtocolError(`finish_${finishReason}`);
+      if (finishReason === 'tool-calls' && calls.length === 0)
+        throw new ModelProtocolError('tool_calls_missing');
+
       const parsed = HarnessModelReplySchema.safeParse({
-        message: {
-          content: hasContent || state.sawContent ? content.join('') : null,
-          tool_calls: calls,
-        },
-        usage: harnessUsage(state.usage),
+        message: { content: hasContent ? content.join('') : null, tool_calls: calls },
+        usage: harnessUsage(usage),
       });
-      if (!parsed.success) throw modelProtocolError('sdk_reply_invalid');
+      if (!parsed.success) throw new ModelProtocolError('sdk_reply_invalid');
       if (
         Buffer.byteLength(JSON.stringify({ type: 'complete', reply: parsed.data }), 'utf8') >
         HARNESS_MAX_FRAME_BYTES - 256
       )
-        throw modelProtocolError('sdk_reply_too_large');
+        throw new ModelProtocolError('sdk_reply_too_large');
+
       const complete = { type: 'complete' as const, reply: parsed.data };
-      if (state.usage) reportedModelUsage.set(complete, state.usage);
+      if (usage) reportedModelUsage.set(complete, usage);
       yield complete;
     } catch (error) {
       clearIdleTimer();
       if (signal.aborted) throw error;
       const typed =
-        state.failure ??
-        (error instanceof ApplicationError ? error : new ModelUnavailableError('sdk_error'));
-      const diagnosticFailure = outboundFailure(state.outboundError) ?? typed;
-      if (diagnosticFailure instanceof ModelProtocolError) {
-        console.warn(
-          JSON.stringify({
-            event: 'MODEL_PROTOCOL_REJECTED',
-            reason: diagnosticFailure.reason,
-            ...(diagnosticFailure.frame ? { frame: diagnosticFailure.frame } : {}),
-            ...(state.finishReason ? { finish_reason: state.finishReason } : {}),
-            ...(diagnostic
-              ? {
-                  run_id: diagnostic.runId,
-                  attempt_id: diagnostic.attemptId,
-                  operation: diagnostic.operation,
-                }
-              : {}),
-          }),
-        );
-      }
-      if (diagnosticFailure instanceof ModelUnavailableError) {
-        console.warn(
-          JSON.stringify({
-            event: 'MODEL_TRANSPORT_UNAVAILABLE',
-            reason: diagnosticFailure.reason,
-            ...(diagnosticFailure.status === undefined ? {} : { status: diagnosticFailure.status }),
-            ...(diagnostic
-              ? {
-                  run_id: diagnostic.runId,
-                  attempt_id: diagnostic.attemptId,
-                  operation: diagnostic.operation,
-                }
-              : {}),
-          }),
-        );
-      }
-      if (typed.errorCode === 'HARNESS_CONTEXT_LIMIT' && state.finishReason === 'length') {
+        failure ??
+        (error instanceof ApplicationError
+          ? error
+          : (outboundFailure(error) ??
+            outboundFailure((error as { cause?: unknown })?.cause) ??
+            new ModelUnavailableError('sdk_error')));
+      if (typed.errorCode === 'HARNESS_CONTEXT_LIMIT' && finishReason === 'length') {
         console.warn(
           JSON.stringify({
             event: 'MODEL_OUTPUT_LIMIT',
             max_output_tokens: request.max_output_tokens,
-            ...(state.usage?.total_tokens == null
-              ? {}
-              : { usage_tokens: state.usage.total_tokens }),
+            ...(usage?.total_tokens == null ? {} : { usage_tokens: usage.total_tokens }),
+            ...(diagnostic
+              ? {
+                  run_id: diagnostic.runId,
+                  attempt_id: diagnostic.attemptId,
+                  operation: diagnostic.operation,
+                }
+              : {}),
+          }),
+        );
+      } else if (typed instanceof ModelProtocolError || typed instanceof ModelUnavailableError) {
+        console.warn(
+          JSON.stringify({
+            event:
+              typed instanceof ModelProtocolError
+                ? 'MODEL_PROTOCOL_REJECTED'
+                : 'MODEL_TRANSPORT_UNAVAILABLE',
+            reason: typed.reason,
+            ...(typed instanceof ModelUnavailableError && typed.status !== undefined
+              ? { status: typed.status }
+              : {}),
+            ...(finishReason ? { finish_reason: finishReason } : {}),
             ...(diagnostic
               ? {
                   run_id: diagnostic.runId,
@@ -305,15 +305,15 @@ function createModelTransport(config: SdkStepConfig, network: SdkStepNetwork): M
           }),
         );
       }
-      const failure = {
+      const failed = {
         type: 'failed' as const,
         error: { code: typed.errorCode, message: typed.message },
-        usage: harnessUsage(state.usage),
+        usage: harnessUsage(usage),
       };
-      if (state.usage) reportedModelUsage.set(failure, state.usage);
+      if (usage) reportedModelUsage.set(failed, usage);
       if (typed instanceof ModelUnavailableError && typed.status !== undefined)
-        upstreamModelStatuses.set(failure, typed.status);
-      yield failure;
+        upstreamModelStatuses.set(failed, typed.status);
+      yield failed;
     }
   };
 }
