@@ -673,10 +673,7 @@ test(
     await act('click', { ref: show });
     await assert.rejects(act('click', { ref: show }), code(409, 'stale_element'));
     const { result: snap } = await act('observe', { screenshot: true });
-    assert.ok(
-      snap.screenshot && snap.screenshot_redacted === true,
-      `unexpected snapshot: ${JSON.stringify({ hasShot: Boolean(snap.screenshot), redacted: snap.screenshot_redacted, elements: snap.elements.length })}`,
-    );
+    assert.ok(snap.screenshot && snap.screenshot_redacted === true);
     const delivery = snap.elements.find(
       ({ role, name }) => role === 'combobox' && name.startsWith('Delivery'),
     );

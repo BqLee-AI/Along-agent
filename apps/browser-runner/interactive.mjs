@@ -405,7 +405,11 @@ function scanFrameDom({ version, mode, maxElements, textOffset, textLimit }) {
             if (['button', 'submit', 'reset', 'image'].includes(t)) role = 'button';
             else if (t === 'checkbox' || t === 'radio') role = t;
           }
-          if (!role && (node.hasAttribute('onclick') || Number(node.getAttribute('tabindex')) >= 0))
+          if (
+            !role &&
+            (node.hasAttribute('onclick') ||
+              (node.hasAttribute('tabindex') && Number(node.getAttribute('tabindex')) >= 0))
+          )
             role = 'button';
           if (roles.has(role)) {
             const rootDoc = node.getRootNode?.() ?? document;
