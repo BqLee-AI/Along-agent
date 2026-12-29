@@ -111,14 +111,20 @@ export function ownerSandboxLockKeys(ownerId: string): readonly [number, number]
   return [digest.readInt32BE(0), digest.readInt32BE(4)] as const;
 }
 
-function connectWithTimeout(
-  pool: Pool,
+function raceWithDeadline<T>(
+  promise: Promise<T>,
   timeoutMs: number,
   signal: AbortSignal,
-): Promise<PoolClient> {
-  return new Promise<PoolClient>((resolve, reject) => {
+  timeoutMessage: string,
+  callbacks?: { onLateResolve?: (value: T) => void; onTimeoutOrAbort?: () => void },
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const fail = (err: unknown) => {
+      callbacks?.onTimeoutOrAbort?.();
+      reject(err);
+    };
     if (signal.aborted) {
-      reject(signal.reason ?? stateConflict('sandbox slot wait cancelled'));
+      fail(signal.reason ?? stateConflict('sandbox slot wait cancelled'));
       return;
     }
     let settled = false;
@@ -126,26 +132,29 @@ function connectWithTimeout(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      reject(signal.reason ?? stateConflict('sandbox slot wait cancelled'));
+      fail(signal.reason ?? stateConflict('sandbox slot wait cancelled'));
     };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener('abort', onAbort);
-      reject(new ApplicationError(429, 'BUDGET', '沙箱并发槽排队超时，未消耗执行许可。'));
-    }, timeoutMs);
+    const timer = setTimeout(
+      () => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        fail(new ApplicationError(429, 'BUDGET', timeoutMessage));
+      },
+      Math.max(1, timeoutMs),
+    );
     timer.unref?.();
     signal.addEventListener('abort', onAbort, { once: true });
-    pool.connect().then(
-      (client) => {
+    promise.then(
+      (value) => {
         if (settled) {
-          client.release();
+          callbacks?.onLateResolve?.(value);
           return;
         }
         settled = true;
         clearTimeout(timer);
         signal.removeEventListener('abort', onAbort);
-        resolve(client);
+        resolve(value);
       },
       (error) => {
         if (settled) return;
@@ -177,57 +186,6 @@ function sleepInterruptible(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function queryWithDeadline<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  signal: AbortSignal,
-  onTimeoutOrAbort: () => void,
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    if (signal.aborted) {
-      onTimeoutOrAbort();
-      reject(signal.reason ?? stateConflict('sandbox slot wait cancelled'));
-      return;
-    }
-    let settled = false;
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      onTimeoutOrAbort();
-      reject(signal.reason ?? stateConflict('sandbox slot wait cancelled'));
-    };
-    const timer = setTimeout(
-      () => {
-        if (settled) return;
-        settled = true;
-        signal.removeEventListener('abort', onAbort);
-        onTimeoutOrAbort();
-        reject(new ApplicationError(429, 'BUDGET', '当前账号已有运行中的沙箱任务，请稍后重试。'));
-      },
-      Math.max(1, timeoutMs),
-    );
-    timer.unref?.();
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        signal.removeEventListener('abort', onAbort);
-        reject(error);
-      },
-    );
-  });
-}
-
 export async function acquireOwnerSandboxSlot(
   pool: Pool,
   ownerId: string,
@@ -241,7 +199,13 @@ export async function acquireOwnerSandboxSlot(
   if (remainingConnect <= 0) {
     throw new ApplicationError(429, 'BUDGET', '沙箱并发槽排队超时，未消耗执行许可。');
   }
-  const client = await connectWithTimeout(dedicated, remainingConnect, signal);
+  const client = await raceWithDeadline(
+    dedicated.connect(),
+    remainingConnect,
+    signal,
+    '沙箱并发槽排队超时，未消耗执行许可。',
+    { onLateResolve: (lateClient) => lateClient.release() },
+  );
   const lossController = new AbortController();
   let lost = false;
   let released = false;
@@ -297,16 +261,19 @@ export async function acquireOwnerSandboxSlot(
       if (remainingBeforeQuery <= 0) {
         throw new ApplicationError(429, 'BUDGET', '当前账号已有运行中的沙箱任务，请稍后重试。');
       }
-      const { rows } = await queryWithDeadline(
+      const { rows } = await raceWithDeadline(
         client.query<{ acquired: boolean }>(
           'SELECT pg_try_advisory_lock($1::int, $2::int) AS acquired',
           [keys[0], keys[1]],
         ),
         remainingBeforeQuery,
         signal,
-        () => {
+        '当前账号已有运行中的沙箱任务，请稍后重试。',
+        {
           // A timed-out or aborted in-flight advisory lock query leaves session lock state uncertain.
-          lost = true;
+          onTimeoutOrAbort: () => {
+            lost = true;
+          },
         },
       );
       if (rows[0]?.acquired) {

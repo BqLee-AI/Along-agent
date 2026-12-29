@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -55,7 +55,6 @@ maybe('server-owned approval resume across processes', () => {
   let approvalId: string;
 
   beforeAll(async () => {
-    await access(new URL('../../src/features/workspaces/mcp/mcp-server.ts', import.meta.url));
     database = await createIntegrationDatabase();
     root = await mkdtemp(join(tmpdir(), 'along-resume-race-'));
     await writeFile(join(root, 'brief.txt'), 'Original brief.\n');

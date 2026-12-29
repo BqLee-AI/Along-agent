@@ -139,6 +139,31 @@ export type ExternalReplyProjection = (
   botName: string,
 ) => Promise<string | null>;
 
+const PRIVATE_DIRECT_TOOLS_SQL = `'feishu_docx_read','email_search_read','propose_email_send','propose_feishu_calendar_event'`;
+
+const RESTRICTED_RUN_ARTIFACTS_SQL = `
+  EXISTS (SELECT 1 FROM messages restricted
+    WHERE restricted.owner_id=r.owner_id AND restricted.conversation_id=r.conversation_id
+      AND restricted.source_run_id=r.id)
+  OR EXISTS (SELECT 1 FROM feishu_pending_disclosures p WHERE p.run_id=r.id)
+  OR EXISTS (SELECT 1 FROM message_attachments ma
+    WHERE ma.owner_id=r.owner_id AND ma.conversation_id=r.conversation_id
+      AND ma.message_id=r.input_message_id)
+  OR EXISTS (SELECT 1 FROM run_artifacts ra
+    WHERE ra.owner_id=r.owner_id AND ra.conversation_id=r.conversation_id
+      AND ra.run_id=r.id)`;
+
+function privateToolExistsSql(extraSuccessCondition: string): string {
+  return `EXISTS (SELECT 1 FROM tool_invocations i
+    WHERE i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id AND i.run_id=r.id
+      AND i.state='completed'
+      AND (i.tool_id='sandbox_run'
+        OR (i.outcome_kind='success'
+          AND (i.tool_id IN (${PRIVATE_DIRECT_TOOLS_SQL})
+            OR starts_with(i.tool_id, 'workspace_')
+            OR ${extraSuccessCondition}))))`;
+}
+
 /** Only the accepted delegated terminal answer is eligible for the external sink. */
 export async function prepareRunWechatResult(
   client: PoolClient,
@@ -157,31 +182,12 @@ export async function prepareRunWechatResult(
        WHERE r.owner_id=$1 AND r.conversation_id=$2 AND r.id=$3
          AND r.status='done' AND r.mode='chat' AND r.execution='harness'
          AND r.frozen_context->>'authorization_revision'='delegation/1'
-         AND NOT EXISTS (SELECT 1 FROM messages restricted
-           WHERE restricted.owner_id=r.owner_id AND restricted.conversation_id=r.conversation_id
-             AND restricted.source_run_id=r.id)
-         AND NOT EXISTS (SELECT 1 FROM feishu_pending_disclosures p WHERE p.run_id=r.id)
-         AND NOT EXISTS (SELECT 1 FROM message_attachments ma
-           WHERE ma.owner_id=r.owner_id AND ma.conversation_id=r.conversation_id
-             AND ma.message_id=r.input_message_id)
-         AND NOT EXISTS (SELECT 1 FROM run_artifacts ra
-           WHERE ra.owner_id=r.owner_id AND ra.conversation_id=r.conversation_id
-             AND ra.run_id=r.id)
-         AND NOT EXISTS (SELECT 1 FROM tool_invocations i
-           WHERE i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id AND i.run_id=r.id
-             AND i.state='completed'
-             AND (i.tool_id='sandbox_run'
-               OR (i.outcome_kind='success'
-                 AND (i.tool_id IN ('feishu_docx_read','email_search_read','propose_email_send','propose_feishu_calendar_event')
-                   OR starts_with(i.tool_id, 'workspace_')
-                   OR (i.tool_id='read_run_observation'
-                     AND (starts_with(i.accepted_result->'result'->>'source_tool_id', 'workspace_')
-                       OR i.accepted_result->'result'->>'source_tool_id' IN (
-                         'feishu_docx_read',
-                         'email_search_read',
-                         'propose_email_send',
-                         'propose_feishu_calendar_event'
-                       )))))))`,
+         AND NOT (${RESTRICTED_RUN_ARTIFACTS_SQL})
+         AND NOT ${privateToolExistsSql(
+           `(i.tool_id='read_run_observation'
+             AND (starts_with(i.accepted_result->'result'->>'source_tool_id', 'workspace_')
+               OR i.accepted_result->'result'->>'source_tool_id' IN (${PRIVATE_DIRECT_TOOLS_SQL})))`,
+         )}`,
     [ownerId, conversationId, runId],
   );
   if (!run) return null;
@@ -276,28 +282,13 @@ export async function prepareImRunWechatReply(
               OR COALESCE(jsonb_array_length(COALESCE(r.frozen_context->'mcpTools', '[]'::jsonb)), 0) > 0
               OR (r.frozen_context ? 'feishuDocx')
               OR (r.frozen_context ? 'browserUse')
-              OR (r.frozen_context ? 'browserDownload')
               OR COALESCE((r.frozen_context->>'hasDocumentAttachments')::boolean, false)
               OR COALESCE((r.frozen_context->>'sandboxEnabled')::boolean, false)
-              OR EXISTS (SELECT 1 FROM messages restricted
-                WHERE restricted.owner_id=r.owner_id AND restricted.conversation_id=r.conversation_id
-                  AND restricted.source_run_id=r.id)
-              OR EXISTS (SELECT 1 FROM feishu_pending_disclosures p WHERE p.run_id=r.id)
-              OR EXISTS (SELECT 1 FROM message_attachments ma
-                WHERE ma.owner_id=r.owner_id AND ma.conversation_id=r.conversation_id
-                  AND ma.message_id=r.input_message_id)
-              OR EXISTS (SELECT 1 FROM run_artifacts ra
-                WHERE ra.owner_id=r.owner_id AND ra.conversation_id=r.conversation_id
-                  AND ra.run_id=r.id)
-              OR EXISTS (SELECT 1 FROM tool_invocations i
-                WHERE i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id AND i.run_id=r.id
-                  AND i.state='completed'
-                  AND (i.tool_id='sandbox_run'
-                    OR (i.outcome_kind='success'
-                      AND (i.tool_id IN ('feishu_docx_read','email_search_read','propose_email_send','propose_feishu_calendar_event')
-                        OR starts_with(i.tool_id, 'workspace_')
-                        OR starts_with(i.tool_id, 'mcp__')
-                        OR i.tool_id IN ('remember_memory', 'recall_memories', 'read_memory_source', 'read_brief_cards', 'read_run_observation', 'browser_use', 'browser_read_public_page', 'browser_download_public_csv', 'load_skill', 'read_attachment_slice')))))
+              OR ${RESTRICTED_RUN_ARTIFACTS_SQL}
+              OR ${privateToolExistsSql(
+                `starts_with(i.tool_id, 'mcp__')
+                  OR i.tool_id IN ('remember_memory', 'recall_memories', 'read_memory_source', 'read_brief_cards', 'read_run_observation', 'browser_use', 'browser_read_public_page', 'load_skill', 'read_attachment_slice')`,
+              )}
             ) AS has_private_context
        FROM agent_runs r
        JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id

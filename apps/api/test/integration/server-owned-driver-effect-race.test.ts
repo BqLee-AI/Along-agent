@@ -4,7 +4,7 @@ import { configureTestModel, controlledModelDeps } from '../helpers/model-select
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -50,7 +50,6 @@ maybe('server-owned driver retains an in-flight workspace write', () => {
   let database: IntegrationDatabase;
   let root: string;
   beforeAll(async () => {
-    await access(new URL('../../src/features/workspaces/mcp/mcp-server.ts', import.meta.url));
     database = await createIntegrationDatabase();
     root = await mkdtemp(join(tmpdir(), 'along-driver-write-'));
   });
