@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import type { ConversationRunHistoryItem, RunView, WorkspaceSummary } from '@along/contracts';
+import { act, createElement } from 'react';
 import {
   buildAdmissionMessageBody,
   canUseReminderShortcut,
@@ -15,6 +16,12 @@ import {
   taskSendEligibility,
 } from '../src/features/conversations/model/task';
 import { isSameReadingPage } from '../src/features/conversations/model/stream-navigation';
+import {
+  useConversationTask,
+  type ConversationTask,
+} from '../src/features/conversations/viewmodel/use-conversation-task';
+import { withTestDom } from './helpers/dom';
+import { errorEnvelope, meEnvelope, okEnvelope, sseResponse } from './helpers/envelopes';
 
 const workspace: WorkspaceSummary = {
   workspace_id: 'managed-copy',
@@ -366,5 +373,210 @@ describe('continuation safety, navigation, input/scroll, and resume identity', (
     );
     expect(next?.checkpoint_id).not.toBe(previous.checkpoint_id);
     expect(next?.idempotency_key).not.toBe(previous.idempotency_key);
+  });
+});
+
+describe('sending from an explicitly selected historical Run', () => {
+  const conversationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const olderRun = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const newerRun = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const admittedRun = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const conversationPath = `/api/v1/conversations/${conversationId}`;
+  const runIndexPath = `${conversationPath}/runs`;
+  const modelSelection = { state: 'legacy_unavailable' } as const;
+
+  function acceptedSend() {
+    const events = [
+      {
+        type: 'thread.started',
+        payload: {
+          stream_protocol_version: 'v2',
+          ruleset_id: 'rules-v1',
+          tzdb_version: '2026a',
+          authorization_revision: 'delegation/1',
+          execution_lifecycle: 'server-owned',
+        },
+      },
+      {
+        type: 'thread.completed',
+        payload: {
+          approval_id: null,
+          goal_result: {
+            status: 'completed',
+            outcomes: [{ description: '完成', status: 'achieved', receipt_refs: [] }],
+            clarification: null,
+            answer: '已完成',
+          },
+        },
+      },
+    ];
+    return sseResponse(
+      events.map(
+        ({ type, payload }, offset) =>
+          `data: ${JSON.stringify({
+            protocol_version: 'v2',
+            seq: offset + 1,
+            type,
+            request_id: 'accepted-send',
+            payload: { ...payload, conversation_id: conversationId, run_id: admittedRun },
+          })}\n\n`,
+      ),
+    );
+  }
+
+  function withHistory<T>(
+    options: {
+      statusOfNewerRun?: () => 'running' | 'done';
+      indexStatusOfNewerRun?: 'running' | 'done';
+      send?: (body: Record<string, unknown>) => Response;
+    },
+    verify: (
+      currentTask: () => ConversationTask,
+      currentRunInUrl: () => string | null,
+    ) => Promise<T>,
+  ) {
+    let task!: ConversationTask;
+    let admitted = false;
+    function Consumer() {
+      task = useConversationTask({
+        botId: '',
+        conversationId,
+        runId: olderRun,
+        toolIds: [],
+        workspaceIds: [],
+      });
+      return null;
+    }
+    return withTestDom(
+      {
+        url: `http://conversations.test/conversations?conversation_id=${conversationId}&run_id=${olderRun}`,
+        fetch(input, init) {
+          const { pathname } = new URL(String(input), 'http://conversations.test');
+          if (pathname === '/api/v1/conversations/messages' && options.send) {
+            const response = options.send(JSON.parse(String(init?.body)));
+            admitted = response.ok;
+            return response;
+          }
+          if (pathname === '/api/v1/me') return meEnvelope();
+          if (pathname === conversationPath)
+            return okEnvelope({
+              conversation_id: conversationId,
+              status: 'open',
+              confirmed_timezone_id: null,
+              anchor_received_at_utc: null,
+              events: [],
+              next_after_seq: null,
+            });
+          if (pathname === `${conversationPath}/messages`)
+            return okEnvelope({ items: [], next_cursor: null });
+          const runIds = admitted ? [olderRun, newerRun, admittedRun] : [olderRun, newerRun];
+          if (pathname === runIndexPath) {
+            const items = runIds.map((run_id, position) => {
+              const status =
+                run_id === newerRun ? (options.indexStatusOfNewerRun ?? 'done') : 'done';
+              return {
+                run_id,
+                conversation_id: conversationId,
+                execution: 'harness',
+                model_selection: modelSelection,
+                status,
+                created_at: `2026-10-29T01:00:0${position * 2}.000000Z`,
+                ended_at:
+                  status === 'done' ? `2026-10-29T01:00:0${position * 2 + 1}.000000Z` : null,
+                original: { state: 'legacy_unavailable' },
+              };
+            });
+            return okEnvelope({ items, next_cursor: null });
+          }
+          const detail = runIds.find((id) => pathname === `${runIndexPath}/${id}`);
+          if (detail) {
+            return okEnvelope({
+              run_id: detail,
+              conversation_id: conversationId,
+              execution: 'harness',
+              model_selection: modelSelection,
+              status: detail === newerRun ? (options.statusOfNewerRun?.() ?? 'done') : 'done',
+              attempt_id: detail,
+              attempt_no: 1,
+              waiting: null,
+              can_resume: false,
+            });
+          }
+          throw new Error(`unexpected request: ${pathname}`);
+        },
+      },
+      async ({ dom, page }) => {
+        await dom.mount(createElement(Consumer));
+        await act(async () => task.setInput('从所读运行继续'));
+        return verify(
+          () => task,
+          () => new URL(page.location.href).searchParams.get('run_id'),
+        );
+      },
+    );
+  }
+
+  it('restores the URL-selected Run after rejection, retains the same key after uncertainty, and follows admission', async () => {
+    const submissions: Record<string, unknown>[] = [];
+    await withHistory(
+      {
+        send(body) {
+          submissions.push(body);
+          if (submissions.length === 2) return errorEnvelope(502, 'BAD_GATEWAY');
+          if (submissions.length < 4) return errorEnvelope(403, 'FORBIDDEN');
+          return acceptedSend();
+        },
+      },
+      async (task, runInUrl) => {
+        expect(task().eligibility.allowed).toBe(true);
+        await act(async () => task().send());
+        expect(task().error).toContain('原请求未被接受');
+        expect(task().selected?.runId).toBe(olderRun);
+        expect(task().run?.run_id).toBe(olderRun);
+        expect(runInUrl()).toBe(olderRun);
+        expect(task().input).toBe('从所读运行继续');
+        expect(task().eligibility.allowed).toBe(true);
+
+        await act(async () => task().send());
+        expect(task().sendUncertain).toBe(true);
+        expect(task().eligibility.allowed).toBe(false);
+        expect(task().selected).toBeNull();
+        expect(runInUrl()).toBe(olderRun);
+        await act(async () => task().send());
+        expect(submissions).toHaveLength(2);
+        expect(submissions[1]?.idempotency_key).not.toBe(submissions[0]?.idempotency_key);
+
+        await act(async () => task().send(true));
+        expect(submissions[2]).toEqual(submissions[1]);
+        expect(task().sendUncertain).toBe(false);
+        expect(task().selected?.runId).toBe(olderRun);
+        expect(runInUrl()).toBe(olderRun);
+        expect(task().input).toBe('从所读运行继续');
+
+        await act(async () => task().send());
+        expect(task().selected?.runId).toBe(admittedRun);
+        expect(task().run?.run_id).toBe(admittedRun);
+        expect(runInUrl()).toBe(admittedRun);
+      },
+    );
+  });
+
+  it('blocks on a newer active Run until its detail proves completion despite a stale running index', async () => {
+    let detailStatus: 'running' | 'done' = 'running';
+    await withHistory(
+      { indexStatusOfNewerRun: 'running', statusOfNewerRun: () => detailStatus },
+      async (task, runInUrl) => {
+        expect(task().run?.run_id).toBe(olderRun);
+        expect(task().readError).toBeNull();
+        expect(task().eligibility.allowed).toBe(false);
+
+        detailStatus = 'done';
+        await act(async () => task().refresh());
+        expect(task().runs.find((item) => item.run_id === newerRun)?.status).toBe('done');
+        expect(task().eligibility.allowed).toBe(true);
+        expect(task().run?.run_id).toBe(olderRun);
+        expect(runInUrl()).toBe(olderRun);
+      },
+    );
   });
 });
