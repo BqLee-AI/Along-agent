@@ -168,7 +168,7 @@ export async function forwardRoute(session, route, input, signal) {
                   },
                 };
           session.bump();
-          await route.abort('blockedbyclient').catch(() => {});
+          await route.fulfill({ status: 204 }).catch(() => {});
           return result.status;
         }
       }
@@ -195,7 +195,7 @@ export async function forwardRoute(session, route, input, signal) {
               },
             };
       session.bump();
-      await route.abort('blockedbyclient').catch(() => {});
+      await route.fulfill({ status: 204 }).catch(() => {});
       return result.status;
     }
 
