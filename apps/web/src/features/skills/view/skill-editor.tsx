@@ -14,6 +14,7 @@ import { Button } from '@lorelum/lumen-ui/components/button';
 import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { ApiReadError } from '@/shared/http/client';
+import { useAsyncAction } from '@/shared/http/use-action';
 import { ErrorNotice } from '@/shared/ui/page';
 import {
   createSkill,
@@ -146,52 +147,43 @@ export function SkillEditor({
   } | null>(null);
   const [draggingFile, setDraggingFile] = useState(false);
   const [operation, setOperation] = useState<Operation | null>(id ? 'reading' : null);
-  const [error, setError] = useState<string | null>(null);
   const [fields, setFields] = useState<Record<string, string>>({});
   const [importFields, setImportFields] = useState<Record<string, string>>({});
-  const [conflict, setConflict] = useState(false);
   const [reloaded, setReloaded] = useState(false);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
   const [pendingCreate, setPendingCreate] = useState<{ input: SkillInput; key: string } | null>(
     null,
   );
-  const request = useRef<AbortController | null>(null);
+  const opRef = useRef<Operation | null>(null);
   const bodyBytes = useMemo(() => new TextEncoder().encode(draft.body).length, [draft.body]);
 
+  const action = useAsyncAction({
+    formatError: (failure) => (failure instanceof Error ? failure.message : '请求失败。'),
+    onError: (failure) => {
+      const errors = skillFieldErrors(failure);
+      if (opRef.current === 'previewing') setImportFields(errors);
+      else setFields(errors);
+    },
+  });
+  const conflict = Boolean(id) && action.conflict;
+
   const run = useCallback(
-    async (action: Operation, work: (signal: AbortSignal) => Promise<void>) => {
-      if (request.current) return;
-      const controller = new AbortController();
-      request.current = controller;
-      setOperation(action);
-      setError(null);
+    async (op: Operation, work: (signal: AbortSignal) => Promise<void>) => {
+      if (opRef.current) return;
+      opRef.current = op;
+      setOperation(op);
       setFields({});
       setImportFields({});
       try {
-        await work(controller.signal);
-      } catch (failure) {
-        if (controller.signal.aborted) return;
-        const errors = skillFieldErrors(failure);
-        if (action === 'previewing') setImportFields(errors);
-        else setFields(errors);
-        setError(failure instanceof Error ? failure.message : '请求失败。');
-        if (
-          id &&
-          action !== 'reading' &&
-          action !== 'previewing' &&
-          failure instanceof ApiReadError &&
-          failure.status === 409
-        ) {
-          setConflict(true);
-        }
+        await action.run(work);
       } finally {
-        if (request.current === controller) {
-          request.current = null;
+        if (opRef.current === op) {
+          opRef.current = null;
           setOperation(null);
         }
       }
     },
-    [id],
+    [action.run],
   );
 
   const load = useCallback(
@@ -201,7 +193,7 @@ export function SkillEditor({
         const latest = await readSkill(id, signal);
         if (signal.aborted) return;
         setBase(latest);
-        setConflict(false);
+        action.setConflict(false);
         setReloaded(preserveDraft);
         if (!preserveDraft) {
           setDraft(draftOf(latest));
@@ -209,16 +201,16 @@ export function SkillEditor({
           if (initialConfirm === 'delete') setConfirmAction('delete');
         }
       }),
-    [id, initialConfirm, run],
+    [action.setConflict, id, initialConfirm, run],
   );
 
   useEffect(() => {
     if (id) void load(false);
     return () => {
-      request.current?.abort();
-      request.current = null;
+      action.abort();
+      opRef.current = null;
     };
-  }, [id, load]);
+  }, [action.abort, id, load]);
 
   function preview(file: File) {
     void run('previewing', async (signal) => {
@@ -249,7 +241,7 @@ export function SkillEditor({
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canSave || request.current) return;
+    if (!canSave || action.busy) return;
     const parsed = SkillInputSchema.safeParse({
       ...draft,
       allowed_tools: toolText.trim() ? toolText.trim().split(/\s+/) : null,
@@ -259,7 +251,7 @@ export function SkillEditor({
         parsed.error.issues.map((i) => [i.path.join('.'), i.message]),
       );
       setFields(errors);
-      setError('请检查下方标出的字段。');
+      action.setError('请检查下方标出的字段。');
       document.getElementById(`${formId}-${Object.keys(errors)[0]}`)?.focus();
       return;
     }
@@ -320,7 +312,7 @@ export function SkillEditor({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !request.current && !pendingCreate) onClose();
+        if (!open && !action.busy && !pendingCreate) onClose();
       }}
     >
       <Dialog.Content
@@ -374,7 +366,7 @@ export function SkillEditor({
                 {opLabels[operation]}
               </p>
             )}
-            {error && <ErrorNotice message={error} />}
+            {action.error && <ErrorNotice message={action.error} />}
             {pendingCreate && !operation && (
               <p
                 role="status"

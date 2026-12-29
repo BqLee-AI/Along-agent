@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AuthStatus } from '@along/contracts';
-import { ArrowLeft, ArrowRight, ChevronDown, Eye, EyeOff, LoaderCircle } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ChevronDown, LoaderCircle } from 'lucide-react';
 import { Alert } from '@lorelum/lumen-ui/components/alert';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Input } from '@lorelum/lumen-ui/components/input';
@@ -10,6 +10,7 @@ import { Label } from '@lorelum/lumen-ui/components/label';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { loginHref } from '@/shared/session/navigation';
 import { Brand } from '@/shared/ui/brand';
+import { SecretInput } from '@/shared/ui/secret-input';
 import { ThemeToggle } from '@/shared/ui/theme-toggle';
 import { validateSignInIdentifier, type SignInMethod } from '../model/account-operation';
 import { readClientRegistrationStatus, registrationOpen } from '../model/registration';
@@ -33,7 +34,6 @@ export function LoginFlow({
   const [method, setMethod] = useState<SignInMethod>('login_name');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [stepError, setStepError] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [registrationStatus, setRegistrationStatus] = useState<AuthStatus | null>(null);
@@ -123,7 +123,6 @@ export function LoginFlow({
     if (locked) return;
     hasInteracted.current = true;
     setPassword('');
-    setShowPassword(false);
     setStepError(null);
     state.clearTransientError();
     setStep('identify');
@@ -365,44 +364,24 @@ export function LoginFlow({
               <fieldset className="space-y-1.5">
                 <legend className="sr-only">输入账户密码</legend>
                 <Label htmlFor="password">密码</Label>
-                <div className="relative">
-                  <Input
-                    ref={passwordRef}
-                    id="password"
-                    name="password"
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="输入你的密码"
-                    autoComplete="current-password"
-                    required
-                    minLength={8}
-                    maxLength={128}
-                    readOnly={locked}
-                    aria-invalid={Boolean(passwordError)}
-                    aria-describedby={passwordError ? 'password-error' : undefined}
-                    variant="flat"
-                    size="lg"
-                    className="pe-12"
-                  />
-                  <Button
-                    type="button"
-                    variant="clear"
-                    color="default"
-                    size="icon"
-                    className="along-login-icon-btn absolute end-1.5 top-1/2 -translate-y-1/2"
-                    aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                    aria-controls="password"
-                    aria-pressed={showPassword}
-                    onClick={() => setShowPassword((v) => !v)}
-                  >
-                    {showPassword ? (
-                      <EyeOff className="size-4" aria-hidden="true" />
-                    ) : (
-                      <Eye className="size-4" aria-hidden="true" />
-                    )}
-                  </Button>
-                </div>
+                <SecretInput
+                  inputRef={passwordRef}
+                  id="password"
+                  name="password"
+                  value={password}
+                  onValueChange={setPassword}
+                  placeholder="输入你的密码"
+                  autoComplete="current-password"
+                  required
+                  minLength={8}
+                  maxLength={128}
+                  readOnly={locked}
+                  aria-invalid={Boolean(passwordError)}
+                  aria-describedby={passwordError ? 'password-error' : undefined}
+                  variant="flat"
+                  size="lg"
+                  className="pe-12"
+                />
                 {passwordError ? (
                   <p id="password-error" role="alert" className="text-sm text-destructive">
                     {passwordError}

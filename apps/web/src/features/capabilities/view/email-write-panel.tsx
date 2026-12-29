@@ -1,11 +1,13 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useState } from 'react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
+import { useAsyncAction } from '@/shared/http/use-action';
 import { ErrorNotice } from '@/shared/ui/page';
+import { SecretInput } from '@/shared/ui/secret-input';
 import {
   emailConnectorApi,
   emailConnectorError,
@@ -39,97 +41,69 @@ export function EmailWritePanel({
   const [smtpPort, setSmtpPort] = useState(grant?.smtpPort ?? 465);
   const [tlsMode, setTlsMode] = useState<EmailWriteTlsMode>(grant?.tlsMode ?? 'smtps');
   const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const passwordInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    function clearPassword() {
-      setPassword('');
-      if (passwordInputRef.current) passwordInputRef.current.value = '';
-    }
-    window.addEventListener('pagehide', clearPassword);
-    return () => window.removeEventListener('pagehide', clearPassword);
-  }, []);
+  const action = useAsyncAction({
+    formatError: (err) => emailConnectorError(err, 'SMTP 操作失败。'),
+  });
 
   function openEditor() {
     setSmtpHost(grant?.smtpHost ?? '');
     setSmtpPort(grant?.smtpPort ?? 465);
     setTlsMode(grant?.tlsMode ?? 'smtps');
     setPassword('');
-    setError(null);
-    setNotice(null);
+    action.clearStatus();
     setOpen(true);
   }
 
   function closeEditor() {
     setPassword('');
-    if (passwordInputRef.current) passwordInputRef.current.value = '';
     setOpen(false);
-    setError(null);
+    action.setError(null);
   }
 
-  async function probe() {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const csrf = await emailConnectorApi.csrfForOwner(ownerId);
-      if (password) {
-        await emailConnectorApi.probeWriteCredentials(
+  function probe() {
+    if (!password && !(connected && grant)) {
+      action.setError('请先填写 SMTP 授权码后再探测。');
+      return;
+    }
+    void action.run(
+      async () => {
+        const csrf = await emailConnectorApi.csrfForOwner(ownerId);
+        if (password) {
+          await emailConnectorApi.probeWriteCredentials(
+            conn.id,
+            { senderAddress: conn.emailAddress, smtpHost, smtpPort, tlsMode, password },
+            csrf,
+          );
+        } else if (grant) {
+          await emailConnectorApi.probeWriteSaved(conn.id, grant.revision, csrf);
+        }
+      },
+      { notice: 'SMTP 连接与认证探测通过。' },
+    );
+  }
+
+  function save() {
+    void action.run(
+      async () => {
+        const csrf = await emailConnectorApi.csrfForOwner(ownerId);
+        await emailConnectorApi.saveWrite(
           conn.id,
           {
+            ...(grant ? { revision: grant.revision } : {}),
             senderAddress: conn.emailAddress,
             smtpHost,
             smtpPort,
             tlsMode,
-            password,
+            credential: password ? { action: 'replace', password } : { action: 'keep' },
           },
           csrf,
         );
-      } else if (connected && grant) {
-        await emailConnectorApi.probeWriteSaved(conn.id, grant.revision, csrf);
-      } else {
-        setError('请先填写 SMTP 授权码后再探测。');
-        return;
-      }
-      setNotice('SMTP 连接与认证探测通过。');
-    } catch (err) {
-      setError(emailConnectorError(err, 'SMTP 探测失败。'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function save() {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const csrf = await emailConnectorApi.csrfForOwner(ownerId);
-      await emailConnectorApi.saveWrite(
-        conn.id,
-        {
-          ...(grant ? { revision: grant.revision } : {}),
-          senderAddress: conn.emailAddress,
-          smtpHost,
-          smtpPort,
-          tlsMode,
-          credential: password ? { action: 'replace', password } : { action: 'keep' },
-        },
-        csrf,
-      );
-      setPassword('');
-      if (passwordInputRef.current) passwordInputRef.current.value = '';
-      setOpen(false);
-      setNotice('SMTP 发信通道已加密保存（与只读 IMAP 独立）。');
-      await onSaved();
-    } catch (err) {
-      setError(emailConnectorError(err, '保存 SMTP 发信配置失败。'));
-    } finally {
-      setBusy(false);
-    }
+        setPassword('');
+        setOpen(false);
+        await onSaved();
+      },
+      { notice: 'SMTP 发信通道已加密保存（与只读 IMAP 独立）。' },
+    );
   }
 
   return (
@@ -158,7 +132,7 @@ export function EmailWritePanel({
               variant="glass"
               size="sm"
               className="min-h-9"
-              disabled={disabled || busy}
+              disabled={disabled || action.busy}
               onClick={openEditor}
             >
               {connected ? '更新发信设置' : '启用 SMTP 发信'}
@@ -169,7 +143,7 @@ export function EmailWritePanel({
                 variant="clear"
                 size="sm"
                 className="min-h-9 text-danger"
-                disabled={disabled || busy}
+                disabled={disabled || action.busy}
                 onClick={onRequestRevoke}
               >
                 撤销发信
@@ -179,19 +153,19 @@ export function EmailWritePanel({
         )}
       </div>
 
-      {error && <ErrorNotice message={error} />}
-      {notice && (
+      {action.error && <ErrorNotice message={action.error} />}
+      {action.notice && (
         <p className="type-body-sm text-foreground" role="status">
-          {notice}
+          {action.notice}
         </p>
       )}
 
       {open && (
         <form
           className="space-y-3 rounded-2xl border border-separator bg-muted/30 p-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void save();
+          onSubmit={(e) => {
+            e.preventDefault();
+            save();
           }}
         >
           <div className="space-y-1">
@@ -241,30 +215,31 @@ export function EmailWritePanel({
             <Label htmlFor={`${id}-pw`}>
               {connected ? '新 SMTP 授权码（留空保留原目标凭据）' : 'SMTP 授权码 / 应用专用密码'}
             </Label>
-            <Input
-              ref={passwordInputRef}
+            <SecretInput
               id={`${id}-pw`}
-              type="password"
-              autoComplete="new-password"
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onValueChange={setPassword}
+              clearOnPageHide
+              showLabel="显示授权码"
+              hideLabel="隐藏授权码"
+              autoComplete="new-password"
               required={!connected}
             />
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant="glass"
-              size="sm"
-              disabled={busy}
-              onClick={() => void probe()}
-            >
+            <Button type="button" variant="glass" size="sm" disabled={action.busy} onClick={probe}>
               探测连接
             </Button>
-            <Button type="submit" variant="solid" size="sm" disabled={busy}>
+            <Button type="submit" variant="solid" size="sm" disabled={action.busy}>
               保存发信通道
             </Button>
-            <Button type="button" variant="clear" size="sm" disabled={busy} onClick={closeEditor}>
+            <Button
+              type="button"
+              variant="clear"
+              size="sm"
+              disabled={action.busy}
+              onClick={closeEditor}
+            >
               取消
             </Button>
           </div>

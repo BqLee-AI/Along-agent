@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { ChevronRight, RefreshCw, Trash2, X } from 'lucide-react';
 import type { SkillInput, SkillMetadata } from '@along/contracts';
+import { useAsyncAction } from '@/shared/http/use-action';
 import { useHistoryPage } from '@/shared/http/use-page';
 import { ErrorNotice } from '@/shared/ui/page';
 import { ReadControls } from '@/shared/ui/read-controls';
@@ -77,11 +78,11 @@ export default function SkillsScreen() {
   const [selectedPresetName, setSelectedPresetName] = useState(presets[0].input.name);
   const [editor, setEditor] = useState<SkillEditorTarget | null>(null);
   const [notice, setNotice] = useState<{ text: string; jumpToMine?: boolean } | null>(null);
-  const [adding, setAdding] = useState<string | null>(null);
-  const [enablingId, setEnablingId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const addingRef = useRef(false);
+  const [pendingOp, setPendingOp] = useState<{ kind: 'add' | 'enable'; key: string } | null>(null);
   const pendingKeys = useRef(new Map<string, string>());
+  const action = useAsyncAction();
+  const adding = pendingOp?.kind === 'add' ? pendingOp.key : null;
+  const enablingId = pendingOp?.kind === 'enable' ? pendingOp.key : null;
 
   const items = skills.state.items;
   const activeNames = useMemo(
@@ -114,41 +115,40 @@ export default function SkillsScreen() {
   }
 
   async function addPreset({ title, input }: (typeof presets)[number], fromTemplates = false) {
-    if (addingRef.current) return;
-    addingRef.current = true;
-    setAdding(input.name);
-    setActionError(null);
-    setNotice(null);
+    if (action.busy) return;
     const key = pendingKeys.current.get(input.name) ?? crypto.randomUUID();
     pendingKeys.current.set(input.name, key);
-    try {
-      await createSkill(input, key, new AbortController().signal);
+    setPendingOp({ kind: 'add', key: input.name });
+    setNotice(null);
+    const ok = await action.run(async (signal) => {
+      await createSkill(input, key, signal).catch(() => {
+        throw new Error(`未能确认「${title}」已添加，请重试。`);
+      });
       pendingKeys.current.delete(input.name);
+      return true;
+    });
+    setPendingOp(null);
+    if (ok) {
       setNotice({ text: `「${title}」已添加到我的技能。`, jumpToMine: fromTemplates });
       refreshCatalog();
-    } catch {
-      setActionError(`未能确认「${title}」已添加，请重试。`);
-    } finally {
-      addingRef.current = false;
-      setAdding(null);
     }
   }
 
   async function quickEnable(item: SkillMetadata) {
-    if (enablingId) return;
-    setEnablingId(item.id);
-    setActionError(null);
+    if (action.busy) return;
+    setPendingOp({ kind: 'enable', key: item.id });
     setNotice(null);
-    try {
-      const enabled = await enableSkill(item.id, item.revision, new AbortController().signal);
+    const enabled = await action.run((signal) =>
+      enableSkill(item.id, item.revision, signal).catch((failure) => {
+        throw failure instanceof Error
+          ? failure
+          : new Error(`未能启用「${item.name}」，请刷新后重试。`);
+      }),
+    );
+    setPendingOp(null);
+    if (enabled) {
       setNotice({ text: `${enabled.name} · 版本 ${enabled.revision} 已重新启用。` });
       refreshCatalog();
-    } catch (failure) {
-      setActionError(
-        failure instanceof Error ? failure.message : `未能启用「${item.name}」，请刷新后重试。`,
-      );
-    } finally {
-      setEnablingId(null);
     }
   }
 
@@ -275,7 +275,7 @@ export default function SkillsScreen() {
         </div>
       )}
 
-      {actionError && <ErrorNotice message={actionError} />}
+      {action.error && <ErrorNotice message={action.error} />}
 
       {tab === 'mine' ? (
         <section aria-label="我的技能列表" className="space-y-3">

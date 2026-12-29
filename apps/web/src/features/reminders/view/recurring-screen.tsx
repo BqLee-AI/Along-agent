@@ -1,33 +1,21 @@
 'use client';
 
-import {
-  useEffect,
-  useReducer,
-  useRef,
-  useState,
-  type FormEvent,
-  type InputHTMLAttributes,
-} from 'react';
-import { z } from 'zod';
+import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { Select } from '@lorelum/lumen-ui/components/select';
 import { Checkbox } from '@lorelum/lumen-ui/components/checkbox';
-import {
-  RecurringCommandSchema,
-  type RecurringCommand,
-  type RecurringReminder,
-  type RecurringRule,
-} from '@along/contracts';
-import { ApiReadError } from '@/shared/http/client';
+import type { RecurringCommand, RecurringReminder, RecurringRule } from '@along/contracts';
 import { EmptyState, ErrorNotice } from '@/shared/ui/page';
 import Link from '@/shell/view/workspace-link';
-import { changeRecurring, listRecurring, recurringError } from '../model/recurring';
-import { readTaskCreationDefaults } from '../model/manual';
 import { formatFrozenWallTime, formatUtcOffset, taskStateLabel } from '../model/data';
-
-type Action = RecurringCommand['action'];
-type Editor =
-  | { action: 'create' }
-  | { action: Exclude<Action, 'create'>; series: RecurringReminder };
+import {
+  buildRecurringCommand,
+  parseAmbiguousCandidates,
+  recurringDetailSchema,
+  useRecurringReminders,
+  useTaskCreationDefaults,
+  type RecurringAction,
+  type RecurringEditorState,
+} from '../viewmodel/use-recurring-reminders';
 
 const stateMeta: Record<RecurringReminder['state'], { label: string; badge: string }> = {
   active: { label: '进行中', badge: 'bg-(--along-selection) text-brand-ink' },
@@ -40,29 +28,31 @@ const stateMeta: Record<RecurringReminder['state'], { label: string; badge: stri
   },
 };
 
-const actionMeta: Record<Action, { title: string; submit: string; note?: string; bold?: boolean }> =
-  {
-    create: { title: '新建重复提醒', submit: '保存提醒' },
-    replace: { title: '编辑重复提醒', submit: '保存修改' },
-    skip: { title: '跳过本次提醒', submit: '确认跳过' },
-    override: { title: '单次改期', submit: '确认改期' },
-    pause: {
-      title: '暂停重复提醒',
-      submit: '确认暂停',
-      note: '暂停后不再继续提醒，后续可随时恢复。',
-    },
-    resume: {
-      title: '恢复重复提醒',
-      submit: '确认恢复',
-      note: '恢复后将按原计划继续下一次提醒，不会补发暂停期间错过的提醒。',
-    },
-    stop: {
-      title: '停止重复提醒',
-      submit: '确认停止',
-      note: '停止后将不再提醒且无法恢复，历史记录仍会保留。',
-      bold: true,
-    },
-  };
+const actionMeta: Record<
+  RecurringAction,
+  { title: string; submit: string; note?: string; bold?: boolean }
+> = {
+  create: { title: '新建重复提醒', submit: '保存提醒' },
+  replace: { title: '编辑重复提醒', submit: '保存修改' },
+  skip: { title: '跳过本次提醒', submit: '确认跳过' },
+  override: { title: '单次改期', submit: '确认改期' },
+  pause: {
+    title: '暂停重复提醒',
+    submit: '确认暂停',
+    note: '暂停后不再继续提醒，后续可随时恢复。',
+  },
+  resume: {
+    title: '恢复重复提醒',
+    submit: '确认恢复',
+    note: '恢复后将按原计划继续下一次提醒，不会补发暂停期间错过的提醒。',
+  },
+  stop: {
+    title: '停止重复提醒',
+    submit: '确认停止',
+    note: '停止后将不再提醒且无法恢复，历史记录仍会保留。',
+    bold: true,
+  },
+};
 
 const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const fieldClass =
@@ -103,19 +93,6 @@ const failureLabels: Record<string, string> = {
   UNKNOWN_TIMEZONE: '不支持该时区，请更换有效时区。',
   TZDB_UNAVAILABLE: '时区规则暂不可用，请稍后重试。',
 };
-
-const detailSchema = z.object({
-  wall_time: z.string().optional(),
-  candidates: z
-    .array(
-      z.object({
-        fold_choice: z.enum(['first', 'second']),
-        offset_seconds: z.number().int(),
-        fire_at_utc: z.string(),
-      }),
-    )
-    .optional(),
-});
 
 const numVal = (v: string) => (v ? Number(v) : undefined);
 
@@ -218,13 +195,13 @@ function SeriesCard({
 }: {
   item: RecurringReminder;
   disabled: boolean;
-  open: (action: Exclude<Action, 'create'>) => void;
+  open: (action: Exclude<RecurringAction, 'create'>) => void;
 }) {
   const current = item.current;
   const terminal = item.state === 'completed' || item.state === 'stopped';
-  const details = detailSchema.safeParse(item.error?.details);
+  const details = recurringDetailSchema.safeParse(item.error?.details);
   const badge = stateMeta[item.state];
-  const cardActions: Array<[Exclude<Action, 'create'>, string, string?]> = [
+  const cardActions: Array<[Exclude<RecurringAction, 'create'>, string, string?]> = [
     ['skip', '跳过下次'],
     ['override', '改期一次'],
     ['replace', '编辑'],
@@ -336,14 +313,16 @@ function SeriesCard({
 function RecurringEditor({
   editor,
   busy,
-  error,
+  errorMessage,
+  rawError,
   send,
   cancel,
   clearError,
 }: {
-  editor: Editor;
+  editor: RecurringEditorState;
   busy: boolean;
-  error: unknown;
+  errorMessage: string | null;
+  rawError: unknown;
   send: (command: RecurringCommand) => void;
   cancel: () => void;
   clearError: () => void;
@@ -365,27 +344,21 @@ function RecurringEditor({
         },
   );
   const touchedRef = useRef({ startDate: Boolean(initial), timezone: Boolean(initial) });
-  useEffect(() => {
-    if (initial) return;
-    const ac = new AbortController();
-    void readTaskCreationDefaults(ac.signal).then((loaded) => {
-      if (ac.signal.aborted || !loaded) return;
-      setDefaults({ weekday: loaded.today_weekday, dayOfMonth: loaded.today_day_of_month });
-      setRule((prev) => ({
-        ...prev,
-        start_local_date: touchedRef.current.startDate
-          ? prev.start_local_date
-          : loaded.today_local_date,
-        timezone_id: touchedRef.current.timezone ? prev.timezone_id : loaded.timezone_id,
-      }));
-    });
-    return () => ac.abort();
-  }, [initial]);
+  useTaskCreationDefaults(!initial, (loaded) => {
+    setDefaults({ weekday: loaded.today_weekday, dayOfMonth: loaded.today_day_of_month });
+    setRule((prev) => ({
+      ...prev,
+      start_local_date: touchedRef.current.startDate
+        ? prev.start_local_date
+        : loaded.today_local_date,
+      timezone_id: touchedRef.current.timezone ? prev.timezone_id : loaded.timezone_id,
+    }));
+  });
 
   const [end, setEnd] = useState<'none' | 'count' | 'until'>(
     initial?.count ? 'count' : initial?.until_local_date ? 'until' : 'none',
   );
-  const blocked = detailSchema.safeParse(series?.error?.details);
+  const blocked = recurringDetailSchema.safeParse(series?.error?.details);
   const blockedWall = blocked.success ? blocked.data.wall_time : undefined;
   const initialSlot =
     series?.current?.original_slot_wall_time ??
@@ -399,19 +372,15 @@ function RecurringEditor({
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), []);
 
-  const action = editor.action;
+  const { action } = editor;
   const meta = actionMeta[action];
   const editingRule = action === 'create' || action === 'replace';
   const editingSlot = action === 'skip' || action === 'override';
-  const timeError =
-    error instanceof ApiReadError && error.code === 'AMBIGUOUS_LOCAL_TIME'
-      ? detailSchema.safeParse(error.details)
-      : null;
-  const candidates = timeError?.success
-    ? timeError.data.candidates
-    : action === 'override' && original === initialSlot && wall === blockedWall && blocked.success
+  const candidates =
+    parseAmbiguousCandidates(rawError) ??
+    (action === 'override' && original === initialSlot && wall === blockedWall && blocked.success
       ? blocked.data.candidates
-      : undefined;
+      : undefined);
 
   function updateRule(patch: Partial<RecurringRule>) {
     setRule((v) => ({ ...v, ...patch }));
@@ -421,32 +390,15 @@ function RecurringEditor({
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    const normalizedRule: RecurringRule = {
-      start_local_date: rule.start_local_date,
-      time: rule.time,
-      timezone_id: rule.timezone_id,
-      frequency: rule.frequency,
-      fold: rule.fold,
-      ...(rule.frequency !== 'monthly' && rule.interval !== undefined
-        ? { interval: rule.interval }
-        : {}),
-      ...(rule.frequency === 'weekly' ? { weekdays: rule.weekdays ?? [] } : {}),
-      ...(rule.frequency === 'monthly' ? { day: rule.day } : {}),
-      ...(end === 'count' ? { count: rule.count ?? 0 } : {}),
-      ...(end === 'until' ? { until_local_date: rule.until_local_date ?? '' } : {}),
-      ...(rule.skip_nonexistent !== undefined ? { skip_nonexistent: rule.skip_nonexistent } : {}),
-    };
-    const wallStr = (v: string) => {
-      const n = v.trim().replace(' ', 'T');
-      return n.length === 16 ? `${n}:00` : n;
-    };
-    const command = RecurringCommandSchema.safeParse({
-      idempotency_key: crypto.randomUUID(),
+    const command = buildRecurringCommand({
       action,
-      ...(series ? { series_id: series.series_id, revision: series.revision } : {}),
-      ...(editingRule ? { note, rule: normalizedRule } : {}),
-      ...(editingSlot ? { original_slot_wall_time: wallStr(original) } : {}),
-      ...(action === 'override' ? { wall_time: wallStr(wall), ...(fold ? { fold } : {}) } : {}),
+      series,
+      note,
+      rule,
+      end,
+      original,
+      wall,
+      fold,
     });
     if (!command.success) {
       setValidation('请检查提醒内容、开始日期、时间、时区与重复设置是否填写完整。');
@@ -751,7 +703,7 @@ function RecurringEditor({
         )}
 
         {validation && <ErrorNotice message={validation} />}
-        {error ? <ErrorNotice message={recurringError(error)} /> : null}
+        {errorMessage && <ErrorNotice message={errorMessage} />}
         <div className="flex flex-wrap gap-2 pt-1">
           <button className={primaryClass} type="submit">
             {busy ? '正在保存…' : meta.submit}
@@ -771,71 +723,7 @@ function RecurringEditor({
 }
 
 export function RecurringScreen() {
-  const [revision, reload] = useReducer((n: number) => n + 1, 0);
-  const [items, setItems] = useState<RecurringReminder[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
-  const [editor, setEditor] = useState<Editor | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [writeError, setWriteError] = useState<unknown>(null);
-  const [notice, setNotice] = useState('');
-  const inFlight = useRef(false);
-  const keys = useRef(new Map<string, string>());
-
-  useEffect(() => {
-    const request = new AbortController();
-    setLoading(true);
-    setError(null);
-    listRecurring(request.signal).then(
-      (value) => {
-        if (!request.signal.aborted) {
-          setItems(value);
-          setLoading(false);
-        }
-      },
-      (problem: unknown) => {
-        if (!request.signal.aborted) {
-          setError(problem);
-          setLoading(false);
-        }
-      },
-    );
-    return () => request.abort();
-  }, [revision]);
-
-  function open(value: Editor) {
-    setEditor(value);
-    setWriteError(null);
-    setNotice('');
-  }
-
-  async function send(command: RecurringCommand) {
-    if (inFlight.current) return;
-    const { idempotency_key, ...intent } = command;
-    const signature = JSON.stringify(intent);
-    const key = keys.current.get(signature) ?? idempotency_key;
-    keys.current.set(signature, key);
-    inFlight.current = true;
-    setBusy(true);
-    setWriteError(null);
-    try {
-      const receipt = await changeRecurring({ ...command, idempotency_key: key });
-      keys.current.delete(signature);
-      setItems((value) =>
-        value?.some((item) => item.series_id === receipt.series_id)
-          ? value.map((item) => (item.series_id === receipt.series_id ? receipt : item))
-          : [receipt, ...(value ?? [])],
-      );
-      setEditor(null);
-      setNotice('已保存更改。');
-      reload();
-    } catch (problem) {
-      setWriteError(problem);
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
-    }
-  }
+  const vm = useRecurringReminders();
 
   return (
     <section aria-labelledby="recurring-heading" className="along-stagger min-w-0 space-y-4">
@@ -844,54 +732,57 @@ export function RecurringScreen() {
           重复提醒
         </h2>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className={buttonClass} disabled={loading || busy} onClick={reload}>
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={vm.loading || vm.busy}
+            onClick={vm.reload}
+          >
             刷新
           </button>
           <button
             type="button"
             className={primaryClass}
-            disabled={!!editor || busy || loading}
-            onClick={() => open({ action: 'create' })}
+            disabled={!!vm.editor || vm.busy || vm.loading}
+            onClick={() => vm.open({ action: 'create' })}
           >
             新建重复提醒
           </button>
         </div>
       </div>
-      {notice && (
+      {vm.notice && (
         <p role="status" className="along-toast-enter text-xs font-medium text-brand-ink">
-          {notice}
+          {vm.notice}
         </p>
       )}
-      {editor && (
+      {vm.editor && (
         <RecurringEditor
-          editor={editor}
-          busy={busy}
-          error={writeError}
-          send={send}
-          clearError={() => setWriteError(null)}
-          cancel={() => {
-            setEditor(null);
-            setWriteError(null);
-          }}
+          editor={vm.editor}
+          busy={vm.busy}
+          errorMessage={vm.writeError}
+          rawError={vm.writeFailure}
+          send={vm.send}
+          clearError={vm.clearWriteError}
+          cancel={vm.cancel}
         />
       )}
-      {error ? <ErrorNotice message={recurringError(error)} /> : null}
-      {loading && (
+      {vm.error && <ErrorNotice message={vm.error} />}
+      {vm.loading && (
         <p role="status" className="text-xs text-muted-foreground">
           正在加载…
         </p>
       )}
-      {items?.length === 0 && (
+      {vm.items?.length === 0 && (
         <EmptyState title="暂无重复提醒" description="新建每天、每周或每月的固定提醒。" />
       )}
-      {items && items.length > 0 && (
+      {vm.items && vm.items.length > 0 && (
         <ul className="along-stagger space-y-2.5">
-          {items.map((item) => (
+          {vm.items.map((item) => (
             <SeriesCard
               key={item.series_id}
               item={item}
-              disabled={!!editor || busy || loading}
-              open={(action) => open({ action, series: item })}
+              disabled={!!vm.editor || vm.busy || vm.loading}
+              open={(action) => vm.open({ action, series: item })}
             />
           ))}
         </ul>

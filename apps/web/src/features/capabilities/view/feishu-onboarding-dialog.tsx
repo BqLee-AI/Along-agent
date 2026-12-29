@@ -32,6 +32,25 @@ const FEISHU_STEPS = [
   { id: 2, num: 2, label: '授权读取云盘与知识库' },
 ] as const;
 
+function StatusLoader({ text, centered = false }: { text: string; centered?: boolean }) {
+  return (
+    <div
+      role="status"
+      className={
+        centered
+          ? 'flex flex-col items-center gap-3 rounded-2xl border border-separator bg-muted/25 px-4 py-8 text-center'
+          : 'flex items-center gap-2 rounded-2xl border border-separator bg-muted/30 px-4 py-5 text-xs text-muted-foreground'
+      }
+    >
+      <LoaderCircle
+        className={`along-spinner shrink-0 text-brand-ink ${centered ? 'size-6' : 'size-4'}`}
+        aria-hidden="true"
+      />
+      <span className={centered ? 'text-xs text-muted-foreground' : undefined}>{text}</span>
+    </div>
+  );
+}
+
 function UnifiedFeishuFlow({
   onBotConnected,
   onBusyChange,
@@ -53,6 +72,15 @@ function UnifiedFeishuFlow({
   const officeEpochRef = useRef(officeVm.statusEpoch);
   officeEpochRef.current = officeVm.statusEpoch;
 
+  function notifyBotConnected(data: FeishuBotStatus, forceRefresh = false) {
+    onBotConnectedRef.current?.(data);
+    if (forceRefresh || !refreshedAfterBotRef.current) {
+      refreshedAfterBotRef.current = true;
+      setMinOfficeEpoch(officeEpochRef.current + 1);
+      officeRefreshRef.current();
+    }
+  }
+
   const {
     bot,
     error: botError,
@@ -64,14 +92,7 @@ function UnifiedFeishuFlow({
     refresh: refreshBot,
   } = useFeishuBotStatus({
     readErrorMessage: '无法检查飞书连接状态，请重试。',
-    onConnected(data) {
-      onBotConnectedRef.current?.(data);
-      if (!refreshedAfterBotRef.current) {
-        refreshedAfterBotRef.current = true;
-        setMinOfficeEpoch(officeEpochRef.current + 1);
-        officeRefreshRef.current();
-      }
-    },
+    onConnected: (data) => notifyBotConnected(data),
   });
 
   const flowBusy = botBusy || officeVm.busy;
@@ -82,12 +103,7 @@ function UnifiedFeishuFlow({
 
   async function actBot(action: FeishuBotAction) {
     const next = await runBotAction(action);
-    if (next?.state === 'connected') {
-      onBotConnected?.(next);
-      refreshedAfterBotRef.current = true;
-      setMinOfficeEpoch(officeEpochRef.current + 1);
-      officeVm.refresh();
-    }
+    if (next?.state === 'connected') notifyBotConnected(next, true);
   }
 
   async function upgradeLegacyBot() {
@@ -97,8 +113,7 @@ function UnifiedFeishuFlow({
     try {
       await changeFeishuBotConnection('disconnect');
       refreshedAfterBotRef.current = false;
-      const next = await changeFeishuBotConnection('scan');
-      setBot(next);
+      setBot(await changeFeishuBotConnection('scan'));
     } catch (cause) {
       setBotError(
         cause instanceof Error && cause.name !== 'ZodError'
@@ -112,8 +127,6 @@ function UnifiedFeishuFlow({
   }
 
   const officeConfigured = Boolean(officeStatus?.configured);
-  // Only classify a connected bot as needing destructive legacy upgrade after a fresh,
-  // successful office-status read explicitly confirms configured === false.
   const officeVerifiedUnconfigured =
     officeStatus !== undefined &&
     !officeVm.statusError &&
@@ -129,33 +142,36 @@ function UnifiedFeishuFlow({
     officeConfigured && officeStatus?.connections.documents.state === 'connected';
   const calendarConnected =
     officeConfigured && officeStatus?.connections.calendar.state === 'connected';
-  const docRoots = (officeStatus?.roots ?? []).filter((root) => root.kind !== 'calendar');
+  const docRoots = (officeStatus?.roots ?? []).filter((r) => r.kind !== 'calendar');
   const scanningCount = docRoots.filter(
-    (root) => root.status === 'pending' || root.status === 'scanning',
+    (r) => r.status === 'pending' || r.status === 'scanning',
   ).length;
-  const syncedCount = docRoots.filter((root) => root.status === 'ready').length;
+  const syncedCount = docRoots.filter((r) => r.status === 'ready').length;
   const partialOrFailedCount = docRoots.filter(
-    (root) =>
-      root.status === 'partial' ||
-      root.status === 'permission_denied' ||
-      root.status === 'temporary_failure',
+    (r) =>
+      r.status === 'partial' ||
+      r.status === 'permission_denied' ||
+      r.status === 'temporary_failure',
   ).length;
   const readDocCount = docRoots.reduce(
-    (total, root) =>
-      total +
-      root.coverage
-        .filter((item) => item.state === 'read')
-        .reduce((sum, item) => sum + item.count, 0),
+    (total, r) =>
+      total + r.coverage.filter((c) => c.state === 'read').reduce((sum, c) => sum + c.count, 0),
     0,
   );
-
-  // Never auto-start mutating bot scans or device-auth attempts on dialog open/deep-link:
-  // starting a new attempt invalidates any concurrent authorization in another tab.
 
   const currentStep: 1 | 2 | 3 = documentsConnected ? 3 : officeConfigured ? 2 : 1;
   const docDevice = officeVm.device?.purpose === 'documents' ? officeVm.device : undefined;
   const calendarDevice = officeVm.device?.purpose === 'calendar' ? officeVm.device : undefined;
   const loading = !officeStatus && !officeVm.statusError;
+
+  const stage3Summary =
+    scanningCount > 0
+      ? `已发现 ${docRoots.length} 个资料空间，正在后台扫描并提炼记忆…`
+      : syncedCount > 0 && partialOrFailedCount === 0
+        ? `已完成同步 ${syncedCount} 个资料空间${readDocCount > 0 ? `（覆盖 ${readDocCount} 篇文档）` : ''}，记忆会持续自动更新。`
+        : partialOrFailedCount > 0
+          ? `已发现 ${docRoots.length} 个资料空间：${syncedCount} 个已完成，${partialOrFailedCount} 个部分完成或暂时受限，可在飞书管理页查看详情。`
+          : '已建立连接，随时可在飞书管理页查看或调整同步范围。';
 
   return (
     <div className="space-y-4">
@@ -164,7 +180,7 @@ function UnifiedFeishuFlow({
       {officeVm.notice && (
         <p
           role="status"
-          className="along-toast-enter rounded-xl border border-brand/25 bg-(--along-selection)/65 px-3.5 py-2.5 text-xs font-medium text-brand-ink"
+          className="rounded-xl border border-brand/25 bg-(--along-selection)/65 px-3.5 py-2.5 text-xs font-medium text-brand-ink"
         >
           {officeVm.notice}
         </p>
@@ -180,34 +196,11 @@ function UnifiedFeishuFlow({
       )}
       {officeVm.operationError && <ErrorNotice message={officeVm.operationError} />}
 
-      {loading && (
-        <div
-          role="status"
-          className="flex items-center gap-2 rounded-2xl border border-separator bg-muted/30 px-4 py-5 text-xs text-muted-foreground"
-        >
-          <LoaderCircle
-            className="along-spinner size-4 shrink-0 text-brand-ink"
-            aria-hidden="true"
-          />
-          正在准备飞书扫码连接…
-        </div>
-      )}
+      {loading && <StatusLoader text="正在准备飞书扫码连接…" />}
 
-      {/* Stage 1: Pair unified Feishu app (gives Along both Bot collaboration and App ID/Secret) */}
       {!loading && currentStep === 1 && (
-        <div className="along-panel-switch space-y-3">
-          {!bot && !botError && (
-            <div
-              role="status"
-              className="flex items-center gap-2 rounded-2xl border border-separator bg-muted/30 px-4 py-5 text-xs text-muted-foreground"
-            >
-              <LoaderCircle
-                className="along-spinner size-4 shrink-0 text-brand-ink"
-                aria-hidden="true"
-              />
-              正在准备飞书扫码…
-            </div>
-          )}
+        <div className="space-y-3">
+          {!bot && !botError && <StatusLoader text="正在准备飞书扫码…" />}
 
           {bot?.state === 'preparing' && (
             <div
@@ -307,16 +300,7 @@ function UnifiedFeishuFlow({
           )}
 
           {bot?.state === 'connected' && officeVerificationPending && (
-            <div
-              role="status"
-              className="flex items-center gap-2 rounded-2xl border border-separator bg-muted/25 p-4 text-xs text-muted-foreground"
-            >
-              <LoaderCircle
-                className="along-spinner size-4 shrink-0 text-brand-ink"
-                aria-hidden="true"
-              />
-              正在核验飞书云盘与知识库凭据状态…
-            </div>
+            <StatusLoader text="正在核验飞书云盘与知识库凭据状态…" />
           )}
 
           {bot?.state === 'connected' && officeVm.statusError && !officeConfigured && (
@@ -393,9 +377,8 @@ function UnifiedFeishuFlow({
         </div>
       )}
 
-      {/* Stage 2: Authorize personal read access using the paired Feishu app */}
       {!loading && currentStep === 2 && (
-        <div className="along-panel-switch space-y-3">
+        <div className="space-y-3">
           {bot?.state === 'connected' && (
             <div className="flex items-center gap-2 rounded-xl border border-brand/25 bg-(--along-selection)/40 px-3 py-2 text-xs font-medium text-brand-ink">
               <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
@@ -430,13 +413,7 @@ function UnifiedFeishuFlow({
               </div>
             </div>
           ) : docDevice ? (
-            <div
-              role="status"
-              className="flex flex-col items-center gap-3 rounded-2xl border border-separator bg-muted/25 px-4 py-8 text-center"
-            >
-              <LoaderCircle className="along-spinner size-6 text-brand-ink" aria-hidden="true" />
-              <p className="text-xs text-muted-foreground">正在生成飞书授权二维码…</p>
-            </div>
+            <StatusLoader text="正在生成飞书授权二维码…" centered />
           ) : (
             <div className="space-y-2.5">
               <Button
@@ -462,9 +439,8 @@ function UnifiedFeishuFlow({
         </div>
       )}
 
-      {/* Stage 3: Connected & Auto-Learning Memories */}
       {!loading && currentStep === 3 && (
-        <div className="along-panel-switch space-y-3.5">
+        <div className="space-y-3.5">
           <div className="space-y-3 rounded-2xl border border-brand/30 bg-(--along-selection)/40 p-4">
             <div className="flex items-start gap-2.5">
               <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-xl bg-brand text-primary-foreground shadow-2xs">
@@ -480,15 +456,7 @@ function UnifiedFeishuFlow({
                     ? `已连接飞书「${officeStatus.connections.documents.name}」`
                     : '已连接飞书'}
                 </p>
-                <p className="text-xs leading-5 text-secondary-foreground">
-                  {scanningCount > 0
-                    ? `已发现 ${docRoots.length} 个资料空间，正在后台扫描并提炼记忆…`
-                    : syncedCount > 0 && partialOrFailedCount === 0
-                      ? `已完成同步 ${syncedCount} 个资料空间${readDocCount > 0 ? `（覆盖 ${readDocCount} 篇文档）` : ''}，记忆会持续自动更新。`
-                      : partialOrFailedCount > 0
-                        ? `已发现 ${docRoots.length} 个资料空间：${syncedCount} 个已完成，${partialOrFailedCount} 个部分完成或暂时受限，可在飞书管理页查看详情。`
-                        : '已建立连接，随时可在飞书管理页查看或调整同步范围。'}
-                </p>
+                <p className="text-xs leading-5 text-secondary-foreground">{stage3Summary}</p>
               </div>
             </div>
 
