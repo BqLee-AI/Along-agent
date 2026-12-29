@@ -103,7 +103,6 @@ export type ToolId =
   | 'feishu_docx_read'
   | 'learn_docs_search'
   | 'browser_read_public_page'
-  | 'browser_download_public_csv'
   | 'browser_use'
   | 'browser_search_public_web'
   | 'browser_research_public_web'

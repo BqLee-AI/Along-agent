@@ -424,7 +424,6 @@ export async function gate(
           'cancel_recurring_reminder',
           'register_followup',
           'cancel_followup',
-          'browser_download_public_csv',
           'browser_use',
         ].includes(row.tool_id)
         ? { lock: 'share' }

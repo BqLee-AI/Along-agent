@@ -2,12 +2,6 @@ import type { WorkspaceGrant, WorkspaceSummary } from '@along/contracts';
 import { findReminderDirective } from '@along/time-core';
 import type { SendMessageBody } from '../../../features/conversations/public.js';
 import { botScopeAllows } from '../../../features/bots/public.js';
-import type { RunContext } from '../../execution/contracts.js';
-import {
-  browserDownloadGrant,
-  requestsBrowserDownload,
-} from '../../tools/browser-download-grant.js';
-import { browserLinks } from '../../tools/browser-links.js';
 import {
   DELEGATION_TOOL_IDS,
   DELEGATION_WORKSPACE_CREATE_TOOL_IDS,
@@ -19,7 +13,7 @@ import { webSearchBackend } from '../../tools/web-search-client.js';
 import { browserRunnerConfigured } from '../../../platform/browser-runner-client.js';
 import { codeRunnerConfigured } from '../../../platform/code-runner-client.js';
 import { storageEnabled } from '../../../features/storage/public.js';
-import { splitClauses } from './text-clauses.js';
+import { browserLinks } from '../../tools/browser-links.js';
 
 // Negation or prohibition appearing BEFORE the reminder verb (e.g. "禁止在十分钟后提醒我喝水").
 const LEADING_NEGATION_RE =
@@ -41,16 +35,25 @@ const TRAILING_META_RE = /(?:是什么|什么|啥)意思(?:啊|呢|吗)?\s*$/u;
  * after the directive remain allowed.
  */
 export function hasExplicitPositiveReminderDirective(text: string): boolean {
-  return splitClauses(text).some((clause) => {
-    const directiveIndex = findReminderDirective(clause);
-    if (directiveIndex < 0) return false;
-    const prefix = clause.slice(0, directiveIndex);
-    const rest = clause.slice(directiveIndex);
-    if (LEADING_NEGATION_RE.test(prefix) || LEADING_META_RE.test(prefix)) return false;
-    if (TRAILING_REFUSAL_RE.test(rest) || TRAILING_META_RE.test(rest)) return false;
-    if (/别再提醒/u.test(clause)) return false;
-    return true;
-  });
+  const unquoted = text
+    .split(/\r?\n/u)
+    .filter((line) => !/^\s*>/u.test(line))
+    .join('\n')
+    .replace(/“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/gu, ' ');
+  return unquoted
+    .split(/[\n\r，,。；;！!？?]+/u)
+    .map((c) => c.trim())
+    .filter(Boolean)
+    .some((clause) => {
+      const directiveIndex = findReminderDirective(clause);
+      if (directiveIndex < 0) return false;
+      const prefix = clause.slice(0, directiveIndex);
+      const rest = clause.slice(directiveIndex);
+      if (LEADING_NEGATION_RE.test(prefix) || LEADING_META_RE.test(prefix)) return false;
+      if (TRAILING_REFUSAL_RE.test(rest) || TRAILING_META_RE.test(rest)) return false;
+      if (/别再提醒/u.test(clause)) return false;
+      return true;
+    });
 }
 
 /**
@@ -173,16 +176,12 @@ export function resolveBrowserAndSearchAllowlist(
     hasTargetContinuation: boolean;
     reminderSourceKind: string;
     hasSkill: boolean;
-    hasWechatTask: boolean;
     allowedTools: ReadonlySet<string>;
     botConfig: Parameters<typeof botScopeAllows>[0];
   },
 ): {
   allowlist: string[];
   hasBrowserLink: boolean;
-  downloadRequested: boolean;
-  browserDownload: ReturnType<typeof browserDownloadGrant>;
-  browserDownloadBlock: RunContext['browserDownloadBlock'];
   browserSearch: boolean;
 } {
   let allowlist = [...currentAllowlist];
@@ -190,36 +189,8 @@ export function resolveBrowserAndSearchAllowlist(
   const browserUse = options.browserUse ?? input.browser_use;
   const interactiveBrowser = Boolean(browserUse);
   const hasBrowserLink = !interactiveBrowser && serverOwned && !browserLinks(text).next().done;
-  const downloadRequested =
-    serverOwned &&
-    !interactiveBrowser &&
-    !options.suppliedFeishuUrl &&
-    !input.files &&
-    !input.attachment_ids?.length &&
-    !input.workspace_ids &&
-    !input.news_edition_id &&
-    !input.card_ref &&
-    !input.clarification_of_run_id &&
-    !options.hasTargetContinuation &&
-    options.reminderSourceKind !== 'clarification' &&
-    !options.hasSkill &&
-    !options.hasWechatTask &&
-    requestsBrowserDownload(text);
-  const downloadArgs = downloadRequested ? browserDownloadGrant(text) : null;
-  const browserDownloadBlock: RunContext['browserDownloadBlock'] = !downloadRequested
-    ? undefined
-    : !downloadArgs
-      ? 'request'
-      : !browserRunnerConfigured()
-        ? 'disabled'
-        : !allowedTools.has('browser_download_public_csv')
-          ? 'permission'
-          : undefined;
-  const browserDownload = browserDownloadBlock ? null : downloadArgs;
-  if (downloadRequested) allowlist = browserDownload ? ['browser_download_public_csv'] : [];
   const browserRead =
     hasBrowserLink &&
-    !downloadRequested &&
     !options.hasFeishuDocx &&
     !input.files &&
     !input.attachment_ids?.length &&
@@ -232,7 +203,6 @@ export function resolveBrowserAndSearchAllowlist(
   const browserSearch =
     serverOwned &&
     !interactiveBrowser &&
-    !downloadRequested &&
     !hasBrowserLink &&
     !options.suppliedFeishuUrl &&
     !input.files &&
@@ -269,9 +239,6 @@ export function resolveBrowserAndSearchAllowlist(
   return {
     allowlist,
     hasBrowserLink,
-    downloadRequested,
-    browserDownload,
-    browserDownloadBlock,
     browserSearch,
   };
 }

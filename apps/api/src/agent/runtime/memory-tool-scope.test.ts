@@ -108,7 +108,6 @@ describe('isDirectAnswerEligible', () => {
     expect(isDirectAnswerEligible(fakeStart('请记住我什么都吃'))).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('你对我有哪些认识 另外记住我什么都吃'))).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('你对我有哪些认识 另外忘掉我的饮食偏好'))).toBe(false);
-    expect(isDirectAnswerEligible(fakeStart('你好'), { browserDownloadBlock: true })).toBe(false);
     expect(isDirectAnswerEligible(fakeStart('你好'), { followup: true })).toBe(false);
   });
 });

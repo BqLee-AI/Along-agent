@@ -170,7 +170,6 @@ export const TOOL_INPUT_SCHEMAS = {
   feishu_docx_read: z.object({}).strict(),
   learn_docs_search: z.object({}).strict(),
   browser_read_public_page: z.object({ url: z.string().startsWith('https://').max(2048) }).strict(),
-  browser_download_public_csv: z.object({}).strict(),
   browser_use: BrowserUseActionSchema,
   browser_search_public_web: z.object({ query: PublicWebSearchQuerySchema }).strict(),
   email_search_read: z

@@ -443,12 +443,7 @@ export async function startConversationRun(
         const maxTokens = interactiveVisual
           ? resolveVisualRunMaxTokens(deps.harness.maxTokens)
           : deps.harness.maxTokens;
-        // Keep the submitted message/key intact. Only this Run's execution view
-        // loses the delivery clause, and attached data remains in its envelope.
-        const executionInputText =
-          grants.wechatTask === null
-            ? content
-            : encodeChatMessage(grants.wechatTask, input.files ?? []);
+        const executionInputText = content;
 
         const { frozenContext, buildRunContext } = buildAdmissionContexts({
           deps,
@@ -507,7 +502,6 @@ export async function startConversationRun(
                   },
                 }
               : { freezeChatHistory: true }),
-            ...(grants.wechatTask === null ? {} : { executionInputText }),
           },
         );
 
@@ -515,7 +509,6 @@ export async function startConversationRun(
         if (
           sessionId !== null &&
           !suppliedFeishuUrl &&
-          grants.wechatTask === null &&
           !input.files &&
           !input.attachment_ids?.length &&
           !input.card_ref &&
@@ -527,7 +520,6 @@ export async function startConversationRun(
           !skill &&
           !grants.browserUse &&
           !grants.hasBrowserLink &&
-          !grants.downloadRequested &&
           !isBlockingReminderDirective(text) &&
           !CANCEL_INTENT.test(text)
         ) {
@@ -569,13 +561,6 @@ export async function startConversationRun(
             botId: bot.id,
             replyDeliveryId: deliveryId,
             createdConversation,
-          });
-        } else if (grants.wechatTask !== null) {
-          await freezeRunWechat(client, {
-            ownerId,
-            runId,
-            botName: bot.config.name,
-            ...(viewer?.channelOrigin ? { channelOrigin: viewer.channelOrigin } : {}),
           });
         }
 

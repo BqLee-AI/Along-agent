@@ -26,7 +26,7 @@ const report = analyzeOfficeCsv(csv, '2026-11-23');
 
 包内负责确定性资料转换、CSV 汇总输出的公式前缀处理及 Markdown 表格转义，不负责文件上传、联网下载、模型摘要、持久化或办公平台鉴权。文件输入大小由调用方在入口约束，不由 CSV 解析函数统一保证。
 
-消费入口：[Web 资料组件](../../apps/web/src/features/conversations/view/office-materials.tsx)、[API CSV 下载工具](../../apps/api/src/agent/tools/browser-download.ts)。相关能力见 [办公资料交付设计](../../docs/design/24-native-office-delivery.md)。
+消费入口：[Web 资料组件](../../apps/web/src/features/conversations/view/office-materials.tsx)。相关能力见 [办公资料交付设计](../../docs/design/24-native-office-delivery.md)。
 
 ## 测试与定位
 

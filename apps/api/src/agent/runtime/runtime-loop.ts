@@ -163,13 +163,8 @@ function approvalOf(
 // surface. Any unavailable write request (e.g. "帮我把周报写到 weekly.md" on a read-only Bot)
 // or arbitrary prompt must go through explicit finish_goal so refusals/blocked outcomes are
 // never promoted to completed/achieved.
-export function isDirectAnswerEligible(
-  start: Start,
-  flags: { browserDownloadBlock?: boolean; followup?: boolean } = {},
-): boolean {
-  if (flags.browserDownloadBlock || flags.followup || start.trusted_context?.continuation) {
-    return false;
-  }
+export function isDirectAnswerEligible(start: Start, flags: { followup?: boolean } = {}): boolean {
+  if (flags.followup || start.trusted_context?.continuation) return false;
   const input =
     start.r3_context && 'input' in start.r3_context
       ? start.r3_context.input

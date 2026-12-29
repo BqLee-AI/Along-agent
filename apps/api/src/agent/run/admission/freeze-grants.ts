@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import type { FrozenMcpTool, MissingBotPermission } from '@along/contracts';
+import type { FrozenMcpTool } from '@along/contracts';
 import type { SendMessageBody } from '../../../features/conversations/public.js';
 import {
   listActiveEmailWriteGrants,
@@ -19,20 +19,14 @@ import { freezeBotMcpToolsForRun } from '../../../features/remote-mcp/public.js'
 import { freezeAssignedSkillCatalog } from '../../../features/skills/public.js';
 import { storageEnabled } from '../../../features/storage/public.js';
 import type { botScopeAllows } from '../../../features/bots/public.js';
-import { browserRunnerConfigured } from '../../../platform/browser-runner-client.js';
-import { interactiveBrowserQualified } from '../../../platform/browser-qualification.js';
 import { codeRunnerConfigured } from '../../../platform/code-runner-client.js';
 import type { ConversationDeps, RunContext } from '../../execution/contracts.js';
-import { requestsBrowserDownload } from '../../tools/browser-download-grant.js';
 import { buildFrozenMcpToolPolicies } from '../../tools/definitions.js';
-import { readWechatResultTask } from '../wechat-result-request.js';
 import {
   narrowImAllowlist,
   narrowPrivateSourceAllowlist,
   resolveBrowserAndSearchAllowlist,
 } from './allowlist.js';
-import { resolveNaturalBrowserUse } from './browser-trigger.js';
-import { detectMissingBotPermissions } from './missing-permissions.js';
 
 export interface FreezeAdmissionGrantsInput {
   deps: ConversationDeps;
@@ -70,13 +64,8 @@ export interface FrozenAdmissionGrants {
   allowlist: string[];
   browserUse: { url: string } | undefined;
   feishuDocx: RunContext['feishuDocx'];
-  wechatTask: string | null;
   hasBrowserLink: boolean;
-  downloadRequested: boolean;
-  browserDownload: ReturnType<typeof resolveBrowserAndSearchAllowlist>['browserDownload'];
-  browserDownloadBlock: RunContext['browserDownloadBlock'];
   browserSearch: boolean;
-  missingPermissions: MissingBotPermission[];
   skillCatalog: Awaited<ReturnType<typeof freezeAssignedSkillCatalog>>;
   skillProfile: boolean;
   executionProfile: 'compact-memory/skills/1' | 'compact-memory/1';
@@ -98,7 +87,6 @@ export async function freezeAdmissionGrants(
     deps,
     ownerId,
     conversationId,
-    runId,
     userMessageId,
     sessionId,
     text,
@@ -114,67 +102,11 @@ export async function freezeAdmissionGrants(
     reminderSourceKind,
     explicitBrowserUse,
     allowedTools,
-    allowedWorkspaces,
     botConfig,
     skill,
   } = opts;
   let allowlist: string[] = [...opts.initialAllowlist];
-
-  const preliminaryWechatTask =
-    serverOwned &&
-    !explicitBrowserUse &&
-    !input.news_edition_id &&
-    !input.card_ref &&
-    !effectiveInput.clarification_of_run_id &&
-    !hasTargetContinuation &&
-    reminderSourceKind !== 'clarification'
-      ? readWechatResultTask(text)
-      : null;
-  const preliminaryDownloadRequested =
-    serverOwned &&
-    !explicitBrowserUse &&
-    !suppliedFeishuUrl &&
-    !input.files &&
-    !input.attachment_ids?.length &&
-    !input.workspace_ids &&
-    !input.news_edition_id &&
-    !input.card_ref &&
-    !effectiveInput.clarification_of_run_id &&
-    !hasTargetContinuation &&
-    reminderSourceKind !== 'clarification' &&
-    !skill &&
-    preliminaryWechatTask === null &&
-    requestsBrowserDownload(text);
-
-  const browserConfigured = isImOrigin ? false : browserRunnerConfigured();
-  const naturalBrowserMatch = isImOrigin
-    ? null
-    : resolveNaturalBrowserUse({
-        text,
-        hasExplicitBrowserUse: Boolean(explicitBrowserUse),
-        hasFiles: Boolean(input.files),
-        hasAttachments: claimedAttachmentsCount > 0,
-        hasNewsEdition: Boolean(input.news_edition_id),
-        hasCardRef: Boolean(input.card_ref),
-        hasClarification: Boolean(effectiveInput.clarification_of_run_id),
-        hasTargetContinuation,
-        hasWorkspaceIds: Boolean(input.workspace_ids?.length),
-        suppliedFeishuUrl,
-        downloadRequested: preliminaryDownloadRequested,
-        hasSkill: Boolean(skill),
-        hasWechatTask: preliminaryWechatTask !== null,
-        serverOwned,
-        allowedTools,
-      });
-  // Naturally triggered interactive browsing only engages when the isolated runner is
-  // configured and qualified; otherwise ordinary chat proceeds without a 503 failure.
-  const browserUse =
-    explicitBrowserUse ??
-    (naturalBrowserMatch &&
-    browserConfigured &&
-    (await interactiveBrowserQualified({ ownerId, runId }))
-      ? { url: naturalBrowserMatch.url }
-      : undefined);
+  const browserUse = explicitBrowserUse;
 
   // Only an actual new user utterance can become learning evidence.
   if (
@@ -224,7 +156,6 @@ export async function freezeAdmissionGrants(
   });
 
   const interactiveBrowser = Boolean(browserUse);
-  const wechatTask = interactiveBrowser ? null : preliminaryWechatTask;
   const browserAndSearch = resolveBrowserAndSearchAllowlist(allowlist, {
     text,
     input: effectiveInput,
@@ -235,39 +166,13 @@ export async function freezeAdmissionGrants(
     hasTargetContinuation,
     reminderSourceKind,
     hasSkill: Boolean(skill),
-    hasWechatTask: wechatTask !== null,
     allowedTools,
     botConfig,
   });
   allowlist = isImOrigin
     ? narrowImAllowlist(browserAndSearch.allowlist)
     : browserAndSearch.allowlist;
-  const {
-    hasBrowserLink,
-    downloadRequested,
-    browserDownload,
-    browserDownloadBlock,
-    browserSearch,
-  } = browserAndSearch;
-
-  const missingPermissions = detectMissingBotPermissions({
-    text,
-    hasFiles: Boolean(input.files),
-    hasAttachments: claimedAttachmentsCount > 0,
-    hasNewsEdition: Boolean(input.news_edition_id),
-    hasCardRef: Boolean(input.card_ref),
-    hasClarification: Boolean(effectiveInput.clarification_of_run_id),
-    hasTargetContinuation,
-    suppliedFeishuUrl,
-    hasSkill: Boolean(skill),
-    hasWechatTask: wechatTask !== null,
-    downloadRequested,
-    explicitBrowserUse: Boolean(explicitBrowserUse),
-    effectiveBrowserUse: interactiveBrowser,
-    allowedTools,
-    allowedWorkspaces,
-    browserEnabled: browserConfigured,
-  });
+  const { hasBrowserLink, browserSearch } = browserAndSearch;
 
   // Eligible ordinary turns discover skill metadata only. Parent skill locks
   // precede all MCP locks; no selection is restored from a later live revision.
@@ -282,9 +187,7 @@ export async function freezeAdmissionGrants(
     !input.card_ref &&
     !effectiveInput.clarification_of_run_id &&
     !hasTargetContinuation &&
-    !interactiveBrowser &&
-    !downloadRequested &&
-    wechatTask === null
+    !interactiveBrowser
       ? await freezeAssignedSkillCatalog(client, ownerId, botConfig.skill_ids ?? [])
       : [];
   if (skillCatalog.length) allowlist = [...allowlist, 'load_skill'];
@@ -301,7 +204,6 @@ export async function freezeAdmissionGrants(
     !input.files &&
     !input.attachment_ids?.length &&
     !interactiveBrowser &&
-    !downloadRequested &&
     Boolean(botConfig.mcp_bindings?.length);
   let frozenMcpTools = mcpEligible
     ? await freezeBotMcpToolsForRun(client, ownerId, botConfig.mcp_bindings ?? [])
@@ -316,7 +218,7 @@ export async function freezeAdmissionGrants(
   let frozenMaxMessages: number | undefined;
   let emailWriteTargets: ActiveEmailWriteGrantOption[] | undefined;
   let calendarWriteTarget: ActiveCalendarWriteGrantOption | undefined;
-  if (!isImOrigin && !browserUse && !downloadRequested) {
+  if (!isImOrigin && !browserUse) {
     const emailStanding = deps.emailConnector?.standing;
     if (emailStanding && allowedTools.has('email_search_read')) {
       const frozen = await emailStanding.freezeActiveReadScope(client, ownerId);
@@ -355,13 +257,8 @@ export async function freezeAdmissionGrants(
     allowlist,
     browserUse,
     feishuDocx: feishuDocx ?? undefined,
-    wechatTask,
     hasBrowserLink,
-    downloadRequested,
-    browserDownload,
-    browserDownloadBlock,
     browserSearch,
-    missingPermissions,
     skillCatalog,
     skillProfile,
     executionProfile,

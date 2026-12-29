@@ -78,11 +78,7 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
     allowlist,
     browserUse,
     feishuDocx,
-    wechatTask,
-    browserDownload,
-    browserDownloadBlock,
     browserSearch,
-    missingPermissions,
     skillCatalog,
     skillProfile,
     executionProfile,
@@ -135,7 +131,6 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
         : null,
     },
     workspaces: workspaceSet.summaries,
-    ...(missingPermissions.length ? { missing_permissions: missingPermissions } : {}),
   });
 
   const personalBot = {
@@ -147,7 +142,6 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
   };
 
   const frozenContext = {
-    ...(wechatTask === null ? {} : { executionInputText }),
     personalBot,
     execution_profile: executionProfile,
     ...(skillCatalog.length ? { skillCatalog } : {}),
@@ -165,12 +159,7 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
     workspaceGrants: workspaceSet.grants,
     ...(feishuDocx ? { feishuDocx } : {}),
     ...(browserSearch ? { publicWebSearchGrant: CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT } : {}),
-    ...(browserDownload
-      ? { browserDownload: { input_message_id: userMessageId, args: browserDownload } }
-      : {}),
-    ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
     ...(browserUse ? { browserUse } : {}),
-    ...(missingPermissions.length ? { missingPermissions } : {}),
     ...(frozenMcpTools.length > 0 ? { mcpTools: frozenMcpTools } : {}),
     ...((!targetContinuation || targetContinuation.createdArtifactReadAllowed) &&
     workspaceSet.grants.some((grant) => (grant.output_directories?.length ?? 0) > 0)
@@ -239,7 +228,6 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
       contextPolicy,
       workspaceGrants: workspaceSet.grants,
       ...(feishuDocx ? { feishuDocx } : {}),
-      ...(browserDownloadBlock ? { browserDownloadBlock } : {}),
       ...(frozenMcpTools.length > 0 ? { mcpTools: frozenMcpTools } : {}),
       ...(frozenToolPolicies ? { frozenToolPolicies } : {}),
       ...(deps.remoteMcpOptions ? { remoteMcpOptions: deps.remoteMcpOptions } : {}),
