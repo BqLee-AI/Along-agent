@@ -44,6 +44,10 @@ Windows / PowerShell 下使用 `gh issue|pr create|edit` 时，**一律使用 UT
 
 行为验收查 [specs](openspec/specs/)，架构与接口边界查 [design](docs/design/)、[API](docs/api/README.md) 和 [schema](docs/schema/README.md)，字段和 DDL 查代码及迁移，决策原因查 [ADR](docs/adr/README.md)。新设计按领域用英文 kebab-case 命名，原地修订有关段落并更新[索引](docs/README.md)，不要追加顶部补丁。只在待决事项或重开条件变化时更新[待决清单](docs/prd/04-acceptance-open-questions.md)。外部蓝图只引用 B00–B06 / AF 代号，不复制原文。
 
+**重构与修复分开验收。** 修复说明原先哪种行为不正确、如何复现和验证；重构说明保留哪些行为、消除了什么复杂度。两者兼有时分别举证。修好缺陷或 CI 通过本身不算简化。
+
+重构前选定一个实际场景，沿完整调用链按同一口径比较前后。只列相关且能核实的证据，例如独立事实来源、同步点、实际请求数，或下一次同类改动要同步修改的位置。区分源码推断与实测，说明为何不能用更简单的方案、剩余机制保护什么，以及如何验证能力和安全边界未退化。业务代码和测试分开看，增长时解释必要性，不设净减行数门槛。小改动用一两句即可。
+
 ## 6. 验证门槛
 
 提交前通过对应范围的类型检查和测试。轻量文档核对命令、链接、格式及示例，缺陷附回归测试。完整范围须通过 `bun run verify`、`bun run test:contracts` 与相关数据库门。`verify` 失败即停，跳过不算通过。安全内核、S0 冻结和不可修改范围见 [AGENTS.md](AGENTS.md)，模块级规则见各目录 `AGENTS.md`，D1–D10 与分域规则见 [CI 设计 §3–4](docs/design/13-p0-bootstrap-and-ci-rules.md)。
