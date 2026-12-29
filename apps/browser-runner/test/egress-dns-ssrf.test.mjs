@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { Resolver } from 'node:dns/promises';
 import { Readable } from 'node:stream';
 import test from 'node:test';
-import { fetchInteractive, interactiveAuthority } from '../interactive-egress.mjs';
+import { fetchInteractive, interactiveAuthority } from '../src/egress/interactive.mjs';
 import {
   deploymentBlockList,
   fetchPublicDownload,
   fetchPublicPage,
   publicDnsResolver,
-} from '../public-page.mjs';
+} from '../src/egress/public-page.mjs';
 
 const source = 'https://source.example/';
 const response = (statusCode, headers, chunks = []) =>

@@ -8,7 +8,7 @@ import {
   MAX_PAGE_BYTES,
   MAX_URL_BYTES,
   readBytes,
-} from './http.mjs';
+} from '../shared/http.mjs';
 
 const blocked = new BlockList();
 // IANA special-purpose, loopback, LAN, link-local, multicast and reserved ranges;

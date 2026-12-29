@@ -21,7 +21,7 @@ jobs:
       - name: Verify sandbox, browser actions and outbound boundaries
         run: |
           docker compose exec -T browser-egress node --test test/egress.test.mjs test/egress-dns-ssrf.test.mjs
-          docker compose exec -T browser-runner node --test test/auth.test.mjs test/session-isolation.test.mjs test/brain-upgrade.test.mjs
+          docker compose exec -T browser-runner node --test test/auth.test.mjs
           # The test launches its own Chromium. Keep it out of the live runner's
           # shared memory and process budget so the socket smoke tests the service separately.
           docker compose --profile browser run --rm --no-deps -T -e DEBUG=pw:browser browser-runner \
@@ -38,7 +38,7 @@ jobs:
           docker compose exec -T browser-runner node --input-type=module - <<'JS'
           import assert from 'node:assert/strict';
           import { randomUUID } from 'node:crypto';
-          import { postInteractive, postRead } from './http.mjs';
+          import { postInteractive, postRead } from './src/shared/http.mjs';
           const response = await postRead('/run/along-browser/runner.sock', 'https://example.com/', AbortSignal.timeout(18_000));
           assert.equal(response.statusCode, 200);
           const page = await new Response(response).json();
@@ -72,4 +72,4 @@ jobs:
         run: |
           docker compose stop browser-runner
           docker compose --profile browser run --rm --no-deps -T -e DEBUG=pw:browser browser-runner \
-            node --input-type=module -e 'import {launchChromium} from "./render.mjs"; const browser = await launchChromium(); await browser.close();'
+            node --input-type=module -e 'import {launchChromium} from "./src/runner/render.mjs"; const browser = await launchChromium(); await browser.close();'

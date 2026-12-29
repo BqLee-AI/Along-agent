@@ -1,11 +1,11 @@
-import { FETCH_MS, listen } from './http.mjs';
+import { FETCH_MS, listen } from '../shared/http.mjs';
 import {
   deploymentBlockList,
   fetchPublicDownload,
   fetchPublicPage,
   publicDnsResolver,
 } from './public-page.mjs';
-import { interactiveAuthority } from './interactive-egress.mjs';
+import { interactiveAuthority } from './interactive.mjs';
 
 const deploymentBlocked = deploymentBlockList(process.env.BROWSER_EGRESS_BLOCK_CIDRS ?? '');
 const resolve = publicDnsResolver(process.env.BROWSER_EGRESS_DNS_SERVERS, deploymentBlocked);

@@ -151,9 +151,8 @@ describe('affected CI selection', () => {
   });
 
   it('routes browser, host and contracts changes to their consumers', () => {
-    expect(select(['apps/browser-runner/render.mjs'])).toEqual(plan([]));
-    expect(select(['apps/browser-runner/dom-core.mjs'])).toEqual(plan([]));
-    expect(select(['apps/browser-runner/dom-core.d.mts'])).toEqual(plan([]));
+    expect(select(['apps/browser-runner/src/runner/render.mjs'])).toEqual(plan([]));
+    expect(select(['apps/browser-runner/src/runner/interactive/index.mjs'])).toEqual(plan([]));
     for (const path of [
       'apps/web/src/shared/http/eden.ts',
       'apps/web/src/app/api/[...path]/route.ts',
@@ -282,7 +281,7 @@ describe('affected CI selection', () => {
     ],
     ['Ordinary Web unit test skips web-e2e', ['apps/web/test/news-screen.test.ts'], false],
     ['Pure documentation skips web-e2e', ['docs/design/13-p0-bootstrap-and-ci-rules.md'], false],
-    ['browser-runner sandbox skips web-e2e', ['apps/browser-runner/render.mjs'], false],
+    ['browser-runner sandbox skips web-e2e', ['apps/browser-runner/src/runner/render.mjs'], false],
     ['Standalone API integration test skips web-e2e', [databaseTest], false],
   ])('applies the deterministic web-e2e trigger matrix: %s', (_label, paths, expectedWebE2e) => {
     expect(select([...paths]).webE2e).toBe(expectedWebE2e);
@@ -344,7 +343,7 @@ describe('CI event entry point', () => {
           browser: item.expected === all,
         });
       }
-      commit(repo, { 'apps/browser-runner/render.mjs': 'browser change\n' });
+      commit(repo, { 'apps/browser-runner/src/runner/render.mjs': 'browser change\n' });
       for (const item of cases.slice(0, 2)) {
         writeFileSync(eventPath, JSON.stringify(item.event));
         writeFileSync(outputPath, '');
