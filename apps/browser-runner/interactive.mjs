@@ -1615,8 +1615,7 @@ class BrowserSession {
         captured &&
         after &&
         !after.challenge &&
-        before.len === after.len &&
-        before.kids === after.kids &&
+        after.redacted <= before.redacted &&
         !tab.privateView
       ) {
         data.screenshot = captured.data;
