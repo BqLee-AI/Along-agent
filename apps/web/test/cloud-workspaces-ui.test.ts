@@ -213,26 +213,18 @@ describe('cloud workspace reads and recovery', () => {
     });
   }
 
-  it('distinguishes identical hybrid path shapes by source and falls back only for legacy summaries', async () => {
+  it('filters workspaces by explicit cloud source', async () => {
     const api = cloudApi();
     api.state.workspaces = [
       { ...workspace, workspace_id: objectId, source: 'local', label: '本机资料' },
       workspace,
       { ...workspace, workspace_id: 'cloud-id', output_directories: [], label: '显式云端' },
-      {
-        ...workspace,
-        source: undefined,
-        workspace_id: '33333333-3333-4333-8333-333333333333',
-        label: '旧版云端',
-      },
-      { ...workspace, source: undefined, workspace_id: 'local-docs', label: '旧版本机' },
     ];
     await withTestDom(api, async ({ dom }) => {
       const { container } = await mountPanel(dom);
       const tabs = container.querySelector('[aria-label=可选工作区]')!;
       expect(tabs.textContent).toContain(workspace.label);
       expect(tabs.textContent).toContain('显式云端');
-      expect(tabs.textContent).toContain('旧版云端');
       expect(tabs.textContent).not.toContain('本机');
       expect(api.calls.filter((call) => call.endsWith('/files'))).toEqual([`GET ${files}`]);
     });

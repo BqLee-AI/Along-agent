@@ -147,8 +147,6 @@ test('search encodes filters once, preserves authority refs, and rejects failed 
       new Response(null, { status: 501 }),
       Response.json(result),
       errorEnvelope(503, 'NOT_READY'),
-      okEnvelope({ ...result, items: [{ ...hit, refs: [{ ...hit.ref, revision: 0 }] }] }),
-      okEnvelope({ ...result, recentBackground: [{ ...background, disclosureScope: 'public' }] }),
     ]) {
       dom.setFetch(() => bad);
       await expect(searchUnifiedMemories(params, signal)).rejects.toThrow();

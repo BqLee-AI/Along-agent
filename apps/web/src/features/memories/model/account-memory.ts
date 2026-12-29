@@ -1,13 +1,9 @@
 import type { ModelSelection } from '@along/contracts';
-import { z } from 'zod';
-import { readEnvelope } from '@/shared/http/client';
-import { api, writeOptions } from '@/shared/http/eden';
-import { MeSchema } from '@/shared/session/identity';
+import { csrfWriteOptions, getEnvelope, readEnvelope } from '@/shared/http/client';
+import { api } from '@/shared/http/eden';
 
-export async function memoryWriteOptions(signal: AbortSignal) {
-  const me = MeSchema.parse(await readEnvelope(await api.api.v1.me.get({ fetch: { signal } })));
-  if (!me.csrf_token) throw new Error('当前会话没有 CSRF 凭据，请重新登录。');
-  return writeOptions(me.csrf_token, signal);
+export function memoryWriteOptions(signal: AbortSignal) {
+  return csrfWriteOptions(api, signal);
 }
 
 export const accountCategories = {
@@ -23,8 +19,7 @@ export type AccountMemoryFields = {
   summary: string;
   scope: string;
 };
-const disclosureScopeSchema = z.enum(['private_readonly', 'work_preference']);
-export type AccountMemoryDisclosureScope = z.infer<typeof disclosureScopeSchema>;
+export type AccountMemoryDisclosureScope = 'private_readonly' | 'work_preference';
 export type AccountMemoryDraft = AccountMemoryFields & {
   disclosureScope?: AccountMemoryDisclosureScope;
 };
@@ -38,59 +33,32 @@ export const disclosureDescriptions = {
   work_preference: '适合回复风格、排版习惯等通用偏好，搜资料或整理文档时也能自动生效。',
 };
 
-const accountRefSchema = z
-  .object({
-    id: z.string().uuid(),
-    revision: z.number().int().positive().safe(),
-  })
-  .strict();
-const storeSchema = z.enum(['note', 'account']);
-const refSchema = accountRefSchema.extend({ store: storeSchema });
-const candidateSchema = z
-  .object({
-    ref: refSchema,
-    refs: z.array(refSchema),
-    matchKind: z.enum(['exact_id', 'literal', 'semantic', 'recent_context']),
-    rankTier: z.union([z.literal(0), z.literal(1), z.literal(2)]),
-    score: z.number(),
-    title: z.string().nullable(),
-    scope: z.string().nullable(),
-    content: z.string(),
-    updatedAt: z.string(),
-    disclosureScope: disclosureScopeSchema,
-    sourceSummary: z
-      .object({
-        kind: z.enum([
-          'manual',
-          'explicit_chat',
-          'compact',
-          'learned_chat',
-          'learned_office',
-          'webpage',
-        ]),
-        readable: z.boolean(),
-      })
-      .strict(),
-  })
-  .strict();
-const omittedStoreSchema = z
-  .object({
-    store: storeSchema,
-    reason: z.enum(['policy_blocked', 'binding_mismatch', 'unavailable']),
-  })
-  .strict();
-const searchResponseSchema = z
-  .object({
-    items: z.array(candidateSchema),
-    recentBackground: z.array(candidateSchema),
-    completeness: z.enum(['complete', 'degraded', 'incomplete']),
-    omittedStores: z.array(omittedStoreSchema),
-  })
-  .strict();
-
-export type UnifiedMemoryRef = z.infer<typeof refSchema>;
-export type UnifiedMemoryCandidate = z.infer<typeof candidateSchema>;
-export type UnifiedMemorySearchResult = z.infer<typeof searchResponseSchema>;
+export type UnifiedMemoryRef = { id: string; revision: number; store: 'note' | 'account' };
+export type UnifiedMemoryCandidate = {
+  ref: UnifiedMemoryRef;
+  refs: UnifiedMemoryRef[];
+  matchKind: 'exact_id' | 'literal' | 'semantic' | 'recent_context';
+  rankTier: 0 | 1 | 2;
+  score: number;
+  title: string | null;
+  scope: string | null;
+  content: string;
+  updatedAt: string;
+  disclosureScope: AccountMemoryDisclosureScope;
+  sourceSummary: {
+    kind: 'manual' | 'explicit_chat' | 'compact' | 'learned_chat' | 'learned_office' | 'webpage';
+    readable: boolean;
+  };
+};
+export type UnifiedMemorySearchResult = {
+  items: UnifiedMemoryCandidate[];
+  recentBackground: UnifiedMemoryCandidate[];
+  completeness: 'complete' | 'degraded' | 'incomplete';
+  omittedStores: {
+    store: 'note' | 'account';
+    reason: 'policy_blocked' | 'binding_mismatch' | 'unavailable';
+  }[];
+};
 
 export async function searchUnifiedMemories(
   params: {
@@ -105,12 +73,7 @@ export async function searchUnifiedMemories(
   if (params.limit !== undefined) query.set('limit', String(params.limit));
   if (params.stores?.length) query.set('stores', params.stores.join(','));
   if (params.disclosureScope) query.set('disclosureScope', params.disclosureScope);
-  const response = await fetch(`/api/v1/memories/search?${query}`, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-    signal,
-  });
-  return searchResponseSchema.parse(await readEnvelope(response));
+  return getEnvelope<UnifiedMemorySearchResult>(`/api/v1/memories/search?${query}`, signal);
 }
 
 export type AccountMemorySettings = {
@@ -166,7 +129,6 @@ export async function readAccountMemory(
     await api.api.v1.memories.account.items({ id }).get({ fetch: { signal } }),
   );
   if (detail.id !== id) throw new Error('记忆身份不匹配，未接纳读取结果。');
-  for (const entry of detail.revisions) disclosureScopeSchema.parse(entry.disclosureScope);
   return detail;
 }
 
@@ -180,10 +142,8 @@ export async function createAccountMemory(
   input: AccountMemoryDraft & { requestId: string },
   signal: AbortSignal,
 ) {
-  return accountRefSchema.parse(
-    await readEnvelope(
-      await api.api.v1.memories.account.post(input, await memoryWriteOptions(signal)),
-    ),
+  return readEnvelope(
+    await api.api.v1.memories.account.post(input, await memoryWriteOptions(signal)),
   );
 }
 
@@ -193,18 +153,15 @@ export async function changeAccountMemory(
   fields: AccountMemoryDraft | null,
   signal: AbortSignal,
 ) {
+  const options = await memoryWriteOptions(signal);
   if (fields) {
-    return accountRefSchema.parse(
-      await readEnvelope(
-        await api.api.v1.memories.account
-          .items({ id })
-          .correct.post({ ...fields, expectedRevision }, await memoryWriteOptions(signal)),
-      ),
+    return readEnvelope(
+      await api.api.v1.memories.account
+        .items({ id })
+        .correct.post({ ...fields, expectedRevision }, options),
     );
   }
   return readEnvelope(
-    await api.api.v1.memories.account
-      .items({ id })
-      .forget.post({ expectedRevision }, await memoryWriteOptions(signal)),
+    await api.api.v1.memories.account.items({ id }).forget.post({ expectedRevision }, options),
   );
 }

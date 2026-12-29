@@ -1,66 +1,67 @@
 import {
   SKILL_FILE_MAX_BYTES,
-  SkillDeleteResultSchema,
-  SkillToolsDetailSchema,
-  SkillToolsImportPreviewSchema,
-  SkillToolsListPageSchema,
-  SkillToolsMetadataSchema,
   type SkillDeleteResult,
-  type SkillToolsDetail,
   type SkillInput,
+  type SkillToolsDetail,
+  type SkillToolsImportPreview,
+  type SkillToolsMetadata,
 } from '@along/contracts';
-import { z } from 'zod';
-import { ApiReadError, readEnvelope } from '@/shared/http/client';
-import { api, writeOptions, type ApiClient, type JsonResult } from '@/shared/http/eden';
-import { MeSchema } from '@/shared/session/identity';
+import { ApiReadError, csrfWriteOptions, readEnvelope } from '@/shared/http/client';
+import { api, type ApiClient, type JsonResult } from '@/shared/http/eden';
 
 export const skillCatalogChanged = 'along:personal-skills-changed';
 
 const toolQuery = { format: 'tools-v1' } as const;
-const BotSkillsSchema = z.object({ items: z.array(SkillToolsMetadataSchema) }).strict();
-const ErrorDetailsSchema = z.object({ fields: z.record(z.string()).optional() });
-const SkillRejectionSchema = z.object({
-  reason: z.enum(['SKILL_NOT_ASSIGNED', 'SKILL_DISABLED', 'SKILL_REVISION_CHANGED']),
-});
+const admissionReasons = new Set([
+  'SKILL_NOT_ASSIGNED',
+  'SKILL_DISABLED',
+  'SKILL_REVISION_CHANGED',
+]);
 
 export function skillAdmissionConflict(error: unknown): boolean {
-  return (
-    error instanceof ApiReadError &&
-    error.status === 409 &&
-    SkillRejectionSchema.safeParse(error.details).success
-  );
+  if (!(error instanceof ApiReadError) || error.status !== 409) return false;
+  const reason = (error.details as { reason?: unknown } | null)?.reason;
+  return typeof reason === 'string' && admissionReasons.has(reason);
 }
 
 export function skillFieldErrors(error: unknown): Record<string, string> {
   if (!(error instanceof ApiReadError) || error.status !== 422) return {};
-  return ErrorDetailsSchema.safeParse(error.details).data?.fields ?? {};
+  const fields = (error.details as { fields?: unknown } | null)?.fields;
+  return fields && typeof fields === 'object' ? (fields as Record<string, string>) : {};
 }
 
 export async function readSkills(
   cursor: string | null,
   signal: AbortSignal,
   client: ApiClient = api,
-) {
+): Promise<{ items: SkillToolsMetadata[]; nextCursor: string | null }> {
   const result = await client.api.v1.skills.get({
     query: cursor === null ? toolQuery : { ...toolQuery, cursor },
     fetch: { signal },
   });
-  const page = SkillToolsListPageSchema.parse(await readEnvelope(result));
+  const page = (await readEnvelope(result)) as {
+    items: SkillToolsMetadata[];
+    next_cursor: string | null;
+  };
   return { items: page.items, nextCursor: page.next_cursor };
 }
 
-export async function readBotSkills(botId: string, signal: AbortSignal, client: ApiClient = api) {
+export async function readBotSkills(
+  botId: string,
+  signal: AbortSignal,
+  client: ApiClient = api,
+): Promise<SkillToolsMetadata[]> {
   const result = await client.api.v1
     .bots({ botId })
     .skills.get({ query: toolQuery, fetch: { signal } });
-  return BotSkillsSchema.parse(await readEnvelope(result)).items;
+  return ((await readEnvelope(result)) as { items: SkillToolsMetadata[] }).items;
 }
 
 async function readSkillDetail(
   result: JsonResult<unknown>,
   id?: string,
 ): Promise<SkillToolsDetail> {
-  const skill = SkillToolsDetailSchema.parse(await readEnvelope(result));
+  const skill = (await readEnvelope(result)) as SkillToolsDetail;
   if (id && skill.id !== id) throw new Error('技能回执与原技能不匹配。');
   return skill;
 }
@@ -72,21 +73,15 @@ export async function readSkill(id: string, signal: AbortSignal, client: ApiClie
   );
 }
 
-async function skillWriteOptions(client: ApiClient, signal: AbortSignal, key?: string) {
-  const me = MeSchema.parse(await readEnvelope(await client.api.v1.me.get({ fetch: { signal } })));
-  signal.throwIfAborted();
-  return writeOptions(me.csrf_token, signal, key);
-}
-
 export async function previewSkillImport(
   file: Blob,
   signal: AbortSignal,
   client: ApiClient = api,
   request: typeof fetch = fetch,
-) {
+): Promise<SkillToolsImportPreview> {
   if (!file.size || file.size > SKILL_FILE_MAX_BYTES)
     throw new Error('请选择非空且不超过 64 KiB 的 SKILL.md 文件。');
-  const { headers } = await skillWriteOptions(client, signal);
+  const { headers } = await csrfWriteOptions(client, signal);
   // Send original bytes so server-side UTF-8 validation can reject malformed files.
   const response = await request('/api/v1/skills/actions/preview-import?format=tools-v1', {
     method: 'POST',
@@ -96,7 +91,7 @@ export async function previewSkillImport(
     signal,
     body: file,
   });
-  return SkillToolsImportPreviewSchema.parse(await readEnvelope(response));
+  return (await readEnvelope(response)) as SkillToolsImportPreview;
 }
 
 export async function createSkill(
@@ -105,7 +100,7 @@ export async function createSkill(
   signal: AbortSignal,
   client: ApiClient = api,
 ) {
-  const options = await skillWriteOptions(client, signal, key);
+  const options = await csrfWriteOptions(client, signal, key);
   return readSkillDetail(await client.api.v1.skills.post(input, { ...options, query: toolQuery }));
 }
 
@@ -116,7 +111,7 @@ export async function updateSkill(
   signal: AbortSignal,
   client: ApiClient = api,
 ) {
-  const options = await skillWriteOptions(client, signal);
+  const options = await csrfWriteOptions(client, signal);
   const result = await client.api.v1
     .skills({ id })
     .patch({ ...input, expected_revision: revision }, { ...options, query: toolQuery });
@@ -129,7 +124,7 @@ export async function disableSkill(
   signal: AbortSignal,
   client: ApiClient = api,
 ) {
-  const options = await skillWriteOptions(client, signal);
+  const options = await csrfWriteOptions(client, signal);
   const result = await client.api.v1
     .skills({ id })
     .actions.disable.post({ expected_revision: revision }, { ...options, query: toolQuery });
@@ -142,7 +137,7 @@ export async function enableSkill(
   signal: AbortSignal,
   client: ApiClient = api,
 ) {
-  const options = await skillWriteOptions(client, signal);
+  const options = await csrfWriteOptions(client, signal);
   const result = await client.api.v1
     .skills({ id })
     .actions.enable.post({ expected_revision: revision }, { ...options, query: toolQuery });
@@ -155,11 +150,11 @@ export async function deleteSkill(
   signal: AbortSignal,
   client: ApiClient = api,
 ): Promise<SkillDeleteResult> {
-  const options = await skillWriteOptions(client, signal);
+  const options = await csrfWriteOptions(client, signal);
   const result = await client.api.v1
     .skills({ id })
     .actions.delete.post({ expected_revision: revision }, options);
-  const deleted = SkillDeleteResultSchema.parse(await readEnvelope(result));
+  const deleted = (await readEnvelope(result)) as SkillDeleteResult;
   if (deleted.id !== id) throw new Error('技能删除回执与原技能不匹配。');
   return deleted;
 }

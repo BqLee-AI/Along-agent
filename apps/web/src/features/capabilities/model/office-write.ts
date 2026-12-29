@@ -1,6 +1,5 @@
 import {
   OfficeWritePurposeSchema,
-  OfficeWriteStatusResponseSchema,
   type OfficeWritePurpose,
   type OfficeWritePurposeStatus,
   type OfficeWriteStatusResponse,
@@ -77,16 +76,11 @@ export const officeWriteApi = {
   async loadWithOwner(
     signal?: AbortSignal,
   ): Promise<{ ownerId: string; status: OfficeWriteStatusResponse }> {
-    const status = OfficeWriteStatusResponseSchema.parse(
-      await getEnvelope(base, signal, { onUnauthorized }),
-    );
+    const status = await getEnvelope<OfficeWriteStatusResponse>(base, signal, { onUnauthorized });
     return { ownerId: status.ownerId, status };
   },
-  async status(signal?: AbortSignal): Promise<OfficeWriteStatusResponse> {
-    return OfficeWriteStatusResponseSchema.parse(
-      await getEnvelope(base, signal, { onUnauthorized }),
-    );
-  },
+  status: (signal?: AbortSignal) =>
+    getEnvelope<OfficeWriteStatusResponse>(base, signal, { onUnauthorized }),
   async beginOAuth(purpose: OfficeWritePurpose, ownerId: string): Promise<{ url: string }> {
     return oauthUrlSchema.parse(await postJson('authorize', { purpose }, ownerId));
   },
