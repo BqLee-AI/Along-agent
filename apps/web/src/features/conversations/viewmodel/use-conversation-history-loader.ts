@@ -288,6 +288,8 @@ export function useConversationHistoryLoader({
           if (!valid()) return;
           if (historical.conversation_id !== cid || historical.run_id !== item.run_id)
             throw new Error('历史运行身份不匹配，不能确认发送资格。');
+          // The index can predate completion of another Run that blocks sending.
+          item.status = historical.status;
           recordWechatReceipts(cid, [historical]);
           recordRunScopes(cid, [historical]);
           if (historical.document_effects?.some((effect) => effect.status === 'unknown')) {

@@ -357,6 +357,7 @@ export function useConversationTask({
     text?: string,
     idempotencyKey?: string,
     onAdmitted?: () => void,
+    rejectedRunId: string | null = null,
   ) {
     const request = new AbortController();
     refs.follow.current?.abort();
@@ -423,6 +424,13 @@ export function useConversationTask({
             if (refs.pendingStorage.current) sessionStorage.removeItem(refs.pendingStorage.current);
             refs.pendingStorage.current = null;
             setSendRetryEligible(false);
+            if (rejectedRunId) {
+              refs.selected.current = {
+                conversationId: refs.conversation.current,
+                runId: rejectedRunId,
+              };
+              setSelected(refs.selected.current);
+            }
             clearLiveTurn();
           }
         }
@@ -596,6 +604,8 @@ export function useConversationTask({
       refs.selectionVersion.current++;
       refs.read.current?.abort();
       refs.receiptPoll.current?.abort();
+      // A fresh admission must select its own Run. Restore the URL-selected Run
+      // only on definitive rejection, including when a same-key retry is rejected.
       refs.selected.current = null;
       setSelected(null);
       setRun(null);
@@ -647,6 +657,7 @@ export function useConversationTask({
           setAdmitting(false);
           onMessageAdmittedRef.current?.();
         },
+        runId,
       );
     } catch (failure) {
       if (refs.mounted.current && !authentication.signal.aborted)
