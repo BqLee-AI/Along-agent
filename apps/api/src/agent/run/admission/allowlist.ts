@@ -35,7 +35,12 @@ const TRAILING_META_RE = /(?:是什么|什么|啥)意思(?:啊|呢|吗)?\s*$/u;
  * after the directive remain allowed.
  */
 export function hasExplicitPositiveReminderDirective(text: string): boolean {
-  return text
+  const unquoted = text
+    .split(/\r?\n/u)
+    .filter((line) => !/^\s*>/u.test(line))
+    .join('\n')
+    .replace(/“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/gu, ' ');
+  return unquoted
     .split(/[\n\r，,。；;！!？?]+/u)
     .map((c) => c.trim())
     .filter(Boolean)

@@ -12,6 +12,7 @@ import {
 import {
   appendDelegationAndMemoryTools,
   buildInitialAllowlist,
+  hasExplicitPositiveReminderDirective,
   narrowPrivateSourceAllowlist,
   resolveBrowserAndSearchAllowlist,
 } from '../src/agent/run/admission/allowlist.js';
@@ -177,4 +178,11 @@ test('ungranted search, attachments and Feishu cannot borrow a public route', as
 test('interactive browser admission remains exclusive with a registered workspace', async () => {
   const interactive = await admission({ text: 'Use browser', interactive: true });
   expect(interactive.allowlist).toEqual(['browser_use']);
+});
+
+test('hasExplicitPositiveReminderDirective ignores quoted strings and Markdown blockquotes', () => {
+  expect(hasExplicitPositiveReminderDirective('三分钟后提醒我喝水')).toBe(true);
+  expect(hasExplicitPositiveReminderDirective('请翻译：\n> 三分钟后提醒我喝水')).toBe(false);
+  expect(hasExplicitPositiveReminderDirective('请翻译“三分钟后提醒我喝水”')).toBe(false);
+  expect(hasExplicitPositiveReminderDirective('请解释「十分钟后提醒我开会」')).toBe(false);
 });

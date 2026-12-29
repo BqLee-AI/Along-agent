@@ -200,10 +200,8 @@ export async function getRunView(
   sessionId: string | null = null,
   authKind?: ViewerAuthKind,
 ): Promise<RunView> {
-  void sessionId;
-  void authKind;
   return withLatest(deps, ownerId, conversationId, runId, async (client, locked) => {
-    const view = await viewOf(client, locked, !!deps.modelTransport);
+    const view = await viewOf(client, locked, !!deps.modelTransport, sessionId, authKind);
     if (includeWechatDelivery) {
       const delivery = await readRunWechatStatus(client, { ownerId, runId });
       if (delivery) view.wechat_delivery = delivery;
@@ -313,7 +311,7 @@ export async function cancelConversationRun(
         });
         if (verdict === 'no_action') {
           shouldAbortExecutions = false;
-          return viewOf(client, locked, !!deps.modelTransport);
+          return viewOf(client, locked, !!deps.modelTransport, sessionId);
         }
       }
       if (!previous)
@@ -369,7 +367,7 @@ export async function cancelConversationRun(
         locked.run.waiting_approval_id = null;
         locked.attempt.status = 'failed';
       }
-      return viewOf(client, locked, !!deps.modelTransport);
+      return viewOf(client, locked, !!deps.modelTransport, sessionId);
     },
     false,
   );

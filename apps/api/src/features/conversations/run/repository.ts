@@ -66,6 +66,11 @@ export interface FrozenContext {
   createdArtifactReadRevision?: 'owner-created/1';
   feishuDocx?: { connectionId: string; sessionId: string; url: string } | FeishuBotDocxGrant;
   publicWebSearchGrant?: typeof CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT;
+  /** Historical read-only projection field for previously generated CSV reports. */
+  browserDownload?: {
+    input_message_id: string;
+    args: { url: string; label: string; cutoff: string };
+  };
   browserUse?: { url: string };
   missingPermissions?: MissingBotPermission[];
   createResolutionRevision?: 'create-resolution/1' | 'create-resolution/2';
