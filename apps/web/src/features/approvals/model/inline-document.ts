@@ -6,7 +6,7 @@ import {
 } from '@along/contracts';
 import { readEnvelope } from '@/shared/http/client';
 import { api, writeOptions } from '@/shared/http/eden';
-import { documentConfirmBody } from '@/features/approvals/model/document-loop';
+import { documentConfirmBody, matchesFrozenDocumentApproval } from './document-loop';
 
 export function inlineDocumentWaiting(run: RunView | null, approvalId: string): boolean {
   return Boolean(
@@ -29,20 +29,7 @@ export async function readInlineDocument(initial: DocumentApprovalDetail, signal
       }),
     ),
   );
-  if (
-    current.approval_id !== initial.approval_id ||
-    current.conversation_id !== initial.conversation_id ||
-    current.run_id !== initial.run_id ||
-    current.workspace_id !== initial.workspace_id ||
-    current.relative_path !== initial.relative_path ||
-    current.base_version !== initial.base_version ||
-    current.new_version !== initial.new_version ||
-    current.presentation_hash !== initial.presentation_hash ||
-    current.preview.body !== initial.preview.body ||
-    current.preview.before !== initial.preview.before ||
-    current.preview.after !== initial.preview.after ||
-    current.exact_new_content !== initial.exact_new_content
-  )
+  if (!matchesFrozenDocumentApproval(initial, current))
     throw new Error('文件目标或冻结预览已变化，未提交授权。');
   return current;
 }

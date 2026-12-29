@@ -6,7 +6,11 @@ import type { DocumentApprovalDetail } from '@along/contracts';
 import { ApiReadError, readEnvelope } from '@/shared/http/client';
 import { api, writeOptions } from '@/shared/http/eden';
 import { readRun } from '@/features/conversations/model/conversation-run';
-import { documentConfirmBody, documentEffectReadReducer } from '../model/document-loop';
+import {
+  documentConfirmBody,
+  documentEffectReadReducer,
+  matchesFrozenDocumentApproval,
+} from '../model/document-loop';
 import type { Me } from '@/shared/session/identity';
 import type { RunView } from '@along/contracts';
 
@@ -65,20 +69,7 @@ export function useDocumentApproval(initial: DocumentApprovalDetail, me: Me | nu
           id: encodeURIComponent(initial.approval_id),
         }).get({ fetch: { signal: controller.signal } });
         const next = DocumentApprovalDetailSchema.parse(await readEnvelope(response));
-        if (
-          next.approval_id !== initial.approval_id ||
-          next.conversation_id !== initial.conversation_id ||
-          next.run_id !== initial.run_id ||
-          next.presentation_hash !== initial.presentation_hash ||
-          next.preview.body !== initial.preview.body ||
-          next.base_version !== initial.base_version ||
-          next.new_version !== initial.new_version ||
-          next.exact_new_content !== initial.exact_new_content ||
-          next.preview.before !== initial.preview.before ||
-          next.preview.after !== initial.preview.after ||
-          next.workspace_id !== initial.workspace_id ||
-          next.relative_path !== initial.relative_path
-        ) {
+        if (!matchesFrozenDocumentApproval(initial, next)) {
           if (!controller.signal.aborted) {
             setConfirmBlocked(true);
             setRejectBlocked(true);

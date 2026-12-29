@@ -1,6 +1,27 @@
 import { DocumentApprovalConfirmBodySchema } from '@along/contracts';
 import type { DocumentApprovalDetail, DocumentApprovalEffect } from '@along/contracts';
 
+// Decision, action eligibility, and file effects can change without changing the frozen review.
+export function matchesFrozenDocumentApproval(
+  displayed: DocumentApprovalDetail,
+  latest: DocumentApprovalDetail,
+): boolean {
+  return (
+    displayed.approval_id === latest.approval_id &&
+    displayed.conversation_id === latest.conversation_id &&
+    displayed.run_id === latest.run_id &&
+    displayed.workspace_id === latest.workspace_id &&
+    displayed.relative_path === latest.relative_path &&
+    displayed.base_version === latest.base_version &&
+    displayed.new_version === latest.new_version &&
+    displayed.presentation_hash === latest.presentation_hash &&
+    displayed.preview.body === latest.preview.body &&
+    displayed.preview.before === latest.preview.before &&
+    displayed.preview.after === latest.preview.after &&
+    displayed.exact_new_content === latest.exact_new_content
+  );
+}
+
 export function documentConfirmBody(detail: DocumentApprovalDetail, key: string) {
   return DocumentApprovalConfirmBodySchema.parse({
     presentation_hash: detail.presentation_hash,
