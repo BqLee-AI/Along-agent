@@ -73,12 +73,6 @@ export function officeWriteError(error: unknown, fallback: string): string {
 }
 
 export const officeWriteApi = {
-  async loadWithOwner(
-    signal?: AbortSignal,
-  ): Promise<{ ownerId: string; status: OfficeWriteStatusResponse }> {
-    const status = await getEnvelope<OfficeWriteStatusResponse>(base, signal, { onUnauthorized });
-    return { ownerId: status.ownerId, status };
-  },
   status: (signal?: AbortSignal) =>
     getEnvelope<OfficeWriteStatusResponse>(base, signal, { onUnauthorized }),
   async beginOAuth(purpose: OfficeWritePurpose, ownerId: string): Promise<{ url: string }> {

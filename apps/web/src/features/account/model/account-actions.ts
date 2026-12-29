@@ -5,7 +5,7 @@ import { createBrowserApi, writeOptions, type ApiClient } from '@/shared/http/ed
 import { clearAppRetryState, protectedLoginHref } from '@/shared/session/navigation';
 
 export type AccountRequest = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-export type AccountCollection = 'invitations' | 'sessions' | 'users';
+export type AccountCollection = 'invitations' | 'users';
 
 export type ActionState<T = unknown> =
   | { kind: 'idle' }
@@ -185,11 +185,7 @@ export async function readAccountCollection<T>(
   const api = createBrowserApi(request).api.v1.auth;
   const options = { query: { ...(cursor !== null ? { cursor } : {}) } };
   const result =
-    path === 'invitations'
-      ? await api.invitations.get(options)
-      : path === 'sessions'
-        ? await api.sessions.get(options)
-        : await api.users.get(options);
+    path === 'invitations' ? await api.invitations.get(options) : await api.users.get(options);
   const { response } = result;
   const login = protectedLoginHref(response.status, '/account');
   if (login && typeof window !== 'undefined') {

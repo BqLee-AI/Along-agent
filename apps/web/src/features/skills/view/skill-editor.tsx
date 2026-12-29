@@ -34,7 +34,7 @@ export type SkillEditorTarget =
 type Operation = 'reading' | 'previewing' | 'saving' | 'disabling' | 'enabling' | 'deleting';
 type ConfirmAction = 'disable' | 'delete' | null;
 
-const blank: SkillInput = { name: '', description: '', body: '', allowed_tools: null };
+const blank = { name: '', description: '', body: '' };
 const SKILL_DESCRIPTION_MAX_CHARS = 1024;
 const opLabels: Record<Operation, string> = {
   reading: '正在读取技能…',
@@ -70,12 +70,7 @@ const textareaCls =
 const secBtn =
   'along-control inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-surface px-3.5 text-xs font-medium text-foreground hover:bg-muted/50 disabled:cursor-not-allowed disabled:opacity-50';
 
-const draftOf = ({ name, description, body, allowed_tools }: SkillInput): SkillInput => ({
-  name,
-  description,
-  body,
-  allowed_tools: allowed_tools ?? null,
-});
+const draftOf = ({ name, description, body }: SkillInput) => ({ name, description, body });
 const formatUtf8Size = (bytes: number) =>
   bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`;
 
@@ -139,11 +134,11 @@ export function SkillEditor({
   const initialConfirm = target.kind === 'existing' ? (target.initialConfirm ?? null) : null;
   const importing = target.kind === 'import';
   const [base, setBase] = useState<SkillToolsDetail | null>(null);
-  const [draft, setDraft] = useState<SkillInput>(blank);
+  const [draft, setDraft] = useState(blank);
   const [toolText, setToolText] = useState('');
   const [imported, setImported] = useState<{
     filename: string;
-    value: SkillToolsImportPreview;
+    extras: SkillToolsImportPreview['extras'];
   } | null>(null);
   const [draggingFile, setDraggingFile] = useState(false);
   const [operation, setOperation] = useState<Operation | null>(id ? 'reading' : null);
@@ -216,7 +211,7 @@ export function SkillEditor({
     void run('previewing', async (signal) => {
       const value = await previewSkillImport(file, signal);
       if (signal.aborted) return;
-      setImported({ filename: file.name, value });
+      setImported({ filename: file.name, extras: value.extras });
       setDraft(draftOf(value));
       setToolText(value.allowed_tools?.join('\n') ?? '');
     });
@@ -456,12 +451,12 @@ export function SkillEditor({
                     ))}
                   </ul>
                 )}
-                {imported && Object.keys(imported.value.extras).length > 0 && (
+                {imported && Object.keys(imported.extras).length > 0 && (
                   <div className="space-y-1 rounded-2xl border border-separator/85 bg-muted/35 px-4 py-3 text-xs text-secondary-foreground">
                     <p className="font-medium text-foreground">
                       其他附加字段仅供预览，不会保存或改变授权。
                     </p>
-                    {Object.entries(imported.value.extras).map(([k, v]) => (
+                    {Object.entries(imported.extras).map(([k, v]) => (
                       <p key={k} className="text-muted-foreground">
                         <code className="font-mono text-foreground">{k}</code>：
                         {typeof v === 'string' ? v : JSON.stringify(v)}
