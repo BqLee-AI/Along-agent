@@ -17,8 +17,7 @@ import { Dialog } from '@lorelum/lumen-ui/components/dialog';
 import { ErrorNotice } from '@/shared/ui/page';
 import { SecretInput } from '@/shared/ui/secret-input';
 import WorkspaceLink from '@/shell/view/workspace-link';
-import type { TencentDocsConnection } from '../model/tencent-docs';
-import { useTencentDocs } from '../viewmodel/use-tencent-docs';
+import type { TencentDocsOnboarding } from '../viewmodel/use-tencent-docs';
 import {
   StepBar,
   WIZARD_BRAND_CTA_CLASS as brandCta,
@@ -52,36 +51,32 @@ export function TencentDocsOnboardingDialog({
   open,
   finalFocus,
   onOpenChange,
-  onConnected,
+  vm,
 }: {
   open: boolean;
   finalFocus?: () => HTMLElement | null | undefined;
   onOpenChange: (open: boolean) => void;
-  onConnected?: (connection: Extract<TencentDocsConnection, { connected: true }>) => void;
+  vm: TencentDocsOnboarding;
 }) {
   const id = useId();
-  const vm = useTencentDocs();
-  const [step, setStep] = useState<TencentStep>('intro');
+  const [accepted, setAccepted] = useState(false);
+  // A session or revision change clears the selection. Never keep showing a stale step.
+  const step: TencentStep = !accepted
+    ? 'intro'
+    : vm.connection?.connected
+      ? 'done'
+      : vm.spaces
+        ? 'space'
+        : 'token';
   const [token, setToken] = useState('');
   const busy = vm.pending !== null;
 
   useEffect(() => {
     setToken('');
-    if (open) setStep('intro');
+    if (open) setAccepted(false);
     else vm.editToken();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
-
-  useEffect(() => {
-    if (step === 'token' && vm.spaces !== null && !vm.error) setStep('space');
-  }, [step, vm.error, vm.spaces]);
-
-  useEffect(() => {
-    if (open && vm.connection?.connected && step !== 'intro' && step !== 'done') {
-      setStep('done');
-      onConnected?.(vm.connection);
-    }
-  }, [onConnected, open, step, vm.connection]);
 
   function handleSubmitToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -176,7 +171,7 @@ export function TencentDocsOnboardingDialog({
                 type="button"
                 variant="solid"
                 className={brandCta}
-                onClick={() => setStep(vm.connection?.connected ? 'done' : 'token')}
+                onClick={() => setAccepted(true)}
               >
                 同意边界并继续
               </Button>
@@ -188,7 +183,7 @@ export function TencentDocsOnboardingDialog({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => setStep('intro')}
+                onClick={() => setAccepted(false)}
                 className={backLinkCls}
               >
                 <ArrowLeft className="size-3.5" aria-hidden="true" />
@@ -268,15 +263,7 @@ export function TencentDocsOnboardingDialog({
 
           {step === 'space' && (
             <div className="space-y-4">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  vm.editToken();
-                  setStep('token');
-                }}
-                className={backLinkCls}
-              >
+              <button type="button" disabled={busy} onClick={vm.editToken} className={backLinkCls}>
                 <ArrowLeft className="size-3.5" aria-hidden="true" />
                 修改令牌
               </button>

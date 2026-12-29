@@ -19,11 +19,7 @@ import { OfficeDeviceCode } from '@/features/office-learning/view/office-device-
 import { useOfficeLearning } from '@/features/office-learning/viewmodel/use-office-learning';
 import { ErrorNotice } from '@/shared/ui/page';
 import WorkspaceLink from '@/shell/view/workspace-link';
-import {
-  changeFeishuBotConnection,
-  type FeishuBotAction,
-  type FeishuBotStatus,
-} from '../model/feishu-connection';
+import { changeFeishuBotConnection, type FeishuBotAction } from '../model/feishu-connection';
 import { useFeishuBotStatus } from '../viewmodel/use-feishu-bot-status';
 import { StepBar, WIZARD_BRAND_CTA_CLASS as brandCta } from './onboarding-wizard';
 
@@ -52,11 +48,9 @@ function StatusLoader({ text, centered = false }: { text: string; centered?: boo
 }
 
 function UnifiedFeishuFlow({
-  onBotConnected,
   onBusyChange,
   onClose,
 }: {
-  onBotConnected?: (bot: FeishuBotStatus) => void;
   onBusyChange?: (busy: boolean) => void;
   onClose: () => void;
 }) {
@@ -65,15 +59,13 @@ function UnifiedFeishuFlow({
   const [confirmUpgrade, setConfirmUpgrade] = useState(false);
   const [minOfficeEpoch, setMinOfficeEpoch] = useState(0);
   const refreshedAfterBotRef = useRef(false);
-  const onBotConnectedRef = useRef(onBotConnected);
-  onBotConnectedRef.current = onBotConnected;
   const officeRefreshRef = useRef(officeVm.refresh);
   officeRefreshRef.current = officeVm.refresh;
   const officeEpochRef = useRef(officeVm.statusEpoch);
   officeEpochRef.current = officeVm.statusEpoch;
 
-  function notifyBotConnected(data: FeishuBotStatus, forceRefresh = false) {
-    onBotConnectedRef.current?.(data);
+  // The bot query is shared with the list; personal authorization needs its own fresh read.
+  function refreshOfficeAfterConnection(forceRefresh = false) {
     if (forceRefresh || !refreshedAfterBotRef.current) {
       refreshedAfterBotRef.current = true;
       setMinOfficeEpoch(officeEpochRef.current + 1);
@@ -92,7 +84,7 @@ function UnifiedFeishuFlow({
     refresh: refreshBot,
   } = useFeishuBotStatus({
     readErrorMessage: '无法检查飞书连接状态，请重试。',
-    onConnected: (data) => notifyBotConnected(data),
+    onConnected: () => refreshOfficeAfterConnection(),
   });
 
   const flowBusy = botBusy || officeVm.busy;
@@ -103,7 +95,7 @@ function UnifiedFeishuFlow({
 
   async function actBot(action: FeishuBotAction) {
     const next = await runBotAction(action);
-    if (next?.state === 'connected') notifyBotConnected(next, true);
+    if (next?.state === 'connected') refreshOfficeAfterConnection(true);
   }
 
   async function upgradeLegacyBot() {
@@ -529,14 +521,10 @@ export function FeishuOnboardingDialog({
   open,
   finalFocus,
   onOpenChange,
-  onBotConnected,
 }: {
   open: boolean;
-  personalConnected?: boolean;
-  botConnected?: boolean;
   finalFocus?: () => HTMLElement | null | undefined;
   onOpenChange: (open: boolean) => void;
-  onBotConnected?: (bot: FeishuBotStatus) => void;
 }) {
   const [dialogBusy, setDialogBusy] = useState(false);
   return (
@@ -573,7 +561,6 @@ export function FeishuOnboardingDialog({
 
           {open && (
             <UnifiedFeishuFlow
-              onBotConnected={onBotConnected}
               onBusyChange={setDialogBusy}
               onClose={() => {
                 if (!dialogBusy) onOpenChange(false);
