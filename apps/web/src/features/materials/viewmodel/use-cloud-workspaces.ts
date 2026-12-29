@@ -82,8 +82,7 @@ export function useCloudWorkspaces() {
   const [upload, setUpload] = useState<File | null>(null);
   const [relativePath, setRelativePath] = useState('');
   const [stage, setStage] = useState<UploadStage>(1);
-  // Commit can start before React paints the next progress label. The abort
-  // handler must use the dispatched stage, not the last rendered one.
+  // Track dispatched stage synchronously because commit may start before React paints.
   const uploadStage = useRef<UploadStage | null>(null);
   const active = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -96,7 +95,6 @@ export function useCloudWorkspaces() {
 
   const run = useCallback(
     async (operation: Operation, action: (signal: AbortSignal) => Promise<void>) => {
-      // The ref locks synchronously, including two submits before React renders disabled controls.
       if (active.current) return;
       const request = new AbortController();
       active.current = request;
@@ -131,11 +129,10 @@ export function useCloudWorkspaces() {
           signal.throwIfAborted();
           setSnapshot(next);
           id =
-            next.workspaces.find((item) => item.workspace_id === preferred)?.workspace_id ??
+            next.workspaces.find((w) => w.workspace_id === preferred)?.workspace_id ??
             next.workspaces[0]?.workspace_id ??
             '';
         }
-        // Never present the previous workspace's files under another tab, even during a failed read.
         if (mode === 'select' || id !== preferred || !id) {
           clearUpload();
           setFiles(null);
@@ -170,9 +167,7 @@ export function useCloudWorkspaces() {
   );
 
   useEffect(() => {
-    void run('load', async (signal) => {
-      await load(signal, '');
-    });
+    void run('load', (signal) => load(signal, '').then(() => undefined));
     return () => {
       active.current?.abort();
       active.current = null;
@@ -203,30 +198,11 @@ export function useCloudWorkspaces() {
         ? operationLabels[busy]
         : null;
 
-  function reload() {
-    void run('load', async (signal) => {
-      await load(signal, failure?.preferred ?? selectedId);
-    });
-  }
-
-  function select(id: string) {
-    if (id === selectedId) return;
-    void run('select', async (signal) => {
-      if (failure) {
-        clearUpload();
-        setFiles(null);
-        await load(signal, id);
-      } else {
-        await load(signal, id, 'select');
-      }
-    });
-  }
-
-  function mutate(
+  const mutate = (
     operation: Mutation,
     success: string,
     action: (signal: AbortSignal) => Promise<string>,
-  ) {
+  ) =>
     void run(operation, async (signal) => {
       let preferred: string;
       try {
@@ -244,94 +220,6 @@ export function useCloudWorkspaces() {
         setNotice({ text: success });
       }
     });
-  }
-
-  function create(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!csrf || !label.trim() || !canCreate) return;
-    mutate('create', '云端工作区已创建。', async (signal) => {
-      const item = await createCloudWorkspace(label, csrf, signal);
-      signal.throwIfAborted();
-      setLabel('');
-      setCreating(false);
-      clearUpload();
-      return item.workspace_id;
-    });
-  }
-
-  function submitFile(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!canWrite || !csrf || !upload || uploadError) return;
-    mutate('upload', '文件已上传并保存到工作区。', async (signal) => {
-      try {
-        await uploadCloudFile(
-          selectedId,
-          upload,
-          csrf,
-          (next) => {
-            uploadStage.current = next;
-            setStage(next);
-          },
-          relativePath,
-          signal,
-        );
-        signal.throwIfAborted();
-        clearUpload();
-      } finally {
-        if (!signal.aborted) uploadStage.current = null;
-      }
-      return selectedId;
-    });
-  }
-
-  function abortUpload() {
-    if (busy !== 'upload' || uploadStage.current === null) return;
-    const uncertain = uploadStage.current === 3;
-    uploadStage.current = null;
-    active.current?.abort();
-    active.current = null;
-    clearUpload();
-    // A stopped fetch cannot roll back an already dispatched commit/binding. Reconcile
-    // with a fresh signal; a late response from the old run cannot unlock this read.
-    void run('load', async (signal) => {
-      setNotice(
-        uncertain
-          ? { text: '已停止等待，但服务端提交结果未确认，请核对文件列表。', error: true }
-          : { text: '已中止上传。未提交的预留额度将在过期后释放。' },
-      );
-      await load(signal, selectedId);
-    });
-  }
-
-  function download(file: CloudFile) {
-    void run('download', async (signal) => {
-      const url = await downloadCloudFileUrl(file.object_id, signal);
-      signal.throwIfAborted();
-      const link = document.createElement('a');
-      link.href = url;
-      link.referrerPolicy = 'no-referrer';
-      link.download = file.relative_path.split('/').at(-1)!;
-      link.click();
-      setNotice({ text: '已开始下载文件。' });
-    });
-  }
-
-  function remove(target: CloudFile | 'archive') {
-    if (!canWrite || !csrf) return;
-    if (target !== 'archive') {
-      mutate('delete', '文件已删除。', async (signal) => {
-        await deleteCloudFile(selectedId, target.relative_path, csrf, signal);
-        return selectedId;
-      });
-      return;
-    }
-    mutate('archive', '工作区已归档，历史批准记录仍保留。', async (signal) => {
-      await archiveCloudWorkspace(selectedId, csrf, signal);
-      signal.throwIfAborted();
-      clearUpload();
-      return '';
-    });
-  }
 
   return {
     snapshot,
@@ -343,29 +231,120 @@ export function useCloudWorkspaces() {
     locked,
     notice,
     progress,
-    reload,
-    select,
     canCreate,
     canWrite,
     creating,
     setCreating,
     label,
     setLabel,
-    create,
     input,
     upload,
     uploading: busy === 'upload',
     relativePath,
     setRelativePath,
     uploadError,
+    clearUpload,
     chooseFile(file: File) {
       setUpload(file);
       setRelativePath(file.name);
     },
-    clearUpload,
-    submitFile,
-    abortUpload,
-    download,
-    remove,
+    reload() {
+      void run('load', async (signal) => {
+        await load(signal, failure?.preferred ?? selectedId);
+      });
+    },
+    select(id: string) {
+      if (id === selectedId) return;
+      void run('select', async (signal) => {
+        if (failure) {
+          clearUpload();
+          setFiles(null);
+          await load(signal, id);
+        } else {
+          await load(signal, id, 'select');
+        }
+      });
+    },
+    create(event: FormEvent<HTMLFormElement>) {
+      event.preventDefault();
+      if (!csrf || !label.trim() || !canCreate) return;
+      mutate('create', '云端工作区已创建。', async (signal) => {
+        const item = await createCloudWorkspace(label, csrf, signal);
+        signal.throwIfAborted();
+        setLabel('');
+        setCreating(false);
+        clearUpload();
+        return item.workspace_id;
+      });
+    },
+    submitFile(event: FormEvent<HTMLFormElement>) {
+      event.preventDefault();
+      if (!canWrite || !csrf || !upload || uploadError) return;
+      mutate('upload', '文件已上传并保存到工作区。', async (signal) => {
+        try {
+          await uploadCloudFile(
+            selectedId,
+            upload,
+            csrf,
+            (next) => {
+              uploadStage.current = next;
+              setStage(next);
+            },
+            relativePath,
+            signal,
+          );
+          signal.throwIfAborted();
+          clearUpload();
+        } finally {
+          if (!signal.aborted) uploadStage.current = null;
+        }
+        return selectedId;
+      });
+    },
+    abortUpload() {
+      if (busy !== 'upload' || uploadStage.current === null) return;
+      const uncertain = uploadStage.current === 3;
+      uploadStage.current = null;
+      active.current?.abort();
+      active.current = null;
+      clearUpload();
+      // A stopped fetch cannot roll back an already dispatched commit/binding; reconcile freshly.
+      void run('load', async (signal) => {
+        setNotice(
+          uncertain
+            ? { text: '已停止等待，但服务端提交结果未确认，请核对文件列表。', error: true }
+            : { text: '已中止上传。未提交的预留额度将在过期后释放。' },
+        );
+        await load(signal, selectedId);
+      });
+    },
+    download(file: CloudFile) {
+      void run('download', async (signal) => {
+        const url = await downloadCloudFileUrl(file.object_id, signal);
+        signal.throwIfAborted();
+        const link = document.createElement('a');
+        link.href = url;
+        link.referrerPolicy = 'no-referrer';
+        link.download = file.relative_path.split('/').at(-1)!;
+        link.click();
+        setNotice({ text: '已开始下载文件。' });
+      });
+    },
+    remove(target: CloudFile | 'archive') {
+      if (!canWrite || !csrf) return;
+      if (target !== 'archive') {
+        mutate('delete', '文件已删除。', async (signal) => {
+          await deleteCloudFile(selectedId, target.relative_path, csrf, signal);
+          return selectedId;
+        });
+        return;
+      }
+      mutate('archive', '工作区已归档，历史批准记录仍保留。', async (signal) => {
+        await archiveCloudWorkspace(selectedId, csrf, signal);
+        signal.throwIfAborted();
+        clearUpload();
+        return '';
+      });
+    },
   };
 }

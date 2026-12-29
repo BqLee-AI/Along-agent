@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   Archive,
   Cloud,
@@ -44,7 +44,6 @@ function StorageHeader({
   const { usage, entitlements } = snapshot;
   const { maxStorageBytes, maxCloudWorkspaces } = entitlements.limits;
   const total = usage.committed_bytes + usage.pending_bytes;
-  // With no plan cap, the bar shows composition rather than percentage of quota.
   const denominator = maxStorageBytes ?? total;
   const committed = total ? quotaPercent(usage.committed_bytes, denominator) : 0;
   const reserved = total ? quotaPercent(total, denominator) - committed : 0;
@@ -82,7 +81,6 @@ function StorageHeader({
             </p>
           </div>
         </div>
-
         <div className="flex items-center gap-1.5">
           <Link
             href="/billing"
@@ -105,7 +103,6 @@ function StorageHeader({
           </button>
         </div>
       </div>
-
       <div
         className="mt-3.5 flex h-1.5 overflow-hidden rounded-full bg-surface/85"
         aria-hidden="true"
@@ -117,71 +114,68 @@ function StorageHeader({
   );
 }
 
+function RowAction({
+  label,
+  disabled,
+  danger,
+  onClick,
+  children,
+}: {
+  label: string;
+  disabled?: boolean;
+  danger?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Button
+      variant="clear"
+      color="default"
+      type="button"
+      size="sm"
+      disabled={disabled}
+      onClick={onClick}
+      aria-label={label}
+      className={`h-8 rounded-full px-2.5 text-xs text-muted-foreground ${danger ? 'hover:text-destructive' : 'hover:text-foreground'}`}
+    >
+      {children}
+    </Button>
+  );
+}
+
 export function CloudWorkspacesPanel() {
-  const {
-    snapshot,
-    selected,
-    selectedId,
-    files,
-    status,
-    failure,
-    locked,
-    notice,
-    progress,
-    reload,
-    select,
-    canCreate,
-    canWrite,
-    creating,
-    setCreating,
-    label,
-    setLabel,
-    create,
-    input,
-    upload,
-    uploading,
-    relativePath,
-    setRelativePath,
-    uploadError,
-    chooseFile,
-    clearUpload,
-    submitFile,
-    abortUpload,
-    download,
-    remove,
-  } = useCloudWorkspaces();
+  const ws = useCloudWorkspaces();
   const [confirmation, setConfirmation] = useState<CloudFile | 'archive' | null>(null);
   const [preview, setPreview] = useState<CloudFile | null>(null);
-  const showCreateForm = creating || snapshot?.workspaces.length === 0;
+  const showCreateForm = ws.creating || ws.snapshot?.workspaces.length === 0;
 
   return (
     <section
-      aria-label={snapshot ? undefined : '云端工作区'}
-      aria-labelledby={snapshot ? 'cloud-workspaces-heading' : undefined}
+      aria-label={ws.snapshot ? undefined : '云端工作区'}
+      aria-labelledby={ws.snapshot ? 'cloud-workspaces-heading' : undefined}
       className="overflow-hidden rounded-[22px] border border-border/80 bg-surface shadow-2xs"
     >
-      {snapshot ? (
+      {ws.snapshot ? (
         <>
           <StorageHeader
-            snapshot={snapshot}
-            spinning={status === 'refreshing'}
-            disabled={locked}
-            onRefresh={reload}
+            snapshot={ws.snapshot}
+            spinning={ws.status === 'refreshing'}
+            disabled={ws.locked}
+            onRefresh={ws.reload}
           />
 
-          {/* Workspace tab strip + compact inline create button */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator/75 bg-(--along-sidebar) px-4 py-2.5 sm:px-5">
-            {snapshot.workspaces.length ? (
+            {ws.snapshot.workspaces.length ? (
               <ul className="flex flex-wrap items-center gap-1.5" aria-label="可选工作区">
-                {snapshot.workspaces.map((item) => {
-                  const activeWs = item.workspace_id === selectedId;
+                {ws.snapshot.workspaces.map((item) => {
+                  const activeWs = item.workspace_id === ws.selectedId;
                   return (
                     <li key={item.workspace_id} className="min-w-0 max-w-full">
                       <button
                         type="button"
-                        disabled={locked}
+                        disabled={ws.locked}
                         aria-pressed={activeWs}
-                        onClick={() => select(item.workspace_id)}
+                        onClick={() => ws.select(item.workspace_id)}
                         className={`along-control inline-flex h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 ${
                           activeWs
                             ? 'bg-(--along-selection) text-brand-ink'
@@ -197,8 +191,8 @@ export function CloudWorkspacesPanel() {
                 <li>
                   <button
                     type="button"
-                    disabled={!canCreate}
-                    onClick={() => setCreating((open) => !open)}
+                    disabled={!ws.canCreate}
+                    onClick={() => ws.setCreating((open) => !open)}
                     className="along-control inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
                   >
                     <Plus className="size-3.5" aria-hidden="true" />
@@ -212,26 +206,26 @@ export function CloudWorkspacesPanel() {
               </span>
             )}
 
-            {selected && files !== null ? (
+            {ws.selected && ws.files !== null ? (
               <div className="flex items-center gap-1.5">
                 <input
                   id="cloud-upload-file"
-                  ref={input}
+                  ref={ws.input}
                   type="file"
                   aria-label="选择待上传文件"
                   className="sr-only"
-                  disabled={!canWrite}
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    if (file) chooseFile(file);
+                  disabled={!ws.canWrite}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) ws.chooseFile(file);
                   }}
                 />
                 <Button
                   type="button"
                   size="sm"
                   className="along-brand-action h-8 rounded-full px-3 text-xs"
-                  disabled={!canWrite}
-                  onClick={() => input.current?.click()}
+                  disabled={!ws.canWrite}
+                  onClick={() => ws.input.current?.click()}
                 >
                   <Upload className="size-3.5" aria-hidden="true" />
                   上传文件
@@ -241,7 +235,7 @@ export function CloudWorkspacesPanel() {
                   variant="clear"
                   color="default"
                   size="sm"
-                  disabled={!canWrite}
+                  disabled={!ws.canWrite}
                   onClick={() => setConfirmation('archive')}
                   className="h-8 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
                 >
@@ -252,10 +246,9 @@ export function CloudWorkspacesPanel() {
             ) : null}
           </div>
 
-          {/* Inline Create Workspace Drawer (only shown when empty or toggled) */}
           {showCreateForm ? (
             <form
-              onSubmit={create}
+              onSubmit={ws.create}
               className="flex flex-col gap-2 border-b border-separator/75 bg-muted/20 px-4 py-3 sm:flex-row sm:items-center sm:px-5"
             >
               <Label htmlFor="cloud-workspace-label" className="sr-only">
@@ -263,11 +256,11 @@ export function CloudWorkspacesPanel() {
               </Label>
               <Input
                 id="cloud-workspace-label"
-                value={label}
-                onChange={(event) => setLabel(event.target.value)}
+                value={ws.label}
+                onChange={(e) => ws.setLabel(e.target.value)}
                 maxLength={200}
                 placeholder="输入新工作区名称，如：项目资料"
-                disabled={!canCreate}
+                disabled={!ws.canCreate}
                 required
                 className="min-w-0 flex-1"
               />
@@ -276,19 +269,19 @@ export function CloudWorkspacesPanel() {
                   type="submit"
                   size="sm"
                   className="along-brand-action shrink-0"
-                  disabled={!canCreate || !label.trim()}
+                  disabled={!ws.canCreate || !ws.label.trim()}
                 >
                   <Plus className="size-3.5" aria-hidden="true" /> 创建工作区
                 </Button>
-                {snapshot.workspaces.length > 0 ? (
+                {ws.snapshot.workspaces.length > 0 ? (
                   <Button
                     type="button"
                     size="sm"
                     variant="clear"
                     color="default"
                     onClick={() => {
-                      setCreating(false);
-                      setLabel('');
+                      ws.setCreating(false);
+                      ws.setLabel('');
                     }}
                   >
                     取消
@@ -298,23 +291,23 @@ export function CloudWorkspacesPanel() {
             </form>
           ) : null}
 
-          {/* Pending Upload Confirmation Strip (only appears after picking a file) */}
-          {upload && selected ? (
+          {ws.upload && ws.selected ? (
             <form
-              onSubmit={submitFile}
+              onSubmit={ws.submitFile}
               className="space-y-2 border-b border-separator/75 bg-(--along-selection)/35 px-4 py-3 sm:px-5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-foreground">
-                  {uploading ? '正在上传' : '准备上传'}：{upload.name}（{formatBytes(upload.size)}）
+                  {ws.uploading ? '正在上传' : '准备上传'}：{ws.upload.name}（
+                  {formatBytes(ws.upload.size)}）
                 </span>
-                {uploading ? (
+                {ws.uploading ? (
                   <Button
                     type="button"
                     variant="glass"
                     color="danger"
                     size="sm"
-                    onClick={abortUpload}
+                    onClick={ws.abortUpload}
                   >
                     中止上传
                   </Button>
@@ -322,7 +315,7 @@ export function CloudWorkspacesPanel() {
                   <button
                     type="button"
                     aria-label="取消选择"
-                    onClick={clearUpload}
+                    onClick={ws.clearUpload}
                     className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-surface/70 hover:text-foreground"
                   >
                     <X className="size-3.5" aria-hidden="true" />
@@ -335,45 +328,44 @@ export function CloudWorkspacesPanel() {
                 </Label>
                 <Input
                   id="cloud-upload-path"
-                  value={relativePath}
-                  disabled={!canWrite}
+                  value={ws.relativePath}
+                  disabled={!ws.canWrite}
                   required
                   placeholder="工作区相对路径，如 docs/report.md"
-                  aria-invalid={Boolean(uploadError)}
-                  aria-describedby={uploadError ? 'cloud-upload-error' : undefined}
-                  onChange={(event) => setRelativePath(event.target.value)}
+                  aria-invalid={Boolean(ws.uploadError)}
+                  aria-describedby={ws.uploadError ? 'cloud-upload-error' : undefined}
+                  onChange={(e) => ws.setRelativePath(e.target.value)}
                   className="min-w-0 flex-1 bg-surface"
                 />
                 <Button
                   type="submit"
                   size="sm"
                   className="along-brand-action shrink-0"
-                  disabled={!canWrite || Boolean(uploadError)}
+                  disabled={!ws.canWrite || Boolean(ws.uploadError)}
                 >
                   <Upload className="size-3.5" aria-hidden="true" /> 确认上传
                 </Button>
               </div>
-              {uploadError ? (
+              {ws.uploadError ? (
                 <p id="cloud-upload-error" className="text-xs text-destructive">
-                  {uploadError}
+                  {ws.uploadError}
                 </p>
               ) : null}
             </form>
           ) : null}
 
-          {/* Flat File List directly inside the main card */}
-          {selected ? (
+          {ws.selected ? (
             <div>
-              {files === null ? (
-                failure ? null : (
+              {ws.files === null ? (
+                ws.failure ? null : (
                   <div className="flex items-center gap-2 px-5 py-8 text-xs text-muted-foreground">
                     <LoaderCircle className="along-spinner size-4" aria-hidden="true" />
                     正在读取文件…
                   </div>
                 )
-              ) : files.length ? (
+              ) : ws.files.length ? (
                 <ul className="divide-y divide-separator/70">
-                  {files.map((file) => (
+                  {ws.files.map((file) => (
                     <li
                       key={file.relative_path}
                       className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 transition-colors hover:bg-muted/35 sm:px-5"
@@ -400,41 +392,27 @@ export function CloudWorkspacesPanel() {
                         </div>
                       </button>
                       <div className="flex shrink-0 items-center gap-1">
-                        <Button
-                          variant="clear"
-                          color="default"
-                          type="button"
-                          size="sm"
+                        <RowAction
+                          label={`预览 ${file.relative_path}`}
                           onClick={() => setPreview(file)}
-                          aria-label={`预览 ${file.relative_path}`}
-                          className="h-8 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
                         >
                           <Eye className="size-3.5" aria-hidden="true" /> 查看
-                        </Button>
-                        <Button
-                          variant="clear"
-                          color="default"
-                          type="button"
-                          size="sm"
-                          disabled={locked}
-                          onClick={() => download(file)}
-                          aria-label={`下载 ${file.relative_path}`}
-                          className="h-8 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                        </RowAction>
+                        <RowAction
+                          label={`下载 ${file.relative_path}`}
+                          disabled={ws.locked}
+                          onClick={() => ws.download(file)}
                         >
                           <Download className="size-3.5" aria-hidden="true" /> 下载
-                        </Button>
-                        <Button
-                          variant="clear"
-                          color="default"
-                          type="button"
-                          size="sm"
-                          disabled={!canWrite}
+                        </RowAction>
+                        <RowAction
+                          label={`删除 ${file.relative_path}`}
+                          disabled={!ws.canWrite}
+                          danger
                           onClick={() => setConfirmation(file)}
-                          aria-label={`删除 ${file.relative_path}`}
-                          className="h-8 rounded-full px-2.5 text-xs text-muted-foreground hover:text-destructive"
                         >
                           <Trash2 className="size-3.5" aria-hidden="true" /> 删除
-                        </Button>
+                        </RowAction>
                       </div>
                     </li>
                   ))}
@@ -448,7 +426,7 @@ export function CloudWorkspacesPanel() {
             </div>
           ) : null}
         </>
-      ) : status === 'loading' ? (
+      ) : ws.status === 'loading' ? (
         <div
           role="status"
           className="flex items-center gap-2 px-5 py-8 text-xs text-muted-foreground"
@@ -458,35 +436,35 @@ export function CloudWorkspacesPanel() {
         </div>
       ) : null}
 
-      {failure ? (
-        <ErrorNotice message={failure.message}>
-          <Button type="button" size="sm" variant="glass" disabled={locked} onClick={reload}>
-            {status === 'unavailable' ? '重新检查' : '重试'}
+      {ws.failure ? (
+        <ErrorNotice message={ws.failure.message}>
+          <Button type="button" size="sm" variant="glass" disabled={ws.locked} onClick={ws.reload}>
+            {ws.status === 'unavailable' ? '重新检查' : '重试'}
           </Button>
         </ErrorNotice>
       ) : null}
-      {progress ? (
+      {ws.progress ? (
         <p
           role="status"
           className="flex items-center gap-2 border-t border-separator/75 bg-(--along-sidebar)/60 px-5 py-2.5 text-xs text-secondary-foreground"
         >
           <LoaderCircle className="along-spinner size-3.5 shrink-0" aria-hidden="true" />
-          {progress}
+          {ws.progress}
         </p>
-      ) : notice?.error ? (
-        <ErrorNotice message={notice.text}>
-          {notice.budget ? (
+      ) : ws.notice?.error ? (
+        <ErrorNotice message={ws.notice.text}>
+          {ws.notice.budget ? (
             <Link href="/billing" className="font-medium underline underline-offset-4">
               查看套餐
             </Link>
           ) : null}
         </ErrorNotice>
-      ) : notice ? (
+      ) : ws.notice ? (
         <p
           role="status"
           className="along-feedback border-t border-separator/75 bg-(--along-sidebar)/60 px-5 py-2.5 text-xs text-secondary-foreground"
         >
-          {notice.text}
+          {ws.notice.text}
         </p>
       ) : null}
 
@@ -494,17 +472,12 @@ export function CloudWorkspacesPanel() {
         <CloudFilePreview
           key={preview.object_id}
           file={preview}
-          locked={locked}
-          download={download}
+          locked={ws.locked}
+          download={ws.download}
           onClose={() => setPreview(null)}
         />
       ) : null}
-      <Dialog
-        open={confirmation !== null}
-        onOpenChange={(open) => {
-          if (!open) setConfirmation(null);
-        }}
-      >
+      <Dialog open={confirmation !== null} onOpenChange={(open) => !open && setConfirmation(null)}>
         <Dialog.Content material="panel" className="max-w-md! rounded-2xl p-6 wrap-anywhere">
           <Dialog.Header>
             <Dialog.Title>
@@ -512,7 +485,7 @@ export function CloudWorkspacesPanel() {
             </Dialog.Title>
             <Dialog.Description className="type-body-sm leading-6 text-secondary-foreground">
               {confirmation === 'archive'
-                ? `「${selected?.label}」将停止读写，文件会被移除且无法再下载，请先备份。归档会释放存储和工作区额度，保留历史批准记录。`
+                ? `「${ws.selected?.label}」将停止读写，文件会被移除且无法再下载，请先备份。归档会释放存储和工作区额度，保留历史批准记录。`
                 : `「${confirmation?.relative_path}」将从工作区移除，释放对应存储额度。此操作不可撤销。`}
             </Dialog.Description>
           </Dialog.Header>
@@ -520,12 +493,12 @@ export function CloudWorkspacesPanel() {
             <Dialog.Close render={<Button variant="glass" color="default" />}>取消</Dialog.Close>
             <Button
               color="danger"
-              disabled={!canWrite}
+              disabled={!ws.canWrite}
               onClick={() => {
                 if (!confirmation) return;
                 setConfirmation(null);
                 setPreview(null);
-                remove(confirmation);
+                ws.remove(confirmation);
               }}
             >
               {confirmation === 'archive' ? '确认归档' : '确认删除'}
