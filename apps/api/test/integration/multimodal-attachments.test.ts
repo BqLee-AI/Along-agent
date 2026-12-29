@@ -513,6 +513,9 @@ maybe('PG16 multimodal attachments & controlled office parsing (#399 Phase 1)', 
       );
       expect(boundRows.rows.every((r) => r.bound === true)).toBe(true);
       expect((await f.apiCall(`/api/v1/storage/objects/${obj1}/download-url`)).status).toBe(404);
+      expect(
+        (await f.apiCall(`/api/v1/storage/objects/${obj1}`, { method: 'DELETE' })).status,
+      ).toBe(404);
 
       // Re-using already-bound object with a new idempotency key fails atomically.
       const dupClaim = await f.apiCall('/api/v1/conversations/messages', {

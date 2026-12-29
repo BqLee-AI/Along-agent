@@ -108,6 +108,8 @@ DST 重复时提供真实规则候选，Web 携带完整原文、实际候选时
 
 登记包含 owner、digest、root identity、有限 readable/writable_paths 和可选输出目录。Run 冻结本人合格集合、用户显式选择仅收窄；`workspace_list/grep/read/create` 指定集合内 workspace_id，替换由同 Run 已接受完整 read 的 invocation 解析，apply 从批准引用解析实际目标。无登记不可用，不开放任意 mkdir/move/delete，不默认多项中的第一项。当前登记变化不能扩权；每次动作仍核验精确 grant。
 
+Web 资料草稿中的选择必须同时属于 Bot 当前授权和本人有效登记。撤销授权或成功查询确认登记缺失时清空选择，重新授权或重新登记后须由本人重新选择。登记查询加载或失败时不推断登记已撤销；这不会改写等待确认的原发送请求。
+
 `workspace_replace`/`workspace_propose_replace` 使用 `{read_invocation_id,change}`，change 为 literal（唯一非空 old_text 及 new_text）或 full（明确全文目标）。正常本地编辑直接绑定精确字节及基线版本，经真实版本 CAS。存在 `external_untrusted` 时拒绝直接覆盖；若本人确有改写目标且无更严限制，只能先提议冻结预览，真实按钮核对 `seen_content` 和 `presentation_hash` 后，显式恢复同 Run 唯一后继 attempt 执行绑定的 `workspace_apply_replace`。新增影响同样精确批准。已接受的真实零写冲突可新读重算，新增影响的不同目标须新批准，拒绝/unknown/未尝试不能假装零写。旧读取片段不能作编辑基线。
 
 创建仅在授权输出目录及已有合格子目录，以同文件系统独占 no-replace 发布普通文件，名字冲突不覆盖。输出目录不授予读取既有未登记文件；本人已接受创建的文件可在合格新 Run 发现和读取，仍核对原创建证据、目录身份及真实版本。临时文件与 fsync/rename 等发布细节见 workspaces 代码；PG 锁不是宿主 OS 沙箱。一次许可前持久 unknown，只有明确取得许可的执行栈执行；响应丢失无绑定证据保持 unknown。写后新全文 read 才可 verified，停止或撤权不伪造撤销实际效果。

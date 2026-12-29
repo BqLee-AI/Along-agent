@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { act, createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ProviderListSchema } from '@along/contracts';
 import {
@@ -15,6 +15,7 @@ import {
   useConversationTask,
   type ConversationTask,
 } from '../src/features/conversations/viewmodel/use-conversation-task';
+import { useWorkspaceRegistration } from '../src/features/conversations/viewmodel/use-workspace-registration';
 import { resolveModelImageInput } from '../src/features/model-settings/model/model-readiness';
 import { createDomHarness } from './helpers/dom';
 import { okEnvelope } from './helpers/envelopes';
@@ -126,7 +127,7 @@ describe('multimodal chat attachment helpers', () => {
     );
   });
 
-  it('performs reserve/PUT/commit upload and reclaims object_id without aborted signal on commit abort', async () => {
+  it('performs reserve/PUT/commit upload and hands the object to the draft', async () => {
     const calls: Array<{ url: string; method: string; body?: unknown }> = [];
     const okFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -159,36 +160,108 @@ describe('multimodal chat attachment helpers', () => {
       sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
 
-    // Abort during commit reading reclaims object_id via DELETE with no aborted signal
-    const ctrl = new AbortController();
-    const deleteCalls: Array<{ url: string; signalAborted: boolean | undefined }> = [];
-    const abortFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      const method = (init?.method ?? 'GET').toUpperCase();
-      if (url === '/api/v1/storage/uploads')
-        return okEnvelope({
-          object_id: convB,
-          upload_url: 'https://storage.example/u/2',
-          method: 'PUT',
-          headers: { 'content-type': 'application/pdf' },
-        });
-      if (url === 'https://storage.example/u/2') return new Response(null, { status: 200 });
-      if (url === `/api/v1/storage/uploads/${convB}/commit`) {
-        ctrl.abort();
-        throw new DOMException('Aborted', 'AbortError');
-      }
-      if (url === `/api/v1/storage/objects/${convB}` && method === 'DELETE') {
-        deleteCalls.push({ url, signalAborted: init?.signal?.aborted });
-        return okEnvelope({ deleted: true });
-      }
-      throw new Error(`Unexpected: ${method} ${url}`);
-    }) as typeof fetch;
+    expect(calls.map((call) => call.method)).toEqual(['POST', 'PUT', 'POST']);
+  });
 
-    await expect(uploadChatAttachment(file, 'csrf', ctrl.signal, abortFetch)).rejects.toThrow();
-    await Promise.resolve();
-    expect(deleteCalls).toEqual([
-      { url: `/api/v1/storage/objects/${convB}`, signalAborted: undefined },
-    ]);
+  it.each(['PUT cancelled', 'commit cancelled', 'commit response lost'] as const)(
+    'reclaims a reserved object when %s without passing the upload signal',
+    async (failure) => {
+      const ctrl = new AbortController();
+      const error =
+        failure === 'commit response lost'
+          ? new TypeError('commit response lost')
+          : new DOMException('Aborted', 'AbortError');
+      const deleteCalls: Array<{ url: string; signal: AbortSignal | null | undefined }> = [];
+      const failedFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url === '/api/v1/storage/uploads')
+          return okEnvelope({
+            object_id: convB,
+            upload_url: 'https://storage.example/u/2',
+            method: 'PUT',
+            headers: { 'content-type': 'application/pdf' },
+          });
+        if (url === 'https://storage.example/u/2') {
+          if (failure === 'PUT cancelled') {
+            ctrl.abort();
+            throw error;
+          }
+          return new Response(null, { status: 200 });
+        }
+        if (url === `/api/v1/storage/uploads/${convB}/commit` && failure !== 'PUT cancelled') {
+          if (failure === 'commit cancelled') ctrl.abort();
+          throw error;
+        }
+        if (url === `/api/v1/storage/objects/${convB}` && method === 'DELETE') {
+          deleteCalls.push({ url, signal: init?.signal });
+          return okEnvelope({ object_id: convB, status: 'deleted' });
+        }
+        throw new Error(`Unexpected: ${method} ${url}`);
+      }) as typeof fetch;
+
+      const file = new File(['%PDF-1.4 hello'], 'summary.pdf', { type: 'application/pdf' });
+      await expect(uploadChatAttachment(file, 'csrf', ctrl.signal, failedFetch)).rejects.toBe(
+        error,
+      );
+      expect(deleteCalls).toEqual([{ url: `/api/v1/storage/objects/${convB}`, signal: undefined }]);
+    },
+  );
+});
+
+describe('document draft workspace selection', () => {
+  it('does not revive a revoked choice and distinguishes failed registration from missing registration', async () => {
+    const dom = createDomHarness();
+    const grants = ['a', 'b'];
+    const workspace = (id: string) => ({
+      workspace_id: id,
+      label: id,
+      readable_paths: [],
+      writable_paths: [],
+    });
+    let response = () => okEnvelope({ items: grants.map(workspace) });
+    dom.install({ fetch: () => response() });
+
+    let draft!: {
+      id: string;
+      select: (id: string) => void;
+      workspaceState: string;
+      readWorkspaces: () => Promise<void>;
+    };
+    function Host({ authorized }: { authorized: readonly string[] }) {
+      const [id, select] = useState('a');
+      draft = { ...useWorkspaceRegistration('document', select, authorized), id, select };
+      return null;
+    }
+
+    try {
+      const { root } = await dom.mount(createElement(Host, { authorized: grants }));
+      expect(draft.workspaceState).toBe('ready');
+      expect(draft.id).toBe('a');
+      await act(async () => root.render(createElement(Host, { authorized: ['b'] })));
+      await act(async () => root.render(createElement(Host, { authorized: grants })));
+      expect(draft.id).toBe('');
+
+      await act(async () => draft.select('a'));
+      response = () => new Response(null, { status: 503 });
+      await act(async () => draft.readWorkspaces());
+      expect(draft.workspaceState).toBe('error');
+      expect(draft.id).toBe('a');
+
+      response = () => okEnvelope({ items: grants.map(workspace) });
+      await act(async () => draft.readWorkspaces());
+      expect(draft.workspaceState).toBe('ready');
+      expect(draft.id).toBe('a');
+
+      response = () => okEnvelope({ items: [workspace('b')] });
+      await act(async () => draft.readWorkspaces());
+      expect(draft.id).toBe('');
+      response = () => okEnvelope({ items: grants.map(workspace) });
+      await act(async () => draft.readWorkspaces());
+      expect(draft.id).toBe('');
+    } finally {
+      await dom.cleanup();
+    }
   });
 });
 

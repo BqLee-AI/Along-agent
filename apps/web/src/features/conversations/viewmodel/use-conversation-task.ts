@@ -255,7 +255,7 @@ export function useConversationTask({
     workspaceState,
     workspaceError,
     readWorkspaces,
-  } = useWorkspaceRegistration(intent, setWorkspaceId);
+  } = useWorkspaceRegistration(intent, setWorkspaceId, workspaceIds);
   const workspaces = registered.filter((w) => workspaceIds.includes(w.workspace_id));
 
   const [newsAdmitted, setNewsAdmitted] = useState(false);

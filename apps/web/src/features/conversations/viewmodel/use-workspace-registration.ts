@@ -12,6 +12,7 @@ const emptyWorkspaces: WorkspaceSummary[] = [];
 export function useWorkspaceRegistration(
   intent: TaskIntent,
   setWorkspaceId: Dispatch<SetStateAction<string>>,
+  workspaceIds: readonly string[],
 ) {
   const query = useAppQuery({
     queryKey: queryKeys.workspaces,
@@ -31,10 +32,15 @@ export function useWorkspaceRegistration(
       : '资料登记读取失败。'
     : null;
 
+  const registered = query.isSuccess ? query.data : undefined;
   useEffect(() => {
-    if (!query.data) return;
-    setWorkspaceId((id) => (query.data.some((item) => item.workspace_id === id) ? id : ''));
-  }, [query.data, setWorkspaceId]);
+    setWorkspaceId((id) =>
+      workspaceIds.includes(id) &&
+      (!registered || registered.some((item) => item.workspace_id === id))
+        ? id
+        : '',
+    );
+  }, [registered, setWorkspaceId, workspaceIds]);
 
   const readWorkspaces = useCallback(async () => {
     await query.refetch();
