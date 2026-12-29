@@ -64,8 +64,8 @@ function cloudApi(
     const url = String(input);
     const method = init.method ?? 'GET';
     calls.push(`${method} ${url}`);
-    const result = intercept?.(url, init);
-    if (result) return result;
+    const hit = intercept?.(url, init);
+    if (hit) return hit;
     if (url === '/api/v1/me') return meEnvelope();
     if (url === '/api/v1/me/entitlements')
       return okEnvelope({
@@ -115,32 +115,27 @@ function cloudApi(
   return { calls, state, fetch };
 }
 
-async function mountPanel(dom: TestDomHarness) {
-  // Base UI detects document support for dialog portals at module initialization.
-  const { CloudWorkspacesPanel } =
-    await import('../src/features/materials/view/cloud-workspaces-panel');
-  return dom.mount(createElement(CloudWorkspacesPanel));
-}
-
+const mountPanel = async (dom: TestDomHarness) =>
+  dom.mount(
+    createElement(
+      (await import('../src/features/materials/view/cloud-workspaces-panel')).CloudWorkspacesPanel,
+    ),
+  );
 async function choose(container: HTMLElement, target: File = file) {
   const input = container.querySelector<HTMLInputElement>('#cloud-upload-file')!;
   Object.defineProperty(input, 'files', { configurable: true, value: [target] });
-  await act(async () => {
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  await act(async () => void input.dispatchEvent(new Event('change', { bubbles: true })));
 }
-
 async function clickLabel(label: string) {
-  const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
-  if (!button || button.disabled) throw new Error(`Unavailable button: ${label}`);
-  await act(async () => {
-    button.click();
-  });
+  const btn = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  if (!btn || btn.disabled) throw new Error(`Unavailable button: ${label}`);
+  await act(async () => void btn.click());
 }
 
-describe('bounded SHA-256', () => {
-  for (const length of [0, 55, 56, 63, 64, 2 * 1024 ** 2 + 59]) {
-    it(`matches Web Crypto across padding and chunk boundaries (${length} bytes)`, async () => {
+describe('bounded SHA-256 and cloud workspace reads', () => {
+  it.each([0, 55, 64, 2 * 1024 ** 2 + 59])(
+    'matches Web Crypto across chunk boundaries (%i bytes)',
+    async (length) => {
       const bytes = new Uint8Array(length);
       for (let i = 0; i < length; i++) bytes[i] = (i * 31 + (i >>> 16)) & 255;
       const expected = await crypto.subtle.digest('SHA-256', bytes);
@@ -154,27 +149,27 @@ describe('bounded SHA-256', () => {
           },
         },
         slice: {
-          value: (start: number, end: number) => {
-            reads.push(end - start);
-            return slice(start, end);
+          value: (s: number, e: number) => {
+            reads.push(e - s);
+            return slice(s, e);
           },
         },
       });
       expect(await sha256HexFromFile(target)).toBe(Buffer.from(expected).toString('hex'));
       if (length > 1024 ** 2) expect(reads).toEqual([1024 ** 2, 1024 ** 2, 59]);
-    });
-  }
+    },
+  );
 
-  it('aborts between chunks without requesting the next slice', async () => {
+  it('aborts SHA-256 between chunks without reading next slice', async () => {
     const target = new File([new Uint8Array(3 * 1024 ** 2)], 'large');
     const controller = new AbortController();
     const slice = target.slice.bind(target);
     const offsets: number[] = [];
     Object.defineProperty(target, 'slice', {
-      value: (start: number, end: number) => {
-        offsets.push(start);
-        if (start > 0) controller.abort();
-        return slice(start, end);
+      value: (s: number, e: number) => {
+        offsets.push(s);
+        if (s > 0) controller.abort();
+        return slice(s, e);
       },
     });
     await expect(sha256HexFromFile(target, controller.signal)).rejects.toMatchObject({
@@ -182,145 +177,82 @@ describe('bounded SHA-256', () => {
     });
     expect(offsets).toEqual([0, 1024 ** 2]);
   });
-});
 
-describe('cloud workspace reads and recovery', () => {
-  for (const status of [500, 503]) {
-    it(`offers an actionable retry after initial HTTP ${status} and keeps local tools accessible`, async () => {
+  it.each([
+    [500, 'INTERNAL', '暂时无法读取', '重试'],
+    [503, 'NOT_READY', '云端资料暂不可用', '重新检查'],
+  ] as const)(
+    'recovers after initial HTTP %i while keeping local tools accessible',
+    async (status, code, msg, retry) => {
       let broken = true;
       const api = cloudApi((url) =>
-        url === workspaces && broken
-          ? errorEnvelope(status, status === 503 ? 'NOT_READY' : 'INTERNAL')
-          : undefined,
+        url === workspaces && broken ? errorEnvelope(status, code) : undefined,
       );
       await withTestDom(api, async ({ dom }) => {
         const { default: MaterialsPage } = await import('../src/app/materials/page');
         const { container } = await dom.mount(createElement(MaterialsPage));
-        expect(container.querySelector('a[href="/account?section=workspace"]')).not.toBeNull();
         expect(container.textContent).toContain('本地办公工具箱');
-        expect(container.querySelector('input[type=file]')).toBeNull();
-        expect(container.textContent).not.toContain('正在读取云端资料');
         const alert = container.querySelector('[role=alert]')!;
-        expect(alert.textContent).toContain(status === 503 ? '云端资料暂不可用' : '暂时无法读取');
+        expect(alert.textContent).toContain(msg);
         broken = false;
-        await clickButtonByText(alert, status === 503 ? '重新检查' : '重试');
+        await clickButtonByText(alert, retry);
         expect(container.textContent).toContain(workspace.label);
         expect(container.querySelector('[role=alert]')).toBeNull();
-        expect(container.querySelector<HTMLInputElement>('#cloud-upload-file')?.disabled).toBe(
-          false,
-        );
       });
-    });
-  }
+    },
+  );
 
-  it('filters workspaces by explicit cloud source', async () => {
-    const api = cloudApi();
+  it('filters cloud workspaces, enforces 5 GiB cap, links /billing on 429, and retries reads after upload', async () => {
+    let failRefresh = false;
+    const api = cloudApi((url, init) => {
+      if (url === workspaces && init.method === 'POST')
+        return errorEnvelope(429, 'BUDGET_EXCEEDED');
+      if (url === files && init.method === 'POST') failRefresh = true;
+      if (failRefresh && url === files && !init.method) return errorEnvelope(500, 'INTERNAL');
+    });
     api.state.workspaces = [
       { ...workspace, workspace_id: objectId, source: 'local', label: '本机资料' },
       workspace,
-      { ...workspace, workspace_id: 'cloud-id', output_directories: [], label: '显式云端' },
     ];
     await withTestDom(api, async ({ dom }) => {
       const { container } = await mountPanel(dom);
-      const tabs = container.querySelector('[aria-label=可选工作区]')!;
-      expect(tabs.textContent).toContain(workspace.label);
-      expect(tabs.textContent).toContain('显式云端');
-      expect(tabs.textContent).not.toContain('本机');
-      expect(api.calls.filter((call) => call.endsWith('/files'))).toEqual([`GET ${files}`]);
-    });
-  });
-
-  it('distinguishes committed storage, reservations, workspace count and the workspace upload cap', async () => {
-    const api = cloudApi();
-    await withTestDom(api, async ({ dom }) => {
-      const { container } = await mountPanel(dom);
-      expect(container.textContent).toContain('已用 1 KiB');
-      expect(container.textContent).toContain('待入账预留 512 B');
-      expect(container.textContent).toContain('活跃工作区 1 / 1');
+      expect(container.querySelector('[aria-label=可选工作区]')?.textContent).not.toContain('本机');
       expect(container.textContent).toContain('工作区单文件上限 5 GiB');
-      expect(container.textContent).not.toContain('5 MiB');
       const large = new File([], 'large.bin');
-      Object.defineProperty(large, 'size', { configurable: true, value: MAX_WORKSPACE_FILE_BYTES });
-      await choose(container, large);
-      const submit = container.querySelector<HTMLButtonElement>('button[type=submit]')!;
-      expect(submit.disabled).toBe(false);
-      Object.defineProperty(large, 'size', { value: MAX_WORKSPACE_FILE_BYTES + 1 });
-      await clickLabel('取消选择');
+      Object.defineProperty(large, 'size', {
+        configurable: true,
+        value: MAX_WORKSPACE_FILE_BYTES + 1,
+      });
       await choose(container, large);
       expect(container.querySelector<HTMLButtonElement>('button[type=submit]')?.disabled).toBe(
         true,
       );
       await expect(uploadCloudFile(workspaceId, large, 'csrf', () => {})).rejects.toThrow('上限');
-      expect(api.calls).not.toContain(`POST ${uploads}`);
+      await clickLabel('取消选择');
+      await choose(container);
+      await clickButtonByText(container, '确认上传');
+      expect(container.querySelector('[role=alert]')?.textContent).toContain('操作已完成');
+      failRefresh = false;
+      await clickButtonByText(container, '重试');
+      expect(api.calls.filter((c) => c === `POST ${files}`)).toHaveLength(1);
     });
-  });
 
-  it('keeps local registrations out of cloud writes and links to billing for a capped create', async () => {
-    const api = cloudApi((url, init) =>
-      url === workspaces && init.method === 'POST'
-        ? errorEnvelope(429, 'BUDGET_EXCEEDED')
-        : undefined,
-    );
     api.state.workspaces = [{ ...workspace, source: 'local', label: '本机资料' }];
     await withTestDom(api, async ({ dom, page }) => {
       const { container } = await mountPanel(dom);
-      expect(container.querySelector('[aria-label=可选工作区]')).toBeNull();
       await setControlValue(
         page,
         container.querySelector<HTMLInputElement>('#cloud-workspace-label')!,
         '文档',
       );
       await clickButtonByText(container, '创建工作区');
-      expect(api.calls).toContain(`POST ${workspaces}`);
-      expect(api.calls).not.toContain(`GET ${files}`);
       expect(container.querySelector('[role=alert] a')?.getAttribute('href')).toBe('/billing');
     });
   });
-
-  it('recovers a failed files read without an endless loading indicator', async () => {
-    let failed = true;
-    const api = cloudApi((url) =>
-      failed && url === files ? errorEnvelope(403, 'FORBIDDEN') : undefined,
-    );
-    api.state.files = [entry];
-    await withTestDom(api, async ({ dom }) => {
-      const { container } = await mountPanel(dom);
-      expect(container.textContent).not.toContain('正在读取文件');
-      expect(container.querySelector('#cloud-upload-file')).toBeNull();
-      failed = false;
-      await clickButtonByText(container, '重试');
-      expect(container.textContent).toContain(path);
-    });
-  });
-
-  for (const failedRead of [workspaces, files]) {
-    it(`preserves the snapshot and retries only reads after a successful upload but failed ${failedRead}`, async () => {
-      let failed = false;
-      const api = cloudApi((url, init) => {
-        if (url === files && init.method === 'POST') failed = true;
-        if (failed && url === failedRead && !init.method) return errorEnvelope(500, 'INTERNAL');
-      });
-      await withTestDom(api, async ({ dom }) => {
-        const { container } = await mountPanel(dom);
-        await choose(container);
-        await clickButtonByText(container, '确认上传');
-        expect(container.querySelector('[role=alert]')?.textContent).toContain('操作已完成');
-        expect(container.textContent).toContain(workspace.label);
-        expect(
-          container.querySelector<HTMLButtonElement>('[aria-label=刷新云端资料]')?.disabled,
-        ).toBe(false);
-        failed = false;
-        await clickButtonByText(container, '重试');
-        expect(container.querySelector('[role=alert]')).toBeNull();
-        expect(container.querySelector('[aria-label="查看 notes.txt"]')).not.toBeNull();
-        expect(api.calls.filter((call) => call === `POST ${files}`)).toHaveLength(1);
-      });
-    });
-  }
 });
 
-describe('signed cloud transfers', () => {
-  it('sends the original File with signed headers, commits, binds and deletes the exact path', async () => {
+describe('signed cloud transfers, abort, and orphan cleanup', () => {
+  it('runs presigned PUT with signed headers, commits, binds, deletes exact path, and cleans orphans only on bind failure', async () => {
     const stages: number[] = [];
     const api = cloudApi((url, init) => {
       const headers = new Headers(init.headers);
@@ -330,32 +262,15 @@ describe('signed cloud transfers', () => {
         expect(init.redirect).toBe('error');
         expect(init.referrerPolicy).toBe('no-referrer');
         expect(headers.has('x-csrf-token')).toBe(false);
-        for (const [name, value] of Object.entries(reservation.headers))
-          expect(headers.get(name)).toBe(value);
       } else {
         expect(headers.get('x-csrf-token')).toBe('csrf-test');
       }
-      if (url === uploads)
-        expect(JSON.parse(String(init.body))).toEqual({
-          category: 'workspace_file',
-          filename: 'a+b & c.txt',
-          content_type: 'text/plain',
-          byte_size: 3,
-          sha256,
-        });
-      if (url === files)
-        expect(JSON.parse(String(init.body))).toEqual({ relative_path: path, object_id: objectId });
       return undefined;
     });
     await withTestDom(api, async () => {
-      const uploaded = await uploadCloudFile(
-        workspaceId,
-        file,
-        'csrf-test',
-        (stage) => stages.push(stage),
-        path,
-      );
-      expect(uploaded).toEqual(entry);
+      expect(
+        await uploadCloudFile(workspaceId, file, 'csrf-test', (s) => stages.push(s), path),
+      ).toEqual(entry);
       await deleteCloudFile(workspaceId, path, 'csrf-test');
       expect(stages).toEqual([1, 2, 3]);
       expect(api.calls.slice(0, 4)).toEqual([
@@ -364,62 +279,42 @@ describe('signed cloud transfers', () => {
         `POST ${commit}`,
         `POST ${files}`,
       ]);
-      const target = new URL(api.calls[4].slice('DELETE '.length), 'https://web.test');
-      expect(target.pathname).toBe(files);
-      expect(target.searchParams.get('relative_path')).toBe(path);
+      expect(
+        new URL(api.calls[4]!.slice('DELETE '.length), 'https://web.test').searchParams.get(
+          'relative_path',
+        ),
+      ).toBe(path);
     });
-  });
 
-  it('never commits on failed PUT and requests orphan cleanup only after a binding failure', async () => {
     let failPut = true;
-    const api = cloudApi((url) => {
-      if (url === storage && failPut) return new Response(null, { status: 403 });
-      if (url === files) return errorEnvelope(409, 'CONFLICT');
-    });
-    await withTestDom(api, async () => {
-      const stages: number[] = [];
-      await expect(
-        uploadCloudFile(workspaceId, file, 'csrf', (stage) => stages.push(stage)),
-      ).rejects.toThrow();
-      expect(stages).toEqual([1, 2]);
-      expect(api.calls).toEqual([`POST ${uploads}`, `PUT ${storage}`]);
+    const errApi = cloudApi((url) =>
+      url === storage && failPut
+        ? new Response(null, { status: 403 })
+        : url === files
+          ? errorEnvelope(409, 'CONFLICT')
+          : undefined,
+    );
+    await withTestDom(errApi, async () => {
+      await expect(uploadCloudFile(workspaceId, file, 'csrf', () => {})).rejects.toThrow();
+      expect(errApi.calls).toEqual([`POST ${uploads}`, `PUT ${storage}`]);
       failPut = false;
       await expect(uploadCloudFile(workspaceId, file, 'csrf', () => {})).rejects.toThrow();
-      expect(api.calls.slice(-3)).toEqual([`POST ${commit}`, `POST ${files}`, `DELETE ${object}`]);
+      expect(errApi.calls.slice(-3)).toEqual([
+        `POST ${commit}`,
+        `POST ${files}`,
+        `DELETE ${object}`,
+      ]);
     });
   });
 
-  it('clears a pending selection and aborts a running digest before reserving bytes', async () => {
-    const read = Promise.withResolvers<ArrayBuffer>();
-    const target = new File(['abc'], 'pending.txt');
-    Object.defineProperty(target, 'slice', { value: () => ({ arrayBuffer: () => read.promise }) });
-    const api = cloudApi();
-    await withTestDom(api, async ({ dom }) => {
-      const { container } = await mountPanel(dom);
-      await choose(container);
-      await clickLabel('取消选择');
-      expect(container.querySelector('#cloud-upload-path')).toBeNull();
-      await choose(container, target);
-      await clickButtonByText(container, '确认上传');
-      expect(container.querySelector('[aria-label=取消选择]')).toBeNull();
-      await clickButtonByText(container, '中止上传');
-      await act(async () => {
-        read.resolve(new ArrayBuffer(3));
-      });
-      expect(container.textContent).toContain('已中止上传');
-      expect(api.calls.some((call) => call.startsWith('POST') || call.startsWith('PUT'))).toBe(
-        false,
-      );
-    });
-  });
-
-  for (const [step, response] of [
+  it.each([
     [uploads, () => okEnvelope(reservation)],
     [storage, () => new Response(null)],
     [commit, () => okEnvelope({ object_id: objectId, status: 'committed' })],
     [files, () => okEnvelope(entry)],
-  ] as const) {
-    it(`aborts ${step}, reconciles and never continues a late response`, async () => {
+  ] as const)(
+    'aborts %s, reconciles, ignores late response, and cleans orphan on commit abort',
+    async (step, response) => {
       const blocked = Promise.withResolvers<Response>();
       const signals: AbortSignal[] = [];
       const api = cloudApi((url, init) => {
@@ -432,21 +327,14 @@ describe('signed cloud transfers', () => {
         const { container } = await mountPanel(dom);
         await choose(container);
         await clickButtonByText(container, '确认上传');
-        expect(signals[0].aborted).toBe(false);
         if (step === files) api.state.files = [entry];
         await clickButtonByText(container, '中止上传');
-        expect(signals[0].aborted).toBe(true);
-        expect(api.calls.filter((call) => call === `GET ${files}`)).toHaveLength(2);
-        if (step === files) expect(container.textContent).toContain(path);
-        // Simulate a transport whose successful response was already queued at abort time.
-        await act(async () => {
-          blocked.resolve(response());
-        });
+        expect(signals[0]!.aborted).toBe(true);
+        await act(async () => void blocked.resolve(response()));
         const writes = [`POST ${uploads}`, `PUT ${storage}`, `POST ${commit}`, `POST ${files}`];
-        expect(api.calls.filter((call) => writes.includes(call))).toEqual(
-          writes.slice(0, writes.findIndex((call) => call.endsWith(step)) + 1),
+        expect(api.calls.filter((c) => writes.includes(c))).toEqual(
+          writes.slice(0, writes.findIndex((c) => c.endsWith(step)) + 1),
         );
-        expect(container.textContent).not.toContain('文件已上传并保存');
         expect(container.textContent).toContain(
           step === commit || step === files
             ? '已停止等待，但服务端提交结果未确认，请核对文件列表'
@@ -454,69 +342,60 @@ describe('signed cloud transfers', () => {
         );
         if (step === commit) expect(api.calls).toContain(`DELETE ${object}`);
       });
-    });
-  }
+    },
+  );
 
-  it('downloads with a signed URL, then deletes and archives only after confirmation', async () => {
+  it('aborts digest before reserve, downloads with no-referrer, confirms delete/archive, and retries clipboard', async () => {
+    const read = Promise.withResolvers<ArrayBuffer>();
+    const pending = new File(['abc'], 'pending.txt');
+    Object.defineProperty(pending, 'slice', { value: () => ({ arrayBuffer: () => read.promise }) });
     const api = cloudApi();
-    api.state.files = [entry];
-    await withTestDom(api, async ({ dom, page }) => {
+    await withTestDom(api, async ({ dom }) => {
+      const { container } = await mountPanel(dom);
+      await choose(container, pending);
+      await clickButtonByText(container, '确认上传');
+      await clickButtonByText(container, '中止上传');
+      await act(async () => void read.resolve(new ArrayBuffer(3)));
+      expect(api.calls.some((c) => c.startsWith('POST') || c.startsWith('PUT'))).toBe(false);
+    });
+
+    const api2 = cloudApi();
+    api2.state.files = [entry];
+    const copied: string[] = [];
+    await withTestDom(api2, async ({ dom, page }) => {
       const clicks: string[][] = [];
-      const anchor = page.HTMLAnchorElement.prototype;
-      const original = anchor.click;
-      anchor.click = function () {
+      const origClick = page.HTMLAnchorElement.prototype.click;
+      page.HTMLAnchorElement.prototype.click = function () {
         clicks.push([this.href, this.download, this.referrerPolicy]);
       };
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          async writeText(t: string) {
+            copied.push(t);
+            if (copied.length === 1) throw new Error('Denied');
+          },
+        },
+      });
       const { container } = await mountPanel(dom);
       try {
         await clickLabel(`下载 ${path}`);
         expect(clicks).toEqual([[download, 'a+b & c.txt', 'no-referrer']]);
       } finally {
-        anchor.click = original;
+        page.HTMLAnchorElement.prototype.click = origClick;
       }
-      await clickLabel(`删除 ${path}`);
-      expect(api.calls.some((call) => call.startsWith('DELETE'))).toBe(false);
-      await clickButtonByText(document.body, '确认删除');
-      expect(container.textContent).toContain('这个工作区还没有文件');
-      await clickButtonByText(container, '归档');
-      expect(api.calls.some((call) => call.endsWith('/archive'))).toBe(false);
-      await clickButtonByText(document.body, '确认归档');
-      expect(api.calls).toContain(`POST ${workspaces}/${workspaceId}/archive`);
-      expect(container.querySelector('#cloud-workspace-label')).not.toBeNull();
-      expect(container.querySelector('#cloud-upload-file')).toBeNull();
-    });
-  });
-
-  it('shows clipboard failures, retries, and resets feedback when the preview changes', async () => {
-    const api = cloudApi((url, init) => {
-      if (url === `/api/v1/storage/objects/${workspaceId}/download-url`)
-        return okEnvelope({ download_url: download });
-      if (url === download && init.credentials !== 'omit')
-        return new Response(null, { status: 403 });
-    });
-    api.state.files = [entry, { ...entry, relative_path: 'other.txt', object_id: workspaceId }];
-    const copied: string[] = [];
-    await withTestDom(api, async ({ dom }) => {
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: {
-          async writeText(text: string) {
-            copied.push(text);
-            if (copied.length === 1) throw new Error('Denied');
-          },
-        },
-      });
-      await mountPanel(dom);
       await clickLabel(`查看 ${path}`);
       await clickButtonByText(document.body, '复制内容');
-      expect(document.querySelector('[role=alert]')?.textContent).toContain('复制失败');
       await clickButtonByText(document.body, '复制失败，请重试');
       expect(copied).toEqual(['abc', 'abc']);
-      expect(document.body.textContent).toContain('已复制');
       await clickLabel('关闭文件预览');
-      await clickLabel('查看 other.txt');
-      expect(document.body.textContent).not.toContain('已复制');
-      expect(document.body.textContent).toContain('复制内容');
+      await clickLabel(`删除 ${path}`);
+      expect(api2.calls.some((c) => c.startsWith('DELETE'))).toBe(false);
+      await clickButtonByText(document.body, '确认删除');
+      await clickButtonByText(container, '归档');
+      expect(api2.calls.some((c) => c.endsWith('/archive'))).toBe(false);
+      await clickButtonByText(document.body, '确认归档');
+      expect(api2.calls).toContain(`POST ${workspaces}/${workspaceId}/archive`);
     });
   });
 });

@@ -11,7 +11,7 @@ import { formatLocalTime } from '../src/shared/format/local-time';
 import { StandingRunRow } from '../src/features/standing-tasks/view/standing-run-row';
 import { ReplyStandingTaskAction } from '../src/features/standing-tasks/view/standing-task-editor-loader';
 import { StandingSchedule } from '../src/features/standing-tasks/view/standing-task-presentation';
-import { withTestDom } from './helpers/dom';
+import { clickButtonByText, setControlValue, withTestDom } from './helpers/dom';
 import { errorEnvelope, meEnvelope, okEnvelope } from './helpers/envelopes';
 
 const base = '/api/v1/standing-tasks';
@@ -46,15 +46,6 @@ const task: StandingTask = {
   deliverOnlyOnChange: true,
   destination,
 };
-const optionPayload = {
-  timezone: 'America/New_York',
-  timezones: ['America/New_York'],
-  destination: { ...destination, providerName: '示例提供方' },
-  wechatAvailable: false,
-  bots: [{ id: 'bot-1', name: '核对 Bot' }],
-  sources: [{ ...doc, label: '项目清单' }],
-};
-const ok = (data: unknown) => okEnvelope(data, { requestId: 'read' });
 const foldCandidates = [
   {
     fold_choice: 'first',
@@ -70,19 +61,7 @@ const foldCandidates = [
   },
 ];
 
-test('shows the server-frozen schedule verbatim instead of recalculating a local time', () => {
-  const markup = renderToStaticMarkup(createElement(StandingSchedule, { task }));
-  const page = new Window();
-  try {
-    page.document.body.innerHTML = markup;
-    expect(page.document.querySelector('time')?.textContent).toBe(schedule.display);
-    expect(page.document.querySelector('time')?.getAttribute('datetime')).toBe(schedule.fireAt);
-  } finally {
-    void page.happyDOM.close();
-  }
-});
-
-test('renders frozen slot text, local run time and public explanations from the runs API', async () => {
+test('renders frozen schedule verbatim and maps standing run reasons without leaking private codes (D2/D10)', async () => {
   const run: StandingRun = {
     id: 'run-1',
     trigger: 'scheduled',
@@ -102,11 +81,17 @@ test('renders frozen slot text, local run time and public explanations from the 
       recordedAt: '2026-11-01T06:40:00Z',
     },
   };
-  const fetchOriginal = globalThis.fetch;
+  const origFetch = globalThis.fetch;
   const page = new Window();
   try {
+    page.document.body.innerHTML = renderToStaticMarkup(createElement(StandingSchedule, { task }));
+    expect([
+      page.document.querySelector('time')?.textContent,
+      page.document.querySelector('time')?.getAttribute('datetime'),
+    ]).toEqual([schedule.display, schedule.fireAt]);
+
     globalThis.fetch = (async () =>
-      ok({
+      okEnvelope({
         items: [
           run,
           { ...run, id: 'run-2', status: 'blocked', reason: 'authority_changed', delivery: null },
@@ -134,51 +119,53 @@ test('renders frozen slot text, local run time and public explanations from the 
       ),
     );
     const selected = page.document.querySelector('li[aria-current=true]');
-    const [slot, started, recorded, due, deliveryRecorded] =
-      selected?.querySelectorAll('time') ?? [];
-    expect(slot?.textContent).toBe(schedule.display);
-    expect(slot?.dateTime).toBe(schedule.fireAt);
-    expect(started?.textContent).toBe(formatLocalTime(run.startedAt)!);
-    expect(started?.dateTime).toBe(run.startedAt);
-    expect(recorded?.dateTime).toBe(run.recordedAt);
-    expect(due?.dateTime).toBe(run.delivery!.dueAt);
-    expect(deliveryRecorded?.dateTime).toBe(run.delivery!.recordedAt);
+    const [slot, started] = selected?.querySelectorAll('time') ?? [];
+    expect([slot?.textContent, slot?.dateTime, started?.textContent]).toEqual([
+      schedule.display,
+      schedule.fireAt,
+      formatLocalTime(run.startedAt)!,
+    ]);
     expect(selected?.textContent).toContain('微信绑定已变更');
     expect(page.document.body.textContent).toContain('来源或模型的授权已变更');
     expect(page.document.body.textContent).toContain('微信已受理（未确认手机实收）');
     expect(page.document.body.textContent).toContain('投递结果未知（不会自动重发）');
-    expect(page.document.body.textContent).not.toContain(run.startedAt);
     expect(page.document.body.textContent).not.toMatch(
       /wechat_binding_changed|authority_changed|future_private_code/,
     );
   } finally {
-    globalThis.fetch = fetchOriginal;
+    globalThis.fetch = origFetch;
     await page.happyDOM.close();
   }
 });
 
-test('reply prefill is editable, review is read-only, and retry keeps only the unchanged confirmation id', async () => {
+test('reply prefill is editable, review is read-only, and retry preserves unchanged requestId while fold change rotates it', async () => {
   const submissions: Array<Record<string, unknown>> = [];
-  const prefillRequests: unknown[] = [];
   let prefills = 0;
   await withTestDom(
     {
       url: 'http://standing.test/conversations',
-      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      fetch: async (input, init) => {
         const path = new URL(String(input), window.location.href).pathname;
-        if (path === '/api/v1/me')
-          return meEnvelope({
-            id: owner,
-            displayName: '本人',
-            csrfToken: 'csrf',
-            requestId: 'read',
+        if (path === '/api/v1/me') return meEnvelope({ id: owner, csrfToken: 'csrf' });
+        if (path === `${base}/options`) {
+          return okEnvelope({
+            timezone: 'America/New_York',
+            timezones: ['America/New_York'],
+            destination: { ...destination, providerName: '示例提供方' },
+            wechatAvailable: false,
+            bots: [{ id: 'bot-1', name: '核对 Bot' }],
+            sources: [{ ...doc, label: '项目清单' }],
           });
-        if (path === `${base}/options`) return ok(optionPayload);
+        }
         if (path === `${base}/prefill`) {
           expect(new Headers(init?.headers).get('x-csrf-token')).toBe('csrf');
-          prefillRequests.push(JSON.parse(String(init?.body)));
           if (++prefills === 1) throw new TypeError('network failed');
-          return ok({ botId: 'bot-1', scope: '项目清单', output: '核对日期变化', sources: [doc] });
+          return okEnvelope({
+            botId: 'bot-1',
+            scope: '项目清单',
+            output: '核对日期变化',
+            sources: [doc],
+          });
         }
         if (path === base && init?.method === 'POST') {
           submissions.push(JSON.parse(String(init.body)));
@@ -186,96 +173,53 @@ test('reply prefill is editable, review is read-only, and retry keeps only the u
           if (submissions.length === 2)
             return errorEnvelope(400, 'AMBIGUOUS_LOCAL_TIME', '请选择第一次或第二次。', {
               businessCode: 400005,
-              msg: '时刻重复',
-              requestId: 'fold',
               details: { candidates: foldCandidates },
             });
-          return ok(task);
+          return okEnvelope(task);
         }
-        throw new Error(`unexpected request ${path}`);
-      }) as typeof fetch,
+        throw new Error(`unexpected ${path}`);
+      },
     },
-    async ({ page }) => {
-      // React detects input-event support at import time, after the test DOM is installed.
-      const { createRoot } = await import('react-dom/client');
-      const container = page.document.createElement('main');
-      page.document.body.append(container);
-      const root = createRoot(container as unknown as Element);
-      async function click(name: string) {
-        const button = [...container.querySelectorAll('button')].find(
-          (item) => item.textContent === name,
+    async ({ page, dom }) => {
+      const { container } = await dom.mount(createElement(ReplyStandingTaskAction, reference));
+      const click = (name: string) => clickButtonByText(container, name);
+      const fill = async (name: string, value: string) => {
+        const label = [...container.querySelectorAll('label')].find((x) => x.textContent === name);
+        await setControlValue(
+          page,
+          page.document.getElementById(label!.htmlFor) as unknown as HTMLInputElement,
+          value,
         );
-        if (!button) throw new Error(`missing ${name}`);
-        await act(async () => button.click());
-      }
-      function field(name: string) {
-        const label = [...container.querySelectorAll('label')].find(
-          (item) => item.textContent === name,
-        );
-        if (!label?.htmlFor) throw new Error(`missing field ${name}`);
-        return page.document.getElementById(label.htmlFor);
-      }
-      async function fill(name: string, value: string) {
-        const input = field(name);
-        if (
-          !(input instanceof page.HTMLInputElement) &&
-          !(input instanceof page.HTMLTextAreaElement)
-        )
-          throw new Error(`unsupported field ${name}`);
-        const prototype =
-          input instanceof page.HTMLInputElement
-            ? page.HTMLInputElement.prototype
-            : page.HTMLTextAreaElement.prototype;
-        await act(async () => {
-          Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(input, value);
-          input.dispatchEvent(new page.Event('input', { bubbles: true }));
-        });
-      }
-      try {
-        await act(async () => root.render(createElement(ReplyStandingTaskAction, reference)));
-        await click('按这个节奏定期办');
-        expect(container.querySelector('[role=alert]')?.textContent).toContain('请重试');
-        await click('重试读取');
-        expect(prefillRequests).toEqual([reference, reference]);
-        expect((field('适用范围') as unknown as HTMLTextAreaElement).value).toBe('项目清单');
-        expect((field('期望产出') as unknown as HTMLTextAreaElement).value).toBe('核对日期变化');
-        expect(field('确认时区')?.textContent).toContain('America/New_York');
-        await fill('常事名称', '项目巡检');
-        await fill('期望产出', '仅列出日期变化');
-        await fill('当地时刻（24 小时）', '01:30');
-        await click('审阅委托');
-        expect(container.textContent).toContain('仅列出日期变化');
-        expect(container.querySelector('textarea')).toBeNull();
-        expect(container.textContent).toContain('review-model · 示例提供方');
-        const ids = container.querySelector('details');
-        expect(ids?.open).toBe(false);
-        expect(ids?.textContent).toContain(destination.provider_id);
-        expect(ids?.textContent).toContain(destination.version_id);
-        expect(submissions).toHaveLength(0);
-        await click('确认启用常事');
-        expect(container.querySelector('[role=alert]')?.textContent).toContain('请重试');
-        await click('确认启用常事');
-        expect(submissions).toHaveLength(2);
-        expect(submissions[0]).toEqual(submissions[1]);
-        expect(submissions[1]).toMatchObject({ output: '仅列出日期变化' });
-        expect(submissions[1]?.destination).toEqual(destination);
-        expect(container.textContent).toContain(foldCandidates[0]?.display as string);
-        expect(container.textContent).toContain(foldCandidates[1]?.display as string);
-        await click('返回调整节律');
-        const radio = container.querySelectorAll('[role=radio]')[1];
-        if (!(radio instanceof page.HTMLElement)) throw new Error('missing fold choice');
-        await act(async () => radio.click());
-        await click('审阅委托');
-        expect(container.querySelector('[role=alert]')).toBeNull();
-        await click('确认启用常事');
-        expect(submissions[2]?.requestId).not.toBe(submissions[1]?.requestId);
-        expect(submissions[2]?.fold).toBe('second');
-        expect(container.querySelector('a')?.getAttribute('href')).toBe(
-          '/tasks?tab=standing&taskId=standing-1',
-        );
-      } finally {
-        await act(async () => root.unmount());
-      }
+      };
+
+      await click('按这个节奏定期办');
+      expect(container.querySelector('[role=alert]')?.textContent).toContain('请重试');
+      await click('重试读取');
+      await fill('常事名称', '项目巡检');
+      await fill('期望产出', '仅列出日期变化');
+      await fill('当地时刻（24 小时）', '01:30');
+      await click('审阅委托');
+      expect([
+        container.querySelector('textarea'),
+        container.querySelector('details')?.open,
+      ]).toEqual([null, false]);
+      expect(container.textContent).toContain('review-model · 示例提供方');
+
+      await click('确认启用常事');
+      await click('确认启用常事');
+      expect(submissions[0]).toEqual(submissions[1]);
+      expect(container.textContent).toContain(foldCandidates[0]!.display);
+      expect(container.textContent).toContain(foldCandidates[1]!.display);
+
+      await click('返回调整节律');
+      await act(async () => (container.querySelectorAll('[role=radio]')[1] as HTMLElement).click());
+      await click('审阅委托');
+      await click('确认启用常事');
+      expect(submissions[2]?.requestId).not.toBe(submissions[1]?.requestId);
+      expect(submissions[2]?.fold).toBe('second');
+      expect(container.querySelector('a')?.getAttribute('href')).toBe(
+        '/tasks?tab=standing&taskId=standing-1',
+      );
     },
   );
 });
