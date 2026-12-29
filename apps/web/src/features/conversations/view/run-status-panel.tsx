@@ -157,6 +157,19 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
       ),
     );
   const waiting = run?.status === 'suspended_approval';
+  const waitingPoint = run?.waiting;
+  const document =
+    waiting &&
+    waitingPoint &&
+    'approval_kind' in waitingPoint &&
+    waitingPoint.approval_kind === 'document'
+      ? task.documentResults[waitingPoint.approval_id]
+      : undefined;
+  const documentApproved =
+    document?.approval_id === waitingPoint?.approval_id &&
+    document?.state === 'approved' &&
+    document.run_id === selected.runId &&
+    document.conversation_id === selected.conversationId;
   const resumable = Boolean(
     run &&
     !['done', 'failed', 'cancelled'].includes(run.status) &&
@@ -227,7 +240,11 @@ export function RunStatusPanel({ task }: { task: ConversationTask }) {
           data-testid="run-waiting"
         >
           <p className="text-sm font-medium">
-            {run?.can_resume ? '已确认，可继续执行' : '等待确认后继续'}
+            {run?.can_resume
+              ? '已确认，可继续执行'
+              : documentApproved
+                ? '已授权，当前无法继续执行'
+                : '等待确认后继续'}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button

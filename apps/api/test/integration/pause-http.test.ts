@@ -13,6 +13,8 @@ import {
 import { z } from 'zod';
 import { handleRequest } from '../helpers/http-app.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
+import { updateProvider } from '../../src/features/model-providers/public.js';
+import { RunViewSchema } from '@along/contracts';
 import { createLocalFixtureModelTransport } from '../helpers/local-fixture-model.js';
 import { createHarnessSession } from '../../src/agent/runtime/session.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
@@ -199,6 +201,7 @@ maybe('user pause and continue over HTTP', () => {
     };
     return {
       run,
+      ownerId: session.userId,
       path,
       headers,
       foreignHeaders,
@@ -315,6 +318,42 @@ maybe('user pause and continue over HTTP', () => {
       expect((await f.post('continue', { pause_id: first.pause_id }, randomUUID())).status).toBe(
         409,
       );
+    } finally {
+      await f.close();
+    }
+  }, 45000);
+
+  it('projects a revoked frozen model as ineligible and rejects stale continuation', async () => {
+    const f = await fixture();
+    try {
+      const requested = await f.post('pause', { reason: 'user', purpose: 'none' }, randomUUID());
+      expect(requested.status).toBe(200);
+      const { pause_id } = z
+        .object({ data: z.object({ pause_id: z.string().uuid() }) })
+        .parse(await requested.json()).data;
+      f.release.resolve();
+      await paused(f, pause_id);
+
+      const beforeRevocation = z
+        .object({ data: RunViewSchema })
+        .parse(await (await f.get()).json()).data;
+      expect(beforeRevocation.can_continue).toBe(true);
+      const selection = beforeRevocation.model_selection;
+      if (selection.state !== 'available') throw new Error('paused fixture has no model binding');
+      await updateProvider(database.pool, f.ownerId, selection.provider_id, {
+        credential: { action: 'clear' },
+      });
+
+      expect(await (await f.get()).json()).toMatchObject({
+        data: { status: 'paused', can_continue: false, model_selection: selection },
+      });
+      const stale = await f.post('continue', { pause_id }, randomUUID());
+      expect(stale.status).toBe(409);
+      expect(await stale.json()).toMatchObject({ error: { code: 'STATE_CONFLICT' } });
+      expect(await f.attempts()).toBe(1);
+      expect(await (await f.get()).json()).toMatchObject({
+        data: { status: 'paused', pause: { pause_id, status: 'paused' } },
+      });
     } finally {
       await f.close();
     }

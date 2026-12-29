@@ -355,6 +355,10 @@ describe('Web Playwright critical user journeys', () => {
         'first document approval record',
       );
       expect(firstApproval.state).toBe('pending');
+      const results = page.getByTestId('run-results');
+      const inlineApproval = results.getByTestId('confirm-document-inline');
+      await inlineApproval.waitFor({ state: 'visible' });
+      await results.getByText(/授权决议：等待审阅/).waitFor({ state: 'visible' });
 
       // Open standalone document approval page in a separate tab so original conversation stays intact.
       const approvalPage = await context.newPage();
@@ -416,6 +420,13 @@ describe('Web Playwright critical user journeys', () => {
         async () => ((await resumeButton.isDisabled()) ? false : true),
         'resume button enabled after approval',
       );
+      await page
+        .getByTestId('run-waiting')
+        .getByText('已确认，可继续执行')
+        .waitFor({ state: 'visible' });
+      await results.getByText(/授权决议：已授权/).waitFor({ state: 'visible' });
+      expect(await inlineApproval.count()).toBe(0);
+      expect(await harness.control.readWorkspaceFile()).toBe(BASELINE_MEMO);
       await resumeButton.click();
 
       const writtenContent = await pollUntil(async () => {

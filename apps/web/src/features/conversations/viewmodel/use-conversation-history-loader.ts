@@ -7,7 +7,12 @@ import {
   ConversationRunPageSchema,
   DocumentApprovalDetailSchema,
 } from '@along/contracts';
-import type { ConversationRunHistoryItem, MessageHistoryItem, RunView } from '@along/contracts';
+import type {
+  ConversationRunHistoryItem,
+  DocumentApprovalDetail,
+  MessageHistoryItem,
+  RunView,
+} from '@along/contracts';
 import { AmbiguousTimeDetailsSchema } from '@along/stream-protocol';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { readEnvelope } from '@/shared/http/client';
@@ -42,6 +47,7 @@ import type {
 export function useConversationHistoryLoader({
   refs,
   conversationId,
+  setDocumentResults,
   setSelected,
   setRun,
   setError,
@@ -57,6 +63,7 @@ export function useConversationHistoryLoader({
 }: {
   refs: ConversationTaskRefs;
   conversationId: string;
+  setDocumentResults: Dispatch<SetStateAction<Record<string, DocumentApprovalDetail>>>;
   setSelected: Dispatch<SetStateAction<ConversationIdentity | null>>;
   setRun: Dispatch<SetStateAction<RunView | null>>;
   setError: Dispatch<SetStateAction<ConversationTaskError>>;
@@ -89,15 +96,6 @@ export function useConversationHistoryLoader({
   const [reading, setReading] = useState(true);
   const [readError, setReadError] = useState<string | null>(null);
   const [effectsUnknown, setEffectsUnknown] = useState(false);
-
-  const observeEffect = useCallback(
-    (_approvalId: string, unknown: boolean) => {
-      if (!unknown || !refs.mounted.current) return;
-      refs.unknown.current = true;
-      setEffectsUnknown(true);
-    },
-    [refs],
-  );
 
   const recordRunScopes = useCallback(function recordRunScopes(
     cid: string,
@@ -298,36 +296,55 @@ export function useConversationHistoryLoader({
           }
         }
       }
+      // Read the waiting point first: an approval observed there must also be
+      // visible to the subsequent decision read, not paired with a stale card.
+      const current = target ? await readRun(cid, target.runId, request.signal) : null;
+      if (!valid()) return;
+      if (current && (current.conversation_id !== cid || current.run_id !== target?.runId))
+        throw new Error('运行身份不匹配，未接纳状态。');
       const transcripts = collectRunTranscripts(refs.events.current);
+      const documents: Record<string, DocumentApprovalDetail> = {};
+      const readDocument = async (rid: string, approvalId: string) => {
+        const detail = DocumentApprovalDetailSchema.parse(
+          await readEnvelope(
+            await api.api.v1['document-approvals']({ id: encodeURIComponent(approvalId) }).get({
+              fetch: { signal: request.signal },
+            }),
+          ),
+        );
+        if (!valid()) return;
+        if (
+          detail.approval_id !== approvalId ||
+          detail.conversation_id !== cid ||
+          detail.run_id !== rid
+        )
+          throw new Error('文档效果与原运行不匹配，不能确认发送资格。');
+        documents[approvalId] = detail;
+        if (detail.effect.status === 'unknown') {
+          refs.unknown.current = true;
+          setEffectsUnknown(true);
+        }
+      };
       for (const [rid, transcript] of transcripts) {
         for (const approval of transcript.approvals) {
           if (approval.kind !== 'document') continue;
-          const detail = DocumentApprovalDetailSchema.parse(
-            await readEnvelope(
-              await api.api.v1['document-approvals']({
-                id: encodeURIComponent(approval.approvalId),
-              }).get({ fetch: { signal: request.signal } }),
-            ),
-          );
+          await readDocument(rid, approval.approvalId);
           if (!valid()) return;
-          if (
-            detail.approval_id !== approval.approvalId ||
-            detail.conversation_id !== cid ||
-            detail.run_id !== rid
-          )
-            throw new Error('文档效果与原运行不匹配，不能确认发送资格。');
-          if (detail.effect.status === 'unknown') {
-            refs.unknown.current = true;
-            setEffectsUnknown(true);
-          }
         }
       }
       let replyPending = false;
-      if (target) {
-        const current = await readRun(cid, target.runId, request.signal);
-        if (!valid()) return;
-        if (current.conversation_id !== cid || current.run_id !== target.runId)
-          throw new Error('运行身份不匹配，未接纳状态。');
+      if (target && current) {
+        // The waiting point can arrive after the last history event page.
+        const waiting = current.waiting;
+        if (
+          waiting &&
+          'approval_kind' in waiting &&
+          waiting.approval_kind === 'document' &&
+          documents[waiting.approval_id]?.run_id !== target.runId
+        ) {
+          await readDocument(target.runId, waiting.approval_id);
+          if (!valid()) return;
+        }
         recordWechatReceipts(cid, [current]);
         recordRunScopes(cid, [current]);
         setRun(current);
@@ -371,6 +388,25 @@ export function useConversationHistoryLoader({
           if (parsed.success) setRetryResume(parsed.data);
         }
       }
+      setDocumentResults((previous) => {
+        // An inline decision may commit while a pending history read is in flight.
+        let next = documents;
+        for (const id in documents) {
+          const detail = documents[id]!;
+          const prior = previous[id];
+          if (
+            detail.state === 'pending' &&
+            prior &&
+            prior.state !== 'pending' &&
+            prior.conversation_id === cid &&
+            prior.run_id === detail.run_id
+          ) {
+            if (next === documents) next = { ...documents };
+            next[id] = prior;
+          }
+        }
+        return next;
+      });
       // Keep released deltas visible unless a visible terminal archive replaces them.
       if (!refs.stream.current) {
         const archive: MessageHistoryItem[] = [];
@@ -439,7 +475,6 @@ export function useConversationHistoryLoader({
     readError,
     setReadError,
     effectsUnknown,
-    observeEffect,
     recordRunScopes,
     recordWechatReceipts,
     acceptEvent,

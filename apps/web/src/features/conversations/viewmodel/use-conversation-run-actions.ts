@@ -194,7 +194,14 @@ export function useConversationRunActions({
         signal: controller.signal,
       });
       if (!valid()) return;
-      setDocumentResults((previous) => ({ ...previous, [detail.approval_id]: approved }));
+      setDocumentResults((previous) => {
+        const current = previous[approved.approval_id];
+        if (current && current.state !== 'pending') return previous;
+        return {
+          ...previous,
+          [approved.approval_id]: current ? { ...current, state: 'approved' } : approved,
+        };
+      });
       confirmed = true;
     } catch (failure) {
       if (valid())

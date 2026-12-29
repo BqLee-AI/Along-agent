@@ -148,7 +148,6 @@ export interface ConversationTask {
   eligibility: { allowed: boolean; reason: string | null };
   active: boolean;
   effectsUnknown: boolean;
-  observeEffect: (approvalId: string, unknown: boolean) => void;
   transcript: Map<string, RunTranscript>;
   send: (retry?: boolean) => Promise<void>;
   documentResults: Record<string, DocumentApprovalDetail>;
