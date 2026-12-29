@@ -15,6 +15,12 @@ import {
   isRecoverableToolFailure,
   researchToolRole,
 } from '../tools/outcome-policy.js';
+import {
+  hasMemoryWriteDirective,
+  isBlockingReminderDirective,
+  isDirectMemoryProfileQuestion,
+  permitsMemoryContextTool,
+} from './memory-tool-scope.js';
 import { modelObservationView, observationEntry, RuntimeContext } from './runtime-context.js';
 import { captureRuntimeReply, readRuntimeModel } from './runtime-model.js';
 import { RuntimeState } from './runtime-state.js';
@@ -156,19 +162,6 @@ function approvalOf(
 // pure read-only personal advice/profile question AND a strictly local read-only Run tool
 // surface. Any unavailable write request (e.g. "帮我把周报写到 weekly.md" on a read-only Bot)
 // or arbitrary prompt must go through explicit finish_goal so refusals/blocked outcomes are
-const DIRECT_ANSWER_READ_TOOLS = new Set([
-  'finish_goal',
-  'get_user_prefs',
-  'list_tasks',
-  'list_recurring_reminders',
-  'get_task',
-  'list_followups',
-  'read_brief_cards',
-  'read_run_observation',
-  'read_attachment_slice',
-  'load_skill',
-]);
-
 // never promoted to completed/achieved.
 export function isDirectAnswerEligible(start: Start, flags: { followup?: boolean } = {}): boolean {
   if (flags.followup || start.trusted_context?.continuation) return false;
@@ -176,9 +169,15 @@ export function isDirectAnswerEligible(start: Start, flags: { followup?: boolean
     start.r3_context && 'input' in start.r3_context
       ? start.r3_context.input
       : (start.snapshot?.context.input ?? null);
-  if (!input || input.type !== 'user' || !input.content.trim()) return false;
+  if (!input || input.type !== 'user') return false;
+  const text = input.content.normalize('NFKC').trim();
+  if (!text) return false;
+  if (isBlockingReminderDirective(text) || hasMemoryWriteDirective(text)) return false;
   const tools = Array.isArray(start.tools) ? start.tools : [];
-  return tools.every(({ name }) => DIRECT_ANSWER_READ_TOOLS.has(name));
+  return (
+    isDirectMemoryProfileQuestion(text) &&
+    tools.every(({ name }) => name === 'load_skill' || permitsMemoryContextTool(name))
+  );
 }
 
 export async function executeRuntimeLoop(

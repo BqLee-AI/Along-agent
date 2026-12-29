@@ -41,7 +41,11 @@ import {
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
 import { buildHarnessStart, unavailable } from '../runtime/context.js';
-import { findReminderDirective } from '@along/time-core';
+import {
+  isAccountMemoryAdvice,
+  isBlockingReminderDirective,
+  permitsMemoryContextTool,
+} from '../runtime/memory-tool-scope.js';
 import {
   appendDelegationAndMemoryTools,
   buildInitialAllowlist,
@@ -501,18 +505,6 @@ export async function startConversationRun(
           },
         );
 
-        const localReadTools = new Set([
-          'finish_goal',
-          'get_user_prefs',
-          'list_tasks',
-          'list_recurring_reminders',
-          'get_task',
-          'list_followups',
-          'read_brief_cards',
-          'read_run_observation',
-          'read_attachment_slice',
-          'load_skill',
-        ]);
         // Route from the accepted request, before consulting memory.
         if (
           sessionId !== null &&
@@ -528,10 +520,12 @@ export async function startConversationRun(
           !skill &&
           !grants.browserUse &&
           !grants.hasBrowserLink &&
-          findReminderDirective(text) < 0 &&
+          !isBlockingReminderDirective(text) &&
           !CANCEL_INTENT.test(text)
         ) {
-          const fullMemory = allowlist.every((tool) => localReadTools.has(tool));
+          const fullMemory =
+            allowlist.every((tool) => tool === 'load_skill' || permitsMemoryContextTool(tool)) ||
+            isAccountMemoryAdvice(text);
           await freezeAccountMemoryForRun(
             client,
             {
