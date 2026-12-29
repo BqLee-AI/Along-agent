@@ -12,9 +12,7 @@ import { Message } from '@lorelum/lumen-ui/pro/message';
 import { Popup } from '@lorelum/lumen-ui/components/popup';
 import { Badge } from '@lorelum/lumen-ui/components/badge';
 import { Download, FileText, Info } from 'lucide-react';
-import { motion } from 'motion/react';
 import { BotAvatar, UserAvatar } from '@/shared/ui/workspace-icons';
-import { dockSpring, instant, useReducedContentMotion } from '@/shared/ui/content-motion';
 import { modelSelectionLabel, runStatusLabel, type RunTranscript } from '../model/conversation-run';
 import { messageAttachmentDownloadUrl, type StagedChatAttachment } from '../model/chat-attachments';
 import { archivedReceiptMessages } from '../model/presentation';
@@ -28,183 +26,26 @@ import { SandboxReplyArtifacts } from './sandbox-reply-artifacts';
 const messageLayoutClass = 'flex-row items-start gap-2.5 sm:gap-3';
 const avatarClass = 'size-7 sm:size-8';
 const bubbleClass = 'type-body-md min-w-0 [overflow-wrap:anywhere] sm:type-body-lg';
-// Avatars are top-aligned (items-start), so each bubble's sharper corner sits at the top edge
-// facing its avatar (top-right for user, top-left for assistant).
 const userBubbleClass = `${bubbleClass} along-user-bubble self-start! rounded-[20px]! rounded-tr-[6px]! px-4! py-2.5!`;
 const assistantBubbleClass = `${bubbleClass} along-assistant-bubble rounded-[20px]! rounded-tl-[6px]! px-4.5! py-3.5!`;
-
-function formatAttachmentSize(byteSize: number): string {
-  if (byteSize >= 1024 * 1024) return `${(byteSize / (1024 * 1024)).toFixed(1)} MB`;
-  return `${Math.max(1, Math.round(byteSize / 1024))} KB`;
-}
-
-function attachmentSubtitle(attachment: MessageAttachmentView): string {
-  const parts: string[] = [
-    attachment.kind.toUpperCase(),
-    formatAttachmentSize(attachment.byte_size),
-  ];
-  if (attachment.kind === 'image' && attachment.width && attachment.height) {
-    parts.push(`${attachment.width}×${attachment.height}`);
-  }
-  if (attachment.page_count != null) parts.push(`${attachment.page_count} 页`);
-  const sheetCount = attachment.sheet_count ?? attachment.sheet_names?.length;
-  if (sheetCount) parts.push(`${sheetCount} 个工作表`);
-  if (attachment.row_count != null) parts.push(`${attachment.row_count} 行`);
-  if (attachment.parse_status === 'no_extractable_text') parts.push('扫描件/无可提取文本');
-  if (attachment.parse_status === 'failed') parts.push('解析失败');
-  return parts.join(' · ');
-}
-
-function UserMessage({
-  content,
-  skill,
-  attachments,
-  stagedAttachments,
-  conversationId,
-  messageId,
-}: {
-  content: string;
-  skill?: MessageHistoryItem['skill'];
-  attachments?: readonly MessageAttachmentView[];
-  stagedAttachments?: readonly StagedChatAttachment[];
-  conversationId?: string;
-  messageId?: string;
-}) {
-  const attached = decodeChatMessage(content);
-  return (
-    <>
-      {skill ? (
-        <Badge
-          variant="glass"
-          className="mb-1 max-w-full whitespace-normal [overflow-wrap:anywhere]"
-        >
-          技能 · {skill.name} · 版本 {skill.revision}
-        </Badge>
-      ) : null}
-      {attachments?.length ? (
-        <ul
-          aria-label="消息附件"
-          data-testid="message-attachments"
-          className="mb-2 flex flex-wrap gap-2 text-xs"
-        >
-          {attachments.map((att) => {
-            const downloadUrl =
-              conversationId && messageId
-                ? messageAttachmentDownloadUrl(conversationId, messageId, att.attachment_id)
-                : null;
-            return (
-              <li
-                key={att.attachment_id}
-                className="flex min-w-0 max-w-full items-center gap-2 rounded-xl border border-separator/80 bg-background/75 p-2"
-              >
-                {att.kind === 'image' && downloadUrl ? (
-                  <img
-                    src={downloadUrl}
-                    alt={att.filename}
-                    loading="lazy"
-                    className="size-12 shrink-0 rounded-lg border border-separator/50 object-cover"
-                  />
-                ) : (
-                  <FileText aria-hidden="true" className="size-5 shrink-0 text-brand-ink" />
-                )}
-                <div className="min-w-0 flex-1">
-                  <p className="max-w-48 truncate font-medium" title={att.filename}>
-                    {att.filename}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground">{attachmentSubtitle(att)}</p>
-                </div>
-                {downloadUrl ? (
-                  <a
-                    href={downloadUrl}
-                    download={att.filename}
-                    aria-label={`下载 ${att.filename}`}
-                    className="along-control inline-flex size-7 shrink-0 items-center justify-center rounded-full text-brand-ink hover:bg-muted"
-                  >
-                    <Download className="size-3.5" aria-hidden="true" />
-                  </a>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
-      {!attachments?.length && stagedAttachments?.length ? (
-        <ul aria-label="已发送附件" className="mb-2 flex flex-wrap gap-2 text-xs">
-          {stagedAttachments.map((att) => (
-            <li
-              key={att.objectId}
-              className="flex min-w-0 max-w-full items-center gap-2 rounded-xl border border-separator/80 bg-background/75 p-2"
-            >
-              {att.kind === 'image' && att.previewUrl ? (
-                <img
-                  src={att.previewUrl}
-                  alt={att.filename}
-                  className="size-12 shrink-0 rounded-lg border border-separator/50 object-cover"
-                />
-              ) : (
-                <FileText aria-hidden="true" className="size-5 shrink-0 text-brand-ink" />
-              )}
-              <div className="min-w-0">
-                <p className="max-w-48 truncate font-medium" title={att.filename}>
-                  {att.filename}
-                </p>
-                <p className="text-[11px] uppercase text-muted-foreground">
-                  {att.kind} · {formatAttachmentSize(att.byteSize)}
-                </p>
-              </div>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {attached?.files_to_analyze_as_data.length ? (
-        <ul aria-label="附件" className="mb-1 space-y-1 text-xs">
-          {attached.files_to_analyze_as_data.map((file, index) => (
-            <li key={index}>
-              <details className="along-disclosure">
-                <summary className="along-control cursor-pointer hover:text-foreground">
-                  {file.name}
-                </summary>
-                <pre className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
-                  {file.text}
-                </pre>
-              </details>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-        {attached?.instruction ?? content}
-      </p>
-    </>
-  );
-}
 
 type ReplyRun = Pick<RunView, 'status' | 'model_selection'> &
   Partial<Pick<RunView, 'workspace' | 'workspaces'>>;
 type WechatDelivery = NonNullable<RunView['wechat_delivery']>;
 type ReplyFacts = Pick<RunTranscript, 'goal_result' | 'usage'>;
+type ReplyDisplayProps = {
+  botId: string;
+  botAvatar?: string;
+  userAvatar?: string | null;
+  run?: ReplyRun | null;
+  facts?: ReplyFacts;
+  receipt?: ReactNode;
+  research?: PublicWebResearchReceipt;
+  reportRunId?: string;
+  browserFileRunId?: string;
+};
 
-function FrozenScopePaths({ title, paths }: { title: string; paths: readonly string[] }) {
-  return (
-    <div className="space-y-0.5">
-      <p className="font-medium text-foreground">
-        {title}
-        <span className="font-normal text-muted-foreground">（{paths.length} 项）</span>
-      </p>
-      {paths.length ? (
-        <ul className="space-y-0.5 font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
-          {paths.map((path) => (
-            <li key={path}>{path || '工作区根目录'}</li>
-          ))}
-        </ul>
-      ) : (
-        <p className="text-[11px] text-muted-foreground">无</p>
-      )}
-    </div>
-  );
-}
-
-const wechatDeliveryLabels = {
+const wechatDeliveryLabels: Record<WechatDelivery, string> = {
   pending: '已接收本次微信委托，可以关闭网页。',
   unbound: '未绑定微信，本次结果仅保存在对话中。',
   sending: '正在向微信提交本次结果。',
@@ -212,9 +53,195 @@ const wechatDeliveryLabels = {
   failed: '微信投递失败，可在对话中查看结果。',
   unknown: '微信投递结果未知，不会自动重发。',
   skipped: '本次结果未发送到微信。',
-} satisfies Record<WechatDelivery, string>;
+};
+const goalLabels: Record<NonNullable<ReplyFacts['goal_result']>['status'], string> = {
+  completed: '已完成',
+  partial: '部分完成',
+  blocked: '待补充或处理',
+  cancelled: '已停止',
+  unknown: '结果待核对',
+};
+const outcomeLabels: Record<
+  NonNullable<ReplyFacts['goal_result']>['outcomes'][number]['status'],
+  string
+> = {
+  achieved: '已完成',
+  not_done: '未完成',
+  blocked: '受阻',
+  unknown: '待核对',
+};
+const researchEvidenceLabels: Record<
+  PublicWebResearchReceipt['sources'][number]['evidence'],
+  string
+> = {
+  search_summary: '搜索摘要',
+  page_read: '取得网页正文',
+  page_excerpt: '取得网页节选',
+};
 
-export function WechatReceipt({
+const tokenFormat = new Intl.NumberFormat('zh-CN');
+const terminalRunStatuses = new Set(['done', 'failed', 'cancelled']);
+const reportSummary = (r: NonNullable<RunView['browser_report']>) =>
+  `截至 ${r.cutoff}，共 ${r.total} 项任务，其中 ${r.overdue} 项逾期。`;
+const formatSize = (b: number) =>
+  b >= 1024 * 1024
+    ? `${(b / (1024 * 1024)).toFixed(1)} MB`
+    : `${Math.max(1, Math.round(b / 1024))} KB`;
+
+function attachmentSubtitle(att: MessageAttachmentView): string {
+  const sheets = att.sheet_count ?? att.sheet_names?.length;
+  return [
+    att.kind.toUpperCase(),
+    formatSize(att.byte_size),
+    att.kind === 'image' && att.width && att.height && `${att.width}×${att.height}`,
+    att.page_count != null && `${att.page_count} 页`,
+    sheets && `${sheets} 个工作表`,
+    att.row_count != null && `${att.row_count} 行`,
+    att.parse_status === 'no_extractable_text' && '扫描件/无可提取文本',
+    att.parse_status === 'failed' && '解析失败',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function UserBubble({
+  content,
+  skill,
+  attachments,
+  stagedAttachments,
+  conversationId,
+  messageId,
+  avatar,
+}: {
+  content: string;
+  skill?: MessageHistoryItem['skill'];
+  attachments?: readonly MessageAttachmentView[];
+  stagedAttachments?: readonly StagedChatAttachment[];
+  conversationId?: string;
+  messageId?: string;
+  avatar?: string | null;
+}) {
+  const attached = decodeChatMessage(content);
+  const items = attachments?.length
+    ? attachments.map((att) => {
+        const url =
+          conversationId && messageId
+            ? messageAttachmentDownloadUrl(conversationId, messageId, att.attachment_id)
+            : null;
+        return {
+          key: att.attachment_id,
+          filename: att.filename,
+          subtitle: attachmentSubtitle(att),
+          img: att.kind === 'image' ? url : null,
+          url,
+          lazy: true,
+        };
+      })
+    : (stagedAttachments ?? []).map((att) => ({
+        key: att.objectId,
+        filename: att.filename,
+        subtitle: `${att.kind.toUpperCase()} · ${formatSize(att.byteSize)}`,
+        img: att.kind === 'image' ? (att.previewUrl ?? null) : null,
+        url: null,
+        lazy: false,
+      }));
+
+  return (
+    <Message from="user" className={`${messageLayoutClass} justify-end`} data-message-role="user">
+      <Message.Content variant="bubble" className={userBubbleClass}>
+        {skill ? (
+          <Badge
+            variant="glass"
+            className="mb-1 max-w-full whitespace-normal [overflow-wrap:anywhere]"
+          >
+            技能 · {skill.name} · 版本 {skill.revision}
+          </Badge>
+        ) : null}
+        {items.length ? (
+          <ul
+            aria-label={attachments?.length ? '消息附件' : '已发送附件'}
+            data-testid={attachments?.length ? 'message-attachments' : undefined}
+            className="mb-2 flex flex-wrap gap-2 text-xs"
+          >
+            {items.map((item) => (
+              <li
+                key={item.key}
+                className="flex min-w-0 max-w-full items-center gap-2 rounded-xl border border-separator/80 bg-background/75 p-2"
+              >
+                {item.img ? (
+                  <img
+                    src={item.img}
+                    alt={item.filename}
+                    loading={item.lazy ? 'lazy' : undefined}
+                    className="size-12 shrink-0 rounded-lg border border-separator/50 object-cover"
+                  />
+                ) : (
+                  <FileText aria-hidden="true" className="size-5 shrink-0 text-brand-ink" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="max-w-48 truncate font-medium" title={item.filename}>
+                    {item.filename}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">{item.subtitle}</p>
+                </div>
+                {item.url ? (
+                  <a
+                    href={item.url}
+                    download={item.filename}
+                    aria-label={`下载 ${item.filename}`}
+                    className="along-control inline-flex size-7 shrink-0 items-center justify-center rounded-full text-brand-ink hover:bg-muted"
+                  >
+                    <Download className="size-3.5" aria-hidden="true" />
+                  </a>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {attached?.files_to_analyze_as_data.length ? (
+          <ul aria-label="附件" className="mb-1 space-y-1 text-xs">
+            {attached.files_to_analyze_as_data.map((file, i) => (
+              <li key={i}>
+                <details className="along-disclosure">
+                  <summary className="along-control cursor-pointer hover:text-foreground">
+                    {file.name}
+                  </summary>
+                  <pre className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    {file.text}
+                  </pre>
+                </details>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {attached?.instruction ?? content}
+        </p>
+      </Message.Content>
+      <UserAvatar avatar={avatar} className={avatarClass} />
+    </Message>
+  );
+}
+
+const FrozenScopePaths = ({ title, paths }: { title: string; paths: readonly string[] }) => (
+  <div className="space-y-0.5">
+    <p className="font-medium text-foreground">
+      {title}
+      <span className="font-normal text-muted-foreground">（{paths.length} 项）</span>
+    </p>
+    {paths.length ? (
+      <ul className="space-y-0.5 font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+        {paths.map((p) => (
+          <li key={p}>{p || '工作区根目录'}</li>
+        ))}
+      </ul>
+    ) : (
+      <p className="text-[11px] text-muted-foreground">无</p>
+    )}
+  </div>
+);
+
+export const WechatReceipt = ({
   runId,
   delivery,
   detached = false,
@@ -224,55 +251,28 @@ export function WechatReceipt({
   delivery: WechatDelivery;
   detached?: boolean;
   originalText?: string;
-}) {
-  return (
-    <p
-      role="status"
-      className="text-sm leading-5 text-secondary-foreground [overflow-wrap:anywhere]"
-      data-wechat-run-id={runId}
+}) => (
+  <p
+    role="status"
+    className="text-sm leading-5 text-secondary-foreground [overflow-wrap:anywhere]"
+    data-wechat-run-id={runId}
+  >
+    {detached ? (originalText ? `“${originalText}” · ` : `运行 ${runId} · `) : null}
+    {wechatDeliveryLabels[delivery]}
+  </p>
+);
+
+const BrowserReportLink = ({ runId }: { runId: string }) => (
+  <p>
+    <a
+      href={`/api/v1/conversations/runs/${encodeURIComponent(runId)}/browser-report`}
+      download="task-report.md"
+      className="along-control inline-flex min-h-8 items-center text-brand-ink underline max-lg:min-h-11"
     >
-      {detached ? (originalText ? `“${originalText}” · ` : `运行 ${runId} · `) : null}
-      {wechatDeliveryLabels[delivery]}
-    </p>
-  );
-}
-
-function BrowserReportLink({ runId }: { runId: string }) {
-  return (
-    <p>
-      <a
-        href={`/api/v1/conversations/runs/${encodeURIComponent(runId)}/browser-report`}
-        download="task-report.md"
-        className="along-control inline-flex min-h-8 items-center text-brand-ink underline max-lg:min-h-11"
-      >
-        下载任务报告
-      </a>
-    </p>
-  );
-}
-
-const goalLabels = {
-  completed: '已完成',
-  partial: '部分完成',
-  blocked: '待补充或处理',
-  cancelled: '已停止',
-  unknown: '结果待核对',
-} satisfies Record<NonNullable<ReplyFacts['goal_result']>['status'], string>;
-
-const outcomeLabels = {
-  achieved: '已完成',
-  not_done: '未完成',
-  blocked: '受阻',
-  unknown: '待核对',
-} satisfies Record<NonNullable<ReplyFacts['goal_result']>['outcomes'][number]['status'], string>;
-
-const tokenFormat = new Intl.NumberFormat('zh-CN');
-
-const researchEvidenceLabels = {
-  search_summary: '搜索摘要',
-  page_read: '取得网页正文',
-  page_excerpt: '取得网页节选',
-} satisfies Record<PublicWebResearchReceipt['sources'][number]['evidence'], string>;
+      下载任务报告
+    </a>
+  </p>
+);
 
 export function PublicWebResearch({ receipt }: { receipt: PublicWebResearchReceipt }) {
   const unconfirmedSearches =
@@ -302,21 +302,21 @@ export function PublicWebResearch({ receipt }: { receipt: PublicWebResearchRecei
             查看实际来源（{receipt.sources.length}）
           </summary>
           <ul className="space-y-2 border-t border-separator pt-2" aria-label="公开网页研究来源">
-            {receipt.sources.map((source, index) => (
-              <li key={`${source.url}:${index}`} className="[overflow-wrap:anywhere]">
+            {receipt.sources.map((src, i) => (
+              <li key={`${src.url}:${i}`} className="[overflow-wrap:anywhere]">
                 <a
                   className="along-control inline-block min-h-6 text-brand-ink underline"
-                  href={source.url}
+                  href={src.url}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  {source.title || source.url}
+                  {src.title || src.url}
                 </a>
                 <span className="ml-2 text-secondary-foreground">
-                  {researchEvidenceLabels[source.evidence]}
+                  {researchEvidenceLabels[src.evidence]}
                 </span>
-                {source.evidence === 'search_summary' && source.snippet ? (
-                  <p className="text-secondary-foreground">{source.snippet}</p>
+                {src.evidence === 'search_summary' && src.snippet ? (
+                  <p className="text-secondary-foreground">{src.snippet}</p>
                 ) : null}
               </li>
             ))}
@@ -341,9 +341,30 @@ function ReplyActions({
   children?: ReactNode;
 }) {
   const goal = facts?.goal_result;
-  const usage = facts?.usage;
-  const tokens = usage?.tokens;
-  const completed = goal?.outcomes.filter((outcome) => outcome.status === 'achieved').length;
+  const tokens = facts?.usage?.tokens;
+  const scopes = [
+    ...(run?.workspace
+      ? [
+          {
+            key: 'legacy',
+            heading: run.workspace.label,
+            readable: run.workspace.readable_paths,
+            writable: run.workspace.writable_paths,
+            outputs: undefined as readonly string[] | undefined,
+            note: '仅操作登记的受管文件；若为副本，不直接修改未登记原件。此摘要不会重新授权或扩大原运行范围。',
+          },
+        ]
+      : []),
+    ...(run?.workspaces ?? []).map((ws) => ({
+      key: ws.workspace_id,
+      heading: `${ws.label} · ${ws.workspace_id}`,
+      readable: ws.readable_paths,
+      writable: ws.writable_paths,
+      outputs: ws.output_directories,
+      note: '此摘要是本次运行冻结的范围，不会重新授权或扩大权限。',
+    })),
+  ];
+
   return (
     <div
       className={`along-hover-actions along-reply-actions-pill inline-flex w-fit flex-wrap items-center gap-0.5 rounded-full p-0.5${feedback ? ' along-feedback' : ''}`}
@@ -377,65 +398,47 @@ function ReplyActions({
               </div>
               {goal ? (
                 <ul className="space-y-1.5 border-b border-separator pb-2">
-                  {goal.outcomes.map((outcome, index) => (
-                    <li key={index} className="space-y-0.5">
+                  {goal.outcomes.map((o, i) => (
+                    <li key={i} className="space-y-0.5">
                       <p className="break-words text-foreground">
-                        <span className="text-muted-foreground">
-                          {outcomeLabels[outcome.status]} ·{' '}
-                        </span>
-                        {outcome.description}
+                        <span className="text-muted-foreground">{outcomeLabels[o.status]} · </span>
+                        {o.description}
                       </p>
-                      {outcome.receipt_refs.length ? (
+                      {o.receipt_refs.length ? (
                         <p className="font-mono text-[11px] text-muted-foreground">
-                          已接受回执：{outcome.receipt_refs.join('、')}
+                          已接受回执：{o.receipt_refs.join('、')}
                         </p>
                       ) : null}
                     </li>
                   ))}
                   {goal.outcomes.length > 1 ? (
                     <li className="text-muted-foreground">
-                      {completed}/{goal.outcomes.length} 项完成
+                      {goal.outcomes.filter((o) => o.status === 'achieved').length}/
+                      {goal.outcomes.length} 项完成
                     </li>
                   ) : null}
                 </ul>
               ) : null}
-              {run.workspace || run.workspaces?.length ? (
+              {scopes.length ? (
                 <details className="along-disclosure border-b border-separator pb-2">
                   <summary className="cursor-pointer font-medium text-foreground">
                     冻结资料范围
                   </summary>
                   <div className="mt-2 space-y-2.5">
-                    {run.workspace ? (
-                      <div className="space-y-1.5">
-                        <p className="font-medium text-foreground">{run.workspace.label}</p>
-                        <FrozenScopePaths title="可读取" paths={run.workspace.readable_paths} />
-                        <FrozenScopePaths title="可修改" paths={run.workspace.writable_paths} />
-                        <p className="text-[11px] text-muted-foreground">
-                          仅操作登记的受管文件；若为副本，不直接修改未登记原件。此摘要不会重新授权或扩大原运行范围。
-                        </p>
-                      </div>
-                    ) : null}
-                    {run.workspaces?.map((workspace) => (
-                      <div className="space-y-1.5" key={workspace.workspace_id}>
-                        <p className="font-medium text-foreground">
-                          {workspace.label} · {workspace.workspace_id}
-                        </p>
-                        <FrozenScopePaths title="可读取" paths={workspace.readable_paths} />
-                        <FrozenScopePaths title="可修改" paths={workspace.writable_paths} />
-                        {workspace.output_directories?.length ? (
+                    {scopes.map((s) => (
+                      <div className="space-y-1.5" key={s.key}>
+                        <p className="font-medium text-foreground">{s.heading}</p>
+                        <FrozenScopePaths title="可读取" paths={s.readable} />
+                        <FrozenScopePaths title="可修改" paths={s.writable} />
+                        {s.outputs?.length ? (
                           <>
-                            <FrozenScopePaths
-                              title="可创建文件的目录"
-                              paths={workspace.output_directories}
-                            />
+                            <FrozenScopePaths title="可创建文件的目录" paths={s.outputs} />
                             <p className="text-[11px] text-muted-foreground">
                               仅可创建新文件，不可覆盖已有名称或创建目录。
                             </p>
                           </>
                         ) : null}
-                        <p className="text-[11px] text-muted-foreground">
-                          此摘要是本次运行冻结的范围，不会重新授权或扩大权限。
-                        </p>
+                        <p className="text-[11px] text-muted-foreground">{s.note}</p>
                       </div>
                     ))}
                   </div>
@@ -465,41 +468,7 @@ function ReplyActions({
   );
 }
 
-function UserBubble({
-  content,
-  skill,
-  attachments,
-  stagedAttachments,
-  conversationId,
-  messageId,
-  avatar,
-}: {
-  content: string;
-  skill?: MessageHistoryItem['skill'];
-  attachments?: readonly MessageAttachmentView[];
-  stagedAttachments?: readonly StagedChatAttachment[];
-  conversationId?: string;
-  messageId?: string;
-  avatar?: string | null;
-}) {
-  return (
-    <Message from="user" className={`${messageLayoutClass} justify-end`} data-message-role="user">
-      <Message.Content variant="bubble" className={userBubbleClass}>
-        <UserMessage
-          content={content}
-          skill={skill}
-          attachments={attachments}
-          stagedAttachments={stagedAttachments}
-          conversationId={conversationId}
-          messageId={messageId}
-        />
-      </Message.Content>
-      <UserAvatar avatar={avatar} className={avatarClass} />
-    </Message>
-  );
-}
-
-function AssistantReply({
+const AssistantReply = ({
   botId,
   avatar,
   busy,
@@ -513,27 +482,48 @@ function AssistantReply({
   children: ReactNode;
   actions?: ReactNode;
   receipt?: ReactNode;
-}) {
-  return (
-    <Message
-      from="assistant"
-      className={`group/reply ${messageLayoutClass}`}
-      data-message-role="assistant"
-      aria-busy={busy}
-    >
-      <div className={busy ? 'along-avatar-live shrink-0' : 'shrink-0'}>
-        <BotAvatar id={botId} avatar={avatar} className={avatarClass} />
-      </div>
-      <div className="min-w-0 flex-1 space-y-2">
-        <Message.Content variant="bubble" className={assistantBubbleClass}>
-          {children}
-        </Message.Content>
-        {receipt}
-        {actions}
-      </div>
-    </Message>
-  );
-}
+}) => (
+  <Message
+    from="assistant"
+    className={`group/reply ${messageLayoutClass}`}
+    data-message-role="assistant"
+    aria-busy={busy}
+  >
+    <div className={busy ? 'along-avatar-live shrink-0' : 'shrink-0'}>
+      <BotAvatar id={botId} avatar={avatar} className={avatarClass} />
+    </div>
+    <div className="min-w-0 flex-1 space-y-2">
+      <Message.Content variant="bubble" className={assistantBubbleClass}>
+        {children}
+      </Message.Content>
+      {receipt}
+      {actions}
+    </div>
+  </Message>
+);
+
+const ReplyExtras = ({
+  reportRunId,
+  browserFileRunId,
+  sandboxRunId,
+  research,
+}: {
+  reportRunId?: string;
+  browserFileRunId?: string;
+  sandboxRunId?: string;
+  research?: PublicWebResearchReceipt;
+}) => (
+  <>
+    {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
+    {browserFileRunId ? (
+      <BrowserReplyFiles key={browserFileRunId} runId={browserFileRunId} />
+    ) : null}
+    {sandboxRunId ? (
+      <SandboxReplyArtifacts key={`sandbox:${sandboxRunId}`} runId={sandboxRunId} />
+    ) : null}
+    {research ? <PublicWebResearch receipt={research} /> : null}
+  </>
+);
 
 export const MessageRow = memo(function MessageRow({
   message,
@@ -548,67 +538,54 @@ export const MessageRow = memo(function MessageRow({
   research,
   reportRunId,
   browserFileRunId,
-}: {
+}: ReplyDisplayProps & {
   message: MessageHistoryItem;
   conversationId?: string;
   standingConversationId?: string;
-  botId: string;
-  botAvatar?: string;
-  userAvatar?: string | null;
-  run?: ReplyRun | null;
-  facts?: ReplyFacts;
-  receipt?: ReactNode;
-  research?: PublicWebResearchReceipt;
-  reportRunId?: string;
-  browserFileRunId?: string;
 }) {
+  if (message.role === 'user') {
+    return (
+      <li className="min-w-0">
+        <UserBubble
+          content={message.content}
+          skill={message.skill}
+          attachments={message.attachments}
+          conversationId={conversationId ?? standingConversationId}
+          messageId={message.message_id}
+          avatar={userAvatar}
+        />
+        {receipt ? <div className="mt-2 space-y-1 text-right">{receipt}</div> : null}
+      </li>
+    );
+  }
   return (
     <li className="min-w-0">
-      {message.role === 'user' ? (
-        <>
-          <UserBubble
-            content={message.content}
-            skill={message.skill}
-            attachments={message.attachments}
-            conversationId={conversationId ?? standingConversationId}
-            messageId={message.message_id}
-            avatar={userAvatar}
-          />
-          {receipt ? <div className="mt-2 space-y-1 text-right">{receipt}</div> : null}
-        </>
-      ) : (
-        <AssistantReply
-          botId={botId}
-          avatar={botAvatar}
-          receipt={receipt}
-          actions={
-            <ReplyActions text={message.content} run={run} facts={facts}>
-              {standingConversationId &&
-              (message.reply_run_id || message.source_run_id) &&
-              message.content.trim() ? (
-                <ReplyStandingTaskAction
-                  conversationId={standingConversationId}
-                  messageId={message.message_id}
-                  compact
-                />
-              ) : null}
-            </ReplyActions>
-          }
-        >
-          <AssistantMarkdown text={message.content} />
-          {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
-          {browserFileRunId ? (
-            <BrowserReplyFiles key={browserFileRunId} runId={browserFileRunId} />
-          ) : null}
-          {message.reply_run_id ? (
-            <SandboxReplyArtifacts
-              key={`sandbox:${message.reply_run_id}`}
-              runId={message.reply_run_id}
-            />
-          ) : null}
-          {research ? <PublicWebResearch receipt={research} /> : null}
-        </AssistantReply>
-      )}
+      <AssistantReply
+        botId={botId}
+        avatar={botAvatar}
+        receipt={receipt}
+        actions={
+          <ReplyActions text={message.content} run={run} facts={facts}>
+            {standingConversationId &&
+            (message.reply_run_id || message.source_run_id) &&
+            message.content.trim() ? (
+              <ReplyStandingTaskAction
+                conversationId={standingConversationId}
+                messageId={message.message_id}
+                compact
+              />
+            ) : null}
+          </ReplyActions>
+        }
+      >
+        <AssistantMarkdown text={message.content} />
+        <ReplyExtras
+          reportRunId={reportRunId}
+          browserFileRunId={browserFileRunId}
+          sandboxRunId={message.reply_run_id ?? undefined}
+          research={research}
+        />
+      </AssistantReply>
     </li>
   );
 });
@@ -630,99 +607,91 @@ export function StreamingMessage({
   reportRunId,
   browserFileRunId,
   sandboxRunId,
-}: {
-  botId: string;
-  botAvatar?: string;
-  userAvatar?: string | null;
+}: ReplyDisplayProps & {
   original: string | null;
   skill?: MessageHistoryItem['skill'];
   stagedAttachments?: readonly StagedChatAttachment[];
   text: string;
   streaming: boolean;
-  /** A saved goal answer is durable; it is no longer a partial stream. */
   answerFinal?: boolean;
-  run?: ReplyRun | null;
-  facts?: ReplyFacts;
-  receipt?: ReactNode;
-  research?: PublicWebResearchReceipt;
-  reportRunId?: string;
-  browserFileRunId?: string;
   sandboxRunId?: string;
 }) {
-  const reduced = useReducedContentMotion();
   return (
     <section id="run-reply" className="min-w-0 space-y-6" aria-label="当前回复">
       {original !== null ? (
-        <motion.div
-          initial={reduced ? false : { opacity: 0, y: 10, scale: 0.985 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          transition={reduced ? instant : dockSpring}
-        >
-          <UserBubble
-            content={original}
-            skill={skill}
-            stagedAttachments={stagedAttachments}
-            avatar={userAvatar}
-          />
-        </motion.div>
+        <UserBubble
+          content={original}
+          skill={skill}
+          stagedAttachments={stagedAttachments}
+          avatar={userAvatar}
+        />
       ) : null}
-      <motion.div
-        initial={reduced ? false : { opacity: 0, y: 10, scale: 0.988 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={reduced ? instant : dockSpring}
+      <AssistantReply
+        botId={botId}
+        avatar={botAvatar}
+        busy={streaming}
+        receipt={receipt}
+        actions={
+          !streaming && text ? (
+            <ReplyActions text={text} run={run} facts={facts} feedback={original !== null} />
+          ) : null
+        }
       >
-        <AssistantReply
-          botId={botId}
-          avatar={botAvatar}
-          busy={streaming}
-          receipt={receipt}
-          actions={
-            !streaming && text ? (
-              <ReplyActions text={text} run={run} facts={facts} feedback={original !== null} />
-            ) : null
-          }
-        >
-          {text ? <AssistantMarkdown text={text} streaming={streaming && !answerFinal} /> : null}
-          {reportRunId ? <BrowserReportLink runId={reportRunId} /> : null}
-          {browserFileRunId ? (
-            <BrowserReplyFiles key={browserFileRunId} runId={browserFileRunId} />
-          ) : null}
-          {!streaming && sandboxRunId ? (
-            <SandboxReplyArtifacts key={`sandbox:${sandboxRunId}`} runId={sandboxRunId} />
-          ) : null}
-          {streaming ? (
-            <p
-              role="status"
-              className={`along-feedback flex items-center gap-2.5 ${text ? 'mt-2' : 'py-1'} text-[13px] text-muted-foreground`}
-              data-testid="reply-waiting"
-            >
-              {text ? (
-                <>
-                  <span className="along-stream-caret" aria-hidden="true" />
-                  <span className="sr-only">正在回复…</span>
-                </>
-              ) : (
-                <>
-                  <span className="along-thinking-bars" aria-hidden="true">
-                    <span />
-                    <span />
-                    <span />
-                  </span>
-                  <span className="along-shimmer-text font-medium">正在思考…</span>
-                </>
-              )}
-            </p>
-          ) : !text && !reportRunId && !browserFileRunId ? (
-            <p className="text-sm leading-[22px] text-secondary-foreground">
-              尚未收到回复，请核对运行状态。
-            </p>
-          ) : null}
-          {!streaming && research ? <PublicWebResearch receipt={research} /> : null}
-        </AssistantReply>
-      </motion.div>
+        {text ? <AssistantMarkdown text={text} streaming={streaming && !answerFinal} /> : null}
+        <ReplyExtras
+          reportRunId={reportRunId}
+          browserFileRunId={browserFileRunId}
+          sandboxRunId={!streaming ? sandboxRunId : undefined}
+          research={!streaming ? research : undefined}
+        />
+        {streaming ? (
+          <p
+            role="status"
+            className={`along-feedback flex items-center gap-2.5 ${text ? 'mt-2' : 'py-1'} text-[13px] text-muted-foreground`}
+            data-testid="reply-waiting"
+          >
+            {text ? (
+              <>
+                <span className="along-stream-caret" aria-hidden="true" />
+                <span className="sr-only">正在回复…</span>
+              </>
+            ) : (
+              <>
+                <span className="along-thinking-bars" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+                <span className="along-shimmer-text font-medium">正在思考…</span>
+              </>
+            )}
+          </p>
+        ) : !text && !reportRunId && !browserFileRunId ? (
+          <p className="text-sm leading-[22px] text-secondary-foreground">
+            尚未收到回复，请核对运行状态。
+          </p>
+        ) : null}
+      </AssistantReply>
     </section>
   );
 }
+
+type RepliesTask = Pick<
+  ConversationTask,
+  | 'messages'
+  | 'runs'
+  | 'runScopes'
+  | 'run'
+  | 'selected'
+  | 'transcript'
+  | 'liveReply'
+  | 'liveOriginal'
+  | 'liveSkill'
+  | 'streaming'
+  | 'reading'
+  | 'wechatReceipts'
+> &
+  Partial<Pick<ConversationTask, 'liveAttachments'>>;
 
 export function ConversationReplies({
   task,
@@ -733,22 +702,7 @@ export function ConversationReplies({
   botAvatar,
   userAvatar,
 }: {
-  task: Pick<
-    ConversationTask,
-    | 'messages'
-    | 'runs'
-    | 'runScopes'
-    | 'run'
-    | 'selected'
-    | 'transcript'
-    | 'liveReply'
-    | 'liveOriginal'
-    | 'liveSkill'
-    | 'streaming'
-    | 'reading'
-    | 'wechatReceipts'
-  > &
-    Partial<Pick<ConversationTask, 'liveAttachments'>>;
+  task: RepliesTask;
   conversationId?: string;
   replyRuns: ReadonlyMap<string, string>;
   standingConversationId?: string;
@@ -758,93 +712,67 @@ export function ConversationReplies({
 }) {
   const { selected } = task;
   const currentRun = task.run?.run_id === selected?.runId ? task.run : null;
-  const runsById = useMemo(() => new Map(task.runs.map((run) => [run.run_id, run])), [task.runs]);
+  const runsById = useMemo(() => new Map(task.runs.map((r) => [r.run_id, r])), [task.runs]);
   const archivedReceipts = useMemo(() => archivedReceiptMessages(task.messages), [task.messages]);
   const userMessages = useMemo(
-    () =>
-      new Set(
-        task.messages
-          .filter((message) => message.role === 'user')
-          .map((message) => message.message_id),
-      ),
+    () => new Set(task.messages.filter((m) => m.role === 'user').map((m) => m.message_id)),
     [task.messages],
   );
+
   const receiptsByMessage = new Map<string, ReactNode[]>();
   const detachedReceipts: ReactNode[] = [];
   let liveReceipt: ReactNode = null;
   for (const [id, delivery] of task.wechatReceipts) {
-    const history = runsById.get(id);
-    const original = history?.original.state === 'available' ? history.original.message : null;
-    // Public replies may not carry a source ID. Use the frozen original message
-    // identity for these turns so identical answers never swap their receipts.
-    const messageId =
+    const orig = runsById.get(id)?.original;
+    const origMsg = orig?.state === 'available' ? orig.message : null;
+    const msgId =
       archivedReceipts.get(id) ??
-      (original && userMessages.has(original.message_id) ? original.message_id : null);
-    if (messageId) {
-      const receipt = <WechatReceipt key={id} runId={id} delivery={delivery} />;
-      const placements = receiptsByMessage.get(messageId);
-      if (placements) placements.push(receipt);
-      else receiptsByMessage.set(messageId, [receipt]);
+      (origMsg && userMessages.has(origMsg.message_id) ? origMsg.message_id : null);
+    if (msgId) {
+      receiptsByMessage.set(msgId, [
+        ...(receiptsByMessage.get(msgId) ?? []),
+        <WechatReceipt key={id} runId={id} delivery={delivery} />,
+      ]);
     } else if (task.liveReply && selected?.runId === id) {
       liveReceipt = <WechatReceipt key={id} runId={id} delivery={delivery} />;
     } else {
-      const content = original?.content;
-      const instruction = content
-        ? (decodeChatMessage(content)?.instruction ?? content).trim()
+      const text = origMsg?.content
+        ? (decodeChatMessage(origMsg.content)?.instruction ?? origMsg.content).trim()
         : '';
-      const originalText = instruction.length > 64 ? `${instruction.slice(0, 64)}…` : instruction;
       detachedReceipts.push(
         <WechatReceipt
           key={id}
           runId={id}
           delivery={delivery}
-          originalText={originalText}
+          originalText={text.length > 64 ? `${text.slice(0, 64)}…` : text}
           detached
         />,
       );
     }
   }
-  // Only a saved report can add a download link. The reply-to-run association
-  // keeps each attachment with its own answer when the conversation is reopened.
+
+  const allRuns = currentRun ? [...task.runs, currentRun] : task.runs;
   const reportsByRun = new Map(
-    task.runs.flatMap((run) => (run.browser_report ? [[run.run_id, run.browser_report]] : [])),
+    allRuns.flatMap((r) => (r.browser_report ? [[r.run_id, r.browser_report]] : [])),
   );
-  if (currentRun?.browser_report) reportsByRun.set(currentRun.run_id, currentRun.browser_report);
   const browserFileRuns = new Set(
-    task.runs
-      .filter((run) => run.browser_use && ['done', 'failed', 'cancelled'].includes(run.status))
-      .map((run) => run.run_id),
+    allRuns.filter((r) => r.browser_use && terminalRunStatuses.has(r.status)).map((r) => r.run_id),
   );
-  if (currentRun?.browser_use && ['done', 'failed', 'cancelled'].includes(currentRun.status))
-    browserFileRuns.add(currentRun.run_id);
   const browserReplyMessages = new Map<string, string>();
-  for (const [messageId, runId] of replyRuns) {
-    if (browserFileRuns.has(runId)) browserReplyMessages.set(runId, messageId);
-  }
-  const liveBrowserFileId =
-    task.liveReply &&
-    selected &&
-    browserFileRuns.has(selected.runId) &&
-    !browserReplyMessages.has(selected.runId)
-      ? selected.runId
-      : undefined;
   const archivedReportMessages = new Map<string, string>();
-  for (const [messageId, runId] of replyRuns) {
-    if (reportsByRun.has(runId)) archivedReportMessages.set(runId, messageId);
+  for (const [msgId, runId] of replyRuns) {
+    if (browserFileRuns.has(runId)) browserReplyMessages.set(runId, msgId);
+    if (reportsByRun.has(runId)) archivedReportMessages.set(runId, msgId);
   }
-  const liveReportId =
-    task.liveReply &&
-    selected &&
-    reportsByRun.has(selected.runId) &&
-    !archivedReportMessages.has(selected.runId)
+  const liveRunId = (has: (id: string) => boolean, archived: Map<string, string>) =>
+    task.liveReply && selected && has(selected.runId) && !archived.has(selected.runId)
       ? selected.runId
       : undefined;
+  const liveBrowserFileId = liveRunId((id) => browserFileRuns.has(id), browserReplyMessages);
+  const liveReportId = liveRunId((id) => reportsByRun.has(id), archivedReportMessages);
   const liveReport = liveReportId ? reportsByRun.get(liveReportId) : undefined;
   const transcript = selected ? task.transcript.get(selected.runId) : null;
   const goalResult = currentRun?.goal_result ?? transcript?.goal_result;
-  const replyText = goalResult ? goalResult.answer : transcript?.text;
-  const reportSummary = (report: NonNullable<RunView['browser_report']>) =>
-    `截至 ${report.cutoff}，共 ${report.total} 项任务，其中 ${report.overdue} 项逾期。`;
 
   return (
     <>
@@ -910,7 +838,10 @@ export function ConversationReplies({
           original={task.liveOriginal}
           skill={task.liveSkill ?? undefined}
           stagedAttachments={task.liveAttachments}
-          text={replyText || (liveReport ? reportSummary(liveReport) : '')}
+          text={
+            (goalResult ? goalResult.answer : transcript?.text) ||
+            (liveReport ? reportSummary(liveReport) : '')
+          }
           streaming={task.streaming}
           answerFinal={Boolean(goalResult)}
           receipt={liveReceipt}
@@ -935,11 +866,11 @@ export function ConversationReplies({
           />
         ))}
       {[...reportsByRun]
-        .filter(([runId]) => runId !== liveReportId && !archivedReportMessages.has(runId))
-        .map(([runId, report]) => (
-          <AssistantReply key={runId} botId={botId} avatar={botAvatar}>
+        .filter(([id]) => id !== liveReportId && !archivedReportMessages.has(id))
+        .map(([id, report]) => (
+          <AssistantReply key={id} botId={botId} avatar={botAvatar}>
             <p>{reportSummary(report)}</p>
-            <BrowserReportLink runId={runId} />
+            <BrowserReportLink runId={id} />
           </AssistantReply>
         ))}
     </>

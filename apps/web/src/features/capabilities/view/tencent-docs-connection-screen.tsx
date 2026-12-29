@@ -1,14 +1,15 @@
 'use client';
 
-import { useEffect, useId, useRef, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
+import { ExternalLink } from 'lucide-react';
 import { Button } from '@lorelum/lumen-ui/components/button';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
 import { Textarea } from '@lorelum/lumen-ui/components/textarea';
-import { ExternalLink } from 'lucide-react';
-import WorkspaceLink from '@/shell/view/workspace-link';
-import { ErrorNotice, PageHeading } from '@/shared/ui/page';
+import { ErrorNotice } from '@/shared/ui/page';
+import { SecretInput } from '@/shared/ui/secret-input';
 import { useTencentDocs } from '../viewmodel/use-tencent-docs';
+import { ConnectorPageHeader } from './connector-page-header';
 
 const pendingText = {
   status: '正在查看连接状态…',
@@ -20,16 +21,56 @@ const pendingText = {
   summarize: '正在用默认模型生成纪要…',
   create: '正在创建在线纪要。离开后可返回本页查看回执。',
   confirm: '正在检查当前连接…',
-};
+} as const;
+
 const section = 'along-settings-surface space-y-4 p-4';
 const heading = 'type-title-md';
 const help = 'type-body-sm text-muted-foreground';
 const touch = 'min-h-11';
 
+function RadioList<T extends { id: string; title: string }>({
+  name,
+  legend,
+  srLegend = false,
+  items,
+  selectedId,
+  disabled,
+  onSelect,
+}: {
+  name: string;
+  legend: string;
+  srLegend?: boolean;
+  items: readonly T[];
+  selectedId: string | undefined;
+  disabled: boolean;
+  onSelect: (item: T) => void;
+}) {
+  return (
+    <fieldset disabled={disabled} className="min-w-0 space-y-2">
+      <legend className={srLegend ? 'sr-only' : 'mb-2 text-sm font-medium'}>{legend}</legend>
+      {items.map((item) => (
+        <label
+          key={item.id}
+          className="flex min-h-11 items-center gap-3 rounded-lg border border-separator px-3 py-2 text-sm"
+        >
+          <input
+            type="radio"
+            name={name}
+            className="size-4 shrink-0"
+            checked={selectedId === item.id}
+            onChange={() => onSelect(item)}
+          />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{item.title}</span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
 export function TencentDocsConnectionScreen() {
   const vm = useTencentDocs();
   const id = useId();
-  const tokenInput = useRef<HTMLInputElement>(null);
+  const [token, setToken] = useState('');
   const { connection, pending, error, search, source, publication, receipts } = vm;
   const busy = pending !== null;
   const draft = source?.draft;
@@ -37,53 +78,24 @@ export function TencentDocsConnectionScreen() {
     receipts &&
     [...receipts].filter(([sourceId]) => pending !== 'create' || sourceId !== source?.document.id);
 
-  useEffect(() => {
-    function clearTokenInput() {
-      if (tokenInput.current) tokenInput.current.value = '';
-    }
-    window.addEventListener('pagehide', clearTokenInput);
-    return () => window.removeEventListener('pagehide', clearTokenInput);
-  }, []);
-
   function listSpaces(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const token = tokenInput.current?.value ?? '';
-    event.currentTarget.reset();
-    vm.loadSpaces(token);
+    const submitted = token;
+    setToken('');
+    vm.loadSpaces(submitted);
   }
 
   return (
     <div className="w-full min-w-0 max-w-2xl space-y-5">
-      <PageHeading
+      <ConnectorPageHeader
         title="腾讯文档"
         description="连接一个文档空间，搜索会议原文并在同一空间创建在线纪要。"
+        error={error}
+        pending={pending ? pendingText[pending] : null}
+        retryLabel={connection === null && !busy ? '重新查看连接状态' : undefined}
+        onRetry={() => void vm.loadStatus()}
       />
-      <Button
-        render={<WorkspaceLink href="/connectors" />}
-        nativeButton={false}
-        role="link"
-        variant="clear"
-        size="sm"
-        className={touch}
-      >
-        返回连接应用
-      </Button>
-      {error && <ErrorNotice message={error} />}
-      {pending && (
-        <p className={help} role="status">
-          {pendingText[pending]}
-        </p>
-      )}
-      {connection === null && !busy && (
-        <Button
-          type="button"
-          variant="glass"
-          className={touch}
-          onClick={() => void vm.loadStatus()}
-        >
-          重新查看连接状态
-        </Button>
-      )}
+
       {connection?.connected === false && !vm.listingSpaces && (
         <form method="post" onSubmit={listSpaces} className={section}>
           <h2 className={heading}>连接空间</h2>
@@ -98,10 +110,13 @@ export function TencentDocsConnectionScreen() {
               获取腾讯文档个人令牌（在新标签页打开）
             </a>
           </p>
-          <Input
+          <SecretInput
             id={`${id}-token`}
-            ref={tokenInput}
-            type="password"
+            value={token}
+            onValueChange={setToken}
+            clearOnPageHide
+            showLabel="显示个人令牌"
+            hideLabel="隐藏个人令牌"
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
@@ -117,6 +132,7 @@ export function TencentDocsConnectionScreen() {
           </Button>
         </form>
       )}
+
       {connection?.connected === false && vm.listingSpaces && (
         <section className={section} aria-labelledby={`${id}-space-heading`}>
           <h2 className={heading} id={`${id}-space-heading`}>
@@ -130,24 +146,15 @@ export function TencentDocsConnectionScreen() {
             </p>
           )}
           {!!vm.spaces?.options.length && (
-            <fieldset disabled={busy} className="min-w-0 space-y-2">
-              <legend className="sr-only">可访问的腾讯文档空间</legend>
-              {vm.spaces.options.map((space) => (
-                <label
-                  key={space.id}
-                  className="flex min-h-11 items-center gap-3 rounded-lg border border-separator px-3 py-2 text-sm"
-                >
-                  <input
-                    type="radio"
-                    name={`${id}-space`}
-                    className="size-4 shrink-0"
-                    checked={vm.selectedSpace?.id === space.id}
-                    onChange={() => vm.setSpaceId(space.id)}
-                  />
-                  <span className="min-w-0 [overflow-wrap:anywhere]">{space.title}</span>
-                </label>
-              ))}
-            </fieldset>
+            <RadioList
+              name={`${id}-space`}
+              legend="可访问的腾讯文档空间"
+              srLegend
+              items={vm.spaces.options}
+              selectedId={vm.selectedSpace?.id}
+              disabled={busy}
+              onSelect={(space) => vm.setSpaceId(space.id)}
+            />
           )}
           <div className="flex flex-wrap gap-2">
             {!!vm.spaces?.options.length && (
@@ -195,6 +202,7 @@ export function TencentDocsConnectionScreen() {
           </div>
         </section>
       )}
+
       {connection?.connected && (
         <>
           <section
@@ -215,6 +223,7 @@ export function TencentDocsConnectionScreen() {
               断开连接
             </Button>
           </section>
+
           {!!visibleReceipts?.length && (
             <section className={section} aria-labelledby={`${id}-receipts-heading`}>
               <h2 className={heading} id={`${id}-receipts-heading`}>
@@ -260,14 +269,15 @@ export function TencentDocsConnectionScreen() {
               </ul>
             </section>
           )}
+
           <section className={section} aria-labelledby={`${id}-search-heading`}>
             <h2 className={heading} id={`${id}-search-heading`}>
               查找会议文档
             </h2>
             <form
               className="space-y-2"
-              onSubmit={(event) => {
-                event.preventDefault();
+              onSubmit={(e) => {
+                e.preventDefault();
                 vm.searchTitle();
               }}
             >
@@ -276,7 +286,7 @@ export function TencentDocsConnectionScreen() {
                 <Input
                   id={`${id}-query`}
                   value={vm.query}
-                  onChange={(event) => vm.setQuery(event.target.value)}
+                  onChange={(e) => vm.setQuery(e.target.value)}
                   required
                   maxLength={200}
                   disabled={busy}
@@ -304,24 +314,14 @@ export function TencentDocsConnectionScreen() {
                       : `没有找到标题包含“${search.query}”的文档。`}
                 </p>
                 {search.documents.length > 0 && (
-                  <fieldset disabled={busy} className="min-w-0 space-y-2">
-                    <legend className="mb-2 text-sm font-medium">选择一份会议原文</legend>
-                    {search.documents.map((item) => (
-                      <label
-                        key={item.id}
-                        className="flex min-h-11 items-center gap-3 rounded-lg border border-separator px-3 py-2 text-sm"
-                      >
-                        <input
-                          type="radio"
-                          name={`${id}-source`}
-                          className="size-4 shrink-0"
-                          checked={source?.document.id === item.id}
-                          onChange={() => vm.select(item)}
-                        />
-                        <span className="min-w-0 [overflow-wrap:anywhere]">{item.title}</span>
-                      </label>
-                    ))}
-                  </fieldset>
+                  <RadioList
+                    name={`${id}-source`}
+                    legend="选择一份会议原文"
+                    items={search.documents}
+                    selectedId={source?.document.id}
+                    disabled={busy}
+                    onSelect={vm.select}
+                  />
                 )}
                 {search.nextPage !== null && (
                   <Button
@@ -337,6 +337,7 @@ export function TencentDocsConnectionScreen() {
               </div>
             )}
           </section>
+
           {source && (
             <section className={section} aria-labelledby={`${id}-source-heading`}>
               <h2 className={heading} id={`${id}-source-heading`}>
@@ -383,11 +384,12 @@ export function TencentDocsConnectionScreen() {
               )}
             </section>
           )}
+
           {draft && publication?.kind !== 'created' && (
             <form
               className={section}
-              onSubmit={(event) => {
-                event.preventDefault();
+              onSubmit={(e) => {
+                e.preventDefault();
                 vm.create();
               }}
             >
@@ -405,7 +407,7 @@ export function TencentDocsConnectionScreen() {
                   readOnly={busy || !!publication}
                   variant="glass"
                   className={touch}
-                  onChange={(event) => vm.editDraft('title', event.target.value)}
+                  onChange={(e) => vm.editDraft('title', e.target.value)}
                 />
               </div>
               <div className="grid gap-2">
@@ -417,7 +419,7 @@ export function TencentDocsConnectionScreen() {
                   rows={12}
                   readOnly={busy || !!publication}
                   variant="glass"
-                  onChange={(event) => vm.editDraft('markdown', event.target.value)}
+                  onChange={(e) => vm.editDraft('markdown', e.target.value)}
                 />
               </div>
               {!publication && (
