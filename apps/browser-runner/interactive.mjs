@@ -61,7 +61,7 @@ const telemetryHost =
 const telemetryPath =
   /(?:^|\/)(?:telemetry|beacon|csp-report|report-uri|cdn-cgi\/rum|_vercel\/(?:insights|speed-insights)\/)(?:\/|$|\.)/iu;
 const redactSelector =
-  'input:not([type="button" i]):not([type="submit" i]):not([type="reset" i]):not([type="image" i]):not([type="checkbox" i]):not([type="radio" i]):not([type="hidden" i]),textarea,select,[contenteditable]:not([contenteditable="false" i]),iframe,frame';
+  'input:not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),textarea,select,[contenteditable]:not([contenteditable="false"]),iframe,frame';
 const secretKey =
   /(?:password|passcode|passwd|credential|csrf|xsrf|otp|token|secret|signature|api.?key|auth|session)/iu;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
