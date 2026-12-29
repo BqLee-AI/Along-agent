@@ -91,7 +91,6 @@ export async function lockRunBotScope(
     (id) =>
       (id !== CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT ||
         row.frozen_web_search_grant === CONTEXTUAL_PUBLIC_WEB_SEARCH_GRANT) &&
-      (id !== 'browser_download_public_csv' || row.frozen_browser_download) &&
       (id !== 'browser_use' || row.frozen_browser_use) &&
       (id !== 'read_attachment_slice' || row.frozen_attachment_slice) &&
       (id !== 'sandbox_run' || row.frozen_sandbox_run),

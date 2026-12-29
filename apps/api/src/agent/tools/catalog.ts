@@ -244,13 +244,6 @@ export const DELEGATION_TOOL_DEFINITIONS = [
     parameters: zodToJsonSchema(TOOL_INPUT_SCHEMAS.browser_read_public_page),
   },
   {
-    name: 'browser_download_public_csv',
-    description:
-      '点击本轮用户指定的公开 HTTPS 链接，下载任务 CSV 并保存报告。服务端使用本轮已经确认的页面地址、链接名称和截至日。',
-    risk: 'low' as const,
-    parameters: zodToJsonSchema(TOOL_INPUT_SCHEMAS.browser_download_public_csv),
-  },
-  {
     name: 'browser_use',
     description:
       'Operate the live isolated browser for the current user request. Start opens the frozen URL. Observe returns fresh refs (mode: full/interactive/text, optional redacted Set-of-Mark screenshot, truncation metadata). Supports hover, wait_for, 4-way/container scroll, forward/reload, safe press keys, explicit dialog handling, structured extract (tables/links/lists), and 1-4 step same-document batch actions. A held request waits for the owner. When the same Run resumes after owner approval, the trusted runtime directly dispatches the bound one-shot release and appends the released receipt observation before your next turn; never call release yourself and never repeat the original click or submit. Inspect the release receipt and observe the page anew to verify the actual outcome.',

@@ -32,7 +32,6 @@ import {
 } from './external-actions/handlers.js';
 import { invokeLearnDocsSearch } from './remote-mcp/learn-search.js';
 import { invokeBrowserRead } from './browser-read.js';
-import { invokeBrowserDownload } from './browser-download.js';
 import { invokeBrowserUse } from './browser-use.js';
 import { invokeBrowserSearch } from './browser-search.js';
 import { invokeBrowserResearch } from './browser-research.js';
@@ -127,7 +126,6 @@ export const handlers: Record<ToolId, Handler> = {
   ),
   learn_docs_search: invokeLearnDocsSearch,
   browser_read_public_page: invokeBrowserRead,
-  browser_download_public_csv: invokeBrowserDownload,
   browser_use: invokeBrowserUse,
   browser_search_public_web: invokeBrowserSearch,
   browser_research_public_web: invokeBrowserResearch,

@@ -30,7 +30,6 @@ test('completed recoverable failures do not block later actions, but remain fail
     'browser_research_public_web',
     'learn_docs_search',
     'browser_read_public_page',
-    'browser_download_public_csv',
     'browser_search_public_web',
   ]) {
     const expected =

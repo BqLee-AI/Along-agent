@@ -166,7 +166,6 @@ export async function contextOf(
     ...(frozen.personalBot ? { personalBot: frozen.personalBot } : {}),
     ...(frozen.workspaceGrants ? { workspaceGrants: frozen.workspaceGrants } : {}),
     ...(frozen.feishuDocx ? { feishuDocx: frozen.feishuDocx } : {}),
-    ...(frozen.browserDownloadBlock ? { browserDownloadBlock: frozen.browserDownloadBlock } : {}),
     ...(frozen.followup ? { followup: frozen.followup } : {}),
     ...(frozen.mcpTools?.length
       ? {

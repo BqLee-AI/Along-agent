@@ -40,7 +40,6 @@ export function classifyToolOutcome(
       return 'recoverable_research_failure';
     case 'learn_docs_search':
     case 'browser_read_public_page':
-    case 'browser_download_public_csv':
     case 'browser_search_public_web':
       return 'recoverable_read_failure';
     default:

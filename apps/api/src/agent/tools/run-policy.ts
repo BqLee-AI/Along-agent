@@ -6,7 +6,6 @@ import {
   type AccountMemoryRunScope,
 } from '../../features/memory/public.js';
 import { forbidden } from '../../platform/errors.js';
-import { isAccountMemoryAdvice } from '../runtime/memory-tool-scope.js';
 import { hasExplicitPositiveReminderDirective } from '../run/admission/allowlist.js';
 import type { RunTaint, RunToolPolicyContext, ToolContext } from './contracts.js';
 import { isToolId, resolveRunToolPolicy } from './definitions.js';
@@ -121,7 +120,7 @@ export function deriveRunTaint(
     // is not a grant; actual goal, destination and approval checks still apply.
     if (context.authorizationRevision === 'delegation/1') {
       const instruction = message?.instruction ?? input.content;
-      adviceOnly = !instruction.trim() || isAccountMemoryAdvice(instruction);
+      adviceOnly = !instruction.trim();
       reminderRequested = !adviceOnly && hasExplicitPositiveReminderDirective(instruction);
       externalActionDirectives = adviceOnly
         ? NO_EXTERNAL_DIRECTIVES

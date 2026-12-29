@@ -75,7 +75,6 @@ export function supportsFrozenTools(run: RunRow): boolean {
       new Set(parsed.data.map((skill) => skill.id)).size !== parsed.data.length ||
       frozen.feishuDocx ||
       frozen.browserUse ||
-      frozen.browserDownload ||
       frozen.hasDocumentAttachments
     )
       return false;
@@ -98,12 +97,7 @@ export function supportsFrozenTools(run: RunRow): boolean {
   const frozenMcpNames = validateFrozenMcpTools(
     frozen.mcpTools,
     run.tools_allowlist,
-    Boolean(
-      frozen.feishuDocx ||
-      frozen.browserUse ||
-      frozen.browserDownload ||
-      frozen.hasDocumentAttachments,
-    ),
+    Boolean(frozen.feishuDocx || frozen.browserUse || frozen.hasDocumentAttachments),
   );
   if (frozenMcpNames === null) return false;
 
@@ -116,10 +110,6 @@ export function supportsFrozenTools(run: RunRow): boolean {
       ((name === 'browser_read_public_page' ||
         name === 'browser_search_public_web' ||
         name === 'browser_research_public_web') &&
-        !frozen.feishuDocx) ||
-      (name === 'browser_download_public_csv' &&
-        !!frozen.browserDownload &&
-        frozen.browserDownload.input_message_id === run.input_message_id &&
         !frozen.feishuDocx) ||
       (name === 'browser_use' && !!frozen.browserUse) ||
       (name === 'read_attachment_slice' && !!frozen.hasDocumentAttachments) ||

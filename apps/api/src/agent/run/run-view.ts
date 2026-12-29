@@ -1,16 +1,14 @@
 import type { PoolClient } from 'pg';
 import { ZodError } from 'zod';
 import { workspaceGrantSchema, type RunView } from '@along/contracts';
-import { ApplicationError, unauthorized } from '../../platform/errors.js';
+import { ApplicationError } from '../../platform/errors.js';
 import {
   hasPendingPrivateTerminal,
   isActiveExecutionProfile,
   publicRunLifecycle,
-  readBrowserReportMetadata,
   type LockedRun,
 } from '../../features/conversations/public.js';
 import { getDocumentApproval } from '../../features/approvals/public.js';
-import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/public.js';
 import {
   assertCurrentWorkspaceGrant,
   WorkspaceDeniedError,
@@ -29,8 +27,6 @@ export async function viewOf(
   client: PoolClient,
   locked: LockedRun,
   modelTransportAvailable: boolean,
-  sessionId: string | null,
-  authKind?: ViewerAuthKind,
 ): Promise<RunView> {
   const { run, attempt } = locked;
   const pause = (
@@ -163,23 +159,12 @@ export async function viewOf(
           }),
         )
       : undefined;
-  let browserReport;
-  if (run.frozen_context?.browserDownload) {
-    if (!(await lockViewerAccess(client, run.owner_id, sessionId, authKind))) throw unauthorized();
-    browserReport = await readBrowserReportMetadata(
-      client,
-      run.owner_id,
-      run.conversation_id,
-      run.id,
-    );
-  }
   return {
     run_id: run.id,
     conversation_id: run.conversation_id,
     execution: run.execution,
     model_selection: modelSelection,
     status: run.status,
-    ...(browserReport ? { browser_report: browserReport } : {}),
     ...(run.frozen_context?.browserUse ? { browser_use: true as const } : {}),
     ...(run.frozen_context?.missingPermissions?.length
       ? { missing_permissions: run.frozen_context.missingPermissions }

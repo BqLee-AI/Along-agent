@@ -120,7 +120,6 @@ export async function executeAttempt(
       if (deps.runHarness) await deps.runHarness({ start, signal: controller.signal });
       else {
         const directAnswerEligible = isDirectAnswerEligible(start, {
-          browserDownloadBlock: Boolean(context.browserDownloadBlock),
           followup: Boolean(context.followup),
         });
         await executeRuntimeLoop(

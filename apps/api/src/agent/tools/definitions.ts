@@ -136,7 +136,6 @@ const definitions: Record<ToolId, ResolvedToolPolicy> = {
     freeFormEgress: true,
     createsPersistentCopy: true,
   },
-  browser_download_public_csv: { ...publicRead, policyClass: 'L3', createsPersistentCopy: true },
 };
 
 export const REMOTE_MCP_TOOL_POLICY: ResolvedToolPolicy = {
