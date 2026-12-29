@@ -60,8 +60,15 @@ const telemetryHost =
   /(?:^|\.)(?:google-analytics\.com|googletagmanager\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com|clarity\.ms|hotjar\.io|nr-data\.net|browser-intake(?:-us5)?-datadoghq\.(?:com|eu)|ingest(?:\.[a-z0-9-]+)?\.sentry\.io)$|^(?:analytics\.google\.com|api\.segment\.io|cdn\.segment\.com|api2?\.amplitude\.com|api(?:-js)?\.mixpanel\.com|hm\.baidu\.com|bat\.bing\.com|analytics\.tiktok\.com|connect\.facebook\.net)$/iu;
 const telemetryPath =
   /(?:^|\/)(?:telemetry|beacon|csp-report|report-uri|cdn-cgi\/rum|_vercel\/(?:insights|speed-insights)\/)(?:\/|$|\.)/iu;
-const redactSelector =
-  'input:not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),textarea,select,[contenteditable]:not([contenteditable="false"]),iframe,frame';
+const redactLocators = [
+  'input:not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="checkbox"]):not([type="radio"]):not([type="hidden"])',
+  'textarea',
+  'select',
+  '[contenteditable]:not([contenteditable="false"])',
+  'iframe',
+  'frame',
+];
+const redactSelector = redactLocators.join(',');
 const secretKey =
   /(?:password|passcode|passwd|credential|csrf|xsrf|otp|token|secret|signature|api.?key|auth|session)/iu;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -1551,19 +1558,25 @@ class BrowserSession {
     if (opt.screenshot === true && !screenshotBlocked) {
       const fp = () =>
         tab.page
-          .evaluate(() => ({
-            len: document.body?.innerHTML.length ?? 0,
-            kids: document.body?.childElementCount ?? 0,
-            challenge:
-              /(?:recaptcha|hcaptcha|turnstile|captcha|verify (?:you are|that you are) human)/i.test(
-                document.body?.textContent?.slice(0, 900) ?? '',
-              ),
-          }))
+          .evaluate(
+            (sel) => ({
+              len: document.body?.innerHTML.length ?? 0,
+              kids: document.body?.childElementCount ?? 0,
+              redacted: document.querySelectorAll(sel).length,
+              challenge:
+                /(?:recaptcha|hcaptcha|turnstile|captcha|verify (?:you are|that you are) human)/i.test(
+                  document.body?.textContent?.slice(0, 900) ?? '',
+                ),
+            }),
+            redactSelector,
+          )
           .catch(() => null);
       const before = await fp();
-      const mask = [tab.page.locator(redactSelector)];
-      const redactedCount = await mask[0].count().catch(() => 0);
-      const screenshotMask = redactedCount > 0 ? { mask, maskColor: '#000000' } : {};
+      const redactedCount = before?.redacted ?? 0;
+      const screenshotMask =
+        redactedCount > 0
+          ? { mask: redactLocators.map((s) => tab.page.locator(s)), maskColor: '#000000' }
+          : {};
       let captured;
       if (before && !before.challenge) {
         const png = await raceSignal(
