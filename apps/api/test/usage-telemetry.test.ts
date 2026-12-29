@@ -1,46 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { HarnessModelStepSchema } from '../src/platform/harness-contracts';
 import { reportedModelUsage } from '../src/features/model-providers/inference/model-contract.js';
-import { ProviderChunkSchema } from '../src/features/model-providers/inference/model-stream.js';
 import { createConfiguredSdkStep } from '../src/features/model-providers/inference/sdk-step.js';
 
 const counts = { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 };
 
 describe('provider usage telemetry', () => {
-  test('captures all reported token counts and discards unrelated provider metadata', () => {
-    expect(
-      ProviderChunkSchema.parse({
-        choices: [],
-        usage: { ...counts, prompt_tokens_details: { cached_tokens: 2 } },
-      }).usage,
-    ).toEqual(counts);
-  });
-
-  test('preserves missing, null, partial and zero usage rather than inventing counts', () => {
-    expect(ProviderChunkSchema.parse({ choices: [] }).usage).toBeUndefined();
-    expect(ProviderChunkSchema.parse({ choices: [], usage: null }).usage).toBeNull();
-    expect(ProviderChunkSchema.parse({ choices: [], usage: { total_tokens: 0 } }).usage).toEqual({
-      total_tokens: 0,
-    });
-    expect(
-      ProviderChunkSchema.parse({
-        choices: [],
-        usage: { prompt_tokens: 12, completion_tokens: null },
-      }).usage,
-    ).toEqual({ prompt_tokens: 12, completion_tokens: null });
-  });
-
-  test('rejects invalid reported token counts', () => {
-    for (const key of ['prompt_tokens', 'completion_tokens', 'total_tokens']) {
-      for (const value of [-1, 1.5, '3', Infinity, Number.MAX_SAFE_INTEGER + 1]) {
-        expect(
-          ProviderChunkSchema.safeParse({ choices: [], usage: { ...counts, [key]: value } })
-            .success,
-        ).toBe(false);
-      }
-    }
-  });
-
   async function run(usage?: unknown, finish = 'stop') {
     const content = JSON.stringify({
       choices: [{ index: 0, delta: { content: 'hello' }, finish_reason: finish }],

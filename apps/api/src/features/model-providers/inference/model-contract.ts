@@ -6,7 +6,12 @@ import type {
   HarnessTool,
 } from '../../../platform/harness-contracts';
 import type { AuthorizeDispatch } from '../outbound/outbound.js';
-import type { ReportedModelUsage } from './model-stream.js';
+
+export type ReportedModelUsage = {
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  total_tokens?: number | null;
+};
 
 // Additional provider metadata is in-process telemetry, not a native wire field.
 export const reportedModelUsage = new WeakMap<
