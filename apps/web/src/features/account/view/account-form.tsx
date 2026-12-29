@@ -4,15 +4,22 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Eye, EyeOff, LoaderCircle } from 'lucide-react';
 import { Alert } from '@lorelum/lumen-ui/components/alert';
 import { Button } from '@lorelum/lumen-ui/components/button';
+import { Checkbox } from '@lorelum/lumen-ui/components/checkbox';
 import { Input } from '@lorelum/lumen-ui/components/input';
 import { Label } from '@lorelum/lumen-ui/components/label';
-import { Checkbox } from '@lorelum/lumen-ui/components/checkbox';
 import { Radio } from '@lorelum/lumen-ui/components/radio';
 import WorkspaceLink from '@/shell/view/workspace-link';
 import { loginHref } from '@/shared/session/navigation';
 import type { AccountOperation } from '../model/account-operation';
-import { AccountDiagnostics, AccountMaintenance } from './account-support';
 import { useAccountOperation } from '../viewmodel/use-account-operation';
+import { AccountDiagnostics, AccountMaintenance } from './account-support';
+
+const LABELS: Record<AccountOperation, string> = {
+  initialize: '创建管理员账户',
+  claim: '确认转正当前账户',
+  'sign-out': '退出当前会话',
+  'sign-in': '登录',
+};
 
 export default function AccountForm({
   operation,
@@ -29,17 +36,12 @@ export default function AccountForm({
   const [loginMethod, setLoginMethod] = useState<'login_name' | 'email'>('login_name');
   const errorRef = useRef<HTMLDivElement>(null);
   const successRef = useRef<HTMLDivElement>(null);
+
   const newPassword = operation === 'initialize' || operation === 'claim';
   const signingOut = operation === 'sign-out';
   const signingIn = operation === 'sign-in';
-  const label =
-    operation === 'initialize'
-      ? '创建管理员账户'
-      : operation === 'claim'
-        ? '确认转正当前账户'
-        : signingOut
-          ? '退出当前会话'
-          : '登录';
+  const locked = state.busy || state.rereadRequired;
+  const label = LABELS[operation];
   const disabledReason = state.busy
     ? signingIn
       ? '正在登录，请稍候。'
@@ -90,48 +92,50 @@ export default function AccountForm({
     );
   }
 
+  const emailError = state.fieldErrors.email ?? state.fieldErrors.form;
+  const errClass = 'text-sm text-destructive';
+  const helpClass = 'text-sm text-muted-foreground';
+
   return (
     <form
       method="post"
-      className="min-w-0 space-y-6"
+      className="min-w-0 space-y-5"
       onSubmit={state.submit}
       aria-busy={state.busy}
       noValidate
     >
       {!signingIn ? (
-        <header className="space-y-2">
+        <header className="space-y-1">
           <h2 className="text-base font-semibold">{label}</h2>
-          <p className="text-sm leading-[22px] text-muted-foreground">
+          <p className={helpClass}>
             {signingOut
               ? '确认会话范围后，再明确提交退出。'
               : '填写此安装的登录凭据；账户与资料登记分开完成。'}
           </p>
         </header>
       ) : null}
+
       {state.failure ? (
         <Alert
           ref={errorRef}
           tabIndex={-1}
           color="danger"
           role="alert"
-          className="along-feedback focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           variant="glass"
+          className="along-feedback"
         >
-          <Alert.Content className="space-y-3">
+          <Alert.Content className="space-y-2.5">
             <Alert.Title>
               <h2>{state.rereadRequired ? '请先核对账户状态' : '本次提交未完成'}</h2>
             </Alert.Title>
-            <Alert.Description className="space-y-3">
+            <Alert.Description className="space-y-2.5">
               <p>{state.failure.message}</p>
               {Object.keys(state.fieldErrors).length ? (
                 <ul className="space-y-1">
-                  {Object.entries(state.fieldErrors).map(([name, message]) => (
+                  {Object.entries(state.fieldErrors).map(([name, msg]) => (
                     <li key={name}>
-                      <a
-                        className="inline-flex min-h-8 max-lg:min-h-11 items-center text-primary underline underline-offset-4"
-                        href={`#${name}`}
-                      >
-                        {message}
+                      <a className="text-primary underline underline-offset-4" href={`#${name}`}>
+                        {msg}
                       </a>
                     </li>
                   ))}
@@ -139,7 +143,7 @@ export default function AccountForm({
               ) : null}
               <AccountDiagnostics failure={state.failure} />
               {state.rereadRequired ? (
-                <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-2">
                   <Button
                     variant="glass"
                     color="default"
@@ -166,11 +170,13 @@ export default function AccountForm({
           </Alert.Content>
         </Alert>
       ) : null}
+
       {!signingOut ? (
-        <fieldset className={signingIn ? 'min-w-0 space-y-4' : 'min-w-0 space-y-6'}>
+        <fieldset className="min-w-0 space-y-4">
           <legend className="sr-only">{signingIn ? '登录凭据' : '管理员登录凭据'}</legend>
+
           {operation === 'initialize' ? (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="display_name">展示名（必填）</Label>
               <Input
                 id="display_name"
@@ -178,40 +184,42 @@ export default function AccountForm({
                 autoComplete="name"
                 required
                 maxLength={128}
-                readOnly={state.busy || state.rereadRequired}
+                readOnly={locked}
                 aria-invalid={Boolean(state.fieldErrors.display_name)}
                 aria-describedby="display_name-help display_name-error"
                 variant="glass"
               />
-              <p id="display_name-help" className="text-sm leading-[22px] text-muted-foreground">
+              <p id="display_name-help" className={helpClass}>
                 用于账户和导航显示，不会改变已有身份归属。
               </p>
-              <p id="display_name-error" className="text-sm leading-[22px] text-destructive">
+              <p id="display_name-error" className={errClass}>
                 {state.fieldErrors.display_name}
               </p>
             </div>
           ) : null}
+
           {signingIn ? (
             <Radio.Group<'login_name' | 'email'>
               aria-label="登录方式"
               name="login_method"
               value={loginMethod}
               onValueChange={setLoginMethod}
-              disabled={state.busy || state.rereadRequired}
+              disabled={locked}
               className="grid grid-cols-2 gap-2"
             >
-              <Label className="flex min-h-11 items-center gap-2">
+              <Label className="flex min-h-10 items-center gap-2">
                 <Radio value="login_name" variant="solid" />
                 用户名
               </Label>
-              <Label className="flex min-h-11 items-center gap-2">
+              <Label className="flex min-h-10 items-center gap-2">
                 <Radio value="email" variant="solid" />
                 已验证邮箱
               </Label>
             </Radio.Group>
           ) : null}
+
           {signingIn && loginMethod === 'email' ? (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="email">已验证联系邮箱</Label>
               <Input
                 key="email"
@@ -223,22 +231,19 @@ export default function AccountForm({
                 spellCheck={false}
                 required
                 maxLength={254}
-                readOnly={state.busy || state.rereadRequired}
-                aria-invalid={Boolean(state.fieldErrors.email || state.fieldErrors.form)}
-                aria-describedby={
-                  state.fieldErrors.email || state.fieldErrors.form ? 'email-error' : undefined
-                }
+                readOnly={locked}
+                aria-invalid={Boolean(emailError)}
+                aria-describedby={emailError ? 'email-error' : undefined}
                 size="lg"
-                className="text-base"
               />
-              {state.fieldErrors.email || state.fieldErrors.form ? (
-                <p id="email-error" className="text-sm leading-[22px] text-destructive">
-                  {state.fieldErrors.email ?? state.fieldErrors.form}
+              {emailError ? (
+                <p id="email-error" className={errClass}>
+                  {emailError}
                 </p>
               ) : null}
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="login_name">{signingIn ? '用户名' : '登录名（必填）'}</Label>
               <Input
                 key="login_name"
@@ -250,55 +255,50 @@ export default function AccountForm({
                 spellCheck={false}
                 required
                 maxLength={128}
-                readOnly={state.busy || state.rereadRequired}
+                readOnly={locked}
                 aria-invalid={Boolean(state.fieldErrors.login_name)}
                 aria-describedby={
-                  signingIn
-                    ? state.fieldErrors.login_name
-                      ? 'login_name-error'
-                      : undefined
-                    : state.fieldErrors.login_name
-                      ? 'login_name-help login_name-error'
-                      : 'login_name-help'
+                  [
+                    !signingIn && 'login_name-help',
+                    state.fieldErrors.login_name && 'login_name-error',
+                  ]
+                    .filter(Boolean)
+                    .join(' ') || undefined
                 }
                 size={signingIn ? 'lg' : undefined}
                 variant={signingIn ? 'flat' : 'glass'}
-                className={signingIn ? 'text-base' : undefined}
               />
               {!signingIn ? (
-                <p id="login_name-help" className="text-sm leading-[22px] text-muted-foreground">
+                <p id="login_name-help" className={helpClass}>
                   此安装的管理员登录名，不是邮箱；不区分大小写。
                 </p>
               ) : null}
               {state.fieldErrors.login_name ? (
-                <p id="login_name-error" className="text-sm leading-[22px] text-destructive">
+                <p id="login_name-error" className={errClass}>
                   {state.fieldErrors.login_name}
                 </p>
               ) : null}
             </div>
           )}
-          <div className="space-y-2">
+
+          <div className="space-y-1.5">
             <Label htmlFor="password">{newPassword ? '设置密码（必填）' : '密码'}</Label>
-            <div className="relative isolate">
+            <div className="relative">
               <Input
                 id="password"
                 name="password"
-                className={signingIn ? 'pr-14 text-base' : 'pr-14'}
+                className="pe-12"
                 type={showPassword ? 'text' : 'password'}
                 autoComplete={newPassword ? 'new-password' : 'current-password'}
                 required
                 minLength={8}
                 maxLength={128}
-                readOnly={state.busy || state.rereadRequired}
+                readOnly={locked}
                 aria-invalid={Boolean(state.fieldErrors.password)}
                 aria-describedby={
-                  newPassword
-                    ? state.fieldErrors.password
-                      ? 'password-help password-error'
-                      : 'password-help'
-                    : state.fieldErrors.password
-                      ? 'password-error'
-                      : undefined
+                  [newPassword && 'password-help', state.fieldErrors.password && 'password-error']
+                    .filter(Boolean)
+                    .join(' ') || undefined
                 }
                 variant={signingIn ? 'flat' : 'glass'}
                 size={signingIn ? 'lg' : undefined}
@@ -307,40 +307,36 @@ export default function AccountForm({
                 type="button"
                 variant="clear"
                 color="default"
-                size={signingIn ? 'icon-lg' : 'icon'}
-                className={
-                  signingIn
-                    ? 'absolute end-0 top-1/2 z-10 -translate-y-1/2'
-                    : 'absolute right-0 top-0'
-                }
+                size="icon"
+                className="absolute end-1 top-1/2 -translate-y-1/2"
                 aria-label={showPassword ? '隐藏密码' : '显示密码'}
                 aria-controls={newPassword ? 'password password_confirmation' : 'password'}
                 aria-pressed={showPassword}
-                onClick={() => setShowPassword((visible) => !visible)}
+                onClick={() => setShowPassword((v) => !v)}
               >
                 {showPassword ? (
-                  <EyeOff className="size-5" aria-hidden="true" />
+                  <EyeOff className="size-4" aria-hidden="true" />
                 ) : (
-                  <Eye className="size-5" aria-hidden="true" />
+                  <Eye className="size-4" aria-hidden="true" />
                 )}
               </Button>
             </div>
             {newPassword ? (
-              <p id="password-help" className="text-sm leading-[22px] text-muted-foreground">
+              <p id="password-help" className={helpClass}>
                 至少 8 位。
               </p>
             ) : null}
             {state.fieldErrors.password ? (
-              <p id="password-error" className="text-sm leading-[22px] text-destructive">
+              <p id="password-error" className={errClass}>
                 {state.fieldErrors.password}
               </p>
             ) : null}
           </div>
+
           {signingIn ? (
             <Button
               variant="clear"
               color="primary"
-              className="min-h-11 px-2"
               role="link"
               nativeButton={false}
               render={<WorkspaceLink href="/forgot-password" />}
@@ -348,8 +344,9 @@ export default function AccountForm({
               忘记密码？
             </Button>
           ) : null}
+
           {newPassword ? (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="password_confirmation">再次输入密码（必填）</Label>
               <Input
                 id="password_confirmation"
@@ -359,24 +356,22 @@ export default function AccountForm({
                 required
                 minLength={8}
                 maxLength={128}
-                readOnly={state.busy || state.rereadRequired}
+                readOnly={locked}
                 aria-invalid={Boolean(state.fieldErrors.password_confirmation)}
                 aria-describedby="password_confirmation-error"
                 variant="glass"
               />
-              <p
-                id="password_confirmation-error"
-                className="text-sm leading-[22px] text-destructive"
-              >
+              <p id="password_confirmation-error" className={errClass}>
                 {state.fieldErrors.password_confirmation}
               </p>
             </div>
           ) : null}
+
           {operation === 'claim' ? (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label
                 htmlFor="confirmed"
-                className="flex min-h-8 max-lg:min-h-11 cursor-pointer items-start gap-3 p-3 text-sm leading-6"
+                className="flex cursor-pointer items-start gap-3 p-2 text-sm leading-6"
               >
                 <Checkbox
                   id="confirmed"
@@ -385,16 +380,16 @@ export default function AccountForm({
                   checked={confirmed}
                   onCheckedChange={setConfirmed}
                   required
-                  disabled={state.busy || state.rereadRequired}
+                  disabled={locked}
                   aria-invalid={Boolean(state.fieldErrors.confirmed)}
                   aria-describedby="confirmed-error"
-                  className="mt-1.5 shrink-0"
+                  className="mt-1 shrink-0"
                 />
                 <span>
                   我确认只为当前已登录的原账户设置正式登录，保留原身份和历史，不认领或合并其他用户。
                 </span>
               </Label>
-              <p id="confirmed-error" className="text-sm leading-[22px] text-destructive">
+              <p id="confirmed-error" className={errClass}>
                 {state.fieldErrors.confirmed}
               </p>
             </div>
@@ -405,7 +400,8 @@ export default function AccountForm({
           只撤销当前签名会话，不删除账户、原历史或其他会话。只有收到服务端可核验的撤销回执后才离开此页。
         </p>
       )}
-      <div className="space-y-4">
+
+      <div className="space-y-3">
         <Button
           type="submit"
           className="w-full"
@@ -419,11 +415,7 @@ export default function AccountForm({
           {signingIn && !state.busy ? <ArrowRight className="size-4" aria-hidden="true" /> : null}
         </Button>
         {submitHelp ? (
-          <p
-            id="account-submit-help"
-            className="text-sm leading-[22px] text-muted-foreground"
-            role="status"
-          >
+          <p id="account-submit-help" className={helpClass} role="status">
             {submitHelp}
           </p>
         ) : null}
