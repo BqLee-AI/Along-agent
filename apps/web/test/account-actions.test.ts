@@ -3,7 +3,7 @@ import { act, createElement, StrictMode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { z } from 'zod';
-import { authSessionsSchema, SEARCH_BUDGET_MAX_SETTING } from '@along/contracts';
+import { authInvitationsSchema, SEARCH_BUDGET_MAX_SETTING } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
 import {
   accountActions,
@@ -377,13 +377,13 @@ describe('account validation, fragment tokens, action/operation boundaries and c
     ).toMatchObject({ kind: 'failure', uncertain: true, status: 200 });
 
     await expect(
-      readAccountCollection('sessions', authSessionsSchema, async () => statusResponse(401)),
+      readAccountCollection('invitations', authInvitationsSchema, async () => statusResponse(401)),
     ).rejects.toThrow();
     expect(navigations).toEqual(['/login?returnTo=%2Faccount']);
     navigations.length = 0;
     for (const s of [403, 429, 503])
       await expect(
-        readAccountCollection('sessions', authSessionsSchema, async () => statusResponse(s)),
+        readAccountCollection('invitations', authInvitationsSchema, async () => statusResponse(s)),
       ).rejects.toThrow();
     expect(navigations).toEqual([]);
   });

@@ -10,14 +10,13 @@ import type { Brief } from './types';
 export interface BriefGroup {
   id: string;
   title: string;
-  description: string;
   href: string | null;
   empty: string;
   items: (CardView & { id: string })[];
 }
 
 export interface BriefWorkspace {
-  brief: Brief;
+  brief: Pick<Brief, 'date' | 'timezone_id' | 'meta'> & { firedCount: number };
   groups: BriefGroup[];
 }
 
@@ -26,31 +25,31 @@ export interface TodayWorkspace {
   result: Promise<ApiResult<BriefWorkspace>>;
 }
 
-function assembleBrief(brief: Brief): BriefWorkspace {
-  const groups = [
-    {
-      id: 'reminders',
-      title: '今日提醒',
-      description: '只展示已记录的步骤，不承诺通知必达。',
-      href: '/tasks',
-      empty: '本次简报没有提醒',
-      cards: brief.cards.filter((card) => card.kind === 'task'),
-    },
-    {
-      id: 'other',
-      title: '其他简报记录',
-      description: '保留原始简报内容与类型提示。',
-      href: null,
-      empty: '',
-      cards: brief.cards.filter((card) => card.kind !== 'approval' && card.kind !== 'task'),
-    },
-  ]
-    .filter((group) => group.id !== 'other' || group.cards.length > 0)
-    .map(({ cards, ...group }) => ({
-      ...group,
-      items: cards.map((card) => ({ id: card.card_id, ...describeCard(card) })),
-    }));
-  return { brief, groups };
+function assembleBrief({ date, timezone_id, meta, summary, cards }: Brief): BriefWorkspace {
+  const reminders: BriefGroup = {
+    id: 'reminders',
+    title: '今日提醒',
+    href: '/tasks',
+    empty: '本次简报没有提醒',
+    items: [],
+  };
+  const other: BriefGroup = {
+    id: 'other',
+    title: '其他简报记录',
+    href: null,
+    empty: '',
+    items: [],
+  };
+  // Send only visible projections across the server/client boundary, not the raw cards.
+  for (const card of cards) {
+    if (card.kind === 'approval') continue;
+    const group = card.kind === 'task' ? reminders : other;
+    group.items.push({ id: card.card_id, ...describeCard(card) });
+  }
+  return {
+    brief: { date, timezone_id, meta, firedCount: summary.fired_count },
+    groups: other.items.length ? [reminders, other] : [reminders],
+  };
 }
 
 async function readBrief(

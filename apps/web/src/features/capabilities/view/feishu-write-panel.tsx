@@ -33,8 +33,8 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 export function FeishuWritePanel() {
-  const [ownerId, setOwnerId] = useState<string | null>(null);
   const [data, setData] = useState<OfficeWriteStatusResponse | null>(null);
+  const ownerId = data?.ownerId;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyPurpose, setBusyPurpose] = useState<OfficeWritePurpose | null>(null);
@@ -46,7 +46,6 @@ export function FeishuWritePanel() {
 
   const resetOnSessionChange = useCallback((err: unknown) => {
     if (isOfficeWriteSessionChanged(err)) {
-      setOwnerId(null);
       setData(null);
       setDeviceFlow(null);
     }
@@ -55,11 +54,8 @@ export function FeishuWritePanel() {
   const load = useCallback(
     async (signal?: AbortSignal) => {
       try {
-        const next = await officeWriteApi.loadWithOwner(signal);
-        if (!signal?.aborted) {
-          setOwnerId(next.ownerId);
-          setData(next.status);
-        }
+        const next = await officeWriteApi.status(signal);
+        if (!signal?.aborted) setData(next);
       } catch (err) {
         if (!signal?.aborted) {
           resetOnSessionChange(err);

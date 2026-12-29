@@ -98,7 +98,7 @@ export function BriefSections({
               已记录触发
             </span>
             <span className="mt-1 block text-lg font-semibold tabular-nums text-foreground">
-              {brief.summary.fired_count}
+              {brief.firedCount}
             </span>
           </Link>
         </div>
@@ -145,7 +145,7 @@ export function BriefSections({
           {items.length === 0 ? (
             <div className="flex items-center gap-2.5 rounded-2xl border border-dashed border-separator/90 bg-muted/20 px-4 py-3 text-xs text-muted-foreground">
               <span className="size-1.5 rounded-full bg-muted-foreground/40" aria-hidden="true" />
-              {id === 'reminders' ? '暂无今日提醒' : empty}
+              {empty}
             </div>
           ) : (
             <ul className="overflow-hidden rounded-[20px] border border-separator/90 bg-surface shadow-2xs divide-y divide-separator/70">
