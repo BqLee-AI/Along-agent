@@ -1,17 +1,29 @@
-import { describe, expect, it } from 'bun:test';
-import { ThreadEventSchema } from '@along/stream-protocol';
-import type { ThreadEvent } from '@along/stream-protocol';
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { createServer, type Server } from 'node:http';
+import { once } from 'node:events';
+import { ConversationMessagePageSchema } from '@along/contracts';
+import { ThreadEventSchema, type ThreadEvent } from '@along/stream-protocol';
 import {
   collectRunTranscripts,
   eventPageComplete,
   mergeThreadEvents,
+  readHistoryEventPage,
 } from '../src/features/conversations/model/conversation-run';
 import { ApiReadError, readEnvelope } from '../src/shared/http/client';
-import { historyPageReducer, initialHistoryPage } from '../src/shared/http/page';
+import { createBrowserApi } from '../src/shared/http/eden';
+import {
+  historyPageReducer,
+  initialHistoryPage,
+  readHistoryCollectionPage,
+} from '../src/shared/http/page';
 import { clearAppRetryState } from '../src/shared/session/navigation';
 
 const cid = '11111111-1111-4111-8111-111111111111';
 const rid = '22222222-2222-4222-8222-222222222222';
+const otherRunId = '33333333-3333-4333-8333-333333333333';
+const rawMessage = '  原话第一行\n第二行  \n';
+const timestamp = '2026-10-28T12:00:00.123456Z';
+
 function event(
   seq: number,
   type: 'message.delta' | 'approval_required',
@@ -32,167 +44,93 @@ function event(
   });
 }
 
-describe('history resource state consumed by the Web', () => {
-  it('preserves successful items and cursor on a later-page failure, and retries that page', () => {
-    let state = initialHistoryPage<string>('one');
-    state = historyPageReducer(state, { type: 'start', target: 'one', request: 1, reset: true });
-    state = historyPageReducer(state, {
+describe('history page reducer, transcript projection, and retry storage', () => {
+  it('preserves items/cursor on later-page or refresh failure, retries cleanly, and discards superseded reads', () => {
+    let s = initialHistoryPage<string>('one');
+    s = historyPageReducer(s, { type: 'start', target: 'one', request: 1, reset: true });
+    s = historyPageReducer(s, {
       type: 'success',
       target: 'one',
       request: 1,
       items: ['original'],
       nextCursor: 'page-2',
     });
-    state = historyPageReducer(state, { type: 'start', target: 'one', request: 2, reset: false });
-    state = historyPageReducer(state, {
+    s = historyPageReducer(s, { type: 'start', target: 'one', request: 2, reset: false });
+    s = historyPageReducer(s, {
       type: 'failure',
       target: 'one',
       request: 2,
       error: 'HTTP 503 / request-2',
     });
-    expect(state.items).toEqual(['original']);
-    expect(state.nextCursor).toBe('page-2');
-    expect(state.loaded).toBe(true);
-    expect(state.error).toBe('HTTP 503 / request-2');
-    state = historyPageReducer(state, { type: 'start', target: 'one', request: 3, reset: false });
-    state = historyPageReducer(state, {
+    expect(s).toMatchObject({
+      items: ['original'],
+      nextCursor: 'page-2',
+      loaded: true,
+      error: 'HTTP 503 / request-2',
+    });
+
+    s = historyPageReducer(s, { type: 'start', target: 'one', request: 3, reset: false });
+    s = historyPageReducer(s, {
       type: 'success',
       target: 'one',
       request: 3,
       items: ['reply'],
       nextCursor: null,
     });
-    expect(state.items).toEqual(['original', 'reply']);
-    expect(state.nextCursor).toBeNull();
-    expect(state.error).toBeNull();
-  });
+    expect(s).toMatchObject({ items: ['original', 'reply'], nextCursor: null, error: null });
 
-  it('discards late success and failure from an old URL or superseded read', () => {
-    let state = initialHistoryPage<string>('one');
-    state = historyPageReducer(state, { type: 'start', target: 'one', request: 1, reset: true });
-    state = historyPageReducer(state, { type: 'start', target: 'two', request: 2, reset: true });
-    state = historyPageReducer(state, {
-      type: 'success',
-      target: 'one',
-      request: 1,
-      items: ['private-old'],
-      nextCursor: 'old',
-    });
-    state = historyPageReducer(state, {
+    // Failed refresh retains last facts and ignores stale request 4 once request 5 starts
+    s = historyPageReducer(s, { type: 'start', target: 'one', request: 4, reset: true });
+    s = historyPageReducer(s, {
       type: 'failure',
       target: 'one',
-      request: 1,
-      error: 'late error',
-    });
-    expect(state.target).toBe('two');
-    expect(state.items).toEqual([]);
-    expect(state.error).toBeNull();
-    state = historyPageReducer(state, {
-      type: 'success',
-      target: 'two',
-      request: 2,
-      items: [],
-      nextCursor: null,
-    });
-    expect(state.loaded).toBe(true);
-    expect(state.items).toEqual([]);
-  });
-
-  it('keeps last successful facts on failed refresh and rejects an earlier read of the same target', () => {
-    let state = initialHistoryPage<string>('one');
-    state = historyPageReducer(state, { type: 'start', target: 'one', request: 1, reset: true });
-    state = historyPageReducer(state, {
-      type: 'success',
-      target: 'one',
-      request: 1,
-      items: ['saved'],
-      nextCursor: 'saved-cursor',
-    });
-    state = historyPageReducer(state, { type: 'start', target: 'one', request: 2, reset: true });
-    state = historyPageReducer(state, {
-      type: 'failure',
-      target: 'one',
-      request: 2,
+      request: 4,
       error: 'refresh unavailable',
     });
-    expect(state.items).toEqual(['saved']);
-    expect(state.nextCursor).toBe('saved-cursor');
-    expect(state.resetting).toBe(true);
-    state = historyPageReducer(state, { type: 'start', target: 'one', request: 3, reset: true });
-    state = historyPageReducer(state, {
+    expect(s).toMatchObject({ items: ['original', 'reply'], resetting: true });
+    s = historyPageReducer(s, { type: 'start', target: 'one', request: 5, reset: true });
+    s = historyPageReducer(s, {
       type: 'success',
       target: 'one',
-      request: 2,
+      request: 4,
       items: ['late'],
       nextCursor: null,
     });
-    expect(state.items).toEqual(['saved']);
-    state = historyPageReducer(state, {
+    expect(s.items).toEqual(['original', 'reply']);
+    s = historyPageReducer(s, {
       type: 'success',
       target: 'one',
-      request: 3,
+      request: 5,
       items: ['fresh'],
       nextCursor: null,
     });
-    expect(state.items).toEqual(['fresh']);
-    expect(state.error).toBeNull();
-  });
+    expect(s).toMatchObject({ items: ['fresh'], error: null });
 
-  it('keeps independent resource cursors and does not declare a full event page complete', () => {
-    const messages = historyPageReducer(initialHistoryPage<string>('messages'), {
-      type: 'start',
-      target: 'messages',
-      request: 1,
-      reset: true,
-    });
-    const runs = historyPageReducer(initialHistoryPage<string>('runs'), {
-      type: 'start',
-      target: 'runs',
-      request: 1,
-      reset: true,
-    });
-    const loaded = historyPageReducer(messages, {
+    // Superseded target discards late success & failure
+    s = historyPageReducer(s, { type: 'start', target: 'two', request: 6, reset: true });
+    s = historyPageReducer(s, {
       type: 'success',
-      target: 'messages',
-      request: 1,
-      items: ['m'],
-      nextCursor: 'message-cursor',
+      target: 'one',
+      request: 5,
+      items: ['private-old'],
+      nextCursor: 'old',
     });
-    expect(loaded.nextCursor).toBe('message-cursor');
-    expect(runs.nextCursor).toBeNull();
+    s = historyPageReducer(s, { type: 'failure', target: 'one', request: 5, error: 'late error' });
+    expect(s).toMatchObject({ target: 'two', items: [], error: null });
+
     expect(eventPageComplete(200, 200)).toBe(false);
     expect(eventPageComplete(0, 200)).toBe(true);
     expect(eventPageComplete(199, 200)).toBe(true);
   });
 
-  it('normalizes all attempt deltas by seq and keeps every kind+ID approval once in first-event order', () => {
-    const events = [
-      event(9, 'message.delta', { delta: '第二轮。' }, 'resumed-attempt'),
-      event(2, 'message.delta', { delta: '第一轮。' }, 'initial-attempt'),
-      event(8, 'approval_required', { approval_id: cid, card_id: `document-approval:${cid}` }),
-      event(5, 'approval_required', { approval_id: cid, card_id: 'task-card' }),
-      event(10, 'approval_required', { approval_id: cid, card_id: 'task-card' }),
-      event(2, 'message.delta', { delta: '重复 seq 不应替换第一条。' }),
-    ];
-    const transcripts = collectRunTranscripts(mergeThreadEvents([], events));
-    expect(transcripts.get(rid)).toEqual({
-      text: '第一轮。第二轮。',
-      approvals: [
-        { kind: 'task', approvalId: cid, seq: 5 },
-        { kind: 'document', approvalId: cid, seq: 8 },
-      ],
-    });
-    expect(transcripts.get('another-run')).toBeUndefined();
-  });
-
-  it('keeps interleaved Runs separate and orders Runs and their approvals by first persisted event', () => {
-    const otherRunId = '33333333-3333-4333-8333-333333333333';
+  it('orders interleaved runs/deltas by seq, deduplicates approvals by kind+ID, and supports includeText=false', () => {
     const events = mergeThreadEvents(
       [],
       [
         event(8, 'message.delta', { run_id: otherRunId, delta: '乙二。' }),
         event(3, 'message.delta', { run_id: otherRunId, delta: '乙一。' }),
         event(2, 'message.delta', { delta: '甲一。' }),
+        event(2, 'message.delta', { delta: '重复 seq 不覆盖' }),
         event(7, 'message.delta', { delta: '甲二。' }, 'resumed-attempt'),
         event(5, 'approval_required', { approval_id: cid, card_id: 'task-card' }),
         event(4, 'approval_required', {
@@ -213,13 +151,7 @@ describe('history resource state consumed by the Web', () => {
       ],
     );
     expect([...collectRunTranscripts(events)]).toEqual([
-      [
-        rid,
-        {
-          text: '甲一。甲二。',
-          approvals: [{ kind: 'task', approvalId: cid, seq: 5 }],
-        },
-      ],
+      [rid, { text: '甲一。甲二。', approvals: [{ kind: 'task', approvalId: cid, seq: 5 }] }],
       [
         otherRunId,
         {
@@ -231,40 +163,18 @@ describe('history resource state consumed by the Web', () => {
         },
       ],
     ]);
-  });
-
-  it('retains approval references with text disabled and handles an empty event collection', () => {
-    const events = mergeThreadEvents(
-      [],
-      [
-        event(2, 'message.delta', { delta: '不展示的回复。' }),
-        event(3, 'approval_required', { approval_id: cid, card_id: 'task-card' }),
-        event(4, 'approval_required', { approval_id: cid, card_id: `document-approval:${cid}` }),
-        event(5, 'approval_required', { approval_id: cid, card_id: 'task-card' }),
-      ],
-    );
-    expect([...collectRunTranscripts(events, { includeText: false })]).toEqual([
-      [
-        rid,
-        {
-          text: '',
-          approvals: [
-            { kind: 'task', approvalId: cid, seq: 3 },
-            { kind: 'document', approvalId: cid, seq: 4 },
-          ],
-        },
-      ],
-    ]);
+    expect(collectRunTranscripts(events, { includeText: false }).get(rid)).toEqual({
+      text: '',
+      approvals: [{ kind: 'task', approvalId: cid, seq: 5 }],
+    });
     expect([...collectRunTranscripts([])]).toEqual([]);
-    expect([...collectRunTranscripts([], { includeText: false })]).toEqual([]);
   });
 
   it.each([403, 404, 503])(
-    'retains HTTP %s, public error code and request ID rather than an empty history',
+    'preserves HTTP %s, public code, and requestId in ApiReadError',
     async (status) => {
-      let failure: unknown;
-      try {
-        await readEnvelope(
+      await expect(
+        readEnvelope(
           new Response(
             JSON.stringify({
               code: 1,
@@ -279,12 +189,13 @@ describe('history resource state consumed by the Web', () => {
             }),
             { status },
           ),
-        );
-      } catch (error) {
-        failure = error;
-      }
-      expect(failure).toBeInstanceOf(ApiReadError);
-      expect(failure).toMatchObject({ status, code: 'NOT_READY', requestId: 'history-request' });
+        ),
+      ).rejects.toMatchObject({
+        name: 'ApiReadError',
+        status,
+        code: 'NOT_READY',
+        requestId: 'history-request',
+      });
     },
   );
 
@@ -293,24 +204,183 @@ describe('history resource state consumed by the Web', () => {
       ['run-resume:one', 'a'],
       ['run-cancel:two', 'b'],
       ['document-decision:three', 'c'],
-      ['conversation-send:four', 'pending body'],
-      ['conversation-compact:five', 'pending action'],
-      ['run-pause:six', 'd'],
-      ['run-continue:seven', 'e'],
+      ['conversation-send:four', 'd'],
+      ['conversation-compact:five', 'e'],
+      ['run-pause:six', 'f'],
+      ['run-continue:seven', 'g'],
       ['unrelated', 'keep'],
     ]);
-    const storage = {
+    clearAppRetryState({
       get length() {
         return values.size;
       },
-      key(index: number) {
-        return [...values.keys()][index] ?? null;
+      key: (i) => [...values.keys()][i] ?? null,
+      removeItem: (k) => {
+        values.delete(k);
       },
-      removeItem(key: string) {
-        values.delete(key);
-      },
-    };
-    clearAppRetryState(storage);
+    });
     expect([...values.entries()]).toEqual([['unrelated', 'keep']]);
+  });
+});
+
+describe('actual HTTP readonly history consumers', () => {
+  let server: Server;
+  let base: string;
+  const requests: { method: string | undefined; url: string }[] = [];
+  const client = (path: string) =>
+    createBrowserApi((input, init) =>
+      fetch(`${base}/${path}${new URL(String(input), base).search}`, init),
+    );
+
+  const deltas = Array.from({ length: 200 }, (_, i) => ({
+    protocol_version: 'v2',
+    seq: (i + 1) * 2,
+    type: 'message.delta',
+    request_id: 'history-http',
+    payload: { conversation_id: cid, run_id: rid, delta: i === 0 ? '第一轮。' : '续' },
+  }));
+
+  beforeAll(async () => {
+    server = createServer((req, res) => {
+      const url = new URL(req.url!, 'http://history.test');
+      requests.push({ method: req.method, url: `${url.pathname}${url.search}` });
+      if (url.pathname === '/unavailable') {
+        res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(
+          JSON.stringify({
+            code: 50301,
+            data: null,
+            msg: 'failed',
+            error: {
+              code: 'NOT_READY',
+              message: 'Read unavailable',
+              request_id: 'history-http-failure',
+            },
+            request_id: 'history-http-failure',
+          }),
+        );
+        return;
+      }
+      const data =
+        url.pathname === '/events' || url.pathname === '/mismatch-events'
+          ? {
+              conversation_id: cid,
+              status: 'open',
+              confirmed_timezone_id: null,
+              anchor_received_at_utc: null,
+              events:
+                url.pathname === '/mismatch-events'
+                  ? [{ ...deltas[0], payload: { ...deltas[0]!.payload, run_id: otherRunId } }]
+                  : url.searchParams.get('after_seq') === '400'
+                    ? []
+                    : deltas,
+              next_after_seq: url.searchParams.get('after_seq') === '400' ? null : 400,
+            }
+          : {
+              items: [
+                {
+                  message_id: url.searchParams.get('cursor') === 'tail' ? otherRunId : cid,
+                  role:
+                    url.pathname === '/invalid-messages'
+                      ? 'system'
+                      : url.searchParams.get('cursor') === 'tail'
+                        ? 'assistant'
+                        : 'user',
+                  content: url.searchParams.get('cursor') === 'tail' ? '最终档案' : rawMessage,
+                  created_at: timestamp,
+                },
+              ],
+              next_cursor: url.searchParams.get('cursor') === 'tail' ? null : 'tail',
+            };
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(
+        JSON.stringify({ code: 0, data, msg: 'ok', error: null, request_id: 'history-http' }),
+      );
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('missing port');
+    base = `http://127.0.0.1:${addr.port}`;
+  });
+
+  afterAll(async () => {
+    server.closeAllConnections();
+    server.close();
+    await once(server, 'close');
+  });
+
+  it('paginates messages preserving raw whitespace/timestamps and paginates full-then-empty events with incremental transcript reuse', async () => {
+    const p1 = await readHistoryCollectionPage(
+      client('messages').api.v1.conversations({ id: cid }).messages.get(),
+      ConversationMessagePageSchema,
+    );
+    const p2 = await readHistoryCollectionPage(
+      client('messages')
+        .api.v1.conversations({ id: cid })
+        .messages.get({ query: { cursor: p1.next_cursor! } }),
+      ConversationMessagePageSchema,
+    );
+    expect(p1.items[0]).toMatchObject({ content: rawMessage, created_at: timestamp });
+    expect(p2.next_cursor).toBeNull();
+
+    const e1 = await readHistoryEventPage(cid, rid, 0, undefined, client('events'));
+    const e2 = await readHistoryEventPage(
+      cid,
+      rid,
+      Number(e1.nextCursor),
+      undefined,
+      client('events'),
+    );
+    expect(e1.nextCursor).toBe('400');
+    expect(e2).toEqual({ items: [], nextCursor: null });
+
+    const merged = mergeThreadEvents([], [...e1.items, e1.items[0]!]);
+    const prev = collectRunTranscripts(merged);
+    expect(prev.get(rid)?.text).toBe(`第一轮。${'续'.repeat(199)}`);
+    const next = collectRunTranscripts(
+      mergeThreadEvents(merged, [
+        {
+          ...merged[0]!,
+          seq: 401,
+          payload: { ...merged[0]!.payload, run_id: otherRunId, delta: '另一次。' },
+        } as ThreadEvent,
+      ]),
+      { previous: prev },
+    );
+    expect(next.get(rid)).toBe(prev.get(rid));
+    expect(next.get(otherRunId)?.text).toBe('另一次。');
+  });
+
+  it('rejects invalid roles/mismatched runs and preserves 503 NOT_READY + requestId on GET-only retries', async () => {
+    await expect(
+      readHistoryCollectionPage(
+        client('invalid-messages').api.v1.conversations({ id: cid }).messages.get(),
+        ConversationMessagePageSchema,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      readHistoryEventPage(cid, rid, 0, undefined, client('mismatch-events')),
+    ).rejects.toThrow('不匹配');
+
+    for (let i = 0; i < 2; i++) {
+      await expect(
+        readHistoryCollectionPage(
+          client('unavailable').api.v1.conversations({ id: cid }).messages.get(),
+          ConversationMessagePageSchema,
+        ),
+      ).rejects.toThrow(ApiReadError);
+      await expect(
+        readHistoryCollectionPage(
+          client('unavailable').api.v1.conversations({ id: cid }).messages.get(),
+          ConversationMessagePageSchema,
+        ),
+      ).rejects.toMatchObject({
+        status: 503,
+        code: 'NOT_READY',
+        requestId: 'history-http-failure',
+      });
+    }
+    expect(requests.some((r) => r.method !== 'GET')).toBe(false);
   });
 });

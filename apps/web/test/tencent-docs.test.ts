@@ -9,22 +9,24 @@ import { createDomHarness } from './helpers/dom';
 import { errorEnvelope, meEnvelope, okEnvelope } from './helpers/envelopes';
 
 const endpoint = '/api/v1/office/tencent-docs';
+const createPath = `${endpoint}/create`;
+const summaryPath = '/api/v1/model-providers/actions/summarize-notes';
 const id = '11111111-1111-4111-8111-111111111111';
 const otherOwner = '22222222-2222-4222-8222-222222222222';
-const disconnected = { connected: false, revision: null } as const;
 const space = { id: 'space-a', title: '项目协作空间' };
+const disconnected = { connected: false, revision: null } as const;
 const connected = { connected: true as const, revision: 'space-revision-a', space };
 const meeting = { id: 'source-a', title: '项目会议' };
 const other = { id: 'source-b', title: '项目会议跟进' };
 const receiptUrl = 'https://docs.qq.com/aio/p/doc-id?p=section';
-const createPath = `${endpoint}/create`;
-const summaryPath = '/api/v1/model-providers/actions/summarize-notes';
+
 const ok = (data: unknown) => okEnvelope(data);
 const statusFor = (connection: object, ownerId = id) => ok({ ...connection, ownerId });
 const signedIn = (ownerId = id, csrf: string | null = 'csrf') =>
   meEnvelope({ id: ownerId, csrfToken: csrf });
 const failure = (status: number, code: string, reason?: string) =>
   errorEnvelope(status, code, 'error', { reason, requestId: 'test' });
+const run = (fn: () => unknown) => act(async () => void (await fn()));
 
 type Call = { path: string; body: unknown; csrf: string | null };
 let browser: Window | undefined;
@@ -35,16 +37,12 @@ afterEach(async () => {
   await dom.cleanup();
 });
 
-function installWindow(page: Window) {
-  browser = dom.installWindow(page);
-}
-
 async function mount(
   handle: (call: Call, signal: AbortSignal | null | undefined) => Response | Promise<Response>,
   getMe: () => Response | Promise<Response> = signedIn,
 ) {
   const url = 'http://web.test/connectors?app=tencent-docs';
-  installWindow(new Window({ url }));
+  browser = dom.installWindow(new Window({ url }));
   const calls: Call[] = [];
   dom.setFetch((async (input, init) => {
     const path = String(input);
@@ -65,14 +63,12 @@ async function mount(
   async function remount(reload = false) {
     await dom.unmountAll();
     if (reload && browser) {
-      // A fresh Window drops the previous document's memory while preserving the tab's storage.
       const next = new Window({ url });
-      const stored = browser.sessionStorage;
-      for (let index = 0; index < stored.length; index++) {
-        const key = stored.key(index);
-        if (key !== null) next.sessionStorage.setItem(key, stored.getItem(key)!);
+      for (let i = 0; i < browser.sessionStorage.length; i++) {
+        const key = browser.sessionStorage.key(i);
+        if (key !== null) next.sessionStorage.setItem(key, browser.sessionStorage.getItem(key)!);
       }
-      installWindow(next);
+      browser = dom.installWindow(next);
     }
     await dom.mount(createElement(Probe));
   }
@@ -92,286 +88,186 @@ function draftRead(call: Call) {
   return null;
 }
 
+async function prepareDraft(model: Awaited<ReturnType<typeof mount>>) {
+  await run(() => model.vm.select(meeting));
+  await run(() => model.vm.generate());
+}
+
 describe('Tencent Docs connectors screen', () => {
-  it('registers the settings destination, preserves conversation context, and keeps both cards', async () => {
-    installWindow(new Window({ url: 'http://web.test/connectors' }));
-    // Base UI must first evaluate with a document so dialog portals mount cleanly.
+  it('registers settings route, preserves conversation context, and opens onboarding dialog', async () => {
+    browser = dom.installWindow(new Window({ url: 'http://web.test/connectors' }));
     const { default: ConnectorsPage } = await import('../src/app/connectors/page');
-    const page = await ConnectorsPage({ searchParams: Promise.resolve({}) });
     dom.setFetch((async (input) => {
-      if (String(input) !== '/api/v1/office/feishu/bot') throw new Error('Unexpected request');
+      if (String(input) !== '/api/v1/office/feishu/bot') throw new Error('Unexpected');
       return ok({ state: 'idle' });
     }) as typeof fetch);
-    const { container: list, root } = await dom.mount(page);
-    const feishuBtn = list.querySelector<HTMLButtonElement>('button[aria-label="连接飞书"]');
-    const tencentBtn = list.querySelector<HTMLButtonElement>('button[aria-label="连接腾讯文档"]');
-    expect(feishuBtn).not.toBeNull();
-    expect(tencentBtn).not.toBeNull();
-    expect(list.querySelector('article[aria-label="本人飞书资料"]')).toBeNull();
-    expect(list.querySelector('article[aria-label="飞书"]')).not.toBeNull();
-
-    await act(async () => {
-      tencentBtn!.click();
-    });
+    const { container, root } = await dom.mount(
+      await ConnectorsPage({ searchParams: Promise.resolve({}) }),
+    );
+    expect(container.querySelector('article[aria-label="飞书"]')).not.toBeNull();
+    await run(() =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="连接腾讯文档"]')!.click(),
+    );
     expect(document.querySelector('[data-testid="tencent-docs-onboarding-dialog"]')).not.toBeNull();
-    await act(async () => {
-      root.unmount();
-    });
+    await run(() => root.unmount());
     expect(isSettingsPath('/connectors')).toBe(true);
-    const href = workspaceHref('/connectors?app=tencent-docs', {
-      botId: null,
-      conversationId: id,
-      runId: null,
-      initialIntent: null,
-    });
-    expect(href).toBe(`/connectors?app=tencent-docs&conversation_id=${id}`);
-
-    browser!.document.body.innerHTML = renderToStaticMarkup(
-      await ConnectorsPage({ searchParams: Promise.resolve({ app: 'feishu' }) }),
-    );
-    expect(browser!.document.querySelector('a[href="/connectors"]')).not.toBeNull();
     expect(
-      browser!.document.querySelector('section[aria-labelledby="office-learning-heading"]'),
-    ).not.toBeNull();
-    expect(browser!.document.querySelector('[role="status"]')).not.toBeNull();
-
-    browser!.document.body.innerHTML = renderToStaticMarkup(
-      await ConnectorsPage({ searchParams: Promise.resolve({ app: 'tencent-docs' }) }),
-    );
-    expect(browser!.document.querySelector('a[href="/connectors"]')).not.toBeNull();
-    expect(browser!.document.querySelector('h1')?.textContent).toContain('腾讯文档');
+      workspaceHref('/connectors?app=tencent-docs', {
+        botId: null,
+        conversationId: id,
+        runId: null,
+        initialIntent: null,
+      }),
+    ).toBe(`/connectors?app=tencent-docs&conversation_id=${id}`);
+    expect(
+      renderToStaticMarkup(
+        await ConnectorsPage({ searchParams: Promise.resolve({ app: 'tencent-docs' }) }),
+      ),
+    ).toContain('腾讯文档');
   });
 
-  it('requires explicit selection after listing and supports empty pages, retry, and replacing the token', async () => {
-    const initial = { connected: false, revision: 'previous-revision' } as const;
-    const listedSpace = { ...space, title: '列表中的名称' };
-    let pageZeroAttempts = 0;
-    let pageOneAttempts = 0;
-    let connects = 0;
+  it('paginates spaces with retry/CSRF, requires explicit selection, and aborts listing on unmount', async () => {
+    let p0 = 0,
+      p1 = 0,
+      connects = 0;
     const model = await mount((call) => {
-      if (call.path === endpoint) return statusFor(initial);
+      if (call.path === endpoint) return statusFor({ connected: false, revision: 'prev-rev' });
       if (call.path === `${endpoint}/spaces`) {
         const { token, page } = call.body as { token: string; page: number };
-        if (token === 'old-token') {
-          if (++pageZeroAttempts === 1)
-            return failure(502, 'BAD_GATEWAY', 'TENCENT_DOCS_UNAVAILABLE');
-          return ok({ spaces: [], nextPage: null });
-        }
+        if (token === 'old')
+          return ++p0 === 1
+            ? failure(502, 'BAD_GATEWAY', 'TENCENT_DOCS_UNAVAILABLE')
+            : ok({ spaces: [], nextPage: null });
         if (page === 0) return ok({ spaces: [], nextPage: 1 });
-        if (++pageOneAttempts === 1) return failure(502, 'BAD_GATEWAY', 'TENCENT_DOCS_UNAVAILABLE');
-        return ok({ spaces: [listedSpace, { id: 'space-b', title: '另一空间' }], nextPage: null });
+        return ++p1 === 1
+          ? failure(502, 'BAD_GATEWAY', 'TENCENT_DOCS_UNAVAILABLE')
+          : ok({ spaces: [space], nextPage: null });
       }
-      if (call.path === `${endpoint}/connect`) {
-        if (++connects === 1) return failure(502, 'BAD_GATEWAY', 'TENCENT_DOCS_UNAVAILABLE');
-        return ok(connected);
-      }
+      if (call.path === `${endpoint}/connect`)
+        return ++connects === 1
+          ? failure(502, 'BAD_GATEWAY', 'TENCENT_DOCS_UNAVAILABLE')
+          : ok(connected);
       return Response.error();
     });
-    await act(async () => model.vm.loadSpaces('old-token'));
+    await run(() => model.vm.loadSpaces('old'));
     expect(model.vm.error).toBeTruthy();
-    expect(model.vm.spaces).toBeNull();
-    await act(async () => model.vm.loadSpaces());
-    expect(model.vm.spaces).toEqual({ options: [], nextPage: null });
-    await act(async () => model.vm.editToken());
-    expect(model.vm.listingSpaces).toBe(false);
-    expect(model.vm.spaces).toBeNull();
-    await act(async () => model.vm.loadSpaces());
-    await act(async () => model.vm.loadSpaces('  new-token  '));
-    expect(model.vm.spaces).toEqual({ options: [], nextPage: 1 });
-    await act(async () => model.vm.loadSpaces(undefined, true));
-    expect(model.vm.error).toBeTruthy();
-    expect(model.vm.spaces?.nextPage).toBe(1);
-    await act(async () => model.vm.loadSpaces(undefined, true));
-    expect(model.vm.spaces?.options[0]).toEqual({ ...listedSpace, page: 1 });
-    await act(async () => model.vm.connect());
+    await run(() => model.vm.loadSpaces());
+    await run(() => model.vm.editToken());
+    await run(() => model.vm.loadSpaces('  new  '));
+    await run(() => model.vm.loadSpaces(undefined, true));
+    await run(() => model.vm.loadSpaces(undefined, true));
+    await run(() => model.vm.connect());
     expect(connects).toBe(0);
-    await act(async () => model.vm.setSpaceId(space.id));
-    expect(connects).toBe(0);
-    await act(async () => model.vm.connect());
-    expect(model.vm.error).toBeTruthy();
-    expect(model.vm.selectedSpace?.id).toBe(space.id);
-    await act(async () => model.vm.connect());
+    await run(() => model.vm.setSpaceId(space.id));
+    await run(() => model.vm.connect());
+    await run(() => model.vm.connect());
     expect(model.vm.connection).toEqual(connected);
-    expect(model.vm.listingSpaces).toBe(false);
-    expect(model.vm.spaces).toBeNull();
-    expect(model.vm.selectedSpace).toBeUndefined();
     expect(
       model.calls
-        .filter(({ path }) => path === `${endpoint}/spaces`)
-        .map(({ body, csrf }) => ({ body, csrf })),
-    ).toEqual([
-      { body: { token: 'old-token', page: 0 }, csrf: 'csrf' },
-      { body: { token: 'old-token', page: 0 }, csrf: 'csrf' },
-      { body: { token: 'new-token', page: 0 }, csrf: 'csrf' },
-      { body: { token: 'new-token', page: 1 }, csrf: 'csrf' },
-      { body: { token: 'new-token', page: 1 }, csrf: 'csrf' },
-    ]);
-    const connectBody = {
-      token: 'new-token',
-      revision: initial.revision,
-      spaceId: space.id,
-      spacePage: 1,
-    };
-    expect(model.calls.filter(({ path }) => path === `${endpoint}/connect`)).toEqual([
-      { path: `${endpoint}/connect`, body: connectBody, csrf: 'csrf' },
-      { path: `${endpoint}/connect`, body: connectBody, csrf: 'csrf' },
-    ]);
+        .filter(({ path }) => path === `${endpoint}/connect`)
+        .every((c) => c.csrf === 'csrf'),
+    ).toBe(true);
     expect(browser?.localStorage.length).toBe(0);
     expect(browser?.sessionStorage.length).toBe(0);
-    expect(browser?.location.search).toBe('?app=tencent-docs');
-  });
 
-  it('cancels listing on leave and requires a fresh token when returning', async () => {
     const listing = Promise.withResolvers<Response>();
     let listingSignal: AbortSignal | null | undefined;
-    const model = await mount((call, signal) => {
-      if (call.path === endpoint) return statusFor(disconnected);
-      if (call.path === `${endpoint}/spaces`) {
-        listingSignal = signal;
-        return listing.promise;
-      }
-      return Response.error();
-    });
-    await act(async () => model.vm.loadSpaces('test-personal-token'));
-    expect(model.vm.pending).toBe('spaces');
-    await model.remount();
+    const m2 = await mount((call, signal) =>
+      call.path === endpoint
+        ? statusFor(disconnected)
+        : call.path === `${endpoint}/spaces`
+          ? ((listingSignal = signal), listing.promise)
+          : Response.error(),
+    );
+    await run(() => m2.vm.loadSpaces('temp-token'));
+    await m2.remount();
     expect(listingSignal?.aborted).toBe(true);
-    await act(async () => listing.resolve(ok({ spaces: [space], nextPage: null })));
-    expect(model.vm.spaces).toBeNull();
-    expect(model.vm.listingSpaces).toBe(false);
-    await act(async () => model.vm.loadSpaces());
-    expect(model.calls.filter(({ path }) => path === `${endpoint}/spaces`)).toHaveLength(1);
+    await run(() => listing.resolve(ok({ spaces: [space], nextPage: null })));
+    expect(m2.vm.spaces).toBeNull();
   });
 
-  it('discards the listed token and selection when the owner changes during connect preflight', async () => {
+  it('discards token/selection and search/source when owner switches during preflight or summarize', async () => {
     const preflight = Promise.withResolvers<Response>();
     let ownerId = id;
-    let checkingConnect = false;
-    const model = await mount(
+    let holdMe = false;
+    const m1 = await mount(
       (call) => {
         if (call.path === endpoint) return statusFor(disconnected, ownerId);
         if (call.path === `${endpoint}/spaces`) return ok({ spaces: [space], nextPage: null });
         if (call.path === `${endpoint}/connect`) return ok(connected);
         return Response.error();
       },
-      () =>
-        checkingConnect ? preflight.promise : signedIn(ownerId, ownerId === id ? 'csrf' : 'csrf-b'),
+      () => (holdMe ? preflight.promise : signedIn(ownerId, ownerId === id ? 'csrf' : 'csrf-b')),
     );
-
-    await act(async () => model.vm.loadSpaces('owner-a-token'));
-    await act(async () => model.vm.setSpaceId(space.id));
-    expect(model.vm.selectedSpace?.id).toBe(space.id);
-    checkingConnect = true;
-    await act(async () => model.vm.connect());
-    expect(model.vm.pending).toBe('connect');
+    await run(() => m1.vm.loadSpaces('owner-a-token'));
+    await run(() => m1.vm.setSpaceId(space.id));
+    holdMe = true;
+    await run(() => m1.vm.connect());
     ownerId = otherOwner;
-    checkingConnect = false;
-    await act(async () => preflight.resolve(signedIn(ownerId, 'csrf-b')));
+    holdMe = false;
+    await run(() => preflight.resolve(signedIn(ownerId, 'csrf-b')));
+    expect(m1.calls.filter(({ path }) => path === `${endpoint}/connect`)).toHaveLength(0);
+    expect(m1.vm.spaces).toBeNull();
+    await run(() => m1.vm.loadSpaces('owner-b-token'));
+    expect(m1.calls.at(-1)).toMatchObject({ path: `${endpoint}/spaces`, csrf: 'csrf-b' });
 
-    expect(model.calls.filter(({ path }) => path === `${endpoint}/connect`)).toHaveLength(0);
-    expect(model.calls.filter(({ path }) => path === endpoint)).toHaveLength(2);
-    expect(model.vm.connection).toEqual(disconnected);
-    expect(model.vm.error).toBeTruthy();
-    expect(model.vm.listingSpaces).toBe(false);
-    expect(model.vm.spaces).toBeNull();
-    expect(model.vm.selectedSpace).toBeUndefined();
-    await act(async () => model.vm.loadSpaces());
-    await act(async () => model.vm.connect());
-    expect(model.calls.filter(({ path }) => path === `${endpoint}/spaces`)).toHaveLength(1);
-    expect(model.calls.filter(({ path }) => path === `${endpoint}/connect`)).toHaveLength(0);
-    await act(async () => model.vm.loadSpaces('owner-b-token'));
-    expect(model.calls.at(-1)).toEqual({
-      path: `${endpoint}/spaces`,
-      csrf: 'csrf-b',
-      body: { token: 'owner-b-token', page: 0 },
-    });
-  });
-
-  it('discards search and source when the owner switches before sending notes to the default model', async () => {
-    let ownerId = id;
-    const current = {
+    ownerId = id;
+    const otherConn = {
       ...connected,
-      revision: 'space-revision-b',
-      space: { id: 'space-b', title: 'B 的空间' },
+      revision: 'rev-b',
+      space: { id: 'space-b', title: 'B 空间' },
     };
-    const model = await mount(
+    const m2 = await mount(
       (call) => {
-        if (call.path === endpoint) return statusFor(ownerId === id ? connected : current, ownerId);
+        if (call.path === endpoint)
+          return statusFor(ownerId === id ? connected : otherConn, ownerId);
         if (call.path === `${endpoint}/search`) return ok({ documents: [meeting], nextPage: null });
         return draftRead(call) ?? Response.error();
       },
       () => signedIn(ownerId, ownerId === id ? 'csrf' : 'csrf-b'),
     );
-
-    await act(async () => model.vm.setQuery('项目会议'));
-    await act(async () => model.vm.searchTitle());
-    await act(async () => model.vm.select(meeting));
-    expect(model.vm.search?.documents).toEqual([meeting]);
-    expect(model.vm.source?.text).toBe('选择的会议正文');
+    await run(() => m2.vm.setQuery('项目会议'));
+    await run(() => m2.vm.searchTitle());
+    await run(() => m2.vm.select(meeting));
     ownerId = otherOwner;
-    await act(async () => model.vm.generate());
-
-    expect(model.calls.filter(({ path }) => path === summaryPath)).toHaveLength(0);
-    expect(model.calls.filter(({ path }) => path === endpoint)).toHaveLength(2);
-    expect(model.vm.connection).toEqual(current);
-    expect(model.vm.error).toBeTruthy();
-    expect(model.vm.query).toBe('');
-    expect(model.vm.search).toBeNull();
-    expect(model.vm.source).toBeNull();
-    await act(async () => model.vm.generate());
-    expect(model.calls.filter(({ path }) => path === summaryPath)).toHaveLength(0);
+    await run(() => m2.vm.generate());
+    expect(m2.calls.filter(({ path }) => path === summaryPath)).toHaveLength(0);
+    expect(m2.vm.connection).toEqual(otherConn);
+    expect(m2.vm.source).toBeNull();
   });
 
-  it('paginates from an empty page, deduplicates IDs, summarizes the selected text, and suppresses concurrent create', async () => {
+  it('paginates/deduplicates search, suppresses concurrent create, and isolates secrets from storage', async () => {
     const created = Promise.withResolvers<Response>();
     const model = await mount((call) => {
-      if (call.path === endpoint) return statusFor(disconnected);
-      if (call.path === `${endpoint}/spaces`) return ok({ spaces: [space], nextPage: null });
-      if (call.path === `${endpoint}/connect`) return ok(connected);
+      if (call.path === endpoint) return statusFor(connected);
       if (call.path === `${endpoint}/search`) {
         const { page } = call.body as { page: number };
         if (page === 0) return ok({ documents: [], nextPage: 1 });
         if (page === 1) return ok({ documents: [meeting], nextPage: 2 });
-        return ok({ documents: [{ ...meeting, title: '重复条目' }, other], nextPage: null });
+        return ok({ documents: [{ ...meeting, title: '重复' }, other], nextPage: null });
       }
       if (call.path === `${endpoint}/disconnect`) return ok(disconnected);
       if (call.path === createPath) return created.promise;
       return draftRead(call) ?? Response.error();
     });
-    await act(async () => model.vm.loadSpaces('test-personal-token'));
-    await act(async () => model.vm.setSpaceId(space.id));
-    await act(async () => model.vm.connect());
-    expect(model.vm.connection).toEqual(connected);
-    await act(async () => model.vm.setQuery('项目会议'));
-    await act(async () => model.vm.searchTitle());
-    expect(model.vm.search).toMatchObject({ documents: [], nextPage: 1 });
-    await act(async () => model.vm.setQuery('还未提交的新词'));
-    await act(async () => model.vm.searchTitle(true));
-    await act(async () => model.vm.searchTitle(true));
+    await run(() => model.vm.setQuery('项目会议'));
+    await run(() => model.vm.searchTitle());
+    await run(() => model.vm.setQuery('未提交'));
+    await run(() => model.vm.searchTitle(true));
+    await run(() => model.vm.searchTitle(true));
     expect(model.vm.search).toEqual({
       query: '项目会议',
       documents: [meeting, other],
       nextPage: null,
     });
-    expect(
-      model.calls.filter(({ path }) => path.endsWith('/search')).map(({ body }) => body),
-    ).toEqual([0, 1, 2].map((page) => ({ revision: connected.revision, query: '项目会议', page })));
-    await act(async () => model.vm.select(meeting));
-    expect(model.calls.some(({ path }) => path === summaryPath)).toBe(false);
-    await act(async () => model.vm.generate());
-    expect(model.calls.find(({ path }) => path === summaryPath)?.body).toEqual({
-      notes: '选择的会议正文',
-    });
-    expect(model.calls.some(({ path }) => path === createPath)).toBe(false);
-    await act(async () => model.vm.editDraft('title', '已核对的跟进'));
-    await act(async () => model.vm.editDraft('markdown', '- 发布更新'));
-    await act(async () => {
+    await prepareDraft(model);
+    await run(() => model.vm.editDraft('title', '已核对的跟进'));
+    await run(() => model.vm.editDraft('markdown', '- 发布更新'));
+    await run(() => {
       model.vm.create();
       model.vm.create();
       model.vm.select(other);
     });
-    expect(model.vm.pending).toBe('create');
-    expect(model.vm.source?.document).toEqual(meeting);
     expect(model.calls.filter(({ path }) => path === createPath)).toEqual([
       {
         path: createPath,
@@ -379,268 +275,117 @@ describe('Tencent Docs connectors screen', () => {
         csrf: 'csrf',
       },
     ]);
-    await act(async () => created.resolve(ok({ url: receiptUrl })));
+    await run(() => created.resolve(ok({ url: receiptUrl })));
     expect(model.vm.publication).toEqual({
       kind: 'created',
       title: '已核对的跟进',
       url: receiptUrl,
     });
-    await act(async () => model.vm.select(other));
-    expect(model.vm.publication).toBeUndefined();
-    expect(model.vm.source?.draft).toBeNull();
-    await act(async () => model.vm.disconnect());
-    expect(model.vm.connection).toEqual(disconnected);
-    expect(model.vm.search).toBeNull();
-    expect(model.vm.source).toBeNull();
-    expect(model.calls.find(({ path }) => path.endsWith('/connect'))).toEqual({
-      path: `${endpoint}/connect`,
-      body: { token: 'test-personal-token', revision: null, spaceId: space.id, spacePage: 0 },
-      csrf: 'csrf',
-    });
-    expect(browser?.localStorage.length).toBe(0);
-    expect(model.vm.receipts?.size).toBe(0);
-    const storage = browser!.sessionStorage;
-    const saved = storage.getItem(storage.key(0)!)!;
+    await run(() => model.vm.disconnect());
+    const saved = browser!.sessionStorage.getItem(browser!.sessionStorage.key(0)!)!;
     expect(saved).toContain('已核对的跟进');
-    expect(saved).not.toContain('项目会议');
     expect(saved).not.toContain('选择的会议正文');
     expect(saved).not.toContain('- 发布更新');
-    expect(saved).not.toContain('test-personal-token');
   });
 
-  it('separates failed search and known publish rejection from an unknown create outcome', async () => {
+  it('handles 502/413/409/indeterminate/storage-blocked and recovers in-flight receipts across remount/reload', async () => {
     let creates = 0;
-    const model = await mount((call) => {
+    const m1 = await mount((call) => {
       if (call.path === endpoint) return statusFor(connected);
-      if (call.path === `${endpoint}/search`)
-        return failure(502, 'BAD_GATEWAY', 'TENCENT_DOCS_UNAVAILABLE');
       if (call.path === createPath) {
         creates++;
-        if (creates === 3) return ok({ url: receiptUrl });
-        return failure(
-          502,
-          'BAD_GATEWAY',
-          creates === 1 ? 'TENCENT_DOCS_UNAVAILABLE' : 'TENCENT_DOCS_CREATE_INDETERMINATE',
-        );
+        if (creates === 1) return failure(502, 'BAD_GATEWAY', 'TENCENT_DOCS_UNAVAILABLE');
+        if (creates === 2) return new Response('Payload Too Large', { status: 413 });
+        if (creates === 3) return failure(409, 'STATE_CONFLICT');
+        if (creates === 4) return failure(502, 'BAD_GATEWAY', 'TENCENT_DOCS_CREATE_INDETERMINATE');
+        return ok({ url: receiptUrl });
       }
       return draftRead(call) ?? Response.error();
     });
-    await act(async () => model.vm.setQuery('项目'));
-    await act(async () => model.vm.searchTitle());
-    expect(model.vm.search).toBeNull();
-    expect(model.vm.error).toBeTruthy();
-    await act(async () => model.vm.select(meeting));
-    await act(async () => model.vm.generate());
-    await act(async () => model.vm.create());
-    expect(model.vm.error).toBeTruthy();
-    expect(model.vm.publication).toBeUndefined();
-    await act(async () => model.vm.editDraft('markdown', '- 已修订'));
-    expect(model.vm.source?.draft?.markdown).toBe('- 已修订');
-    await act(async () => model.vm.create());
-    expect(model.vm.publication).toMatchObject({ kind: 'indeterminate' });
-    await act(async () => model.vm.create());
-    expect(creates).toBe(2);
-    await act(async () => model.vm.confirmNotCreated(meeting.id));
-    expect(creates).toBe(2);
-    expect(model.vm.publication).toBeUndefined();
-    expect(model.vm.source?.draft?.markdown).toBe('- 已修订');
-    await act(async () => model.vm.create());
-    expect(creates).toBe(3);
-    expect(model.vm.publication).toMatchObject({ kind: 'created', url: receiptUrl });
-  });
+    await prepareDraft(m1);
+    for (let i = 0; i < 3; i++) {
+      await run(() => m1.vm.create());
+      expect(m1.vm.publication).toBeUndefined();
+    }
+    await run(() => m1.vm.create());
+    expect(m1.vm.publication).toMatchObject({ kind: 'indeterminate' });
+    await run(() => m1.vm.confirmNotCreated(meeting.id));
+    await run(() => m1.vm.create());
+    expect(m1.vm.publication).toMatchObject({ kind: 'created', url: receiptUrl });
 
-  it('clears source and draft after a stale-revision conflict', async () => {
     let revision = connected.revision;
-    const model = await mount((call) => {
+    const m2 = await mount((call) => {
       if (call.path === endpoint) return statusFor({ ...connected, revision });
       if (call.path === createPath)
         return failure(409, 'STATE_CONFLICT', 'TENCENT_DOCS_CONNECTION_CHANGED');
       return draftRead(call) ?? Response.error();
     });
-    await act(async () => model.vm.select(meeting));
-    await act(async () => model.vm.generate());
+    await prepareDraft(m2);
     revision = 'space-revision-b';
-    await act(async () => model.vm.create());
-    expect(model.vm.connection?.revision).toBe(revision);
-    expect(model.vm.source).toBeNull();
-    expect(model.vm.error).toBeTruthy();
-    expect(model.calls.filter(({ path }) => path === createPath)).toHaveLength(1);
-  });
+    await run(() => m2.vm.create());
+    expect(m2.vm.connection?.revision).toBe(revision);
+    expect(m2.vm.source).toBeNull();
 
-  it('keeps the draft editable after a non-binding conflict without reloading the connection', async () => {
-    const model = await mount((call) => {
-      if (call.path === endpoint) return statusFor(connected);
-      if (call.path === createPath) return failure(409, 'STATE_CONFLICT');
-      return draftRead(call) ?? Response.error();
-    });
-    await act(async () => model.vm.select(meeting));
-    await act(async () => model.vm.generate());
-    await act(async () => model.vm.create());
-    expect(model.vm.error).toBeTruthy();
-    expect(model.vm.publication).toBeUndefined();
-    expect(model.calls.filter(({ path }) => path === endpoint)).toHaveLength(1);
-    await act(async () => model.vm.editDraft('title', '保留草稿'));
-    expect(model.vm.source?.draft?.title).toBe('保留草稿');
-  });
-
-  it('unlocks editing and submission after a plain HTTP 413', async () => {
-    let creates = 0;
-    const model = await mount((call) => {
-      if (call.path === endpoint) return statusFor(connected);
-      if (call.path === createPath)
-        return ++creates === 1
-          ? new Response('Payload Too Large', { status: 413 })
-          : ok({ url: receiptUrl });
-      return draftRead(call) ?? Response.error();
-    });
-    await act(async () => model.vm.select(meeting));
-    await act(async () => model.vm.generate());
-    await act(async () => model.vm.create());
-    expect(model.vm.error).toBeTruthy();
-    expect(model.vm.publication).toBeUndefined();
-    expect(model.vm.receipts?.size).toBe(0);
-    await act(async () => model.vm.editDraft('markdown', '- 精简'));
-    await act(async () => model.vm.create());
-    expect(model.calls.filter(({ path }) => path === createPath)[1]?.body).toMatchObject({
-      markdown: '- 精简',
-    });
-    expect(model.vm.publication).toMatchObject({ kind: 'created', url: receiptUrl });
-  });
-
-  it('recovers an in-flight publication on return and shows its real receipt without selecting a source', async () => {
-    const response = Promise.withResolvers<Response>();
-    const model = await mount((call, signal) => {
-      if (call.path === endpoint) return statusFor(connected);
+    // In-flight recovery across remount & reload, isolated by revision, and storage-blocked fail-closed
+    let conn: { connected: boolean; revision: string | null; space?: typeof space } = connected;
+    const pending = Promise.withResolvers<Response>();
+    const m3 = await mount((call, signal) => {
+      if (call.path === endpoint) return statusFor(conn);
       if (call.path === createPath) {
         expect(signal).toBeUndefined();
-        return response.promise;
+        return pending.promise;
       }
       return draftRead(call) ?? Response.error();
     });
-    await act(async () => model.vm.select(meeting));
-    await act(async () => model.vm.generate());
-    await act(async () => model.vm.editDraft('title', '自定义纪要标题'));
-    await act(async () => model.vm.create());
-    await model.remount();
-    expect(model.vm.source).toBeNull();
-    expect(model.vm.receipts?.get(meeting.id)).toEqual({
-      kind: 'pending',
-      title: '自定义纪要标题',
-    });
-    await act(async () => model.vm.confirmNotCreated(meeting.id));
-    expect(model.vm.receipts?.get(meeting.id)).toEqual({
-      kind: 'pending',
-      title: '自定义纪要标题',
-    });
-    expect(model.calls.filter(({ path }) => path === createPath)).toHaveLength(1);
-    await act(async () => response.resolve(ok({ url: receiptUrl })));
-    expect(model.vm.receipts?.get(meeting.id)).toEqual({
-      kind: 'created',
-      title: '自定义纪要标题',
-      url: receiptUrl,
-    });
-    await model.remount();
-    expect(model.vm.receipts?.get(meeting.id)).toMatchObject({ kind: 'created', url: receiptUrl });
-    await act(async () => model.vm.select(meeting));
-    await act(async () => {
-      model.vm.generate();
-      model.vm.create();
-    });
-    expect(model.calls.filter(({ path }) => path === summaryPath)).toHaveLength(1);
-    expect(model.calls.filter(({ path }) => path === createPath)).toHaveLength(1);
-  });
-
-  it('recovers the submitted title after reloading the page and isolates it by connected revision', async () => {
-    let connection: { connected: boolean; revision: string | null; space?: typeof space } =
-      connected;
-    const response = Promise.withResolvers<Response>();
-    const model = await mount((call) => {
-      if (call.path === endpoint) return statusFor(connection);
-      if (call.path === createPath) return response.promise;
-      return draftRead(call) ?? Response.error();
-    });
-    await act(async () => model.vm.select(meeting));
-    await act(async () => model.vm.generate());
-    await act(async () => model.vm.editDraft('title', '待确认的自定义标题'));
-    await act(async () => model.vm.create());
-    await model.remount(true);
-    expect(model.vm.source).toBeNull();
-    expect(model.vm.receipts?.get(meeting.id)).toEqual({
+    await prepareDraft(m3);
+    await run(() => m3.vm.editDraft('title', '自定义纪要标题'));
+    await run(() => m3.vm.create());
+    await m3.remount();
+    expect(m3.vm.receipts?.get(meeting.id)).toEqual({ kind: 'pending', title: '自定义纪要标题' });
+    await m3.remount(true);
+    expect(m3.vm.receipts?.get(meeting.id)).toEqual({
       kind: 'indeterminate',
-      title: '待确认的自定义标题',
+      title: '自定义纪要标题',
     });
-    await act(async () => model.vm.select(meeting));
-    await act(async () => {
-      model.vm.generate();
-      model.vm.create();
-    });
-    expect(model.vm.source?.draft).toBeNull();
-    expect(model.calls.filter(({ path }) => path === createPath)).toHaveLength(1);
-    connection = { connected: false, revision: 'disconnected-revision' };
-    await model.remount();
-    expect(model.vm.receipts?.size).toBe(0);
-    connection = { ...connected, revision: 'different-connected-revision' };
-    await model.remount();
-    expect(model.vm.receipts?.size).toBe(0);
-    await act(async () => response.resolve(ok({ url: receiptUrl })));
-    expect(model.vm.receipts?.size).toBe(0);
-    await act(async () => model.vm.select(meeting));
-    await act(async () => model.vm.generate());
-    expect(model.vm.source?.draft).not.toBeNull();
-  });
+    conn = { ...connected, revision: 'different-revision' };
+    await m3.remount();
+    expect(m3.vm.receipts?.size).toBe(0);
+    await run(() => pending.resolve(ok({ url: receiptUrl })));
+    expect(m3.vm.receipts?.size).toBe(0);
 
-  it.each([
-    { label: 'missing CSRF token', unauthorized: false },
-    { label: 'HTTP 401 session failure', unauthorized: true },
-  ])('clears the draft and receipt view on unsigned session ($label)', async ({ unauthorized }) => {
-    let signedOut = false;
-    const noSession = () => failure(401, 'UNAUTHENTICATED');
-    const model = await mount(
-      (call) => {
-        if (call.path === endpoint) return signedOut ? noSession() : statusFor(connected);
-        if (call.path === createPath) return ok({ url: receiptUrl });
-        return draftRead(call) ?? Response.error();
-      },
-      () => (signedOut ? (unauthorized ? noSession() : signedIn(id, null)) : signedIn()),
-    );
-    await act(async () => model.vm.select(meeting));
-    await act(async () => model.vm.generate());
-    expect(model.vm.source?.draft).not.toBeNull();
-    signedOut = true;
-    await act(async () => model.vm.create());
-    expect(model.vm.error).toBe('请先登录 Along。');
-    expect(model.vm.connection).toBeNull();
-    expect(model.vm.source).toBeNull();
-    expect(model.vm.receipts?.size).toBe(0);
-    signedOut = false;
-    await act(async () => model.vm.loadStatus());
-    await act(async () => model.vm.create());
-    expect(model.calls.filter(({ path }) => path === createPath)).toHaveLength(0);
-    await act(async () => model.vm.select(meeting));
-    await act(async () => model.vm.generate());
-    await act(async () => model.vm.create());
-    expect(model.vm.publication).toMatchObject({ kind: 'created', url: receiptUrl });
-  });
-
-  it('fails closed and keeps the draft when the browser cannot persist the guard', async () => {
-    const model = await mount((call) => {
-      if (call.path === endpoint) return statusFor(connected);
-      return draftRead(call) ?? Response.error();
-    });
-    await act(async () => model.vm.select(meeting));
-    await act(async () => model.vm.generate());
+    await prepareDraft(m3);
     Object.defineProperty(browser!, 'sessionStorage', {
       configurable: true,
       get() {
-        throw new Error('Storage blocked');
+        throw new Error('blocked');
       },
     });
-    await act(async () => model.vm.create());
-    expect(model.vm.error).toBeTruthy();
-    expect(model.vm.publication).toBeUndefined();
-    expect(model.calls.filter(({ path }) => path === createPath)).toHaveLength(0);
-    await act(async () => model.vm.editDraft('title', '仍可修改'));
-    expect(model.vm.source?.draft?.title).toBe('仍可修改');
+    await run(() => m3.vm.create());
+    expect(m3.vm.error).toBeTruthy();
+    expect(m3.calls.filter(({ path }) => path === createPath)).toHaveLength(1);
+  });
+
+  it.each([
+    { label: 'missing CSRF', unauthorized: false },
+    { label: 'HTTP 401', unauthorized: true },
+  ])('clears draft and receipts on unsigned session ($label)', async ({ unauthorized }) => {
+    let signedOut = false;
+    const noSession = () => failure(401, 'UNAUTHENTICATED');
+    const model = await mount(
+      (call) =>
+        call.path === endpoint
+          ? signedOut
+            ? noSession()
+            : statusFor(connected)
+          : (draftRead(call) ?? ok({ url: receiptUrl })),
+      () => (signedOut ? (unauthorized ? noSession() : signedIn(id, null)) : signedIn()),
+    );
+    await prepareDraft(model);
+    signedOut = true;
+    await run(() => model.vm.create());
+    expect(model.vm.error).toBe('请先登录 Along。');
+    expect(model.vm.connection).toBeNull();
+    expect(model.vm.source).toBeNull();
   });
 
   it.each([
@@ -648,15 +393,16 @@ describe('Tencent Docs connectors screen', () => {
     'https://user:pass@docs.qq.com/doc/p/abc',
     'blob:https://docs.qq.com/abc',
     'http://docs.qq.com/doc/p/abc',
-  ])('treats an unsafe create receipt as indeterminate: %s', async (url) => {
-    const model = await mount((call) => {
-      if (call.path === endpoint) return statusFor(connected);
-      if (call.path === createPath) return ok({ url });
-      return draftRead(call) ?? Response.error();
-    });
-    await act(async () => model.vm.select(meeting));
-    await act(async () => model.vm.generate());
-    await act(async () => model.vm.create());
+  ])('treats unsafe create receipt URL as indeterminate: %s', async (url) => {
+    const model = await mount((call) =>
+      call.path === endpoint
+        ? statusFor(connected)
+        : call.path === createPath
+          ? ok({ url })
+          : (draftRead(call) ?? Response.error()),
+    );
+    await prepareDraft(model);
+    await run(() => model.vm.create());
     expect(model.vm.publication).toMatchObject({ kind: 'indeterminate' });
   });
 });

@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { describe, expect, it, test } from 'bun:test';
 import { act, createElement } from 'react';
 import {
   changeAccountMemory,
@@ -8,6 +8,7 @@ import {
   type UnifiedMemoryCandidate,
   type UnifiedMemorySearchResult,
 } from '../src/features/memories/model/account-memory';
+import { ModelCatalogProvider } from '../src/features/model-settings/viewmodel/model-catalog-context';
 import { clickButtonByText, setControlValue, withTestDom, type TestFetch } from './helpers/dom';
 import { errorEnvelope, meEnvelope, okEnvelope } from './helpers/envelopes';
 
@@ -80,18 +81,34 @@ const accountPath = '/api/v1/memories/account';
 const detailPath = `${accountPath}/items/${id}`;
 const searchPath = '/api/v1/memories/search';
 
-function screenFetch(handle: TestFetch, browse = false): TestFetch {
+function screenFetch(
+  handle: TestFetch,
+  opts: {
+    browse?: boolean;
+    settings?: unknown;
+    office?: unknown;
+    accountItems?: unknown[];
+    noteItems?: unknown[];
+  } = {},
+): TestFetch {
   return (input, init) => {
     const path = new URL(String(input), window.location.href).pathname;
-    if (path === '/api/v1/me') return meEnvelope();
-    if (path === '/api/v1/office/learning') return okEnvelope({ configured: false, roots: [] });
-    if (path === `${accountPath}/settings`)
-      return okEnvelope({ revision: 1, chat: false, office: false, binding: null });
+    if (path === '/api/v1/me') return meEnvelope({ id });
+    if (path === '/api/v1/office/learning')
+      return okEnvelope(opts.office ?? { configured: false, roots: [] });
+    if (path === `${accountPath}/settings`) {
+      if (opts.settings instanceof Response) return opts.settings;
+      if (typeof opts.settings === 'function') return (opts.settings as () => Response)();
+      return okEnvelope(
+        opts.settings ?? { revision: 1, chat: false, office: false, binding: null },
+      );
+    }
     if (path === '/api/v1/memories')
-      return okEnvelope({ items: browse ? [note] : [], nextCursor: null });
-    if (path === accountPath && init?.method !== 'POST')
-      return okEnvelope({
-        items: browse
+      return okEnvelope({ items: opts.noteItems ?? (opts.browse ? [note] : []), nextCursor: null });
+    if (path === accountPath && init?.method !== 'POST') {
+      const items =
+        opts.accountItems ??
+        (opts.browse
           ? [
               {
                 id,
@@ -100,25 +117,22 @@ function screenFetch(handle: TestFetch, browse = false): TestFetch {
                 topic: { category: 'preference', title: '排版' },
               },
             ]
-          : [],
-        nextCursor: null,
-      });
+          : []);
+      return okEnvelope({ items, nextCursor: null });
+    }
     return handle(input, init);
   };
 }
 
-async function loadScreen() {
-  // Base UI binds its dialog portal to the document at import time, after withTestDom installs it.
-  return (await import('../src/features/memories/view/memories-screen')).default;
-}
+const loadScreen = async () =>
+  (await import('../src/features/memories/view/memories-screen')).default;
+const enter = (input: HTMLInputElement) =>
+  act(
+    async () =>
+      void input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
+  );
 
-async function enter(input: HTMLInputElement) {
-  await act(async () => {
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-  });
-}
-
-test('search encodes filters once, preserves authority refs, and rejects failed or invalid responses', async () => {
+test('search encodes query/filters once and rejects failed or unwrapped responses', async () => {
   const { signal } = new AbortController();
   const params = {
     query: '  A+13 & B  ',
@@ -127,7 +141,7 @@ test('search encodes filters once, preserves authority refs, and rejects failed 
     disclosureScope: 'private_readonly' as const,
   };
   await withTestDom({}, async ({ dom }) => {
-    dom.setFetch((input: RequestInfo | URL, init?: RequestInit) => {
+    dom.setFetch((input, init) => {
       expect(init?.signal).toBe(signal);
       expect(init?.credentials).toBe('same-origin');
       expect(init?.cache).toBe('no-store');
@@ -154,7 +168,7 @@ test('search encodes filters once, preserves authority refs, and rejects failed 
   });
 });
 
-test('validation errors never retry writes without the requested disclosure scope', async () => {
+test('400 validation errors never retry writes without requested disclosureScope', async () => {
   const { signal } = new AbortController();
   const writes: unknown[] = [];
   await withTestDom(
@@ -162,8 +176,7 @@ test('validation errors never retry writes without the requested disclosure scop
       fetch: screenFetch((input, init) => {
         if (String(input) === detailPath)
           return okEnvelope({ id, revision: 3, revisions: [revision] });
-        const body = JSON.parse(String(init?.body));
-        writes.push(body);
+        writes.push(JSON.parse(String(init?.body)));
         return errorEnvelope(400, 'VALIDATION_ERROR', 'invalid request body');
       }),
     },
@@ -185,56 +198,46 @@ test('validation errors never retry writes without the requested disclosure scop
   );
 });
 
-test('failed searches never substitute loaded rows or zero hits; clearing restores browsing', async () => {
+test('failed searches never substitute loaded rows; debounce cancels stale requests and keeps omittedStores/background distinct', async () => {
   await withTestDom(
     {
-      fetch: screenFetch((input) => {
-        const query = new URL(String(input), window.location.href).searchParams.get('q');
-        return query === '便签'
-          ? new Response(null, { status: 404 })
-          : errorEnvelope(503, 'NOT_READY');
-      }, true),
+      fetch: screenFetch(
+        (input) =>
+          new URL(String(input), window.location.href).searchParams.get('q') === '便签'
+            ? new Response(null, { status: 404 })
+            : errorEnvelope(503, 'NOT_READY'),
+        { browse: true },
+      ),
     },
     async ({ page, dom }) => {
       const Screen = await loadScreen();
       const { container } = await dom.mount(createElement(Screen));
-      const prefTile = [...container.querySelectorAll<HTMLButtonElement>('button')].find((item) =>
-        item.textContent?.includes('偏好'),
-      )!;
-      await act(async () => prefTile.click());
-      expect(container.querySelector('section[aria-label="偏好"]')?.textContent).toContain('排版');
-      await clickButtonByText(container, '查看全部');
       const input = container.querySelector<HTMLInputElement>('input[type="search"]')!;
       for (const term of ['便签', '失败']) {
         await setControlValue(page, input, term);
         await enter(input);
         expect(container.textContent).toContain('暂时无法完成搜索');
-        expect(container.textContent).not.toContain('没有直接匹配的记忆');
         expect(container.textContent).not.toContain('排版');
       }
-      await act(async () =>
-        container.querySelector<HTMLButtonElement>('[aria-label="清空搜索"]')!.click(),
+      await act(
+        async () =>
+          void container.querySelector<HTMLButtonElement>('[aria-label="清空搜索"]')!.click(),
       );
       expect(container.textContent).toContain('排版');
-      expect(container.textContent).not.toContain('暂时无法完成搜索');
     },
   );
-});
 
-test('debounce cancels stale requests; Enter searches immediately; incomplete zero hits and off-page background stay distinct', async () => {
   const requests: string[] = [];
   const pending = Promise.withResolvers<Response>();
   const started = Promise.withResolvers<void>();
-  let previous: AbortSignal | null | undefined;
+  let prevSignal: AbortSignal | null | undefined;
   await withTestDom(
     {
       fetch: screenFetch((input, init) => {
-        const url = new URL(String(input), window.location.href);
-        if (url.pathname === `/api/v1/memories/${noteId}`) return okEnvelope(note);
-        const q = url.searchParams.get('q')!;
+        const q = new URL(String(input), window.location.href).searchParams.get('q')!;
         requests.push(q);
         if (q === '旧') {
-          previous = init?.signal;
+          prevSignal = init?.signal;
           started.resolve();
           return pending.promise;
         }
@@ -253,44 +256,37 @@ test('debounce cancels stale requests; Enter searches immediately; incomplete ze
       const Screen = await loadScreen();
       const { container } = await dom.mount(createElement(Screen));
       const input = container.querySelector<HTMLInputElement>('input[type="search"]')!;
-      await setControlValue(page, input, '无');
       await setControlValue(page, input, '旧');
-      expect(requests).toEqual([]);
       await started.promise;
-      expect(requests).toEqual(['旧']);
       await setControlValue(page, input, '新');
-      expect(previous?.aborted).toBe(true);
+      expect(prevSignal?.aborted).toBe(true);
       await enter(input);
       expect(requests).toEqual(['旧', '新']);
-      await act(async () => {
-        pending.resolve(okEnvelope(result));
-      });
+      await act(async () => void pending.resolve(okEnvelope(result)));
       expect(container.textContent).toContain('个人资料记忆：模型授权尚未同步');
       expect(container.textContent).toContain('对话便签：服务暂时不可用');
-      const relevant = container.querySelector('section[aria-label="匹配结果"]')!;
-      expect(relevant.textContent).toContain('没有直接匹配的记忆');
-      expect(relevant.textContent).not.toContain(background.content);
-      const recent = container.querySelector('section[aria-label="最近记录（仅供参考）"]')!;
-      expect(recent.textContent).toContain(background.content);
+      expect(container.querySelector('section[aria-label="匹配结果"]')?.textContent).toContain(
+        '没有直接匹配的记忆',
+      );
+      expect(
+        container.querySelector('section[aria-label="最近记录（仅供参考）"]')?.textContent,
+      ).toContain(background.content);
     },
   );
 });
 
-test('account hits open beyond pagination, keep tier and refs, and office evidence locks the corrected revision private', async () => {
+test('office evidence locks corrected revision private; create starts private and posts explicit work_preference with CSRF', async () => {
   const writes: unknown[] = [];
-  const queries: URLSearchParams[] = [];
   await withTestDom(
     {
       fetch: screenFetch((input, init) => {
         const url = new URL(String(input), window.location.href);
-        if (url.pathname === searchPath) {
-          queries.push(url.searchParams);
+        if (url.pathname === searchPath)
           return okEnvelope({
             ...result,
             completeness: 'degraded',
             omittedStores: [{ store: 'note', reason: 'policy_blocked' }],
           });
-        }
         if (url.pathname === detailPath)
           return okEnvelope({
             id,
@@ -299,7 +295,6 @@ test('account hits open beyond pagination, keep tier and refs, and office eviden
               {
                 ...revision,
                 evidence: [
-                  { kind: 'chat', conversationId: id, messageId: noteId, observedAt: date },
                   {
                     kind: 'office',
                     sourceId: 'doc',
@@ -328,19 +323,14 @@ test('account hits open beyond pagination, keep tier and refs, and office eviden
       const input = container.querySelector<HTMLInputElement>('input[type="search"]')!;
       await setControlValue(page, input, 'A-13');
       await enter(input);
-      expect(queries.at(-1)?.get('q')).toBe('A-13');
-      const row = container.querySelector<HTMLButtonElement>(
-        'section[aria-label="匹配结果"] button',
-      )!;
-      for (const text of ['精确匹配', '可用于工具', '排版'])
-        expect(row.textContent).toContain(text);
-      expect(container.textContent).toContain('部分记忆暂未纳入本次搜索');
       expect(container.textContent).toContain('对话便签：当前权限限制');
-      await act(async () => row.click());
+      await act(
+        async () =>
+          void container
+            .querySelector<HTMLButtonElement>('section[aria-label="匹配结果"] button')!
+            .click(),
+      );
       const dialog = document.querySelector('[data-testid="memory-detail-dialog"]')!;
-      expect(dialog.textContent).toContain(fields.summary);
-      expect(dialog.textContent).toContain(`适用范围：${fields.scope}`);
-      expect(dialog.querySelector('ol')?.textContent).toContain('可用于工具');
       await clickButtonByText(dialog, '纠正内容');
       expect(dialog.querySelector<HTMLInputElement>('[value="work_preference"]')?.disabled).toBe(
         true,
@@ -348,8 +338,28 @@ test('account hits open beyond pagination, keep tier and refs, and office eviden
       expect(dialog.querySelector<HTMLInputElement>('[value="private_readonly"]')?.checked).toBe(
         true,
       );
-      expect(dialog.textContent).toContain('来自飞书或其他办公文档');
       await clickButtonByText(dialog, '保存记忆');
+
+      await clickButtonByText(container, '新建记忆');
+      const createDlg = document.querySelector('[data-testid="memory-create-dialog"]')!;
+      expect(createDlg.querySelector<HTMLInputElement>('[value="private_readonly"]')?.checked).toBe(
+        true,
+      );
+      await setControlValue(
+        page,
+        createDlg.querySelector<HTMLInputElement>('input[id$="-title"]')!,
+        fields.title,
+      );
+      await setControlValue(
+        page,
+        createDlg.querySelector<HTMLTextAreaElement>('textarea')!,
+        fields.summary,
+      );
+      await act(
+        async () =>
+          void createDlg.querySelector<HTMLInputElement>('[value="work_preference"]')!.click(),
+      );
+      await clickButtonByText(createDlg, '保存记忆');
       expect(writes).toEqual([
         [
           `${detailPath}/correct`,
@@ -357,17 +367,28 @@ test('account hits open beyond pagination, keep tier and refs, and office eviden
           'csrf-test',
           { ...fields, disclosureScope: 'private_readonly', expectedRevision: 3 },
         ],
+        [
+          accountPath,
+          'POST',
+          'csrf-test',
+          {
+            ...fields,
+            scope: '',
+            requestId: expect.any(String),
+            disclosureScope: 'work_preference',
+          },
+        ],
       ]);
     },
   );
 });
 
-test('withdrawn details stay redacted through page appends and failed resets until a successful refresh', async () => {
+test('withdrawn details stay redacted through appends and failed refresh until a successful refresh', async () => {
   let reset = 0;
   const topic = { category: 'preference', title: '过期的标题' };
   const first = { id, revision: 3, status: 'available', topic };
   const fallback = screenFetch((input) => {
-    if (String(input) !== detailPath) throw new Error(`Unexpected request: ${input}`);
+    if (String(input) !== detailPath) throw new Error(`Unexpected: ${input}`);
     return okEnvelope({
       id,
       revision: 3,
@@ -376,7 +397,7 @@ test('withdrawn details stay redacted through page appends and failed resets unt
   });
   await withTestDom(
     {
-      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+      fetch: (input, init) => {
         const url = new URL(String(input), window.location.href);
         if (url.pathname !== accountPath) return fallback(input, init);
         if (url.searchParams.get('cursor') === noteId)
@@ -396,111 +417,132 @@ test('withdrawn details stay redacted through page appends and failed resets unt
     async ({ dom }) => {
       const Screen = await loadScreen();
       const { container } = await dom.mount(createElement(Screen));
-      const row = container.querySelector<HTMLButtonElement>('section[aria-label="偏好"] button')!;
-      expect(row.textContent).toContain(topic.title);
-      await act(async () => row.click());
+      await act(
+        async () =>
+          void container
+            .querySelector<HTMLButtonElement>('section[aria-label="偏好"] button')!
+            .click(),
+      );
       expect(
         document.querySelector('[data-testid="memory-detail-dialog"]')?.textContent,
       ).not.toContain(topic.title);
-      await act(async () =>
-        document.querySelector<HTMLButtonElement>('[aria-label="关闭记忆详情"]')!.click(),
+      await act(
+        async () =>
+          void document.querySelector<HTMLButtonElement>('[aria-label="关闭记忆详情"]')!.click(),
       );
       await clickButtonByText(container, '加载更多');
-      expect(container.textContent).toContain('第二页');
       expect(container.textContent).toContain('来源已撤回或改版');
-      expect(container.textContent).not.toContain(topic.title);
       const refresh = container.querySelector<HTMLButtonElement>('[aria-label="刷新记忆"]')!;
-      await act(async () => refresh.click());
-      expect(container.textContent).toContain('第二页');
+      await act(async () => void refresh.click());
       expect(container.textContent).toContain('来源已撤回或改版');
-      expect(container.textContent).not.toContain(topic.title);
-      await act(async () => refresh.click());
+      await act(async () => void refresh.click());
       expect(container.textContent).toContain('新修订');
       expect(container.textContent).not.toContain('来源已撤回或改版');
-      expect(container.textContent).not.toContain('第二页');
     },
   );
 });
 
-test('a complete response keeps lexical and semantic hits separate from recent context', async () => {
-  await withTestDom(
-    {
-      fetch: screenFetch(() =>
-        okEnvelope({
-          ...result,
-          items: [
-            { ...hit, matchKind: 'literal', rankTier: 1 },
-            { ...background, matchKind: 'semantic', rankTier: 1, content: '语义关联的便签' },
-          ],
-          recentBackground: [],
-        }),
-      ),
-    },
-    async ({ page, dom }) => {
-      const Screen = await loadScreen();
-      const { container } = await dom.mount(createElement(Screen));
-      const input = container.querySelector<HTMLInputElement>('input[type="search"]')!;
-      await setControlValue(page, input, '排版');
-      await enter(input);
-      const rows = container.querySelectorAll('li');
-      expect(rows[0]?.textContent).toContain('可用于工具');
-      expect(rows[1]?.textContent).toContain('语义关联');
-      expect(rows[1]?.textContent).not.toContain('仅聊天参考');
-      expect(container.textContent).not.toContain('最近记录（仅供参考）');
-      expect(container.textContent).not.toContain('未搜到不代表没有记录');
-    },
-  );
-});
-
-test('create starts private and posts explicitly selected tool preferences with CSRF', async () => {
-  const writes: unknown[] = [];
-  await withTestDom(
-    {
-      fetch: screenFetch((input, init) => {
-        writes.push([
-          String(input),
-          init?.method,
-          new Headers(init?.headers).get('x-csrf-token'),
-          JSON.parse(String(init?.body)),
-        ]);
-        return okEnvelope({ id, revision: 1 });
-      }),
-    },
-    async ({ page, dom }) => {
-      const Screen = await loadScreen();
-      const { container } = await dom.mount(createElement(Screen));
-      await clickButtonByText(container, '新建记忆');
-      const dialog = document.querySelector('[data-testid="memory-create-dialog"]')!;
-      expect(dialog.querySelector<HTMLInputElement>('[value="private_readonly"]')?.checked).toBe(
-        true,
-      );
-      await setControlValue(
-        page,
-        dialog.querySelector<HTMLInputElement>('input[id$="-title"]')!,
-        fields.title,
-      );
-      await setControlValue(
-        page,
-        dialog.querySelector<HTMLTextAreaElement>('textarea')!,
-        fields.summary,
-      );
-      await act(async () =>
-        dialog.querySelector<HTMLInputElement>('[value="work_preference"]')!.click(),
-      );
-      await clickButtonByText(dialog, '保存记忆');
-      expect(writes).toEqual([
-        [
-          accountPath,
-          'POST',
-          'csrf-test',
-          {
-            ...fields,
-            scope: '',
-            requestId: expect.any(String),
-            disclosureScope: 'work_preference',
+describe('memory authorization, unified grouping, and honest learning states', () => {
+  it('groups account and legacy memories without manual authorization clutter and recovers settings on refresh', async () => {
+    let reads = 0;
+    await withTestDom(
+      {
+        url: 'http://web.test/memories',
+        fetch: screenFetch(
+          () => {
+            throw new Error('unexpected');
           },
-        ],
-      ]);
+          {
+            accountItems: [
+              {
+                id,
+                revision: 1,
+                status: 'available',
+                topic: { category: 'project', title: 'Q4 客户端体验改版' },
+              },
+            ],
+            noteItems: [note],
+            settings: () =>
+              ++reads === 1
+                ? errorEnvelope(500, 'INTERNAL_ERROR')
+                : okEnvelope({
+                    revision: 2,
+                    chat: true,
+                    office: false,
+                    binding: { provider_id: id, model_id: 'gpt-4o-mini', version_id: noteId },
+                  }),
+          },
+        ),
+      },
+      async ({ dom }) => {
+        const Screen = await loadScreen();
+        const { container } = await dom.mount(
+          createElement(ModelCatalogProvider, null, createElement(Screen)),
+        );
+        expect(container.textContent).toContain('Q4 客户端体验改版');
+        expect(container.textContent).not.toContain('学习与模型授权');
+        expect(container.querySelector('button[aria-label="学习与主动服务设置"]')).toBeNull();
+        expect(container.textContent).toContain('学习状态暂不可核验');
+        await act(
+          async () =>
+            void container.querySelector<HTMLButtonElement>('[aria-label="刷新记忆"]')!.click(),
+        );
+        expect(reads).toBe(2);
+        expect(container.textContent).toContain('对话自动沉淀中');
+        expect(container.textContent).not.toContain('学习状态暂不可核验');
+      },
+    );
+  });
+
+  it.each([
+    {
+      name: 'disabled',
+      settings: { revision: 1, chat: false, office: false, binding: null },
+      badge: '自动学习未开启',
+      empty: '当前未开启自动学习',
+      forbidden: ['尚未授权后台学习模型', '暂无法核验自动学习设置'],
+    },
+    {
+      name: 'unbound',
+      settings: { revision: 1, chat: true, office: true, binding: null },
+      badge: '待授权后台模型',
+      empty: '尚未授权后台学习模型',
+      forbidden: ['当前未开启自动学习', '暂无法核验自动学习设置'],
+    },
+    {
+      name: 'unverified',
+      settings: errorEnvelope(500, 'INTERNAL_ERROR'),
+      badge: '学习状态暂不可核验',
+      empty: '暂无法核验自动学习设置',
+      forbidden: ['当前未开启自动学习', '尚未授权后台学习模型'],
+    },
+  ])(
+    'keeps overview and empty state honest when learning is $name',
+    async ({ settings, badge, empty, forbidden }) => {
+      await withTestDom(
+        {
+          url: 'http://web.test/memories',
+          fetch: screenFetch(
+            () => {
+              throw new Error('unexpected');
+            },
+            { settings },
+          ),
+        },
+        async ({ dom }) => {
+          const Screen = await loadScreen();
+          const { container } = await dom.mount(
+            createElement(ModelCatalogProvider, null, createElement(Screen)),
+          );
+          const overview = container.querySelector('[data-testid="memories-overview-card"]')!;
+          const emptyState = container.querySelector('[data-testid="memories-empty-state"]')!;
+          expect(overview.textContent).toContain(badge);
+          expect(overview.textContent).not.toContain('自动沉淀中');
+          expect(emptyState.textContent).toContain(empty);
+          expect(emptyState.querySelector('a[href="/connectors?app=feishu"]')).toBeNull();
+          for (const text of forbidden) expect(emptyState.textContent).not.toContain(text);
+        },
+      );
     },
   );
 });

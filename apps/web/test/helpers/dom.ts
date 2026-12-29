@@ -15,7 +15,7 @@ export type TestFetch = (
 
 export interface InstallDomOptions {
   url?: string;
-  fetch?: TestFetch | typeof globalThis.fetch;
+  fetch?: TestFetch;
   globals?: Record<string, unknown>;
 }
 
@@ -31,7 +31,7 @@ export interface TestDomHarness {
   install(options?: InstallDomOptions): Window;
   installWindow(page: Window, extraGlobals?: Record<string, unknown>): Window;
   setGlobal(key: string, value: unknown): void;
-  setFetch(implementation: TestFetch | typeof globalThis.fetch): void;
+  setFetch(implementation: TestFetch): void;
   mount(
     element: ReactElement,
     container?: HTMLDivElement,
@@ -120,7 +120,7 @@ export function createDomHarness(): TestDomHarness {
     return page;
   }
 
-  function setFetch(implementation: TestFetch | typeof globalThis.fetch) {
+  function setFetch(implementation: TestFetch) {
     setGlobal('fetch', implementation);
   }
 
