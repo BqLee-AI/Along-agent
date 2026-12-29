@@ -34,6 +34,12 @@ TypeScript + Next.js（App Router）+ PostgreSQL 16 云端个人助理；Bun 1.5
 
 S0 冻结：错误码用 design 系（`PRESENTATION_MISMATCH 409`、时间四错 `422`、`BUDGET 429`）；事件词用 design/07 封闭集；表统一 `outbox`；禁止 `outbox_events`、`schedule_confirmed`、`SERVICE_NOT_READY`、`C-XXXX` 及整句文本确认。新授权模型按 [design/20](docs/design/20-goal-scoped-delegation.md)，仅 legacy profile 保留“全部写入必须按钮/只提议”和 wall 缺字段必问。
 
+## 最少原则
+
+- 在保留产品能力、正确性、安全性和可靠性的前提下，优先减少概念、独立状态、执行路径和协调机制，让下一次同类改动更简单。一个事实只设一个权威来源，能派生就不另存。可以质疑已有实现和规范，但要先追溯其保护的行为，按变更流程保留有效约束。
+- **先消除原因，再考虑补偿。** 若同步又要新增状态、去重又要新增请求、简化又要新增包装或透传、异常处理又要新增补偿，先停下，比较直接派生、复用现有能力或调整责任边界。小改动需要大段夹具，先复查测试边界。多项成本同时增长且说不清消除了什么，不按简化交付。
+- **委派也受同一约束。** 调查先找必要行为和可删机制，不顺手扩大修复范围。实施时明确责任边界、不可破坏的约束和简化目标；子 Agent 报告删减与新增的理由，主 Agent 沿完整调用链核对有无转移成本。无关发现另记，不自动实施。验收见 [贡献指南 §5](CONTRIBUTING.md#5-pr-正文)。
+
 ## 门禁与变更边界
 
 - D1–D10 合并门槛与分域 CI 见 [CI 规则 §3–4](docs/design/13-p0-bootstrap-and-ci-rules.md)。
