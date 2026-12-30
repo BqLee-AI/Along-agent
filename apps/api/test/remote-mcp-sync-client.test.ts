@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import * as http from 'node:http';
 import { once } from 'node:events';
+import { callManagedMcpTool } from '../src/features/remote-mcp/call-client.js';
 import {
   REMOTE_MCP_SYNC_MAX_RESPONSE_BYTES,
   syncManagedMcpCatalog,
@@ -84,6 +85,67 @@ function makeTool(name: string, overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+describe('managed MCP tool calls over Streamable HTTP', () => {
+  test.each([
+    ['timeout', null, 'REMOTE_MCP_TIMEOUT'],
+    [
+      'oversized wire response',
+      { content: [{ type: 'text', text: 'w'.repeat(140 * 1024) }] },
+      'REMOTE_MCP_RESULT_TOO_LARGE',
+    ],
+    [
+      'oversized text projection',
+      { content: [{ type: 'text', text: 't'.repeat(70 * 1024) }] },
+      'REMOTE_MCP_RESULT_TOO_LARGE',
+    ],
+    ['tool error', { isError: true, content: [] }, 'REMOTE_MCP_SERVICE_FAILED'],
+    [
+      'non-text content',
+      { content: [{ type: 'resource', resource: { uri: 'file:///fixture', text: 'no' } }] },
+      'REMOTE_MCP_PROTOCOL_ERROR',
+    ],
+  ] as const)('reports %s without a result', async (_label, result, code) => {
+    const srv = await startMcpServer((_req, res, rpc) => {
+      if (rpc?.method === 'initialize') {
+        sendJsonRpc(res, rpc.id, {
+          protocolVersion: '2025-06-18',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'fixture', version: '1.0.0' },
+        });
+      } else if (rpc?.method === 'notifications/initialized') {
+        res.writeHead(202).end();
+      } else if (rpc?.method === 'tools/call' && result !== null) {
+        sendJsonRpc(res, rpc.id, result);
+      }
+      // For the deadline case, leave the real tools/call response open.
+    });
+    try {
+      expect(
+        await callManagedMcpTool(
+          {
+            serverId: '11111111-1111-4111-8111-111111111111',
+            serverSlug: 'wiki-mcp',
+            catalogRevision: 1,
+            originalName: 'lookup',
+            modelName: 'mcp__wiki-mcp__lookup',
+            endpointUrl: srv.url,
+            authHeader: null,
+            args: {},
+            authorizeDispatch: async (enqueue) => {
+              enqueue();
+              return true;
+            },
+          },
+          { outboundPolicy: srv.policy, deadlineMs: result === null ? 500 : 2_000 },
+        ),
+      ).toEqual({ status: 'failed', code });
+      expect(srv.seenMethods).toEqual(['initialize', 'notifications/initialized', 'tools/call']);
+    } finally {
+      await srv.close();
+    }
+  });
+});
 
 describe('remote-mcp Streamable HTTP sync client', () => {
   test('discovers tools over real local HTTP server, injects auth header, and classifies selectability', async () => {
