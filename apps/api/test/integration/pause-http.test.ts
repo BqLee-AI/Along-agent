@@ -48,7 +48,6 @@ maybe('user pause and continue over HTTP', () => {
 
   async function fixture(maxIterations = 8, pendingBatch = false) {
     const session = await seedAdmittedSession(database.pool);
-    const foreign = await seedAdmittedSession(database.pool);
     await configureTestModel(database.pool, session.userId, 'fixture-transport-only');
     const release = Promise.withResolvers<void>();
     let calls = 0;
@@ -130,10 +129,6 @@ maybe('user pause and continue over HTTP', () => {
       cookie: `better-auth.session_token=${session.token}`,
       'x-csrf-token': session.csrfToken,
     };
-    const foreignHeaders = {
-      cookie: `better-auth.session_token=${foreign.token}`,
-      'x-csrf-token': foreign.csrfToken,
-    };
     const run = await startConversationRun(
       deps,
       session.userId,
@@ -202,9 +197,7 @@ maybe('user pause and continue over HTTP', () => {
     return {
       run,
       ownerId: session.userId,
-      path,
       headers,
-      foreignHeaders,
       post,
       get,
       invocations,
@@ -247,7 +240,12 @@ maybe('user pause and continue over HTTP', () => {
       expect(f.exposedTools()).toContain('read_run_observation');
       const pauseKey = randomUUID();
       const body = { reason: 'user', purpose: 'none' };
-      const denied = await f.post('pause', body, randomUUID(), f.foreignHeaders);
+      const foreign = await seedAdmittedSession(database.pool);
+      const foreignHeaders = {
+        cookie: `better-auth.session_token=${foreign.token}`,
+        'x-csrf-token': foreign.csrfToken,
+      };
+      const denied = await f.post('pause', body, randomUUID(), foreignHeaders);
       expect(denied.status).toBe(404);
       const noCsrf = await f.post('pause', body, randomUUID(), {
         cookie: f.headers.cookie,
@@ -281,7 +279,7 @@ maybe('user pause and continue over HTTP', () => {
       expect(await f.attempts()).toBe(1);
       expect((await f.post('continue', { pause_id: randomUUID() }, randomUUID())).status).toBe(409);
       expect(
-        (await f.post('continue', { pause_id: first.pause_id }, randomUUID(), f.foreignHeaders))
+        (await f.post('continue', { pause_id: first.pause_id }, randomUUID(), foreignHeaders))
           .status,
       ).toBe(404);
       expect(
@@ -323,16 +321,25 @@ maybe('user pause and continue over HTTP', () => {
     }
   }, 45000);
 
+  async function requestPause(f: Awaited<ReturnType<typeof fixture>>) {
+    const response = await f.post('pause', { reason: 'user', purpose: 'none' }, randomUUID());
+    expect(response.status).toBe(200);
+    return z
+      .object({ data: z.object({ pause_id: z.string().uuid() }) })
+      .parse(await response.json()).data.pause_id;
+  }
+
+  async function drainToPause(f: Awaited<ReturnType<typeof fixture>>) {
+    const id = await requestPause(f);
+    f.release.resolve();
+    await paused(f, id);
+    return id;
+  }
+
   it('projects a revoked frozen model as ineligible and rejects stale continuation', async () => {
     const f = await fixture();
     try {
-      const requested = await f.post('pause', { reason: 'user', purpose: 'none' }, randomUUID());
-      expect(requested.status).toBe(200);
-      const { pause_id } = z
-        .object({ data: z.object({ pause_id: z.string().uuid() }) })
-        .parse(await requested.json()).data;
-      f.release.resolve();
-      await paused(f, pause_id);
+      const pause_id = await drainToPause(f);
 
       const beforeRevocation = z
         .object({ data: RunViewSchema })
@@ -362,12 +369,7 @@ maybe('user pause and continue over HTTP', () => {
   it('continues a charged three-read proposal without reissuing its model call or first slot', async () => {
     const f = await fixture(3, true);
     try {
-      const response = await f.post('pause', { reason: 'user', purpose: 'none' }, randomUUID());
-      const { pause_id } = z
-        .object({ data: z.object({ pause_id: z.string().uuid() }) })
-        .parse(await response.json()).data;
-      f.release.resolve();
-      await paused(f, pause_id);
+      const pause_id = await drainToPause(f);
       const before = await f.invocations();
       expect(before).toHaveLength(1);
       const resumed = await f.post('continue', { pause_id }, randomUUID());
@@ -393,13 +395,7 @@ maybe('user pause and continue over HTTP', () => {
   it('continues an already generated final goal at the iteration limit', async () => {
     const f = await fixture(2);
     try {
-      const response = await f.post('pause', { reason: 'user', purpose: 'none' }, randomUUID());
-      expect(response.status).toBe(200);
-      const { pause_id } = z
-        .object({ data: z.object({ pause_id: z.string().uuid() }) })
-        .parse(await response.json()).data;
-      f.release.resolve();
-      await paused(f, pause_id);
+      const pause_id = await drainToPause(f);
       const continued = await f.post('continue', { pause_id }, randomUUID());
       expect(continued.status).toBe(200);
       await continued.text();
@@ -413,58 +409,33 @@ maybe('user pause and continue over HTTP', () => {
     }
   }, 45000);
 
-  it('cancellation of a paused run invalidates its pause and prevents a successor', async () => {
-    const f = await fixture();
-    try {
-      const response = await f.post('pause', { reason: 'user', purpose: 'none' }, randomUUID());
-      expect(response.status).toBe(200);
-      const { pause_id } = ((await response.json()) as { data: { pause_id: string } }).data;
-      f.release.resolve();
-      await paused(f, pause_id);
-      const before = await f.invocations();
-      const cancelled = await f.post(
-        'cancel',
-        { idempotency_key: randomUUID(), reason: 'user_cancelled' },
-        randomUUID(),
-      );
-      expect(cancelled.status).toBe(200);
-      expect(((await cancelled.json()) as { data: { status: string } }).data.status).toBe(
-        'cancelled',
-      );
-      expect((await f.post('continue', { pause_id }, randomUUID())).status).toBe(409);
-      expect(await f.attempts()).toBe(1);
-      expect(await f.invocations()).toEqual(before);
-      expect(f.calls()).toBe(2);
-    } finally {
-      await f.close();
-    }
-  }, 45000);
-
-  it('cancellation wins while a pause is waiting for an in-flight model', async () => {
-    const f = await fixture();
-    try {
-      const requested = await f.post('pause', { reason: 'user', purpose: 'none' }, randomUUID());
-      expect(requested.status).toBe(200);
-      const { pause_id } = ((await requested.json()) as { data: { pause_id: string } }).data;
-      const before = await f.invocations();
-      const cancelled = await f.post(
-        'cancel',
-        { idempotency_key: randomUUID(), reason: 'user_cancelled' },
-        randomUUID(),
-      );
-      expect(cancelled.status).toBe(200);
-      expect(((await cancelled.json()) as { data: { status: string } }).data.status).toBe(
-        'cancelled',
-      );
-      f.release.resolve();
-      expect((await f.post('continue', { pause_id }, randomUUID())).status).toBe(409);
-      expect(await f.attempts()).toBe(1);
-      expect(await f.invocations()).toEqual(before);
-      expect(f.calls()).toBe(2);
-    } finally {
-      await f.close();
-    }
-  }, 45000);
+  it.each(['paused', 'draining'])(
+    'cancellation prevents a successor while %s',
+    async (phase) => {
+      const f = await fixture();
+      try {
+        const pause_id = phase === 'paused' ? await drainToPause(f) : await requestPause(f);
+        const before = await f.invocations();
+        const cancelled = await f.post(
+          'cancel',
+          { idempotency_key: randomUUID(), reason: 'user_cancelled' },
+          randomUUID(),
+        );
+        expect(cancelled.status).toBe(200);
+        expect(((await cancelled.json()) as { data: { status: string } }).data.status).toBe(
+          'cancelled',
+        );
+        if (phase === 'draining') f.release.resolve();
+        expect((await f.post('continue', { pause_id }, randomUUID())).status).toBe(409);
+        expect(await f.attempts()).toBe(1);
+        expect(await f.invocations()).toEqual(before);
+        expect(f.calls()).toBe(2);
+      } finally {
+        await f.close();
+      }
+    },
+    45000,
+  );
 });
 
 // These cases drive the authority session directly to exercise persisted legacy
@@ -960,13 +931,18 @@ maybe('user pause and continue over HTTP', () => {
         }),
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
 
-      const v3Snapshot = {
-        version: 3,
+      const original = {
+        version: 1,
         message_refs: [f.context.userMessageId],
         tool_refs: [],
         next_call_no: 1,
         usage: { iterations: 0, tokens: 0 },
         waiting: null,
+      };
+      const v2 = { ...original, version: 2 };
+      const v3 = {
+        ...original,
+        version: 3,
         native_state: {
           protected_messages: [],
           units: [],
@@ -975,33 +951,20 @@ maybe('user pause and continue over HTTP', () => {
           pending_model: null,
         },
       };
-
-      // Reject retired v1/v2/v3 snapshots on writeSnapshot without inserting checkpoints.
-      await expect(
-        session.operations.writeSnapshot({
-          version: 1,
-          message_refs: [f.context.userMessageId],
-          tool_refs: [],
-          next_call_no: 1,
-          usage: { iterations: 0, tokens: 0 },
-          waiting: null,
-        } as unknown as Parameters<typeof session.operations.writeSnapshot>[0]),
-      ).rejects.toBeInstanceOf(z.ZodError);
-      await expect(
-        session.operations.writeSnapshot({
-          version: 2,
-          message_refs: [f.context.userMessageId],
-          tool_refs: [],
-          next_call_no: 1,
-          usage: { iterations: 0, tokens: 0 },
+      for (const snapshot of [
+        original,
+        {
+          ...v2,
           waiting: { invocation_id: randomUUID(), approval_id: randomUUID(), kind: 'document' },
-        } as unknown as Parameters<typeof session.operations.writeSnapshot>[0]),
-      ).rejects.toBeInstanceOf(z.ZodError);
-      await expect(
-        session.operations.writeSnapshot(
-          v3Snapshot as unknown as Parameters<typeof session.operations.writeSnapshot>[0],
-        ),
-      ).rejects.toBeInstanceOf(z.ZodError);
+        },
+        v3,
+      ]) {
+        await expect(
+          session.operations.writeSnapshot(
+            snapshot as unknown as Parameters<typeof session.operations.writeSnapshot>[0],
+          ),
+        ).rejects.toBeInstanceOf(z.ZodError);
+      }
       expect(
         (
           await database.pool.query(
@@ -1014,29 +977,15 @@ maybe('user pause and continue over HTTP', () => {
       const requested = await f.post('pause', { reason: 'user', purpose: 'none' });
       expect(requested.status).toBe(200);
       const { pause_id } = ((await requested.json()) as { data: { pause_id: string } }).data;
-
-      // Reject retired v2/v3 snapshots on pausePoint via decodePauseSnapshot schema validation.
-      await expect(
-        session.operations.pausePoint({
-          context: {
-            version: 2,
-            message_refs: [f.context.userMessageId],
-            tool_refs: [],
-            next_call_no: 1,
-            usage: { iterations: 0, tokens: 0 },
-            waiting: null,
-          } as unknown as Parameters<typeof session.operations.pausePoint>[0]['context'],
-        }),
-      ).rejects.toBeInstanceOf(z.ZodError);
-
-      await expect(
-        session.operations.pausePoint({
-          context: v3Snapshot as unknown as Parameters<
-            typeof session.operations.pausePoint
-          >[0]['context'],
-        }),
-      ).rejects.toBeInstanceOf(z.ZodError);
-
+      for (const snapshot of [v2, v3]) {
+        await expect(
+          session.operations.pausePoint({
+            context: snapshot as unknown as Parameters<
+              typeof session.operations.pausePoint
+            >[0]['context'],
+          }),
+        ).rejects.toBeInstanceOf(z.ZodError);
+      }
       expect(
         (await database.pool.query('SELECT state FROM harness_pauses WHERE id=$1', [pause_id]))
           .rows[0]?.state,
