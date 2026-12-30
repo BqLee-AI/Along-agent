@@ -135,10 +135,19 @@ test('consumes the workspace package from ${consumer.name}', () => {
 `,
     );
   }
-  put(
-    'apps/test/integration/excluded.test.ts',
-    "throw new Error('The integration suite is not part of unit execution');",
-  );
+  for (const directory of [
+    'api/test/integration',
+    'api/test/contracts',
+    'web/browser-test',
+    'web/e2e',
+    'browser-runner/test',
+    'code-runner/test',
+  ]) {
+    put(
+      `apps/${directory}/excluded.test.ts`,
+      `throw new Error('${directory} entered unit discovery');`,
+    );
+  }
   return target;
 }
 

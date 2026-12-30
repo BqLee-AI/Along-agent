@@ -2,18 +2,9 @@
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { unitArgs as unit } from '../test-unit.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const unit = [
-  'test',
-  '--parallel=4',
-  '--path-ignore-patterns',
-  '**/test/{integration,contracts}/**',
-  '--path-ignore-patterns',
-  '**/browser-test/**',
-  '--path-ignore-patterns',
-  '**/e2e/**',
-];
 const workspace = (name, script) => ['run', '--bun', '--filter', `@along/${name}`, script];
 const lint = (path) => ['x', '--no-install', 'oxlint', path];
 // Keep outgoing boundary edges visible, but never traverse another lane's consumers.

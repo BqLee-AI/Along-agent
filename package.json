@@ -27,7 +27,7 @@
     "test:e2e": "bun run --bun --filter @along/web test:e2e",
     "test:contracts": "bash scripts/ci/runtime.sh contracts",
     "test:integration": "bun test --parallel=4 --timeout 30000 ./apps/api/test/integration",
-    "test:scheduler": "bun test --parallel=4 --timeout 30000 ./apps/api/test/integration/scheduler-fault.test.ts ./apps/api/test/integration/scheduler-schedule.test.ts ./apps/api/test/integration/tasks-cancel.test.ts ./apps/api/test/integration/scheduler-recovery.test.ts ./apps/api/test/integration/recurring-fence.test.ts",
+    "test:scheduler": "bun scripts/test-scheduler.mjs",
     "depcruise": "node node_modules/dependency-cruiser/bin/dependency-cruiser.mjs --config .dependency-cruiser.cjs apps packages",
     "verify": "bun scripts/verify.mjs",
     "format": "oxfmt --write .",

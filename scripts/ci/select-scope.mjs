@@ -183,7 +183,12 @@ export function classifyChanges(changes, runtimeTests = []) {
       webE2e = true;
     } else if (/^infra\/(?:docker|compose)\//.test(path) || path === '.dockerignore')
       runtime = true;
-    else if (path.startsWith('scripts/test/fixtures/') || path === 'scripts/check-migrations.mjs') {
+    else if (
+      path.startsWith('scripts/test/fixtures/') ||
+      path === 'scripts/check-migrations.mjs' ||
+      path === 'ci/scheduler-tests.txt' ||
+      path === 'scripts/test-scheduler.mjs'
+    ) {
       checks.add('tooling');
       database('full');
     } else if (path.startsWith('scripts/db/')) database('full');
@@ -197,14 +202,13 @@ export function classifyChanges(changes, runtimeTests = []) {
         'scripts/scan-copy-claims.mjs',
         'scripts/check-docs-links.mjs',
         'scripts/verify.mjs',
-        'scripts/test-unit.mjs',
       ].includes(path)
     ) {
       checks.add('tooling');
     } else if (path === 'ci/runtime-tests.txt') {
       checks.add('tooling');
       backend(true);
-    } else if (/^\.ox/.test(path)) {
+    } else if (path === 'scripts/test-unit.mjs' || /^\.ox/.test(path)) {
       for (const lane of lanes) checks.add(lane);
     } else if (path === '.dependency-cruiser.cjs') {
       for (const lane of ['web', 'api', 'packages', 'tooling']) checks.add(lane);

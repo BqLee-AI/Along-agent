@@ -1,0 +1,5 @@
+./apps/api/test/integration/scheduler-fault.test.ts
+./apps/api/test/integration/scheduler-schedule.test.ts
+./apps/api/test/integration/tasks-cancel.test.ts
+./apps/api/test/integration/scheduler-recovery.test.ts
+./apps/api/test/integration/recurring-fence.test.ts

@@ -148,16 +148,13 @@ else
   done
   sh scripts/db/d3-concurrent.test.sh
   mapfile -t runtime_tests < ci/runtime-tests.txt
-  runtime_names=(
-    scheduler-fault.test.ts
-    scheduler-schedule.test.ts
-    tasks-cancel.test.ts
-    scheduler-recovery.test.ts
-    recurring-fence.test.ts
-    tool-invocations-workspace.test.ts
-  )
-  for test in "${runtime_tests[@]}" "${storage_tests[@]}"; do runtime_names+=("${test##*/}"); done
-  ignore="$(IFS=,; echo "${runtime_names[*]}")"
+  mapfile -t scheduler_tests < ci/scheduler-tests.txt
+  separate=(tool-invocations-workspace.test.ts)
+  for file in "${runtime_tests[@]}" "${scheduler_tests[@]}" "${storage_tests[@]}"; do
+    name="${file##*/}"
+    separate+=("${name%$'\r'}")
+  done
+  ignore="$(IFS=,; echo "${separate[*]}")"
   bun --no-env-file test --parallel=4 --timeout 30000 \
     --path-ignore-patterns "**/test/integration/{$ignore}" ./apps/api/test/integration
 fi
