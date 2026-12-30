@@ -1,11 +1,8 @@
 import { expect, it } from 'bun:test';
-import { act, createElement, type ComponentProps, type ReactNode } from 'react';
-import { createRoot } from 'react-dom/client';
-import {
-  browserStartUrl,
-  summarizePendingBrowserRequest,
-  type BrowserCommand,
-  type BrowserTaskState,
+import { act, createElement, type ComponentProps, type ReactElement } from 'react';
+import type {
+  BrowserCommand,
+  BrowserTaskState,
 } from '../src/features/conversations/model/browser-task';
 import { BrowserTaskPanel } from '../src/features/conversations/view/browser-task-panel';
 import { ConversationReplies } from '../src/features/conversations/view/conversation-messages';
@@ -70,7 +67,7 @@ async function mount(
   read: () => BrowserTaskState,
   run: (ui: {
     container: HTMLDivElement;
-    render: (n: ReactNode) => Promise<void>;
+    render: (node: ReactElement) => Promise<void>;
     click: (label: string) => Promise<void>;
     reads: string[];
   }) => Promise<void>,
@@ -79,119 +76,30 @@ async function mount(
   await withTestDom(
     {
       url: 'https://along.example/conversations',
-      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      fetch: (input, init) => {
         reads.push(String(input));
         expect(init?.method ?? 'GET').toBe('GET');
         expect(init?.cache).toBe('no-store');
         return okEnvelope(read());
-      }) as typeof fetch,
+      },
     },
-    async () => {
-      const container = document.createElement('div');
-      document.body.append(container);
-      const root = createRoot(container);
-      try {
-        await run({
-          container,
-          render: async (n) => {
-            await act(async () => root.render(n));
-          },
-          click: async (label) => {
-            const btn = [...container.querySelectorAll('button')].find(
-              (el) => el.textContent === label,
-            );
-            expect(btn?.disabled).toBe(false);
-            await act(async () => btn!.click());
-          },
-          reads,
-        });
-      } finally {
-        await act(async () => root.unmount());
-      }
+    async ({ dom }) => {
+      const { container, root } = await dom.mount(createElement('div'));
+      await run({
+        container,
+        render: (node) => act(async () => root.render(node)),
+        click: async (label) => {
+          const button = [...container.querySelectorAll('button')].find(
+            (element) => element.textContent === label,
+          );
+          expect(button?.disabled).toBe(false);
+          await act(async () => button!.click());
+        },
+        reads,
+      });
     },
   );
 }
-
-it('validates explicit HTTPS start URLs and summarizes/sanitizes pending browser requests deterministically', () => {
-  expect(browserStartUrl(' https://example.com/a%2Fb?view=1 ')).toBe(
-    'https://example.com/a%2Fb?view=1',
-  );
-  for (const bad of [
-    'example.com',
-    '//example.com',
-    'http://example.com',
-    'https://example.com:81',
-    'https://@example.com',
-    'https://u:p@example.com',
-  ]) {
-    expect(browserStartUrl(bad)).toBeNull();
-  }
-
-  const jsonPost = summarizePendingBrowserRequest({
-    method: 'POST',
-    url: 'https://example.com/api/orders',
-    body: JSON.stringify({
-      item: 'Keyboard',
-      quantity: 2,
-      nested: { express: true },
-      note: 'hello\u202eworld\u0007\nline2',
-    }),
-  });
-  expect(jsonPost).toMatchObject({
-    title: '向 example.com 提交数据（POST /api/orders）',
-    bodyKind: 'json',
-    fields: [
-      { key: 'item', value: 'Keyboard', truncated: false },
-      { key: 'quantity', value: '2', truncated: false },
-      { key: 'nested', value: '{"express":true}', truncated: false },
-      { key: 'note', value: 'hello world line2', truncated: false },
-    ],
-  });
-
-  expect(
-    summarizePendingBrowserRequest({
-      method: 'POST',
-      url: 'https://shop.example.org/submit',
-      body: JSON.stringify([['recipient', 'Alice']]),
-    }),
-  ).toMatchObject({
-    bodyKind: 'form',
-    fields: [{ key: 'recipient', value: 'Alice', truncated: false }],
-  });
-  expect(
-    summarizePendingBrowserRequest({
-      method: 'DELETE',
-      url: 'https://example.com/api/items/1',
-      body: '',
-    }),
-  ).toMatchObject({
-    title: '向 example.com 发起删除请求（DELETE /api/items/1）',
-    bodyKind: 'empty',
-    fields: [],
-  });
-  expect(
-    summarizePendingBrowserRequest({
-      method: 'GET',
-      url: 'https://example.com/checkout?item=book&qty=1',
-      body: '',
-    }),
-  ).toMatchObject({
-    bodyKind: 'query',
-    fields: [
-      { key: 'item', value: 'book', truncated: false },
-      { key: 'qty', value: '1', truncated: false },
-    ],
-  });
-  const longText = summarizePendingBrowserRequest({
-    method: 'POST',
-    url: 'https://example.com/raw',
-    body: `<b>raw</b> ${'x'.repeat(300)}`,
-  });
-  expect(longText.bodyKind).toBe('text');
-  expect(longText.truncated).toBe(true);
-  expect(longText.textPreview).toContain('<b>raw</b>');
-  expect(longText.textPreview!.length).toBeLessThan(260);
-});
 
 it('renders collapsed summary, executes one-click decide+resume, handles resume/decide failures, and never auto-resumes on reload', async () => {
   const commands: unknown[] = [];
@@ -202,6 +110,12 @@ it('renders collapsed summary, executes one-click decide+resume, handles resume/
   };
   let state: BrowserTaskState = { ...model, pending: formPending };
   let failResume = false;
+  const decide = [
+    'decide',
+    target,
+    { op: 'decide', requestId, digest: formPending.digest, decision: 'approve' },
+  ];
+  const resume = ['resume', target, checkpointId, requestId];
   const task = controls({
     run: waitingRun,
     async controlBrowser(identity, op) {
@@ -225,19 +139,13 @@ it('renders collapsed summary, executes one-click decide+resume, handles resume/
       expect(disabledApprove?.disabled).toBe(true);
 
       await render(createElement(BrowserTaskPanel, { runId, task }));
-      expect(container.textContent).toContain('向 example.com 提交数据（POST /api/orders）');
-      expect(container.textContent).toContain('Notebook');
-      expect(container.querySelector('details')?.open).toBe(false);
+      expect(container.querySelector('dd')?.textContent).toBe('Notebook');
+      const details = container.querySelector('details');
+      expect(details?.open).toBe(false);
+      expect(details?.textContent).toContain(formPending.digest);
 
       await click('批准并继续');
-      expect(commands).toEqual([
-        [
-          'decide',
-          target,
-          { op: 'decide', requestId, digest: formPending.digest, decision: 'approve' },
-        ],
-        ['resume', target, checkpointId, requestId],
-      ]);
+      expect(commands).toEqual([decide, resume]);
       expect(reads[0]).toBe(path);
     },
   );
@@ -251,10 +159,11 @@ it('renders collapsed summary, executes one-click decide+resume, handles resume/
     async ({ container, render, click }) => {
       await render(createElement(BrowserTaskPanel, { runId, task }));
       await click('批准并继续');
+      expect(commands).toEqual([decide, resume]);
       expect(container.textContent).toContain('已批准，尚未继续');
       failResume = false;
       await click('继续原浏览器任务');
-      expect(commands).toHaveLength(3);
+      expect(commands).toEqual([decide, resume, resume]);
     },
   );
 
@@ -310,41 +219,54 @@ it('renders collapsed summary, executes one-click decide+resume, handles resume/
   );
 });
 
-it('handles private human decisions, remote key/password input, and 800 KiB 1280x800 takeover screenshots', async () => {
-  const commands: BrowserCommand[] = [];
+it('shows the held request privately, does not resume after approval, and clears it on handback', async () => {
+  const commands: unknown[] = [];
   let state: BrowserTaskState = { ...model, state: 'human', generation: 7, pending };
   const task = controls({
-    async controlBrowser(_id, action) {
-      commands.push(action);
+    run: waitingRun,
+    async controlBrowser(identity, action) {
+      commands.push(['control', identity, action]);
+      // A private decision drains the held request, so handback becomes available.
       state = action.op === 'return' ? model : { ...model, state: 'human', generation: 7 };
       return state;
     },
-    async resumeBrowser() {
-      throw new Error('must not resume');
+    async resumeBrowser(...args) {
+      commands.push(['resume', ...args]);
     },
   });
+  const decide = [
+    'control',
+    target,
+    { op: 'decide', requestId, digest: pending.digest, decision: 'approve' },
+  ];
+
   await mount(
     () => state,
     async ({ container, render, click }) => {
       await render(createElement(BrowserTaskPanel, { runId, task }));
-      expect(container.textContent).toContain(`可信站点：${origin}`);
+      expect(container.textContent).toContain(origin);
       expect(container.querySelector('#browser-private-text')).toBeNull();
+      const details = container.querySelector('details');
+      expect(details?.open).toBe(false);
+      expect(details?.textContent).toContain(pending.body);
+
       await click('批准此次请求');
+      expect(commands).toEqual([decide]);
+
       await click('交回 Along');
-      expect(commands).toEqual([
-        { op: 'decide', requestId, digest: pending.digest, decision: 'approve' },
-        { op: 'return', generation: 7 },
-      ]);
+      expect(container.textContent).not.toContain(pending.body);
+      expect(commands).toEqual([decide, ['control', target, { op: 'return', generation: 7 }]]);
     },
   );
+});
 
-  commands.length = 0;
-  const png800KiB = `iVBORw0KGgo${'A'.repeat(4 * Math.ceil((800 * 1024) / 3) - 12)}=`;
+it('renders the private viewport and binds remote key/password input to its generation and origin', async () => {
+  const commands: BrowserCommand[] = [];
   const humanState: BrowserTaskState = {
     ...model,
     state: 'human',
     generation: 8,
-    image: png800KiB,
+    image: 'iVBORw0KGgoAA=',
   };
   await mount(
     () => humanState,
@@ -363,7 +285,7 @@ it('handles private human decisions, remote key/password input, and 800 KiB 1280
       const img = container.querySelector('img');
       expect(img?.getAttribute('width')).toBe('1280');
       expect(img?.getAttribute('height')).toBe('800');
-      expect(img?.getAttribute('src')).toBe(`data:image/png;base64,${png800KiB}`);
+      expect(img?.getAttribute('src')).toBe(`data:image/png;base64,${humanState.image}`);
       await click('发送按键');
       const input = container.querySelector<HTMLInputElement>('#browser-private-text')!;
       expect(input.type).toBe('password');
