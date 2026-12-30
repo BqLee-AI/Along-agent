@@ -224,7 +224,7 @@ describe('affected CI selection', () => {
       ['scripts/db/apply.sh', plan([], 'full')],
       ['scripts/db/d3-d5.test.sql', plan([], 'full')],
       ['scripts/test/other.test.ts', plan(['tooling'])],
-      ['scripts/ci/verify-junit.mjs', plan(['tooling'], 'none', 'contracts', [], true)],
+      ['scripts/ci/verify-junit.mjs', plan(['tooling'], 'api', 'contracts', [], true)],
       ['scripts/ci/verify-d8-report.mjs', plan(['tooling'], 'none', 'contracts')],
       ['scripts/ci/web-e2e.sh', plan(['tooling'], 'none', false, [], true)],
       ['scripts/ci/web-e2e-host.ts', plan(['tooling'], 'none', false, [], true)],
@@ -534,6 +534,7 @@ describe('prior successful gate reuse', () => {
     ['scripts/test/fixtures/0024_tasks_elapsed_basis.sql', plan([], 'full')],
     ['apps/api/src/features/workspaces/registry/service.ts', plan(['tooling'])],
     ['apps/api/src/http/errors.ts', plan(['tooling'])],
+    ['scripts/ci/verify-junit.mjs', plan(['tooling'], 'api', 'contracts')],
     ['scripts/ci/select-scope.mjs', all],
   ] as const)('invalidates %s for its consumers', async (path, requested) => {
     await fixture(async (repo, base) => {

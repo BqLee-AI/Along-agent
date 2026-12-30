@@ -156,7 +156,11 @@ export function classifyChanges(changes, runtimeTests = []) {
     ) {
       checks.add('tooling');
       runtime ||= 'contracts';
-      if (path === 'scripts/ci/verify-junit.mjs') webE2e = true;
+      if (path === 'scripts/ci/verify-junit.mjs') {
+        // The storage subset uses the same parser. Hash it for database reuse, too.
+        database('api');
+        webE2e = true;
+      }
     } else if (
       path === 'scripts/ci/web-e2e.sh' ||
       path === 'scripts/ci/web-e2e-host.ts' ||
