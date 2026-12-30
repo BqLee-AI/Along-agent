@@ -31,51 +31,23 @@ export async function initializeRun(
   options: {
     attemptId: string;
     leaseToken?: string;
-    selected?: ResolvedSelection;
-    modelContextPolicy?: ContextPolicy;
-    freezeChatHistory?: boolean;
-    freezeImHistory?: {
-      channelKind: string;
-      bindingId: string;
-      authEnabledAt: string;
-    };
-    executionInputText?: string;
+    selected: ResolvedSelection;
+    modelContextPolicy: ContextPolicy;
+    freezeHistory?: 'chat' | { channelKind: string; bindingId: string; authEnabledAt: string };
   },
 ) {
   const { ownerId, runId, conversationId, inputMessageId } = run;
-  const {
-    attemptId,
-    leaseToken,
-    selected,
-    modelContextPolicy,
-    freezeChatHistory,
-    freezeImHistory,
-  } = options;
+  const { attemptId, leaseToken, selected, modelContextPolicy, freezeHistory } = options;
   await insertRun(client, { ...run, agentRevision: AGENT_REVISION });
-  const r3Context = freezeImHistory
-    ? await freezeImR3Context(client, {
-        ownerId,
-        runId,
-        conversationId,
-        userMessageId: inputMessageId,
-        channelKind: freezeImHistory.channelKind,
-        bindingId: freezeImHistory.bindingId,
-        authEnabledAt: freezeImHistory.authEnabledAt,
-        executionInputText: options.executionInputText,
-      })
-    : freezeChatHistory
-      ? await freezeR3Context(client, {
-          ownerId,
-          runId,
-          conversationId,
-          userMessageId: inputMessageId,
-          executionInputText: options.executionInputText,
-        })
-      : undefined;
-  if (selected) await bindRunSelection(client, ownerId, runId, selected);
-  const contextPolicy = modelContextPolicy
-    ? await ensureRunContextPolicy(client, ownerId, runId, modelContextPolicy)
-    : undefined;
+  const binding = { ownerId, runId, conversationId, userMessageId: inputMessageId };
+  const r3Context =
+    freezeHistory === 'chat'
+      ? await freezeR3Context(client, binding)
+      : freezeHistory
+        ? await freezeImR3Context(client, { ...binding, ...freezeHistory })
+        : undefined;
+  await bindRunSelection(client, ownerId, runId, selected);
+  const contextPolicy = await ensureRunContextPolicy(client, ownerId, runId, modelContextPolicy);
   await insertAttempt(client, { attemptId, ownerId, runId, attemptNo: 1, leaseToken });
   return { r3Context, contextPolicy };
 }

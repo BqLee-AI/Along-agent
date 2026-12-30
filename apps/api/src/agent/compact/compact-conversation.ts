@@ -3,6 +3,7 @@ import type { ConversationDeps } from '../execution/contracts.js';
 import { withOwnerTransaction } from '../../db/transaction.js';
 import {
   readConversationCompactState,
+  readLatestSummary,
   requirePool,
   saveConversationSummary,
 } from '../../features/conversations/public.js';
@@ -177,8 +178,8 @@ export async function compactConversation(
     );
     if (active.rowCount) throw stateConflict('conversation has an active Run');
 
-    const latest = await readConversationCompactState(client, ownerId, conversationId);
-    if ((latest.summary?.id ?? null) !== (prepared.summary?.id ?? null)) {
+    const latest = await readLatestSummary(client, ownerId, conversationId);
+    if ((latest?.id ?? null) !== (prepared.summary?.id ?? null)) {
       throw stateConflict('conversation summary was concurrently updated');
     }
 

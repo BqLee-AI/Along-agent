@@ -10,7 +10,13 @@ import {
   type LockedRun,
 } from '../../features/conversations/public.js';
 import { getDocumentApproval } from '../../features/approvals/public.js';
-import { lockViewerAccess, type ViewerAuthKind } from '../../features/identity/public.js';
+import {
+  lockViewerAccess,
+  type Actor,
+  type ViewerAuthKind,
+} from '../../features/identity/public.js';
+import type { ConversationDeps } from '../execution/contracts.js';
+import { withLatest } from '../runtime/context.js';
 import {
   assertCurrentWorkspaceGrant,
   WorkspaceDeniedError,
@@ -24,6 +30,30 @@ import { getRunSelections, isRunSelectionUsable } from '../../features/model-pro
 import { readRunApprovalDecision } from '../execution/load-approval-decision.js';
 import { supportsFrozenTools } from '../runtime/frozen-tool-eligibility.js';
 import { readSnapshot } from '../runtime/restore-snapshot.js';
+
+async function authorizeReportViewer(
+  client: PoolClient,
+  run: LockedRun['run'],
+  sessionId: string | null,
+  authKind?: ViewerAuthKind,
+) {
+  if (!run.frozen_context?.browserDownload) return false;
+  if (!(await lockViewerAccess(client, run.owner_id, sessionId, authKind))) throw unauthorized();
+  return true;
+}
+
+// Preserve the latest-attempt fence, but leave receipts and resume eligibility to the detail view.
+export function streamRunning(
+  deps: ConversationDeps,
+  actor: Actor,
+  conversationId: string,
+  runId: string,
+) {
+  return withLatest(deps, actor.ownerId, conversationId, runId, async (client, { run }) => {
+    await authorizeReportViewer(client, run, actor.sessionId, actor.authKind);
+    return run.status === 'running';
+  });
+}
 
 export async function viewOf(
   client: PoolClient,
@@ -164,8 +194,7 @@ export async function viewOf(
         )
       : undefined;
   let browserReport;
-  if (run.frozen_context?.browserDownload) {
-    if (!(await lockViewerAccess(client, run.owner_id, sessionId, authKind))) throw unauthorized();
+  if (await authorizeReportViewer(client, run, sessionId, authKind)) {
     browserReport = await readBrowserReportMetadata(
       client,
       run.owner_id,

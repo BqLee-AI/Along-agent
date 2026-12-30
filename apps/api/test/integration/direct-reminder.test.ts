@@ -20,7 +20,7 @@ import {
   interruptedGoalResult,
   validateGoalResult,
 } from '../../src/agent/execution/result/goal-result.js';
-import { acceptTargetContinuation } from '../../src/agent/run/continuation/target.js';
+import { createTargetContinuationResolver } from '../../src/agent/run/continuation/target.js';
 import { createTaskWithinTransaction } from '../../src/features/tasks/create.js';
 import {
   applyRecurringReminder,
@@ -853,13 +853,12 @@ describe('direct reminder accepted facts', () => {
     );
     const nextClient = await db.pool.connect();
     try {
-      const continuation = await acceptTargetContinuation(nextClient, {
+      const continuation = await createTargetContinuationResolver(nextClient, {
         ownerId: ctx.ownerId,
         conversationId: ctx.conversationId,
         sourceRunId: ctx.runId,
         inputMessageId: nextMessageId,
-        timeContext: ctx.timeContext,
-      });
+      })({ timeContext: ctx.timeContext });
       expect(continuation?.continuation.receipts.map((item) => item.invocation_id)).toContain(
         cancel.binding.invocationId,
       );

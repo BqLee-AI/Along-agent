@@ -1,11 +1,11 @@
 import type { PoolClient } from 'pg';
-import type { RunRow } from '../run/repository.js';
+import { RUN_COLUMNS, type RunRow } from '../run/repository.js';
 
 /** Release inspection reads frozen facts; it never authorizes a resume. */
 export async function listReleaseWaitingRuns(client: PoolClient): Promise<RunRow[]> {
   return (
     await client.query<RunRow>(
-      "SELECT * FROM agent_runs WHERE execution='harness' AND status='suspended_approval' ORDER BY id",
+      `SELECT ${RUN_COLUMNS} FROM agent_runs r WHERE execution='harness' AND status='suspended_approval' ORDER BY id`,
     )
   ).rows;
 }

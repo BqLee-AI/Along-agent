@@ -23,7 +23,6 @@ import {
   isActiveExecutionProfile,
   ResumeRunBodySchema,
   insertAttempt,
-  readRunEventCursor,
   listReleaseWaitingRuns,
   type RunRow,
   requirePool,
@@ -33,16 +32,9 @@ import { activeExecutions } from '../execution/driver/ownership.js';
 import { commitTerminal } from '../execution/result/commit.js';
 import { readSnapshot } from '../runtime/restore-snapshot.js';
 import { readRunApprovalDecision } from '../execution/load-approval-decision.js';
-import { resumeRun } from './resume-run.js';
+import { prepareResume, resumeBudgetExhausted, resumeRun } from './resume-run.js';
 import { viewOf } from './run-view.js';
-import {
-  buildHarnessStart,
-  contextOf,
-  readSnapshotObservations,
-  restoreSnapshotContext,
-  unavailable,
-  withLatest,
-} from '../runtime/context.js';
+import { unavailable, withLatest } from '../runtime/context.js';
 import { sessionAborts } from '../runtime/session.js';
 
 async function validateDocumentApprovalGrant(client: PoolClient, run: RunRow, approvalId: string) {
@@ -137,10 +129,7 @@ export async function inspectReleaseWaiting(
               run,
               run.waiting_checkpoint_id,
             );
-            if (
-              snapshot.usage.iterations >= run.budget_max_iterations ||
-              (snapshot.usage.tokens !== null && snapshot.usage.tokens >= run.budget_max_tokens)
-            )
+            if (resumeBudgetExhausted(run, snapshot))
               throw stateConflict('waiting point budget exhausted');
             if (
               run.frozen_context?.authorization_revision === 'delegation/1' &&
@@ -150,23 +139,13 @@ export async function inspectReleaseWaiting(
               await validateDocumentApprovalGrant(client, run, decision.approval_id);
             }
             await assertUnusedWaitingPoint(client, run.waiting_checkpoint_id);
-            const context = await contextOf(
-              client,
-              deps,
-              run,
-              randomUUID(),
-              randomUUID(),
-              run.waiting_checkpoint_id,
-              {
+            await prepareResume(client, deps, run, randomUUID(), randomUUID(), snapshot, decision, {
+              checkpointId: run.waiting_checkpoint_id,
+              candidatePolicy: {
                 tableExists: table.rows[0]!.present,
                 modelBindingsExist: table.rows[0]!.modelBindingsExist,
               },
-            );
-            await restoreSnapshotContext(client, context, snapshot);
-            const observations = await readSnapshotObservations(client, context, snapshot, {
-              inspectOnly: true,
             });
-            buildHarnessStart(context, snapshot, observations, decision);
             results.push({ runId: run.id, status: 'compatible' });
           } catch (error) {
             if (!(error instanceof ApplicationError) && !(error instanceof ZodError)) throw error;
@@ -320,10 +299,6 @@ export async function cancelConversationRun(
            VALUES($1,'harness_cancel',$2,jsonb_build_object('run_id',$3::text,'reason',$4::text))`,
           [ownerId, input.idempotency_key, runId, reason],
         );
-      await client.query(
-        `UPDATE harness_pauses SET state='invalidated' WHERE run_id=$1 AND owner_id=$2 AND state IN ('pending','paused')`,
-        [runId, ownerId],
-      );
       if (
         locked.run.status === 'running' ||
         locked.run.status === 'suspended_approval' ||
@@ -366,6 +341,11 @@ export async function cancelConversationRun(
         locked.run.waiting_invocation_id = null;
         locked.run.waiting_approval_id = null;
         locked.attempt.status = 'failed';
+      } else {
+        await client.query(
+          `UPDATE harness_pauses SET state='invalidated' WHERE run_id=$1 AND owner_id=$2 AND state IN ('pending','paused')`,
+          [runId, ownerId],
+        );
       }
       return viewOf(client, locked, !!deps.modelTransport, sessionId);
     },
@@ -444,18 +424,19 @@ export async function resumeConversationRun(
         await validateDocumentApprovalGrant(client, run, decision.approval_id);
       }
       if (!deps.harness) throw unavailable();
-      if (
-        snapshot.usage.iterations >= run.budget_max_iterations ||
-        (snapshot.usage.tokens !== null && snapshot.usage.tokens >= run.budget_max_tokens)
-      )
+      if (resumeBudgetExhausted(run, snapshot))
         throw new ApplicationError(429, 'BUDGET_EXCEEDED', '原运行预算已用完，不能继续。');
       const attemptId = randomUUID();
-      const context = await contextOf(client, deps, run, attemptId, requestId, input.checkpoint_id);
-      if (ownership) context.ownership = ownership;
-      await restoreSnapshotContext(client, context, snapshot);
-      const afterSeq = ownership ? await readRunEventCursor(client, runId) : null;
-      const observations = await readSnapshotObservations(client, context, snapshot);
-      buildHarnessStart(context, snapshot, observations, decision);
+      const { context, afterSeq } = await prepareResume(
+        client,
+        deps,
+        run,
+        attemptId,
+        requestId,
+        snapshot,
+        decision,
+        { checkpointId: input.checkpoint_id, ...(ownership ? { ownership } : {}) },
+      );
       // The waiting Run does not occupy a slot until this successor commits.
       await requireOwnerRunCapacity(client, ownerId);
       await insertAttempt(client, {

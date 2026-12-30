@@ -1,17 +1,20 @@
 import type { PoolClient } from 'pg';
-import { HarnessR3SnapshotSchema, type HarnessR3Snapshot } from '../../platform/harness-contracts';
+import {
+  HarnessR3SnapshotSchema,
+  type HarnessApprovalDecision,
+  type HarnessR3Snapshot,
+} from '../../platform/harness-contracts';
 import { stateConflict } from '../../platform/errors.js';
 import {
   readLatestRunSnapshotPayload,
   isActiveExecutionProfile,
 } from '../../features/conversations/public.js';
-import { readRunInvocationStates } from '../tools/invocations/run-state.js';
 import {
-  readRunContextObservations,
-  readRunContextSource,
-} from '../tools/invocations/context-query.js';
+  readRunInvocationStates,
+  type RunInvocationState,
+} from '../tools/invocations/run-state.js';
 import type { RunContext } from '../execution/contracts.js';
-import { buildHarnessStart } from './context.js';
+import { buildHarnessStart, readSnapshotObservations } from './context.js';
 import { readRunApprovalDecision } from '../execution/load-approval-decision.js';
 import { canonicalJson } from '../../platform/canonical-json.js';
 import { validateR3SnapshotContext } from '../../features/conversations/public.js';
@@ -29,7 +32,7 @@ export function createSnapshotValidator(context: RunContext, state: SnapshotStat
   async function validateSnapshot(
     client: PoolClient,
     snapshot: HarnessR3Snapshot,
-    states?: Awaited<ReturnType<typeof readRunInvocationStates>>,
+    states?: RunInvocationState[],
   ) {
     if (
       snapshot.usage.iterations !== state.cumulative.iterations ||
@@ -57,30 +60,9 @@ export function createSnapshotValidator(context: RunContext, state: SnapshotStat
       )
     )
       throw stateConflict('snapshot must retain delivered Run invocations in slot order');
-    const observations = await readRunContextObservations(client, context, snapshot.tool_refs, {
-      project:
-        context.allowlist.includes('read_run_observation') ||
-        context.allowlist.includes('read_attachment_slice') ||
-        context.allowlist.includes('browser_use'),
+    const observations = await readSnapshotObservations(client, context, snapshot, {
+      retainedUnits: snapshot.native_state.units,
     });
-    if (snapshot.native_state.units.length !== snapshot.tool_refs.length)
-      throw stateConflict('snapshot must retain each accepted observation');
-    for (let i = 0; i < snapshot.native_state.units.length; i++) {
-      const unit = snapshot.native_state.units[i]!;
-      if (unit.observation.invocation_id !== snapshot.tool_refs[i])
-        throw stateConflict('snapshot observation order conflict');
-      const source = await readRunContextSource(
-        client,
-        context,
-        unit.observation.invocation_id,
-        unit.observation.view,
-      );
-      if (
-        canonicalJson(source, 'invalid snapshot observation') !==
-        canonicalJson(unit.observation, 'invalid snapshot observation')
-      )
-        throw stateConflict('snapshot observation differs from accepted result');
-    }
     if (
       snapshot.native_state.pending_model &&
       (state.modelToolCount !== state.delivered.size ||
@@ -116,35 +98,32 @@ export function createSnapshotValidator(context: RunContext, state: SnapshotStat
     for (const row of pending) {
       if (!row.approval_id) throw stateConflict('missing approval reference');
       if (
-        (await readRunApprovalDecision(client, context, row.invocation_id, row.approval_id))
+        (await readRunApprovalDecision(client, context, row.invocation_id, row.approval_id, row))
           .status === 'pending'
       )
         unresolved.push(row);
     }
+    let waitingDecision: HarnessApprovalDecision | null = null;
     if (snapshot.waiting) {
-      const row = pending.find(
-        (row) =>
-          row.invocation_id === snapshot.waiting!.invocation_id &&
-          row.approval_id === snapshot.waiting!.approval_id,
-      );
-      if (!row || !state.delivered.has(row.invocation_id))
+      const { invocation_id, approval_id } = snapshot.waiting;
+      const row = acceptedById.get(invocation_id);
+      if (
+        row?.outcome_kind !== 'approval_pending' ||
+        row.approval_id !== approval_id ||
+        !state.delivered.has(invocation_id)
+      )
         throw stateConflict('snapshot waiting reference conflict');
-      if (unresolved.some((pending) => pending.invocation_id !== row.invocation_id))
+      if (unresolved.some((pending) => pending.invocation_id !== invocation_id))
         throw stateConflict('snapshot omits unresolved approval');
+      waitingDecision = await readRunApprovalDecision(
+        client,
+        context,
+        invocation_id,
+        approval_id,
+        row,
+      );
     } else if (unresolved.length) throw stateConflict('snapshot omits unresolved approval');
-    buildHarnessStart(
-      context,
-      snapshot,
-      observations,
-      snapshot.waiting
-        ? await readRunApprovalDecision(
-            client,
-            context,
-            snapshot.waiting.invocation_id,
-            snapshot.waiting.approval_id,
-          )
-        : null,
-    );
+    buildHarnessStart(context, snapshot, observations, waitingDecision);
     return { states, observations };
   }
   return validateSnapshot;

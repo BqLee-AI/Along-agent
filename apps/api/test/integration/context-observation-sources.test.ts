@@ -19,6 +19,8 @@ import {
   readRunContextSource,
 } from '../../src/agent/tools/invocations/context-query.js';
 import { readRunDocumentEvidence } from '../../src/agent/tools/evidence/run-evidence.js';
+import { readObservationPage } from '../../src/agent/tools/observations/page.js';
+import type { HarnessR3Snapshot } from '../../src/platform/harness-contracts';
 import type {
   InvocationInput,
   ToolContext,
@@ -272,6 +274,109 @@ maybe('immutable accepted context sources', () => {
         view: 'full',
         result: { status: 'ok', result: { matches, failures } },
       });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
+  it('validates mixed retained views in bounded body batches without refetching projected-only bodies', async () => {
+    const f = await fresh();
+    const ids: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const content = `accepted-${i}`;
+      const outcome = await f.accept(
+        'workspace_read',
+        i === 0
+          ? { kind: 'operation_error', path: 'memo.txt', reason: 'not_found' }
+          : {
+              kind: 'read',
+              path: 'memo.txt',
+              version,
+              byte_length: Buffer.byteLength(content),
+              content,
+            },
+      );
+      ids.push(outcome.invocationId);
+    }
+    const units: HarnessR3Snapshot['native_state']['units'] = [];
+    const client = await database.pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const [i, id] of ids.entries()) {
+        units.push({
+          observation: await readRunContextSource(
+            client,
+            f.ctx,
+            id,
+            i === 7 ? 'projected' : 'full',
+          ),
+          entries: [],
+          projected: i === 7,
+          seen: true,
+        });
+      }
+      const originalQuery = client.query;
+      const query = originalQuery.bind(client);
+      let metadataReads = 0;
+      const bodyBatches: string[][] = [];
+      const abort = new AbortController();
+      let abortOnBody = false;
+      client.query = (async (sql: string, values?: unknown[]) => {
+        const result = await query(sql, values);
+        if (sql.startsWith('SELECT invocation_id,tool_id,state,result_version')) metadataReads++;
+        if (sql.startsWith('SELECT invocation_id,accepted_result,approval_id')) {
+          bodyBatches.push(values?.[0] as string[]);
+          if (abortOnBody) abort.abort();
+        }
+        return result;
+      }) as typeof client.query;
+      try {
+        const views = await readRunContextObservations(client, f.ctx, ids, {
+          project: true,
+          retainedUnits: units,
+        });
+        expect(views[0]).toEqual(units[0]!.observation);
+        expect(views.slice(1).map((view) => view.view)).toEqual(Array(7).fill('projected'));
+        expect(views[7]).toEqual(units[7]!.observation);
+        expect(metadataReads).toBe(2);
+        expect(bodyBatches).toEqual([ids.slice(0, 1), ids.slice(1, 5), ids.slice(5, 7)]);
+
+        const unit = units[1]!;
+        await expect(
+          readRunContextObservations(client, f.ctx, [ids[1]!], {
+            project: true,
+            retainedUnits: [
+              { ...unit, observation: { ...unit.observation, tool_id: 'workspace_list' } },
+            ],
+          }),
+        ).rejects.toThrow('snapshot observation differs from accepted result');
+
+        metadataReads = 0;
+        bodyBatches.length = 0;
+        const pageArgs = {
+          source_invocation_id: ids[1]!,
+          field: 'content' as const,
+          offset: 0,
+          limit: 10,
+        };
+        expect(await readObservationPage(client, f.ctx, pageArgs)).toMatchObject({
+          status: 'ok',
+          result: { kind: 'context_slice', content: 'accepted-1', has_more: false },
+        });
+        expect(metadataReads).toBe(2);
+        expect(bodyBatches).toEqual([[ids[1]]]);
+
+        abortOnBody = true;
+        await expect(
+          readRunContextObservations(client, { ...f.ctx, signal: abort.signal }, [ids[1]!], {
+            project: true,
+            retainedUnits: [units[1]!],
+          }),
+        ).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
+      } finally {
+        client.query = originalQuery;
+      }
     } finally {
       await client.query('ROLLBACK');
       client.release();

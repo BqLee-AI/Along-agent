@@ -21,7 +21,6 @@ import { storageEnabled } from '../../../features/storage/public.js';
 import type { botScopeAllows } from '../../../features/bots/public.js';
 import { codeRunnerConfigured } from '../../../platform/code-runner-client.js';
 import type { ConversationDeps, RunContext } from '../../execution/contracts.js';
-import { buildFrozenMcpToolPolicies } from '../../tools/definitions.js';
 import {
   narrowImAllowlist,
   narrowPrivateSourceAllowlist,
@@ -70,7 +69,6 @@ export interface FrozenAdmissionGrants {
   skillProfile: boolean;
   executionProfile: 'compact-memory/skills/1' | 'compact-memory/1';
   frozenMcpTools: FrozenMcpTool[];
-  frozenToolPolicies: ReturnType<typeof buildFrozenMcpToolPolicies>;
   emailReadScope: FrozenEmailReadScopeEntry[] | undefined;
   frozenMaxLookbackDays: number | undefined;
   frozenMaxMessages: number | undefined;
@@ -251,8 +249,6 @@ export async function freezeAdmissionGrants(
     allowlist = allowlist.filter((tool) => restriction.has(tool));
     frozenMcpTools = frozenMcpTools.filter((tool) => restriction.has(tool.model_name));
   }
-  const frozenToolPolicies = buildFrozenMcpToolPolicies(frozenMcpTools);
-
   return {
     allowlist,
     browserUse,
@@ -263,7 +259,6 @@ export async function freezeAdmissionGrants(
     skillProfile,
     executionProfile,
     frozenMcpTools,
-    frozenToolPolicies,
     emailReadScope,
     frozenMaxLookbackDays,
     frozenMaxMessages,

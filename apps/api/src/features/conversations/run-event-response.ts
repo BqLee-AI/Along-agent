@@ -4,7 +4,7 @@ import { withOwnerRead, withOwnerTransaction } from '../../db/transaction.js';
 import { unauthorized } from '../../platform/errors.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';
 import type { ConversationDeps, StartResult } from '../../agent/execution/contracts.js';
-import { getRunView, executeRun } from '../../agent/run/public.js';
+import { executeRun, streamRunning } from '../../agent/run/public.js';
 import { listConversationEvents } from './run/checkpoints.js';
 import { writeAuthorizedBatch } from './run/stream-authorization.js';
 
@@ -165,15 +165,7 @@ export async function subscribeRun(
   options?: SubscribeRunOptions,
 ): Promise<Response> {
   if (!deps.pool) throw new Error('database unavailable');
-  await getRunView(
-    deps,
-    actor.ownerId,
-    conversationId,
-    runId,
-    false,
-    actor.sessionId,
-    actor.authKind,
-  );
+  await streamRunning(deps, actor, conversationId, runId);
   return eventStreamResponse(
     requestId,
     conversationId,
@@ -330,16 +322,7 @@ export async function produceRunEvents(
       if (events.length === 200) continue;
       if (finalDrain) return;
 
-      const view = await getRunView(
-        deps,
-        actor.ownerId,
-        conversationId,
-        runId,
-        false,
-        actor.sessionId,
-        actor.authKind,
-      );
-      if (view.status !== 'running') {
+      if (!(await streamRunning(deps, actor, conversationId, runId))) {
         finalDrain = true;
         continue;
       }

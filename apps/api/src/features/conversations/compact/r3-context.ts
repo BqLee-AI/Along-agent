@@ -347,14 +347,17 @@ export async function validateR3SnapshotContext(
     userMessageId: string | null;
   },
   snapshot: Pick<HarnessR3Snapshot, 'context'>,
+  admittedThisStage?: Pick<HarnessR3Snapshot['context'], 'manifest' | 'input'>,
 ): Promise<void> {
   if (!binding.userMessageId) throw stateConflict('R3 user message required');
-  const admission = await readR3Context(client, {
-    ownerId: binding.ownerId,
-    conversationId: binding.conversationId,
-    runId: binding.runId,
-    userMessageId: binding.userMessageId,
-  });
+  const admission =
+    admittedThisStage ??
+    (await readR3Context(client, {
+      ownerId: binding.ownerId,
+      conversationId: binding.conversationId,
+      runId: binding.runId,
+      userMessageId: binding.userMessageId,
+    }));
   if (
     canonicalJson(snapshot.context.manifest, 'invalid snapshot manifest') !==
       canonicalJson(admission.manifest, 'invalid admission manifest') ||

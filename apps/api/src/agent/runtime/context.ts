@@ -90,9 +90,17 @@ export async function contextOf(
   run: RunRow,
   attemptId: string,
   requestId: string,
-  checkpointId?: string,
-  candidatePolicy?: { tableExists: boolean; modelBindingsExist: boolean },
+  options: {
+    checkpointId?: string;
+    candidatePolicy?: { tableExists: boolean; modelBindingsExist: boolean };
+    admittedThisStage?: {
+      r3Context: NonNullable<RunContext['r3Context']>;
+      contextPolicy: NonNullable<RunContext['contextPolicy']>;
+    };
+    ownership?: RunOwnership;
+  } = {},
 ): Promise<RunContext> {
+  const { checkpointId, candidatePolicy, admittedThisStage, ownership } = options;
   const frozen = run.frozen_context;
   if (!frozen) throw stateConflict('Run accepted input missing');
   if (!isActiveExecutionProfile(frozen.execution_profile))
@@ -117,11 +125,13 @@ export async function contextOf(
     throw stateConflict('retired non-delegated Run cannot resume');
   if (candidatePolicy && !candidatePolicy.modelBindingsExist)
     throw stateConflict('legacy Run model binding unavailable; cannot resume');
-  const contextPolicy = candidatePolicy
-    ? ((candidatePolicy.tableExists
-        ? await readRunContextPolicy(client, run.owner_id, run.id)
-        : null) ?? deps.harness?.contextPolicy)
-    : await readRunContextPolicy(client, run.owner_id, run.id);
+  const contextPolicy =
+    admittedThisStage?.contextPolicy ??
+    (candidatePolicy
+      ? ((candidatePolicy.tableExists
+          ? await readRunContextPolicy(client, run.owner_id, run.id)
+          : null) ?? deps.harness?.contextPolicy)
+      : await readRunContextPolicy(client, run.owner_id, run.id));
   const selected = await resolveRunSelection(client, run.owner_id, run.id);
   if (!selected) throw stateConflict('legacy Run model binding unavailable; cannot resume');
   if (
@@ -134,35 +144,73 @@ export async function contextOf(
     throw unavailable();
   if (!supportsFrozenTools(run)) throw stateConflict('unsupported frozen tool in historical Run');
   if (!deps.modelTransport) throw unavailable();
-  const r3Context = await readR3Context(client, {
-    ownerId: run.owner_id,
-    conversationId: run.conversation_id,
-    runId: run.id,
-    userMessageId: run.input_message_id,
-  });
+  const r3Context =
+    admittedThisStage?.r3Context ??
+    (await readR3Context(client, {
+      ownerId: run.owner_id,
+      conversationId: run.conversation_id,
+      runId: run.id,
+      userMessageId: run.input_message_id,
+    }));
   if (
     r3Context.input.type !== 'user' ||
     r3Context.input.message_id !== run.input_message_id ||
     r3Context.input.content !== inputText
   )
     throw stateConflict('R3 context input differs from accepted message');
+  return runContextFromFrozen(
+    deps,
+    frozen,
+    {
+      ownerId: run.owner_id,
+      conversationId: run.conversation_id,
+      runId: run.id,
+      attemptId,
+      requestId,
+      execution: run.execution,
+      userMessageId: run.input_message_id,
+      inputText,
+      maxIterations: run.budget_max_iterations,
+      maxTokens: run.budget_max_tokens,
+      allowlist: run.tools_allowlist,
+      ...(ownership ? { ownership } : {}),
+      ...(checkpointId ? { resumeCheckpointId: checkpointId } : {}),
+    },
+    r3Context,
+    contextPolicy,
+  );
+}
+
+/** Project already accepted facts; historical eligibility is checked by contextOf. */
+export function runContextFromFrozen(
+  deps: ConversationDeps,
+  frozen: NonNullable<RunRow['frozen_context']>,
+  binding: Pick<
+    RunContext,
+    | 'ownerId'
+    | 'conversationId'
+    | 'runId'
+    | 'attemptId'
+    | 'requestId'
+    | 'execution'
+    | 'userMessageId'
+    | 'inputText'
+    | 'maxIterations'
+    | 'maxTokens'
+    | 'allowlist'
+    | 'ownership'
+    | 'resumeCheckpointId'
+  >,
+  r3Context: NonNullable<RunContext['r3Context']>,
+  contextPolicy: RunContext['contextPolicy'],
+): RunContext {
   return {
-    ownerId: run.owner_id,
-    conversationId: run.conversation_id,
-    runId: run.id,
-    attemptId,
-    requestId,
-    execution: run.execution,
-    userMessageId: run.input_message_id,
-    inputText,
+    ...binding,
     confirmedTimezone: frozen.confirmedTimezone,
     anchorReceivedAtUtc: frozen.anchorReceivedAtUtc,
     receivedAtUtc: frozen.receivedAtUtc,
     foldChoice: frozen.foldChoice,
     timeContext: deps.timeContext,
-    maxIterations: run.budget_max_iterations,
-    maxTokens: run.budget_max_tokens,
-    allowlist: run.tools_allowlist,
     ...(frozen.personalBot ? { personalBot: frozen.personalBot } : {}),
     ...(frozen.workspaceGrants ? { workspaceGrants: frozen.workspaceGrants } : {}),
     ...(frozen.feishuDocx ? { feishuDocx: frozen.feishuDocx } : {}),
@@ -196,16 +244,17 @@ export async function contextOf(
     ...(frozen.skillCatalog ? { skillCatalog: frozen.skillCatalog } : {}),
     r3Context,
     contextPolicy,
-    ...(checkpointId ? { resumeCheckpointId: checkpointId } : {}),
   };
 }
 
+// The caller has just loaded/checked the admission context on this transaction.
+// Snapshot publication still validates against storage independently.
 export async function restoreSnapshotContext(
   client: PoolClient,
   context: RunContext,
   snapshot: HarnessR3Snapshot,
 ): Promise<void> {
-  await validateR3SnapshotContext(client, context, snapshot);
+  await validateR3SnapshotContext(client, context, snapshot, context.r3Context);
   context.r3Context = snapshot.context;
 }
 
@@ -213,7 +262,7 @@ export function readSnapshotObservations(
   client: PoolClient,
   context: RunContext,
   snapshot: Pick<HarnessR3Snapshot, 'tool_refs'>,
-  options?: { inspectOnly: true },
+  options?: { inspectOnly: true } | { retainedUnits: HarnessR3Snapshot['native_state']['units'] },
 ) {
   return readRunContextObservations(client, context, snapshot.tool_refs, {
     project:
@@ -231,7 +280,6 @@ export function buildHarnessStart(
   snapshot: HarnessR3Snapshot | null,
   observations: HarnessR3ContextStart['observations'],
   approval: HarnessApprovalDecision | null,
-  compactPreview?: HarnessR3ContextStart['compact_preview'],
 ): HarnessR3ContextStart {
   if (!context.contextPolicy || !context.r3Context) throw unavailable();
   const mcpToolDefinitions = (context.mcpTools ?? []).map(projectFrozenMcpToolDefinition);
@@ -248,10 +296,6 @@ export function buildHarnessStart(
   }
   if (!context.trustedExecutionContext) throw stateConflict('delegated trusted context required');
   const r3Context = context.r3Context;
-  let supplied: HarnessR3ContextStart['r3_context'] = r3Context;
-  if (compactPreview || snapshot?.context === r3Context) supplied = null;
-  else if (snapshot && r3Context.summary && r3Context.summary.id !== snapshot.context.summary?.id)
-    supplied = { compact_summary: r3Context.summary };
   const start: HarnessR3ContextStart = {
     type: 'start',
     protocol: HARNESS_CONTEXT_PROTOCOL_VERSION,
@@ -260,8 +304,7 @@ export function buildHarnessStart(
     tools,
     budget: { max_iterations: context.maxIterations, max_tokens: context.maxTokens },
     approval,
-    r3_context: supplied,
-    ...(compactPreview && { mode: 'measure_only', compact_preview: compactPreview }),
+    r3_context: snapshot?.context === r3Context ? null : r3Context,
     snapshot,
     observations: snapshot ? omitRetainedDocxObservations(snapshot, observations) : observations,
     workspace: null,

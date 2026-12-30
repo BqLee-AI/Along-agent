@@ -6,7 +6,7 @@ import {
   assertContextSourceAuthorized,
   contextSourceCorrupt,
 } from '../invocations/context-source.js';
-import { readRunContextSource } from '../invocations/context-query.js';
+import { hydrateAuthorizedContextSource } from '../invocations/context-query.js';
 
 const PAGE_BYTES = 16384;
 
@@ -24,7 +24,10 @@ export async function readObservationPage(
   };
   if (metadata.tool_id === 'feishu_docx_read' || metadata.tool_id === 'read_attachment_slice')
     return unsupported;
-  const observation = await readRunContextSource(client, ctx, args.source_invocation_id, 'full');
+  const observation = await hydrateAuthorizedContextSource(client, ctx, metadata);
+  // Nothing below awaits. Recheck once after hydration, before any result,
+  // including unsupported/range failures, can leave this transaction.
+  await assertContextSourceAuthorized(client, ctx, args.source_invocation_id);
   if (observation.view !== 'full') throw contextSourceCorrupt();
   const accepted = observation.result;
   const tooLarge: ToolResult = {
@@ -111,6 +114,5 @@ export async function readObservationPage(
   const page = contextSliceResultSchema.parse(makePage(low));
   const acceptedPage: ToolResult = { status: 'ok', result: page };
   if (Buffer.byteLength(JSON.stringify(acceptedPage), 'utf8') > PAGE_BYTES) return tooLarge;
-  await assertContextSourceAuthorized(client, ctx, args.source_invocation_id);
   return acceptedPage;
 }
