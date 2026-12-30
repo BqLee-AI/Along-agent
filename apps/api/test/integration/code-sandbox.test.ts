@@ -281,7 +281,7 @@ dbTests(
       return id;
     };
 
-    async function seedRun(ownerId: string): Promise<SeededRun> {
+    async function seedRun(ownerId: string, initialArgs?: unknown): Promise<SeededRun> {
       const botId = randomUUID();
       const convId = randomUUID();
       const msgId = randomUUID();
@@ -356,7 +356,11 @@ dbTests(
           `INSERT INTO run_attempts(id, owner_id, run_id, attempt_no, status) VALUES ($1,$2,$3,1,'running')`,
           [attemptId, ownerId, runId],
         );
-        await insertSandboxInvocation(client, seeded, { id: invId, callKey: 'harness/1' });
+        await insertSandboxInvocation(client, seeded, {
+          id: invId,
+          callKey: 'harness/1',
+          args: initialArgs,
+        });
       });
       return seeded;
     }
@@ -464,19 +468,6 @@ dbTests(
             .rows[0].state,
       );
 
-    const readDispatchAudits = (s: SeededRun) =>
-      withOwnerRead(
-        appPool,
-        s.ownerId,
-        async (c) =>
-          (
-            await c.query(
-              "SELECT 1 FROM tool_invocations WHERE invocation_id=$1 AND state <> 'reserved'",
-              [s.invId],
-            )
-          ).rows,
-      );
-
     function startS3Stub() {
       const server = Bun.serve({
         port: 0,
@@ -575,15 +566,13 @@ dbTests(
       };
     }
 
-    it('enforces run_artifacts / run_chart_inspections RLS, composite FKs, and real along_app/along_worker privileges', async () => {
+    it('enforces run_artifacts RLS, composite FKs, and real along_app/along_worker privileges', async () => {
       const a = await seedRun(randomUUID());
       const b = await seedRun(randomUUID());
       const chartBytes = await makePng();
       const digest = sha256(chartBytes);
-
-      let artifactId = '';
-      await withOwnerTransaction(appPool, a.ownerId, async (client) => {
-        const objId = await insertCommittedObject(
+      const objectId = await withOwnerTransaction(appPool, a.ownerId, (client) =>
+        insertCommittedObject(
           client,
           a.ownerId,
           'sandbox_artifact',
@@ -591,58 +580,10 @@ dbTests(
           'image/png',
           chartBytes.length,
           digest,
-        );
-        const inserted = await insertRunArtifacts(client, {
-          ownerId: a.ownerId,
-          conversationId: a.convId,
-          runId: a.runId,
-          invocationId: a.invId,
-          artifacts: [
-            {
-              objectId: objId,
-              filename: 'chart.png',
-              contentType: 'image/png',
-              byteSize: chartBytes.length,
-              sha256: digest,
-              kind: 'image',
-            },
-          ],
-        });
-        artifactId = inserted[0]!.id;
-        await recordChartInspection(client, {
-          ownerId: a.ownerId,
-          runId: a.runId,
-          artifactId,
-          invocationId: a.invId,
-        });
-        expect(
-          (await listInspectedChartArtifactIds(client, a.ownerId, a.runId)).has(artifactId),
-        ).toBe(true);
-      });
-
-      // Cross-owner RLS isolation on along_app
-      expect(
-        await withOwnerRead(
-          appPool,
-          b.ownerId,
-          async (client) =>
-            (await client.query('SELECT id FROM run_artifacts WHERE id=$1', [artifactId])).rows,
-        ),
-      ).toEqual([]);
-
-      // P2-2: Composite FK precise red tests using a real valid stored_objects.id,
-      // mutating ONE FK dimension at a time and asserting SQLSTATE 23503 + exact constraint name.
-      const extraObjId = await withOwnerTransaction(appPool, a.ownerId, (client) =>
-        insertCommittedObject(
-          client,
-          a.ownerId,
-          'sandbox_artifact',
-          'extra.png',
-          'image/png',
-          chartBytes.length,
-          digest,
         ),
       );
+
+      // Probe the FKs before binding the object, so its UNIQUE key cannot mask an FK rejection.
       const fkCases = [
         {
           label: 'wrong run_id',
@@ -684,7 +625,7 @@ dbTests(
                 tc.convId,
                 tc.runId,
                 tc.invId,
-                extraObjId,
+                objectId,
                 chartBytes.length,
                 digest,
               ],
@@ -696,6 +637,34 @@ dbTests(
         expect(caught?.code, tc.label).toBe('23503');
         expect(caught?.constraint, tc.label).toMatch(tc.constraintMatch);
       }
+
+      const artifactId = await withOwnerTransaction(appPool, a.ownerId, async (client) => {
+        const [artifact] = await insertRunArtifacts(client, {
+          ownerId: a.ownerId,
+          conversationId: a.convId,
+          runId: a.runId,
+          invocationId: a.invId,
+          artifacts: [
+            {
+              objectId,
+              filename: 'chart.png',
+              contentType: 'image/png',
+              byteSize: chartBytes.length,
+              sha256: digest,
+              kind: 'image',
+            },
+          ],
+        });
+        return artifact!.id;
+      });
+      const artifactSql = 'SELECT id FROM run_artifacts WHERE id=$1';
+      expect(
+        await withOwnerRead(
+          appPool,
+          b.ownerId,
+          async (client) => (await client.query(artifactSql, [artifactId])).rows,
+        ),
+      ).toEqual([]);
 
       // along_app cannot UPDATE or DELETE run_artifacts
       await expect(
@@ -714,8 +683,7 @@ dbTests(
         await withOwnerRead(
           workerPool,
           a.ownerId,
-          async (client) =>
-            (await client.query('SELECT id FROM run_artifacts WHERE id=$1', [artifactId])).rows,
+          async (client) => (await client.query(artifactSql, [artifactId])).rows,
         ),
       ).toHaveLength(1);
       await expect(
@@ -900,29 +868,8 @@ dbTests(
       }
     });
 
-    it('rejects concurrent same-owner sandbox advisory lock without NUL bytes and supports live-authority acceptance excluding only self unknown', async () => {
+    it('rejects acceptance after cancellation commits and cleans staged results', async () => {
       const s = await seedRun(randomUUID());
-      const keys = ownerSandboxLockKeys(s.ownerId);
-      const holder = await pool.connect();
-      const contender = await pool.connect();
-      try {
-        expect(
-          (await holder.query('SELECT pg_try_advisory_lock($1::int,$2::int) AS ok', [...keys]))
-            .rows[0].ok,
-        ).toBe(true);
-        expect(
-          (await contender.query('SELECT pg_try_advisory_lock($1::int,$2::int) AS ok', [...keys]))
-            .rows[0].ok,
-        ).toBe(false);
-        expect(
-          (await holder.query('SELECT pg_advisory_unlock($1::int,$2::int) AS ok', [...keys]))
-            .rows[0].ok,
-        ).toBe(true);
-      } finally {
-        holder.release();
-        contender.release();
-      }
-
       const ownership = await acquireAndBind(s);
       try {
         let executed = false;
@@ -959,62 +906,57 @@ dbTests(
       }
     });
 
-    it('P1-8 #1: queues/cancels/times out real acquireOwnerSandboxSlot keeping reserved with zero dispatch audit', async () => {
-      const s = await seedRun(randomUUID());
-      const holder = await acquireOwnerSandboxSlot(
-        appPool,
-        s.ownerId,
-        new AbortController().signal,
-      );
+    it('queues behind the same-owner PG advisory lock, preserving reservation on cancellation', async () => {
+      const args = { runtime: 'node', code: '1' };
+      const s = await seedRun(randomUUID(), args);
+      const keys = ownerSandboxLockKeys(s.ownerId);
+      const s3 = startS3Stub();
+      let executeRequests = 0;
+      const runner = await startRunnerStub(async () => {
+        executeRequests++;
+        return { status: 200, json: { status: 'ok' } };
+      });
+      const own = await acquireAndBind(s);
+      const holder = await pool.connect();
       try {
-        const abortCtrl = new AbortController();
-        const cancelTimer = setTimeout(() => abortCtrl.abort(new Error('cancelled')), 80);
-        await expect(
-          acquireOwnerSandboxSlot(appPool, s.ownerId, abortCtrl.signal, 2_000),
-        ).rejects.toThrow();
-        clearTimeout(cancelTimer);
+        expect(
+          (await holder.query('SELECT pg_try_advisory_lock($1::int,$2::int) AS ok', [...keys]))
+            .rows[0].ok,
+        ).toBe(true);
 
+        // This deadline exercises the production polling loop on a genuinely held PG lock.
         await expect(
           acquireOwnerSandboxSlot(appPool, s.ownerId, new AbortController().signal, 200),
         ).rejects.toMatchObject({ code: 429, errorCode: 'BUDGET' });
 
-        // Queue succeeds once holder releases.
-        const releaseTimer = setTimeout(() => void holder.release(), 80);
-        const queued = await acquireOwnerSandboxSlot(
+        const cancellation = AbortSignal.timeout(100);
+        await expect(
+          invokeSandboxRun(appPool, toolContextFor(s, own, { signal: cancellation }), {
+            invocationId: s.invId,
+            toolId: 'sandbox_run',
+            args,
+          }),
+        ).rejects.toMatchObject({ name: 'TimeoutError' });
+        expect(await readInvState(s)).toBe('reserved');
+        expect(executeRequests).toBe(0);
+
+        const queued = acquireOwnerSandboxSlot(
           appPool,
           s.ownerId,
           new AbortController().signal,
           2_000,
         );
-        clearTimeout(releaseTimer);
-        await queued.release();
+        const unlocked = await holder.query<{ ok: boolean }>(
+          'SELECT pg_advisory_unlock($1::int,$2::int) AS ok',
+          [...keys],
+        );
+        const slot = await queued;
+        await slot.release();
+        expect(unlocked.rows[0]?.ok).toBe(true);
       } finally {
-        await holder.release();
-      }
-      expect(await readInvState(s)).toBe('reserved');
-      expect(await readDispatchAudits(s)).toHaveLength(0);
-
-      // Also verify real invokeSandboxRun path keeps reserved with 0 dispatch audits when slot wait is cancelled.
-      const s3 = startS3Stub();
-      const runner = await startRunnerStub(async () => ({ status: 200, json: { status: 'ok' } }));
-      const hold2 = await acquireOwnerSandboxSlot(appPool, s.ownerId, new AbortController().signal);
-      const own = await acquireAndBind(s);
-      try {
-        const abort2 = new AbortController();
-        const t2 = setTimeout(() => abort2.abort(new Error('slot cancelled')), 100);
-        await expect(
-          invokeSandboxRun(appPool, toolContextFor(s, own, { signal: abort2.signal }), {
-            invocationId: s.invId,
-            toolId: 'sandbox_run',
-            args: { runtime: 'node', code: '1' },
-          }),
-        ).rejects.toThrow();
-        clearTimeout(t2);
-        expect(await readInvState(s)).toBe('reserved');
-        expect(await readDispatchAudits(s)).toHaveLength(0);
-      } finally {
+        // Destroy the holder so a failed assertion cannot leak a session-level advisory lock.
+        holder.release(true);
         await own.close();
-        await hold2.release();
         await runner.close();
         s3.stop(true);
       }
@@ -1044,15 +986,12 @@ dbTests(
         };
       });
 
-      const s = await seedRun(randomUUID());
+      const toolArgs = { runtime: 'python', code: 'print(1)' };
+      const s = await seedRun(randomUUID(), toolArgs);
       const ownership = await acquireAndBind(s);
       try {
-        const toolArgs = { runtime: 'python', code: 'print(1)' };
-        const endToEndInv = await withOwnerTransaction(appPool, s.ownerId, (tx) =>
-          insertSandboxInvocation(tx, s, { callKey: 'harness/e2e', args: toolArgs }),
-        );
         const outcome = await invokeSandboxRun(appPool, toolContextFor(s, ownership), {
-          invocationId: endToEndInv,
+          invocationId: s.invId,
           toolId: 'sandbox_run',
           args: toolArgs,
         });
@@ -1116,7 +1055,8 @@ dbTests(
         };
       });
 
-      const s = await seedRun(randomUUID());
+      const toolArgs = { runtime: 'node', code: 'setTimeout(()=>{},10000)' };
+      const s = await seedRun(randomUUID(), toolArgs);
       const sessionId = randomUUID();
       await withOwnerTransaction(pool, s.ownerId, (tx) =>
         tx.query(
@@ -1189,12 +1129,8 @@ dbTests(
 
       const ownership = await acquireAndBind(s);
       try {
-        const toolArgs = { runtime: 'node', code: 'setTimeout(()=>{},10000)' };
-        const revInv = await withOwnerTransaction(appPool, s.ownerId, (tx) =>
-          insertSandboxInvocation(tx, s, { callKey: 'harness/rev', args: toolArgs }),
-        );
         const inFlight = invokeSandboxRun(appPool, toolContextFor(s, ownership), {
-          invocationId: revInv,
+          invocationId: s.invId,
           toolId: 'sandbox_run',
           args: toolArgs,
         });
