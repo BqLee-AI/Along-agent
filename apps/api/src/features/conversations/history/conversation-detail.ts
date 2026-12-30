@@ -7,7 +7,7 @@ import { ConversationEventsQuerySchema } from '../schemas.js';
 import { forbidden, notFound, validationError } from '../../../platform/errors.js';
 import { getConversation } from '../run/messages.js';
 import { listConversationEvents } from '../run/checkpoints.js';
-import { checkRunExternalDisclosure } from '../run/private-disclosure.js';
+import { checkRunExternalDisclosure, isContentBearingEvent } from '../run/private-disclosure.js';
 import { requireHistoryRun } from './history-repository.js';
 
 export interface ConversationDetail {
@@ -60,15 +60,11 @@ export async function getConversationDetail(
   // For `feishu_docx`, preserve the existing contract: undelivered events remain gated
   // by `feishu_pending_disclosures`, already-delivered `message.delta`/`thread.completed`
   // stay visible, and only external action proposal cards are stripped when revoked.
-  const isContentEvent = (event: ThreadEvent) =>
-    event.type === 'message.delta' ||
-    event.type === 'thread.completed' ||
-    event.type === 'card.proposed';
   const isExternalActionProposalCard = (event: ThreadEvent) =>
     event.type === 'card.proposed' &&
     event.payload.schema_version === 'external_action_proposal/v1';
   const contentRunIds = [
-    ...new Set(rawEvents.filter(isContentEvent).map((event) => event.payload.run_id)),
+    ...new Set(rawEvents.filter(isContentBearingEvent).map((event) => event.payload.run_id)),
   ];
   const revokedEmailRunIds = new Set<string>();
   const revokedFeishuRunIds = new Set<string>();
@@ -82,7 +78,7 @@ export async function getConversationDetail(
   }
   const events = rawEvents.filter((event) => {
     const runId = event.payload.run_id;
-    if (isContentEvent(event) && revokedEmailRunIds.has(runId)) return false;
+    if (isContentBearingEvent(event) && revokedEmailRunIds.has(runId)) return false;
     if (isExternalActionProposalCard(event) && revokedFeishuRunIds.has(runId)) return false;
     return true;
   });

@@ -11,6 +11,8 @@ import { createOfficeLearning } from '../office-connectors/public.js';
 import {
   eligibleLocalEvidence,
   evidenceVerifier,
+  isLocalMemoryEvidence,
+  LOCAL_MEMORY_EVIDENCE_KINDS,
   localOffice,
   type LocalOffice,
   type RecallOffice,
@@ -111,7 +113,7 @@ const candidatesSql = `WITH active_rows AS (
   ${currentRevision}
   CROSS JOIN LATERAL (
     SELECT CASE WHEN jsonb_array_length(r.evidence)=0 THEN 0
-                WHEN bool_or(e->>'kind' IN ('chat','webpage') AND e->>'epoch'='manual') THEN 0
+                WHEN bool_or(e->>'kind' IN (${LOCAL_MEMORY_EVIDENCE_KINDS.map((kind) => `'${kind}'`).join(',')}) AND e->>'epoch'='manual') THEN 0
                 WHEN bool_or(e->>'kind'='chat' AND e->>'epoch'=$8) THEN 1
                 WHEN bool_or(e->>'kind'='office' AND e->>'epoch'=$9) THEN 2 END AS kind
     FROM jsonb_array_elements(r.evidence) e
@@ -435,7 +437,7 @@ export async function verifyAccountCandidates<T extends PartialScoredAccountRow>
     if (cached !== undefined) {
       survivingSources = cached;
     } else {
-      const local = row.evidence.filter((e) => e.kind === 'chat' || e.kind === 'webpage');
+      const local = row.evidence.filter(isLocalMemoryEvidence);
       const check =
         local.length || !row.evidence.length
           ? { sources: local, unavailable: [] }
@@ -670,9 +672,7 @@ export async function verifyCurrentMemoryRows(
   let checkedOffice = false;
   for (const row of snapshot) {
     if (!row.evidence.length) continue;
-    const local = row.evidence.filter(
-      (source) => source.kind === 'chat' || source.kind === 'webpage',
-    );
+    const local = row.evidence.filter(isLocalMemoryEvidence);
     if (local.length) {
       verified.set(row.id, local);
       continue;

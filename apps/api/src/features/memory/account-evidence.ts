@@ -15,6 +15,16 @@ export type LocalOffice = Pick<OfficeLearning, 'verifyLocalEvidence' | 'eligible
 export type RecallOffice = LocalOffice &
   Pick<OfficeLearning, 'verifyEvidence' | 'createVerificationSession'>;
 export type EvidenceVerification = { sources: MemoryEvidence[]; unavailable: MemoryEvidence[] };
+
+export const LOCAL_MEMORY_EVIDENCE_KINDS = ['chat', 'webpage'] as const;
+
+export function isLocalMemoryEvidence(
+  source: MemoryEvidence,
+): source is Extract<MemoryEvidence, { kind: (typeof LOCAL_MEMORY_EVIDENCE_KINDS)[number] }> {
+  const kinds: readonly MemoryEvidence['kind'][] = LOCAL_MEMORY_EVIDENCE_KINDS;
+  return kinds.includes(source.kind);
+}
+
 export const localOffice: LocalOffice = {
   eligibleLocalEvidence: eligibleLocalOfficeEvidence,
   verifyLocalEvidence: verifyLocalOfficeEvidence,
@@ -33,13 +43,13 @@ export async function eligibleLocalEvidence(
   const documents: Extract<MemoryEvidence, { kind: 'office' }>[] = [];
   const manualWebpages: Extract<MemoryEvidence, { kind: 'webpage' }>[] = [];
   for (const source of evidence) {
-    if (source.kind === 'chat') {
+    if (!isLocalMemoryEvidence(source)) {
+      if (source.epoch === settings?.office_epoch) documents.push(source);
+    } else if (source.kind === 'chat') {
       if (source.epoch === 'manual') manualChat.push(source);
       else if (source.epoch === settings?.chat_epoch) chat.push(source);
-    } else if (source.kind === 'webpage') {
-      if (source.epoch === 'manual') manualWebpages.push(source);
-    } else if (source.epoch === settings?.office_epoch) {
-      documents.push(source);
+    } else if (source.epoch === 'manual') {
+      manualWebpages.push(source);
     }
   }
   const eligible = new Set<MemoryEvidence>([
@@ -78,7 +88,7 @@ export function evidenceVerifier(
     const sources: MemoryEvidence[] = [];
     const unavailable: MemoryEvidence[] = [];
     for (const source of evidence) {
-      if (source.kind === 'chat' || source.kind === 'webpage') {
+      if (isLocalMemoryEvidence(source)) {
         sources.push(source);
         continue;
       }
