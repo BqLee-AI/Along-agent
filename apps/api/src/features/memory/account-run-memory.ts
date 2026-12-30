@@ -5,6 +5,7 @@ import { createOfficeLearning } from '../office-connectors/public.js';
 import type { AccountInferenceBinding } from '../model-providers/public.js';
 import {
   eligibleLocalEvidence,
+  isLocalMemoryEvidence,
   localOffice,
   type LocalOffice,
   type RecallOffice,
@@ -15,6 +16,7 @@ import {
   memoryCandidates,
   resolveBotMemoryScope,
   verifyCurrentMemoryRows,
+  type ExactMemoryScope,
   type SharedMemoryScope,
 } from './account-recall.js';
 import {
@@ -43,6 +45,7 @@ type FrozenMemory = {
 };
 
 const runSelectionLimit = RUN_MEMORY_FREEZE_LIMIT;
+const DEFAULT_FROZEN_DISCLOSURE_SCOPE = 'private_readonly';
 
 // Only pull recent general memories as fallback when the user is explicitly referencing
 // themselves, their personal preferences, direct profile/priority questions, or stored
@@ -103,8 +106,7 @@ export async function freezeAccountMemoryForRun(
     .filter(
       (row) =>
         !primaryIds.has(row.id) &&
-        (!row.evidence.length ||
-          row.evidence.some((source) => source.kind === 'chat' || source.kind === 'webpage')),
+        (!row.evidence.length || row.evidence.some(isLocalMemoryEvidence)),
     )
     .slice(0, RUN_MEMORY_CATALOG_LIMIT)
     .map(({ id, revision }) => ({ id, revision }));
@@ -132,6 +134,24 @@ async function readFrozen(client: PoolClient, { ownerId, runId }: RunAddress) {
   return rows[0]?.memory_context ?? null;
 }
 
+function frozenMemoryScope(
+  ownerId: string,
+  frozen: FrozenMemory | null,
+  requiredMemoryScope?: AccountMemoryDisclosureScope,
+) {
+  const disclosureScope = frozen?.disclosureScope ?? DEFAULT_FROZEN_DISCLOSURE_SCOPE;
+  // Loss of the frozen projection is not equivalent to a Run that never had one.
+  if (requiredMemoryScope && (!frozen || disclosureScope !== requiredMemoryScope))
+    throw stateConflict('shared memory disclosure scope changed');
+  if (!frozen) return null;
+  return {
+    ownerId,
+    ...frozen,
+    disclosureScope,
+    ...(disclosureScope === 'work_preference' ? { requiredDisclosureScope: disclosureScope } : {}),
+  } satisfies ExactMemoryScope & FrozenMemory;
+}
+
 export async function hasAccountMemoryForRun(
   client: PoolClient,
   { ownerId, runId }: RunAddress,
@@ -139,7 +159,7 @@ export async function hasAccountMemoryForRun(
 ) {
   const { rowCount } = await client.query(
     `SELECT 1 FROM agent_runs WHERE id=$1 AND owner_id=$2 AND memory_context IS NOT NULL
-     AND ($3::text IS NULL OR COALESCE(memory_context->>'disclosureScope','private_readonly')=$3)`,
+     AND ($3::text IS NULL OR COALESCE(memory_context->>'disclosureScope','${DEFAULT_FROZEN_DISCLOSURE_SCOPE}')=$3)`,
     [runId, ownerId, scope ?? null],
   );
   return rowCount === 1;
@@ -178,9 +198,7 @@ async function assertCurrentCatalogRows(
       throw stateConflict('shared memory catalog disclosure scope changed');
     }
     hasOfficeEvidence ||= row.evidence.some((source) => source.kind === 'office');
-    const localEvidence = row.evidence.filter(
-      (source) => source.kind === 'chat' || source.kind === 'webpage',
-    );
+    const localEvidence = row.evidence.filter(isLocalMemoryEvidence);
     if (row.evidence.length && !localEvidence.length) {
       throw stateConflict('shared memory catalog local source unavailable');
     }
@@ -212,33 +230,22 @@ export async function assertAccountMemoryScopeForRun(
   address: RunAddress & { requiredMemoryScope?: AccountMemoryDisclosureScope },
   office: LocalOffice = localOffice,
 ): Promise<AccountMemoryRunScope | null> {
-  const frozen = await readFrozen(client, address);
-  // Loss of the frozen projection is not equivalent to a Run that never had one.
-  if (
-    address.requiredMemoryScope &&
-    (!frozen || (frozen.disclosureScope ?? 'private_readonly') !== address.requiredMemoryScope)
-  )
-    throw stateConflict('shared memory disclosure scope changed');
-  if (!frozen) return null;
-  const disclosureScope: AccountMemoryDisclosureScope =
-    frozen.disclosureScope ?? 'private_readonly';
-  const scope = {
-    ownerId: address.ownerId,
-    ...frozen,
-    ...(disclosureScope === 'work_preference'
-      ? { requiredDisclosureScope: 'work_preference' as const }
-      : {}),
-  };
+  const scope = frozenMemoryScope(
+    address.ownerId,
+    await readFrozen(client, address),
+    address.requiredMemoryScope,
+  );
+  if (!scope) return null;
   const primary = await assertCurrentMemoryRows(client, scope, office);
   const catalog = await assertCurrentCatalogRows(
     client,
     address.ownerId,
     scope,
-    frozen.catalogRefs ?? [],
+    scope.catalogRefs ?? [],
     office,
   );
   return {
-    disclosureScope,
+    disclosureScope: scope.disclosureScope,
     hasOfficeEvidence: primary.hasOfficeEvidence || catalog.hasOfficeEvidence,
   };
 }
@@ -257,32 +264,20 @@ async function verifiedRunRows(
   office: RecallOffice = createOfficeLearning(pool),
 ) {
   const snapshot = await withOwnerTransaction(pool, address.ownerId, async (client) => {
-    const frozen = await readFrozen(client, address);
-    if (!frozen) return null;
-    const disclosureScope: AccountMemoryDisclosureScope =
-      frozen.disclosureScope ?? 'private_readonly';
-    const scope = {
-      ownerId: address.ownerId,
-      ...frozen,
-      ...(disclosureScope === 'work_preference'
-        ? { requiredDisclosureScope: 'work_preference' as const }
-        : {}),
-    };
+    const scope = frozenMemoryScope(address.ownerId, await readFrozen(client, address));
+    if (!scope) return null;
     const { rows: primaryRows } = await assertCurrentMemoryRows(client, scope, office);
     const needsRemoteOffice = primaryRows.some(
-      (row) =>
-        row.evidence.length > 0 &&
-        !row.evidence.some((source) => source.kind === 'chat' || source.kind === 'webpage'),
+      (row) => row.evidence.length > 0 && !row.evidence.some(isLocalMemoryEvidence),
     );
-    const catalogRefs = frozen.catalogRefs ?? [];
+    const catalogRefs = scope.catalogRefs ?? [];
     const catalogRows =
       !needsRemoteOffice && catalogRefs.length
         ? (await assertCurrentCatalogRows(client, address.ownerId, scope, catalogRefs, office)).rows
         : [];
     return {
       scope,
-      disclosureScope,
-      matchedCount: frozen.matchedCount ?? frozen.refs.length,
+      matchedCount: scope.matchedCount ?? scope.refs.length,
       rows: primaryRows,
       catalogRefs,
       catalogRows,
@@ -314,7 +309,7 @@ async function verifiedRunRows(
     catalogRows,
     refs: snapshot.scope.refs,
     matchedCount: snapshot.matchedCount,
-    disclosureScope: snapshot.disclosureScope,
+    disclosureScope: snapshot.scope.disclosureScope,
   };
 }
 

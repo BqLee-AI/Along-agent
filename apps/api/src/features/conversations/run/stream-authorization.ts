@@ -13,6 +13,7 @@ import {
   evaluateLockedPrivateDisclosure,
   hasPendingAccountMemoryDisclosures,
   hasPendingEmailDisclosures,
+  isContentBearingEvent,
   lockPendingPrivateDisclosures,
   readRunDurableDisclosureSources,
   releasePrivateDisclosures,
@@ -21,14 +22,6 @@ import {
   verifyEmailReadDisclosure,
   type RunDurableDisclosureSources,
 } from './private-disclosure.js';
-
-function isContentBearingEvent(event: ThreadEvent): boolean {
-  return (
-    event.type === 'message.delta' ||
-    event.type === 'thread.completed' ||
-    event.type === 'card.proposed'
-  );
-}
 
 /**
  * Authorize and hand off a bounded batch of persisted events for a single Run

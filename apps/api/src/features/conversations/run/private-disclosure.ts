@@ -21,6 +21,14 @@ import { hasAccountMemoryForRun } from '../../memory/public.js';
 
 export type DisclosureSource = 'account_memory' | 'feishu_docx' | 'email_read' | 'multi_source';
 
+export function isContentBearingEvent(event: ThreadEvent): boolean {
+  return (
+    event.type === 'message.delta' ||
+    event.type === 'thread.completed' ||
+    event.type === 'card.proposed'
+  );
+}
+
 const EMAIL_DISCLOSURE_TOOLS = [
   'email_search_read',
   'propose_email_send',
