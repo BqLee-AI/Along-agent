@@ -14,6 +14,7 @@ import {
 import { enqueueIdentityMail } from '../delivery/mail.js';
 import { revokeChallenges } from '../security/credential-invalidation.js';
 
+export const INVITATION_TTL_MS = 48 * 60 * 60 * 1000;
 type InvitationState = Pick<InvitationView, 'id' | 'state'>;
 export function conflict(reason: string): never {
   throw stateConflict('account state conflict', { reason });
@@ -107,7 +108,7 @@ export async function issueChallenge(
   const challengeId = randomUUID(),
     raw = issueToken();
   const expiresAt = new Date(
-    input.at.getTime() + (input.purpose === 'invitation' ? 48 * 60 : 30) * 60000,
+    input.at.getTime() + (input.purpose === 'invitation' ? INVITATION_TTL_MS : 30 * 60000),
   );
   const sealed =
     input.purpose === 'verify_contact' || input.purpose === 'signup_verify'

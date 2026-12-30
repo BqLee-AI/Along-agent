@@ -96,6 +96,7 @@ export * from './oversight';
 export * from './attachments';
 export * from './sandbox';
 export {
+  BAIDU_COST_MILLI_YUAN,
   SEARCH_BUDGET_MAX_SETTING,
   SearchBudgetSettingsSchema,
   SearchBudgetViewSchema,
