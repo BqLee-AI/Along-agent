@@ -1,7 +1,16 @@
 import { FIXTURE_V1 } from './fixtures/fixture-v1';
 import { sameValue } from './immutable';
 import { parseUtcEpoch } from './civil';
-import type { TimeRuleset } from './types';
+import type { TimeRuleset, ZoneRules } from './types';
+
+export function offsetAtUtc(zone: ZoneRules, epoch: number): number {
+  let offset = zone.base_offset_seconds;
+  for (const transition of zone.transitions) {
+    const at = parseUtcEpoch(transition.at_utc);
+    if (at !== null && epoch >= at) offset = transition.offset_seconds;
+  }
+  return offset;
+}
 
 // A version identifies content, not merely a label. Never repair a damaged pack.
 export function isSupportedRuleset(value: unknown): value is TimeRuleset {

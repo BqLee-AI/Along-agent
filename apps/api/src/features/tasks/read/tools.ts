@@ -49,9 +49,9 @@ export async function readOccurrenceCancellationCandidates(
     await client.query<{ id: string; wall_time: string; timezone_id: string }>(
       `SELECT id, wall_time, timezone_id FROM tasks
        WHERE owner_id=$1 AND original_note IS NOT DISTINCT FROM $2
-         AND (id=$3 OR state IN ('saved','pending_schedule','scheduled','cancel_pending'))
+         AND (id=$3 OR state = ANY($4::text[]))
        ORDER BY fire_at_utc,id`,
-      [ownerId, note, taskId],
+      [ownerId, note, taskId, ACTIVE_STATES],
     )
   ).rows;
 }
@@ -67,9 +67,9 @@ export async function readActiveSameNoteTasks(
     await client.query<{ id: string; wall_time: string; timezone_id: string }>(
       `SELECT id, wall_time, timezone_id FROM tasks
        WHERE owner_id=$1 AND original_note IS NOT DISTINCT FROM $2 AND series_id IS NULL
-         AND state IN ('saved','pending_schedule','scheduled','cancel_pending')
+         AND state = ANY($3::text[])
        ORDER BY fire_at_utc,id`,
-      [ownerId, note],
+      [ownerId, note, ACTIVE_STATES],
     )
   ).rows;
 }
@@ -83,9 +83,9 @@ export async function readRepeatedNotesMentioned(
     `SELECT original_note FROM tasks
      WHERE owner_id=$1 AND original_note IS NOT NULL AND original_note<>'' AND series_id IS NULL
        AND strpos($2,original_note)>0
-       AND state IN ('saved','pending_schedule','scheduled','cancel_pending')
+       AND state = ANY($3::text[])
      GROUP BY original_note HAVING count(*)>1 LIMIT 2`,
-    [ownerId, input],
+    [ownerId, input, ACTIVE_STATES],
   );
   return rows.map((row) => row.original_note);
 }
@@ -115,7 +115,7 @@ export async function readToolTaskList(
     future_after?: string;
   },
 ): Promise<ToolTaskList> {
-  const states = input.state ? [input.state] : [...ACTIVE_STATES];
+  const states = input.state ? [input.state] : ACTIVE_STATES;
   if (input.after_task_id) {
     const cursor = await client.query(
       'SELECT id FROM tasks WHERE owner_id = $1 AND id = $2 AND series_id IS NULL',
