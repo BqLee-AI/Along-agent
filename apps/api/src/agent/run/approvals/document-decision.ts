@@ -3,10 +3,10 @@ import {
   DocumentApprovalConfirmBodySchema,
   DocumentApprovalRejectBodySchema,
   type DocumentApprovalActionResult,
+  type WorkspaceGrant,
 } from '@along/contracts';
 import { withOwnerTransaction } from '../../../db/transaction.js';
 import { ApplicationError, notReady, validationError } from '../../../platform/errors.js';
-import type { WorkspaceGrant } from '@along/contracts';
 import {
   decideDocumentApprovalWithinTransaction,
   getDocumentApproval,
@@ -17,50 +17,56 @@ import { terminateRejectedDocumentRun } from './reject-document.js';
 import { readRunSkillScope } from '../../tools/skill-scope.js';
 import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
 
-/**
- * Reuse the exact document-approval confirmation authority chain (attempt -> Run ->
- * memory/owner -> Bot -> skills) for outbound approval notice gating without letting
- * features/approvals import agent/. Only explicit business denials return false;
- * DB/lock/unknown errors propagate to roll back the permit transaction.
- */
-export async function lockDocumentApprovalNoticeAuthority(
+type DocumentApprovalBinding = {
+  ownerId: string;
+  conversationId: string;
+  runId: string;
+  workspaceGrant: WorkspaceGrant;
+};
+
+// After attempt and Run are locked, a button can resolve a proposal, not replenish tool authority.
+async function canAuthorizeDocumentApply(
   client: PoolClient,
-  binding: {
-    ownerId: string;
-    conversationId: string;
-    runId: string;
-    workspaceGrant: WorkspaceGrant;
-  },
-): Promise<{ canAuthorize: boolean }> {
-  const authority = await lockDocumentApprovalRun(client, binding);
-  if (!authority.canConfirm) return { canAuthorize: false };
+  binding: DocumentApprovalBinding,
+  phase: 'notice' | 'confirm',
+): Promise<boolean> {
   try {
-    await assertAccountMemoryScopeForRun(client, binding);
-  } catch (error) {
-    // assertCurrentMemoryRows / assertCurrentCatalogRows throw STATE_CONFLICT on revoked
-    // shared memory destination, revision, disclosure scope, or source eligibility.
-    if (
-      error instanceof ApplicationError &&
-      (error.errorCode === 'FORBIDDEN' || error.errorCode === 'STATE_CONFLICT')
-    ) {
-      return { canAuthorize: false };
+    try {
+      await assertAccountMemoryScopeForRun(client, binding);
+    } catch (error) {
+      // Revoked shared memory makes a notice ineligible, but must still abort a confirmation.
+      if (
+        phase === 'notice' &&
+        error instanceof ApplicationError &&
+        error.errorCode === 'STATE_CONFLICT'
+      ) {
+        return false;
+      }
+      throw error;
     }
-    throw error;
-  }
-  try {
     const scope = await lockRunBotScope(client, binding);
     const skill = await readRunSkillScope(client, binding, scope);
-    return {
-      canAuthorize:
-        skill.allowedTools.has('workspace_apply_replace') &&
-        botScopeAllows(scope, 'workspace_apply_replace', binding.workspaceGrant.workspace_id),
-    };
+    const tool = 'workspace_apply_replace';
+    return (
+      skill.allowedTools.has(tool) &&
+      botScopeAllows(scope, tool, binding.workspaceGrant.workspace_id)
+    );
   } catch (error) {
-    if (error instanceof ApplicationError && error.errorCode === 'FORBIDDEN') {
-      return { canAuthorize: false };
-    }
+    // Deny new authorization while keeping idempotent confirmation replays reachable.
+    if (error instanceof ApplicationError && error.errorCode === 'FORBIDDEN') return false;
     throw error;
   }
+}
+
+export async function lockDocumentApprovalNoticeAuthority(
+  client: PoolClient,
+  binding: DocumentApprovalBinding,
+): Promise<{ canAuthorize: boolean }> {
+  const authority = await lockDocumentApprovalRun(client, binding);
+  return {
+    canAuthorize:
+      authority.canConfirm && (await canAuthorizeDocumentApply(client, binding, 'notice')),
+  };
 }
 
 export async function confirmDocumentApproval(
@@ -105,32 +111,17 @@ async function decideDocumentApproval(
 ): Promise<DocumentApprovalActionResult> {
   // Locate without locking, then retain attempt -> Run -> approval lock order.
   const located = await getDocumentApproval(client, ownerId, approvalId);
-  const authority = await lockDocumentApprovalRun(client, {
+  const binding = {
     ownerId,
     conversationId: located.conversation_id,
     runId: located.run_id,
     workspaceGrant: located.workspace_grant,
-  });
-  let canAuthorize = authority.canAuthorize;
-  if (action === 'confirm') {
-    canAuthorize = false;
-    if (authority.canConfirm) {
-      const binding = { ownerId, conversationId: located.conversation_id, runId: located.run_id };
-      try {
-        await assertAccountMemoryScopeForRun(client, binding);
-        const scope = await lockRunBotScope(client, binding);
-        const skill = await readRunSkillScope(client, binding, scope);
-        // A button can resolve a pending proposal, not replenish tool authority.
-        canAuthorize =
-          skill.allowedTools.has('workspace_apply_replace') &&
-          botScopeAllows(scope, 'workspace_apply_replace', located.workspace_grant.workspace_id);
-      } catch (error) {
-        // Keep duplicate idempotent replays reachable after revocation; new confirms
-        // still fail closed at decideDocumentApprovalWithinTransaction with 409.
-        if (!(error instanceof ApplicationError && error.errorCode === 'FORBIDDEN')) throw error;
-      }
-    }
-  }
+  };
+  const authority = await lockDocumentApprovalRun(client, binding);
+  const canAuthorize =
+    action === 'reject'
+      ? authority.canAuthorize
+      : authority.canConfirm && (await canAuthorizeDocumentApply(client, binding, 'confirm'));
   const { result, conversationId, runId } = await decideDocumentApprovalWithinTransaction(
     client,
     ownerId,
