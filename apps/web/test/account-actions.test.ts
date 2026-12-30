@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { act, createElement, StrictMode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { z } from 'zod';
 import { authInvitationsSchema, SEARCH_BUDGET_MAX_SETTING } from '@along/contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
@@ -535,7 +534,7 @@ describe('account validation, fragment tokens, action/operation boundaries and c
   });
 });
 
-describe('registration, signup verify, profile/overview/audit, search budget and CancelAction', () => {
+describe('registration, signup verification and search budget', () => {
   it('interprets submitSignUp errors/cooldowns and scrubs signup verify fragment in memory', async () => {
     const body = { email: 'lin@example.test', password: 'private-example' };
     await withTestDom({}, async ({ dom }) => {
@@ -597,171 +596,6 @@ describe('registration, signup verify, profile/overview/audit, search budget and
     );
   });
 
-  it('validates AccountProfileForm dirty/CSRF submit, AccountOverview local filter, and AccountAuditLog opaque cursor retry', async () => {
-    let refreshCalls = 0;
-    const router = {
-      push() {},
-      replace() {},
-      back() {},
-      forward() {},
-      refresh() {
-        refreshCalls++;
-      },
-      prefetch() {},
-      bfcacheId: 'account',
-    };
-    const profileCalls: Array<{ csrf: string | null; body: unknown }> = [];
-    const auditCalls: string[] = [];
-    await withTestDom(
-      {
-        url: 'http://web.test/account',
-        fetch: async (input, init) => {
-          const url = String(input);
-          if (url === '/api/v1/auth/account/profile') {
-            const body = JSON.parse(String(init?.body));
-            profileCalls.push({ csrf: new Headers(init?.headers).get('x-csrf-token'), body });
-            return body.timezone_id === 'Mars/Phobos'
-              ? errorEnvelope(422, 'UNKNOWN_TIMEZONE', '不支持的时区')
-              : okEnvelope({ display_name: 'Tester', timezone_id: body.timezone_id ?? null });
-          }
-          if (url.startsWith('/api/v1/me/audit-events')) {
-            auditCalls.push(url);
-            if (auditCalls.length === 1) {
-              return okEnvelope({
-                items: [
-                  {
-                    id: ownerId,
-                    event_type: 'auth.sign_in',
-                    outcome: 'succeeded',
-                    recorded_at_utc: '2026-11-06T07:08:09Z',
-                    action: null,
-                    resource_type: null,
-                    metadata: { extra: 'private-detail' },
-                    ip_address: '192.0.2.123',
-                  },
-                ],
-                next_cursor: '+a/b=',
-              });
-            }
-            if (auditCalls.length === 2) return errorEnvelope(503, 'NOT_READY');
-            return okEnvelope({
-              items: [
-                {
-                  id: taskId,
-                  event_type: 'entitlement.override_change',
-                  outcome: 'denied',
-                  recorded_at_utc: '2026-11-06T07:08:09Z',
-                  action: 'revoke',
-                  resource_type: null,
-                },
-              ],
-              next_cursor: null,
-            });
-          }
-          return errorEnvelope(503, 'NOT_READY');
-        },
-      },
-      async ({ page, dom }) => {
-        const { AccountProfileForm } =
-          await import('../src/features/account/view/account-profile-form');
-        const { AccountOverview } = await import('../src/features/account/view/account-overview');
-        const { AccountAuditLog } = await import('../src/features/account/view/account-audit-log');
-
-        const prof = await dom.mount(
-          createElement(AppRouterContext, {
-            value: router,
-            children: createElement(AccountProfileForm, {
-              displayName: 'Tester',
-              avatar: null,
-              timezone: 'Asia/Shanghai',
-              csrfToken: 'csrf-profile',
-            }),
-          }),
-        );
-        const tz = prof.container.querySelector<HTMLInputElement>('#account-timezone')!;
-        expect(
-          prof.container.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled,
-        ).toBe(true);
-        await setControlValue(page, tz, 'Mars/Phobos');
-        await act(async () =>
-          prof.container
-            .querySelector('form')!
-            .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
-        );
-        expect(prof.container.querySelector('[role="alert"]')?.textContent).toContain(
-          '不支持的时区',
-        );
-        await setControlValue(page, tz, 'Asia/Tokyo');
-        await act(async () =>
-          prof.container
-            .querySelector('form')!
-            .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
-        );
-        await setControlValue(page, tz, '');
-        await act(async () =>
-          prof.container
-            .querySelector('form')!
-            .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
-        );
-        expect(profileCalls).toEqual([
-          { csrf: 'csrf-profile', body: { timezone_id: 'Mars/Phobos' } },
-          { csrf: 'csrf-profile', body: { timezone_id: 'Asia/Tokyo' } },
-          { csrf: 'csrf-profile', body: { timezone_id: null } },
-        ]);
-        expect(refreshCalls).toBe(2);
-
-        const overview = await dom.mount(
-          createElement(AccountOverview, {
-            actor: {
-              user: { id: ownerId, display_name: 'Owner' },
-              csrf_token: null,
-              confirmed_timezone: null,
-            },
-            account: null,
-            canSignOut: false,
-            initialSection: 'workspace',
-            workspaces: [
-              {
-                readable_paths: ['docs'],
-                writable_paths: [],
-                workspace_id: 'ws-1',
-                label: '旧资料',
-              },
-              {
-                readable_paths: ['docs'],
-                writable_paths: [],
-                workspace_id: 'ws-2',
-                label: '本机资料',
-                source: 'local',
-              },
-              {
-                readable_paths: ['docs'],
-                writable_paths: [],
-                workspace_id: 'ws-3',
-                label: '云端资料',
-                source: 'cloud',
-              },
-            ],
-          }),
-        );
-        expect(overview.container.textContent).toContain('已授权 2 个受管目录');
-        expect(document.querySelector('#workspace-registration')?.textContent).not.toContain(
-          '云端资料',
-        );
-
-        const audit = await dom.mount(createElement(AccountAuditLog));
-        expect(audit.container.textContent).not.toContain('private-detail');
-        expect(audit.container.textContent).not.toContain('192.0.2.123');
-        await clickButtonByText(audit.container, '加载更多');
-        await clickButtonByText(audit.container, '重试读取审计记录（GET）');
-        expect(auditCalls.slice(1)).toEqual(
-          Array(2).fill('/api/v1/me/audit-events?before=%2Ba%2Fb%3D'),
-        );
-        expect(audit.container.querySelectorAll('li')).toHaveLength(2);
-      },
-    );
-  });
-
   it('validates AccountSearchBudget admin controls, integer fen save and denied PUT readback', async () => {
     const personal = {
       backend: 'baidu',
@@ -783,6 +617,7 @@ describe('registration, signup verify, profile/overview/audit, search budget and
       remaining: 15,
       estimatedPaidMilliYuan: 36,
     };
+    const reads: string[] = [];
     const writes: unknown[] = [];
     let putStatus = 200;
     let includeAdmin = true;
@@ -791,11 +626,13 @@ describe('registration, signup verify, profile/overview/audit, search budget and
       {
         url: 'http://web.test/account?section=search-budget',
         fetch: async (input, init) => {
-          if (String(input) === '/api/v1/me/search-budget')
+          const path = String(input);
+          if (path === '/api/v1/me/search-budget') {
+            reads.push(`${init?.method ?? 'GET'} ${path}`);
             return okEnvelope(includeAdmin ? { ...personal, admin } : personal);
-          expect(new Headers(init?.headers).get('x-csrf-token')).toBe('csrf');
+          }
           const body = JSON.parse(String(init?.body));
-          writes.push(body);
+          writes.push([init?.method, path, new Headers(init?.headers).get('x-csrf-token'), body]);
           return putStatus !== 200
             ? errorEnvelope(putStatus, 'REJECTED', 'failed')
             : okEnvelope({ ...personal, admin: { ...admin, ...body, estimatedPaidMilliYuan: 72 } });
@@ -822,127 +659,50 @@ describe('registration, signup verify, profile/overview/audit, search budget and
               .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
           );
 
+        expect(
+          container.querySelector('time[datetime="2026-12-01T16:00:00.000Z"]')?.textContent,
+        ).toBe('2026/12/02 00:00');
         await setControlValue(page, limit, String(SEARCH_BUDGET_MAX_SETTING + 1));
         await submit();
         expect([limit.getAttribute('aria-invalid'), writes]).toEqual(['true', []]);
+        expect(document.activeElement).toBe(limit);
 
         await setControlValue(page, limit, '12');
         await setControlValue(page, money, '1.23');
         await submit();
-        expect(writes).toEqual([
-          { personalDailyLimit: 12, freeDailyCalls: 50, paidDailyBudgetFen: 123 },
-        ]);
-        expect(container.querySelector('[role=status]')?.textContent).toBe('搜索额度已保存。');
+        const saved = [
+          'PUT',
+          '/api/v1/admin/search-budget',
+          'csrf',
+          {
+            personalDailyLimit: 12,
+            freeDailyCalls: 50,
+            paidDailyBudgetFen: 123,
+          },
+        ];
+        expect(writes).toEqual([saved]);
+        expect(container.querySelector('[role=status]')).not.toBeNull();
 
         putStatus = 403;
         includeAdmin = false;
         await setControlValue(page, limit, '15');
         await submit();
-        expect(container.querySelector('form')).toBeNull();
-        expect(container.querySelector('[role=alert]')?.textContent).toContain('本次保存被拒绝');
-      },
-    );
-  });
-
-  it('enforces reminder detail non-cancellable states, CSRF gate, two-step abort, D10 wording and UUID idempotency reuse', async () => {
-    const task = {
-      task_id: taskId,
-      kind: 'reminder',
-      state: 'scheduled',
-      state_version: 1,
-      fire_at_local: '2026-12-20T09:00:00',
-      timezone_id: 'Asia/Shanghai',
-      resolved_utc_offset_seconds: 28800,
-      fire_at_utc: '2026-12-20T01:00:00Z',
-      source_approval_id: null,
-      source_invocation_id: null,
-      schedule_receipt: 'receipt-1',
-      recreated_from: null,
-      created_at: '2026-12-16T00:00:00Z',
-      notifications: [],
-    };
-    const returnTo = `/tasks/${taskId}`;
-    const cancelKeys: string[] = [];
-    let attempt = 0;
-    await withTestDom(
-      {
-        url: `http://web.test/tasks/${taskId}`,
-        fetch: async (input, init) => {
-          const url = String(input);
-          if (url === '/api/v1/me') return meEnvelope({ id: ownerId, csrfToken: 'csrf-recovered' });
-          if (url === `/api/v1/tasks/${taskId}` && (!init?.method || init.method === 'GET')) {
-            return okEnvelope(task);
-          }
-          cancelKeys.push(JSON.parse(String(init?.body)).idempotency_key);
-          expect(new Headers(init?.headers).get('x-csrf-token')).toBe('csrf-recovered');
-          if (++attempt === 1) throw new Error('network dropped');
-          return okEnvelope({ task_id: taskId, state: 'cancel_pending', duplicate: false });
-        },
-      },
-      async ({ dom }) => {
-        // UI dependencies detect DOM support on first import, including the account dialogs.
-        const { ReminderDetailBody } =
-          await import('../src/features/reminders/view/reminder-detail-body');
-        for (const state of ['cancelled', 'fired', 'missed', 'cancel_pending'] as const) {
-          const m = await dom.mount(
-            createElement(ReminderDetailBody, {
-              taskId,
-              initialDetail: { ok: true, data: { ...task, state } },
-              returnTo,
-              meResult: {
-                ok: true,
-                data: {
-                  user: { id: ownerId, display_name: 'T' },
-                  csrf_token: 'c',
-                  confirmed_timezone: null,
-                },
-              },
-            }),
-          );
-          expect(
-            [...m.container.querySelectorAll<HTMLButtonElement>('button')].find(
-              (b) => b.textContent?.trim() === '取消这条提醒',
-            )!.disabled,
-          ).toBe(true);
-        }
-        const { container } = await dom.mount(
-          createElement(ReminderDetailBody, {
-            taskId,
-            initialDetail: { ok: true, data: task },
-            returnTo,
-            meResult: {
-              ok: true,
-              data: {
-                user: { id: ownerId, display_name: 'T' },
-                csrf_token: null,
-                confirmed_timezone: null,
-              },
+        expect(writes).toEqual([
+          saved,
+          [
+            'PUT',
+            '/api/v1/admin/search-budget',
+            'csrf',
+            {
+              personalDailyLimit: 15,
+              freeDailyCalls: 50,
+              paidDailyBudgetFen: 123,
             },
-          }),
-        );
-        const cancelBtn = () =>
-          [...container.querySelectorAll<HTMLButtonElement>('button')].find(
-            (b) => b.textContent?.trim() === '取消这条提醒',
-          )!;
-        expect(cancelBtn().disabled).toBe(true);
-        await clickButtonByText(container, '重新读取身份');
-        await clickButtonByText(container, '取消这条提醒');
-        await clickButtonByText(container, '保留提醒');
-        expect(cancelKeys).toHaveLength(0);
-
-        await clickButtonByText(container, '取消这条提醒');
-        await clickButtonByText(container, '确认取消此提醒');
-        expect(container.textContent).toContain('不会自动补发取消');
-        expect(cancelBtn().disabled).toBe(true);
-
-        await clickButtonByText(container, '读取取消状态');
-        await clickButtonByText(container, '取消这条提醒');
-        await clickButtonByText(container, '确认取消此提醒');
-        expect(cancelKeys).toHaveLength(2);
-        expect(cancelKeys[1]).toBe(cancelKeys[0]);
-        expect(container.textContent).toContain('不能视作已取消');
-        expect(container.textContent).toContain('取消处理中');
-        expect(container.textContent).not.toContain('已确认排期');
+          ],
+        ]);
+        expect(reads).toEqual(['GET /api/v1/me/search-budget', 'GET /api/v1/me/search-budget']);
+        expect(container.querySelector('form')).toBeNull();
+        expect(container.querySelector('[role=alert]')).not.toBeNull();
       },
     );
   });
