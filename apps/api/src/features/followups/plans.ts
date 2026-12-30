@@ -54,12 +54,14 @@ export interface FollowupView extends FollowupRegistration {
   receiptId: string | null;
 }
 
-type Source = Pick<RunRow, 'frozen_context' | 'tools_allowlist'> & {
+type FrozenSource = Pick<RunRow, 'frozen_context' | 'tools_allowlist'>;
+type OriginalDelegation = FrozenSource & { frozen_context: NonNullable<RunRow['frozen_context']> };
+
+type Source = FrozenSource & {
   input_message_id: string;
   bot_id: string | null;
   content: string;
   conversation_open: boolean | null;
-  delegated_source: boolean | null;
 };
 
 export interface AuthenticatedFollowupSource {
@@ -67,17 +69,38 @@ export interface AuthenticatedFollowupSource {
   trusted: TrustedExecutionContext;
 }
 
+function isOriginalDelegation(source: FrozenSource | undefined): source is OriginalDelegation {
+  const frozen = source?.frozen_context;
+  return frozen?.authorization_revision === 'delegation/1' && !frozen.followup;
+}
+
+function hasOriginalReadAuthority(source: OriginalDelegation, botId: string | null): boolean {
+  return (
+    source.frozen_context.personalBot?.id === botId &&
+    source.tools_allowlist.includes('workspace_read')
+  );
+}
+
+function findOriginalWorkspaceGrant(
+  source: FrozenSource | undefined,
+  workspaceId: string,
+  ownerId?: string,
+): WorkspaceGrant | undefined {
+  return source?.frozen_context?.workspaceGrants?.find(
+    (grant) =>
+      grant.workspace_id === workspaceId && (ownerId === undefined || grant.owner_id === ownerId),
+  );
+}
+
 async function loadFollowupSource(
   client: PoolClient,
   { ownerId, conversationId, runId }: SourceBinding,
-): Promise<Source | undefined> {
+): Promise<(Source & OriginalDelegation) | undefined> {
   const {
     rows: [source],
   } = await client.query<Source>(
     `SELECT r.frozen_context,r.tools_allowlist,r.input_message_id,c.bot_id,m.content,
-            c.status='open' AS conversation_open,
-            (r.frozen_context->>'authorization_revision'='delegation/1'
-             AND r.frozen_context->'followup' IS NULL) AS delegated_source
+            c.status='open' AS conversation_open
        FROM agent_runs r
        LEFT JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
        JOIN messages m ON m.id=r.input_message_id AND m.owner_id=r.owner_id
@@ -85,13 +108,18 @@ async function loadFollowupSource(
       WHERE r.id=$1 AND r.owner_id=$2 AND r.conversation_id=$3 AND r.execution='harness'`,
     [runId, ownerId, conversationId],
   );
-  return source;
+  // Registration requires an absent key, not an explicit JSON null (unlike due admission).
+  return isOriginalDelegation(source) && !Object.hasOwn(source.frozen_context, 'followup')
+    ? source
+    : undefined;
 }
 
-function authenticatedSource(source: Source | undefined): AuthenticatedFollowupSource | null {
-  if (!source?.delegated_source) return null;
+function authenticatedSource(
+  source: (Source & OriginalDelegation) | undefined,
+): AuthenticatedFollowupSource | null {
+  if (!source) return null;
   const trusted = TrustedExecutionContextSchema.safeParse(
-    source.frozen_context?.trustedExecutionContext,
+    source.frozen_context.trustedExecutionContext,
   );
   return trusted.success && source.input_message_id === trusted.data.input_message_id
     ? { content: source.content, trusted: trusted.data }
@@ -120,7 +148,7 @@ export async function registerFollowupFromSource<T>(
 async function registerPlan(
   client: PoolClient,
   { ownerId, conversationId, runId }: SourceBinding,
-  source: Source,
+  source: Source & OriginalDelegation,
   { workspaceId, path, condition, dueAt, expiresAt }: FollowupDetails,
 ): Promise<FollowupRegistration> {
   if (
@@ -134,22 +162,16 @@ async function registerPlan(
   if (!(await isActiveOwner(client, ownerId, { lock: 'share' })))
     throw forbidden('followup authorization revoked');
 
-  const frozen = source.frozen_context;
   if (
     !source.conversation_open ||
-    frozen?.authorization_revision !== 'delegation/1' ||
-    frozen.followup ||
-    frozen.personalBot?.id !== source.bot_id ||
-    !source.tools_allowlist.includes('workspace_read') ||
+    !hasOriginalReadAuthority(source, source.bot_id) ||
     !source.content.includes(path) ||
     !source.content.includes(condition)
   )
     throw forbidden('followup is outside the original delegation');
 
   const parsed = workspaceGrantSchema.safeParse(
-    frozen.workspaceGrants?.find(
-      (grant) => grant.workspace_id === workspaceId && grant.owner_id === ownerId,
-    ),
+    findOriginalWorkspaceGrant(source, workspaceId, ownerId),
   );
   const scope = await lockRunBotScope(client, { ownerId, conversationId, runId });
   if (
@@ -214,6 +236,48 @@ async function registerPlan(
   if (existing.payload_hash !== hash)
     throw stateConflict('source Run already registered a different followup');
   return { id: existing.id, dueAt: existing.dueAt, expiresAt: existing.expiresAt };
+}
+
+interface DueSource {
+  sourceRunId: string;
+  inputMessageId: string;
+  botId: string;
+  workspaceId: string;
+  workspaceGrant: WorkspaceGrant;
+}
+
+/** Recheck a locked due plan against its original Run; live authority is checked by the caller. */
+export async function readDueFollowupSourceGrant(
+  client: PoolClient,
+  { ownerId, conversationId }: Pick<SourceBinding, 'ownerId' | 'conversationId'>,
+  { sourceRunId, inputMessageId, botId, workspaceId, workspaceGrant }: DueSource,
+): Promise<WorkspaceGrant | null> {
+  const {
+    rows: [source],
+  } = await client.query<FrozenSource>(
+    `SELECT r.frozen_context,r.tools_allowlist FROM agent_runs r
+      JOIN messages m ON m.id=r.input_message_id AND m.owner_id=r.owner_id
+       AND m.conversation_id=r.conversation_id AND m.role='user' AND m.source_run_id IS NULL
+      WHERE r.id=$1 AND r.owner_id=$2 AND r.conversation_id=$3 AND m.id=$4
+       AND r.execution='harness'`,
+    [sourceRunId, ownerId, conversationId, inputMessageId],
+  );
+  // Due admission binds to the first matching workspace ID, then checks its owner and identity.
+  const originalGrant = findOriginalWorkspaceGrant(source, workspaceId);
+  const { workspace_id, owner_id, registration_digest, root_identity } = workspaceGrant;
+  if (
+    !isOriginalDelegation(source) ||
+    !hasOriginalReadAuthority(source, botId) ||
+    workspace_id !== workspaceId ||
+    owner_id !== ownerId ||
+    !originalGrant ||
+    originalGrant.owner_id !== owner_id ||
+    originalGrant.registration_digest !== registration_digest ||
+    originalGrant.root_identity !== root_identity
+  )
+    return null;
+  // Keep the original key order in the due Run; registration hashes its own projection.
+  return { workspace_id, owner_id, registration_digest, root_identity };
 }
 
 const viewQuery = `SELECT f.id,f.due_at AS "dueAt",f.expires_at AS "expiresAt",e.run_id AS "runId",
@@ -399,18 +463,15 @@ interface DueFollowupBinding {
 export async function lockDueFollowup(client: PoolClient, binding: DueFollowupBinding) {
   const {
     rows: [plan],
-  } = await client.query<{
-    botId: string;
-    workspaceId: string;
-    path: string;
-    condition: string;
-    sourceRunId: string;
-    inputMessageId: string;
-    workspaceGrant: WorkspaceGrant;
-    due_at: Date;
-    expires_at: Date;
-    status: 'scheduled' | 'queued' | 'cancelled' | 'expired';
-  }>(
+  } = await client.query<
+    DueSource & {
+      path: string;
+      condition: string;
+      due_at: Date;
+      expires_at: Date;
+      status: 'scheduled' | 'queued' | 'cancelled' | 'expired';
+    }
+  >(
     `SELECT bot_id AS "botId",workspace_id AS "workspaceId",document_path AS path,condition,
        source_run_id AS "sourceRunId",input_message_id AS "inputMessageId",
        workspace_grant AS "workspaceGrant",due_at,expires_at,status

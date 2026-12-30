@@ -10,6 +10,7 @@ import {
 } from '../../../features/workspaces/public.js';
 import { validationError } from '../../../platform/errors.js';
 import type { ConversationDeps } from '../../execution/contracts.js';
+import { canResolveReminderCancellation } from '../../tools/contracts.js';
 import { readReminderTimeErrors } from '../../tools/reminders/reminder-source.js';
 import { acceptTargetContinuation } from '../continuation/target.js';
 import { buildDelegationAllowlist, type WorkspaceGrantSet } from './allowlist.js';
@@ -54,8 +55,7 @@ export async function resolveAdmissionContinuation(
   // Gate each clarification kind by the current Run's own granted capabilities and live
   // workspace intersection so minimal-privilege Bots continue within scope while revoked
   // capabilities or revoked workspace registrations cannot consume an unrelated gap.
-  const canContinueReminderCancel =
-    allowlist.includes('get_task') && allowlist.includes('cancel_reminder');
+  const canContinueReminderCancel = canResolveReminderCancellation(allowlist);
   const canContinueReminderCreate = allowlist.includes('create_reminder');
   const canContinueWorkspace =
     allowlist.includes('workspace_read') && !excludeWorkspace && workspaceSet.grants.length > 0;

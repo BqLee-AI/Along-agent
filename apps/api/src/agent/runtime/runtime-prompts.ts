@@ -1,4 +1,5 @@
 import type { HarnessR3ContextStart } from '../../platform/harness-contracts';
+import { canResolveReminderCancellation } from '../tools/contracts.js';
 import type { RuntimeModelMessage } from './runtime-context.js';
 
 export function bootstrapPrompts(
@@ -35,7 +36,7 @@ export function bootstrapPrompts(
     }
     // These instructions and the serialized tool schemas share the input budget on every
     // model turn, including approval resume. Keep field-level guidance in the catalog.
-    if (tools.has('get_task') && tools.has('cancel_reminder')) {
+    if (canResolveReminderCancellation(tools)) {
       system(
         'Locate before cancelling. Page list_tasks (next_cursor→after_task_id while has_more) until unique or authorized scope covered; keep filters, including future_only=true for future requests (server checks receipt time, not wall text). For all matches cancel separately, report partial results; not atomic or inclusive of later additions. Ask only to disambiguate, never for IDs or renewed permission.',
       );
