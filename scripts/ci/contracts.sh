@@ -59,7 +59,6 @@ docker run --pull never --rm --name "$consumer" --network "$network" \
     report="$(mktemp -d)/contracts.xml"
     bun test --parallel=4 --timeout 30000 --reporter=junit --reporter-outfile="$report" \
       ./apps/api/test/contracts.test.ts ./apps/api/test/contracts \
-      ./apps/api/test/integration/tool-invocations-nontransactional.test.ts \
       ./packages/contracts/test ./packages/stream-protocol/test "${runtime_tests[@]}"
     bun scripts/ci/verify-d8-report.mjs "$report"
   '

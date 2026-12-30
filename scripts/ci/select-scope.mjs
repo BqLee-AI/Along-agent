@@ -121,7 +121,6 @@ export function classifyChanges(changes, runtimeTests = []) {
       else {
         database(status === 'D' ? 'api' : 'api-tests');
         tests.add(path);
-        if (path.endsWith('/tool-invocations-nontransactional.test.ts')) runtime ||= 'contracts';
       }
     } else if (
       path.startsWith('apps/api/test/integration/') ||

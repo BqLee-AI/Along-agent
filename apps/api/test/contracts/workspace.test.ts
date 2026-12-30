@@ -46,7 +46,6 @@ interface Scenario {
   initial: string;
   requests: ModelMessage[][];
   omitReadBack: boolean;
-  delegated?: boolean;
   create?: boolean;
   noWorkspace?: boolean;
   conflict?: boolean;
@@ -420,7 +419,7 @@ afterAll(async () => {
   expect(fixture?.providerErrors ?? []).toEqual([]);
 }, 30_000);
 
-async function setup(mode: ConsumerMode, conflict: boolean) {
+async function setupDelegated(mode: ConsumerMode) {
   const actor = await fixture.actor(mode);
   const root = await mkdtemp(join(tmpdir(), 'along-d8-workspace-'));
   await mkdir(join(root, 'sources'), { mode: 0o700 });
@@ -428,9 +427,7 @@ async function setup(mode: ConsumerMode, conflict: boolean) {
     id: randomUUID(),
     workspaceId: randomUUID(),
     root,
-    source: conflict
-      ? 'Decision 2027-06-19: use revision C.\r\n'
-      : 'Decision 2027-06-18: use revision B.\r\n',
+    source: 'Decision 2027-06-18: use revision B.\r\n',
     initial: '\uFEFFHeading\r\nPENDING\r\n  Untouched  \r\n',
     requests: [],
     omitReadBack: false,
@@ -469,12 +466,6 @@ async function documentFacts(ownerId: string) {
     ).rows.map((row) => row.fact);
   }
   return facts;
-}
-
-async function setupDelegated(mode: ConsumerMode) {
-  const { actor, scenario, body } = await setup(mode, false);
-  scenario.delegated = true;
-  return { actor, scenario, body };
 }
 
 for (const mode of ['local', 'http'] as const) {
@@ -620,49 +611,36 @@ for (const mode of ['local', 'http'] as const) {
   test(`D8.delegated-workspace.${mode}`, () => delegatedSave(mode, false), 60_000);
   test(`D8.delegated-workspace-conflict.${mode}`, () => delegatedSave(mode, true), 60_000);
   test(`D8.delegated-workspace-full.${mode}`, () => delegatedSave(mode, false, true), 60_000);
-  test(`D8.delegated-workspace-goal-correction.${mode}`, async () => {
-    const { actor, scenario, body } = await setupDelegated(mode);
-    scenario.omitGoalReadRefOnce = true;
-    const events = await (await actor.message(body)).events;
-    const run = started(events);
-    expect(events.some((event) => event.type === 'thread.completed')).toBe(true);
-    expect(
-      scenario.requests
-        .at(-1)
-        ?.some((message) => message.content.includes('goal omits the fresh document read')),
-    ).toBe(true);
-    const accepted = observations(values(scenario.requests.at(-1) ?? []));
-    expect(accepted.filter((value) => value.result.kind === 'edit_applied')).toHaveLength(1);
-    expect(await actor.view(run.conversation_id, run.run_id)).toMatchObject({
-      status: 'done',
-      document_effects: expect.arrayContaining([
-        expect.objectContaining({ path: 'brief.md', status: 'verified' }),
-      ]),
-    });
-    expect(await readFile(join(scenario.root, 'brief.md'), 'utf8')).toBe(
-      scenario.initial.replace('PENDING', `Summary: ${scenario.source.trim()}`),
-    );
-  }, 60_000);
-  test(`D8.delegated-workspace-split-read-evidence.${mode}`, async () => {
-    const { actor, scenario, body } = await setupDelegated(mode);
-    scenario.splitGoalReadRef = true;
-    const events = await (await actor.message(body)).events;
-    const run = started(events);
-    expect(events.some((event) => event.type === 'thread.completed')).toBe(true);
-    const view = await actor.view(run.conversation_id, run.run_id);
-    expect(view).toMatchObject({
-      status: 'done',
-      goal_result: { status: 'completed' },
-      document_effects: expect.arrayContaining([
-        expect.objectContaining({ path: 'brief.md', status: 'verified' }),
-      ]),
-    });
-    const accepted = observations(values(scenario.requests.at(-1) ?? []));
-    expect(accepted.filter((value) => value.result.kind === 'edit_applied')).toHaveLength(1);
-    expect(await readFile(join(scenario.root, 'brief.md'), 'utf8')).toBe(
-      scenario.initial.replace('PENDING', `Summary: ${scenario.source.trim()}`),
-    );
-  }, 60_000);
+  for (const [kind, variation] of [
+    ['goal-correction', 'omitGoalReadRefOnce'],
+    ['split-read-evidence', 'splitGoalReadRef'],
+  ] as const) {
+    test(`D8.delegated-workspace-${kind}.${mode}`, async () => {
+      const { actor, scenario, body } = await setupDelegated(mode);
+      scenario[variation] = true;
+      const events = await (await actor.message(body)).events;
+      const run = started(events);
+      expect(events.some((event) => event.type === 'thread.completed')).toBe(true);
+      const last = scenario.requests.at(-1) ?? [];
+      if (variation === 'omitGoalReadRefOnce') {
+        expect(
+          last.some((message) => message.content.includes('goal omits the fresh document read')),
+        ).toBe(true);
+      }
+      expect(await actor.view(run.conversation_id, run.run_id)).toMatchObject({
+        status: 'done',
+        goal_result: { status: 'completed' },
+        document_effects: expect.arrayContaining([
+          expect.objectContaining({ path: 'brief.md', status: 'verified' }),
+        ]),
+      });
+      const accepted = observations(values(last));
+      expect(accepted.filter((value) => value.result.kind === 'edit_applied')).toHaveLength(1);
+      expect(await readFile(join(scenario.root, 'brief.md'), 'utf8')).toBe(
+        scenario.initial.replace('PENDING', `Summary: ${scenario.source.trim()}`),
+      );
+    }, 60_000);
+  }
   test(`D8.delegated-workspace-invalid-literal.${mode}`, async () => {
     const { actor, scenario, body } = await setupDelegated(mode);
     scenario.invalidLiteral = true;
