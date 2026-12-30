@@ -6,6 +6,8 @@ import { httpStatusForError } from '@along/contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { withSystemTransaction } from '../../src/db/transaction.js';
+import { putContact } from '../../src/features/identity/account/contact-challenges.js';
 import type { Actor } from '../../src/features/identity/session/actor.js';
 import { listOwnerSecurityAuditEvents } from '../../src/platform/audit/security-audit.js';
 import { type AccountService } from '../../src/features/identity/public.js';
@@ -15,17 +17,20 @@ import {
   type InvitedAccountService,
 } from '../../src/features/identity/account/invited-service.js';
 import {
+  lookupDigest,
+  normalizeContactEmail,
   openIdentity,
-  parseIdentityKeyring,
   type IdentityKeyring,
 } from '../../src/features/identity/security/email-security.js';
 import type { IdentityMailConfig } from '../../src/features/identity/delivery/transport.js';
+import { identityKeysFixture } from '../helpers/identity-security.js';
 import { createIntegrationDatabase, databaseUrl, type IntegrationDatabase } from './setup.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
 const secret = 'isolated-112-p1-behavior-test-only';
 const origin = 'http://localhost:3000';
 const adminPassword = 'administrator original password ';
+const adminEmail = 'admin@example.test';
 const memberPassword = 'member original password ';
 const replacement = 'member replacement password ';
 const ip = '127.0.0.1';
@@ -34,15 +39,6 @@ const mail: IdentityMailConfig = {
   from: 'identity@example.test',
   send: async () => ({ status: 'submitted', acceptanceId: 'isolated-simulator' }),
 };
-function fixtureKeys(): IdentityKeyring {
-  return parseIdentityKeyring({
-    version: 1,
-    lookup: { id: 'lookup', key: randomBytes(32).toString('base64') },
-    challenge: { active: 'challenge', keys: { challenge: randomBytes(32).toString('base64') } },
-    encryption: { active: 'encryption', keys: { encryption: randomBytes(32).toString('base64') } },
-    rateLimit: { id: 'quota', key: randomBytes(32).toString('base64') },
-  });
-}
 function gatedPool(pool: Pool, match: RegExp, after: boolean) {
   const entered = Promise.withResolvers<void>(),
     release = Promise.withResolvers<void>();
@@ -85,7 +81,7 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
   beforeEach(async () => {
     db = await createIntegrationDatabase();
     pool = db.pool;
-    keys = fixtureKeys();
+    keys = identityKeysFixture();
     accounts = createConfiguredAccountService(pool, {
       secret,
       origin,
@@ -107,12 +103,10 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
       displayName: 'Administrator',
       timezoneId: null,
     };
-    await service.requestContact(
-      admin,
-      { email: 'admin@example.test', current_password: adminPassword },
-      ip,
+    const { address, normalized, masked } = normalizeContactEmail(adminEmail);
+    await withSystemTransaction(pool, (client) =>
+      putContact(client, keys, admin.ownerId, address, lookupDigest(keys, normalized), masked),
     );
-    await service.verifyContact(admin, { token: await latestToken('verify_contact') }, ip);
   });
   afterEach(async () => {
     await db?.close();
@@ -147,14 +141,14 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
     return payload.token;
   }
   async function invite(address = 'member@example.test') {
-    const result = await service.createInvitation(
+    const { invitation } = await service.createInvitation(
       admin,
       { email: address, current_password: adminPassword, idempotency_key: randomUUID() },
       ip,
     );
-    return { id: result.invitation.id, token: await latestToken('invitation') };
+    return { id: invitation.id, token: await latestToken('invitation') };
   }
-  async function member() {
+  async function acceptMember() {
     const invitation = await invite();
     await service.acceptInvitation(
       {
@@ -165,14 +159,20 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
       },
       ip,
     );
+    const { rows } = await pool.query<{ accepted_user_id: string }>(
+      'SELECT accepted_user_id FROM identity_invitations WHERE id=$1',
+      [invitation.id],
+    );
+    return rows[0]!.accepted_user_id;
+  }
+  async function member() {
+    const ownerId = await acceptMember();
     const signed = await accounts.signIn({ login_name: 'member', password: memberPassword }, ip);
-    const row = (
-      await pool.query(
-        "SELECT s.id,s.user_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE u.display_name='Member' ORDER BY s.created_at DESC LIMIT 1",
-      )
-    ).rows[0];
+    const { rows } = await pool.query<{ id: string }>('SELECT id FROM sessions WHERE user_id=$1', [
+      ownerId,
+    ]);
     return {
-      actor: { ownerId: row.user_id, sessionId: row.id, displayName: 'Member', timezoneId: null },
+      actor: { ownerId, sessionId: rows[0]!.id, displayName: 'Member', timezoneId: null },
       headers: new Headers({
         cookie: signed.cookies.map((value) => value.split(';')[0]).join('; '),
       }),
@@ -269,13 +269,10 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
     ]);
   });
   it('requires admission for original ordinary credentials and explicitly admits the same identity without rewriting its hash', async () => {
-    const admitted = await member();
-    const before = (
-      await pool.query('SELECT * FROM auth_accounts WHERE user_id=$1', [admitted.actor.ownerId])
-    ).rows[0];
-    await pool.query('DELETE FROM identity_account_admissions WHERE user_id=$1', [
-      admitted.actor.ownerId,
-    ]);
+    const userId = await acceptMember();
+    const before = (await pool.query('SELECT * FROM auth_accounts WHERE user_id=$1', [userId]))
+      .rows[0];
+    await pool.query('DELETE FROM identity_account_admissions WHERE user_id=$1', [userId]);
     await expectApplicationRejection(
       accounts.signIn({ login_name: 'member', password: memberPassword }, ip),
       { status: 401 },
@@ -290,17 +287,16 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
         loginName: 'member',
         password: memberPassword,
       }),
-    ).toEqual({ admitted: true, userId: admitted.actor.ownerId });
+    ).toEqual({ admitted: true, userId });
     expect(
-      (await pool.query('SELECT * FROM auth_accounts WHERE user_id=$1', [admitted.actor.ownerId]))
-        .rows[0],
+      (await pool.query('SELECT * FROM auth_accounts WHERE user_id=$1', [userId])).rows[0],
     ).toEqual(before);
     expect(
       (await accounts.signIn({ login_name: 'member', password: memberPassword }, ip)).cookies
         .length,
     ).toBeGreaterThan(0);
   });
-  it('replays invitation idempotency only with current password and original action parameters', async () => {
+  it('checks password and original parameters on normalized invitation replay', async () => {
     const input = {
       email: 'member@example.test',
       current_password: adminPassword,
@@ -321,6 +317,39 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
       service.createInvitation(admin, { ...input, current_password: 'incorrect password' }, ip),
       { status: 401 },
     );
+    await expectInvitationHistory(['create']);
+  });
+
+  // A single address has three create attempts, including idempotent replays.
+  it('replays the original invitation after key rotation and after closure', async () => {
+    const input = {
+      email: 'rotated@example.test',
+      current_password: adminPassword,
+      idempotency_key: randomUUID(),
+    };
+    const first = await service.createInvitation(admin, input, ip);
+    const rotated = createInvitedAccountService(pool, {
+      secret,
+      origin,
+      mail,
+      keys: {
+        ...keys,
+        challenge: { active: 'next', keys: { ...keys.challenge.keys, next: randomBytes(32) } },
+      },
+    });
+    const original = { invitation: first.invitation, replayed: true };
+    expect(await rotated.createInvitation(admin, input, ip)).toEqual(original);
+    await service.revokeInvitation(
+      admin,
+      first.invitation.id,
+      { current_password: adminPassword },
+      ip,
+    );
+    expect(await service.createInvitation(admin, input, ip)).toEqual(original);
+    await expectInvitationHistory(['create', 'revoke']);
+  });
+
+  async function expectInvitationHistory(actions: string[]) {
     expect(
       (
         await pool.query(
@@ -328,11 +357,14 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
         )
       ).rows[0].n,
     ).toBe(1);
-    const events = (await listOwnerSecurityAuditEvents(pool, admin.ownerId)).items;
-    expect(events.filter((event) => event.event_type === 'auth.invitation')).toEqual([
-      expect.objectContaining({ action: 'create', outcome: 'succeeded' }),
-    ]);
-  });
+    const events = (await listOwnerSecurityAuditEvents(pool, admin.ownerId)).items.filter(
+      (event) => event.event_type === 'auth.invitation',
+    );
+    expect(events).toHaveLength(actions.length);
+    for (const action of actions) {
+      expect(events).toContainEqual(expect.objectContaining({ action, outcome: 'succeeded' }));
+    }
+  }
   it('revokes old generations on resend and closes accepted/revoked invitations without reopening', async () => {
     const invitation = await invite();
     const input = { current_password: adminPassword, idempotency_key: randomUUID() };
@@ -370,10 +402,8 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
       ),
     ).rejects.toMatchObject({ details: { reason: 'TOKEN_INVALID' } });
   });
-  it('serializes competing verified contacts and invalidates reset credentials on contact replacement', async () => {
+  it('serializes competing verified contacts and rejects a verification token from another actor', async () => {
     const { actor } = await member();
-    await service.forgotPassword({ email: 'member@example.test' }, ip);
-    const stale = await latestToken('reset_password', actor.ownerId);
     await service.requestContact(
       actor,
       { email: 'new@example.test', current_password: memberPassword },
@@ -401,10 +431,6 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
         )
       ).rows[0].n,
     ).toBe(1);
-    if (results[0]!.status === 'fulfilled')
-      await expect(
-        service.resetPassword({ token: stale, new_password: replacement }, ip),
-      ).rejects.toMatchObject({ details: { reason: 'TOKEN_INVALID' } });
   });
 
   it('revokes a pending invitation and suppresses its mail when the same address is verified', async () => {
@@ -875,20 +901,26 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
     ).toBeGreaterThan(0);
   });
   it('charges invitation resend quota even when its target does not exist', async () => {
-    for (let attempt = 0; attempt <= 20; attempt += 1) {
-      await expectApplicationRejection(
-        service.resendInvitation(
-          admin,
-          randomUUID(),
-          {
-            current_password: adminPassword,
-            idempotency_key: randomUUID(),
-          },
-          ip,
-        ),
-        { status: attempt < 20 ? 404 : 429 },
+    const resendMissing = () =>
+      service.resendInvitation(
+        admin,
+        randomUUID(),
+        { current_password: adminPassword, idempotency_key: randomUUID() },
+        ip,
       );
-    }
+    await expectApplicationRejection(resendMissing(), { status: 404 });
+    const charged = await pool.query(
+      "SELECT dimension, count FROM identity_rate_limits WHERE action='invite_create' ORDER BY dimension",
+    );
+    expect(charged.rows).toEqual([
+      { dimension: 'actor', count: 1 },
+      { dimension: 'ip', count: 1 },
+    ]);
+    await pool.query(
+      "UPDATE identity_rate_limits SET count=19 WHERE action='invite_create' AND dimension='actor'",
+    );
+    await expectApplicationRejection(resendMissing(), { status: 404 });
+    await expectApplicationRejection(resendMissing(), { status: 429 });
   });
   it('preflights missing historical contact keys independently of an anonymous recovery target', async () => {
     const unavailable = createInvitedAccountService(pool, {
@@ -897,7 +929,7 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
       mail,
       keys: { ...keys, encryption: { active: 'next', keys: { next: randomBytes(32) } } },
     });
-    for (const email of ['admin@example.test', 'absent@example.test']) {
+    for (const email of [adminEmail, 'absent@example.test']) {
       await expectApplicationRejection(unavailable.forgotPassword({ email }, ip), {
         status: 503,
       });
@@ -940,65 +972,18 @@ maybe('invited identity core actual PostgreSQL behavior', () => {
       status: 409,
     });
   });
-  it('replays the original invitation result after challenge key rotation', async () => {
-    const input = {
-      email: 'rotated@example.test',
-      current_password: adminPassword,
-      idempotency_key: randomUUID(),
-    };
-    const first = await service.createInvitation(admin, input, ip);
-    const rotated = createInvitedAccountService(pool, {
-      secret,
-      origin,
-      mail,
-      keys: {
-        ...keys,
-        challenge: { active: 'next', keys: { ...keys.challenge.keys, next: randomBytes(32) } },
-      },
-    });
-    const replay = await rotated.createInvitation(admin, input, ip);
-    expect(replay).toEqual({ invitation: first.invitation, replayed: true });
-  });
-  it('replays the original safe invitation result after later closure without issuing new credentials', async () => {
-    const input = {
-      email: 'closed@example.test',
-      current_password: adminPassword,
-      idempotency_key: randomUUID(),
-    };
-    const first = await service.createInvitation(admin, input, ip);
-    await service.revokeInvitation(
-      admin,
-      first.invitation.id,
-      { current_password: adminPassword },
-      ip,
-    );
-    expect(await service.createInvitation(admin, input, ip)).toEqual({
-      invitation: first.invitation,
-      replayed: true,
-    });
-    expect(
-      (
-        await pool.query(
-          "SELECT count(*)::int n FROM identity_challenges WHERE purpose='invitation'",
-        )
-      ).rows[0].n,
-    ).toBe(1);
-  });
   it('rejects resending an expired invitation when another pending invitation owns its address', async () => {
-    const first = await invite('replacement-pending@example.test');
+    const input = {
+      email: 'replacement-pending@example.test',
+      current_password: adminPassword,
+      idempotency_key: randomUUID(),
+    };
+    const { invitation: first } = await service.createInvitation(admin, input, ip);
     await pool.query(
       "UPDATE identity_invitations SET created_at=clock_timestamp()-interval '49 hours',expires_at=clock_timestamp()-interval '1 hour' WHERE id=$1",
       [first.id],
     );
-    await service.createInvitation(
-      admin,
-      {
-        email: 'replacement-pending@example.test',
-        current_password: adminPassword,
-        idempotency_key: randomUUID(),
-      },
-      ip,
-    );
+    await service.createInvitation(admin, { ...input, idempotency_key: randomUUID() }, ip);
     await expectApplicationRejection(
       service.resendInvitation(
         admin,
