@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { ExternalAction } from '@along/contracts';
 import { withOwnerTransaction } from '../../src/db/transaction.js';
 import type {
@@ -64,24 +64,34 @@ export function fixtureAuthority() {
   };
 }
 
+export async function seedStandingTrialRun(client: PoolClient, ownerId: string, taskId: string) {
+  const runId = randomUUID();
+  await client.query(
+    `INSERT INTO standing_task_runs(owner_id,id,standing_task_id,revision,generation,trigger_kind,slot_end,created_at) VALUES($1,$2,$3,1,1,'trial',clock_timestamp()+interval '1 hour',clock_timestamp())`,
+    [ownerId, runId, taskId],
+  );
+  return runId;
+}
+
+export async function seedPausedStandingRun(pool: Pool, ownerId: string) {
+  const taskId = randomUUID();
+  return withOwnerTransaction(pool, ownerId, async (client) => {
+    await client.query(
+      `INSERT INTO standing_tasks(owner_id,id,status,definition,authority) VALUES($1,$2,'paused','{}','{}')`,
+      [ownerId, taskId],
+    );
+    const runId = await seedStandingTrialRun(client, ownerId, taskId);
+    return { taskId, runId };
+  });
+}
+
 export async function seedExternalActionSource(
   pool: Pool,
   existing?: { ownerId: string; delegation: string; matter: string },
 ) {
   const session = existing ? undefined : await seedAdmittedSession(pool);
   const ownerId = existing?.ownerId ?? session!.userId;
-  const taskId = randomUUID(),
-    runId = randomUUID();
-  await withOwnerTransaction(pool, ownerId, async (client) => {
-    await client.query(
-      `INSERT INTO standing_tasks(owner_id,id,status,definition,authority) VALUES($1,$2,'paused','{}','{}')`,
-      [ownerId, taskId],
-    );
-    await client.query(
-      `INSERT INTO standing_task_runs(owner_id,id,standing_task_id,revision,generation,trigger_kind,slot_end,created_at) VALUES($1,$2,$3,1,1,'trial',clock_timestamp()+interval '1 hour',clock_timestamp())`,
-      [ownerId, runId, taskId],
-    );
-  });
+  const { runId } = await seedPausedStandingRun(pool, ownerId);
   const delegation = existing?.delegation ?? randomUUID(),
     matter = existing?.matter ?? randomUUID();
   const input: CreateExternalActionInput = {
@@ -92,5 +102,5 @@ export async function seedExternalActionSource(
     expires_at: new Date(Date.now() + 3600000),
     source_claim: { delegation, matter },
   };
-  return { session, ownerId, input, delegation, matter };
+  return { session, ownerId, runId, input, delegation, matter };
 }

@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'bun:test';
 import type { GoalResult } from '@along/contracts';
 import { ApplicationError } from '../src/platform/errors.js';
-import { validateGoalDocuments } from '../src/agent/execution/result/goal-result.js';
+import {
+  detectRequestedExternalExecutionKinds,
+  matchesExternalActionNotDone,
+  validateGoalDocuments,
+} from '../src/agent/execution/result/goal-result.js';
 import type { RunGoalDocumentEvidence } from '../src/agent/tools/evidence/run-evidence.js';
 import {
   cancellationScopeIncludes,
@@ -118,6 +122,26 @@ describe('reminder cancellation scope and clarification surface rules', () => {
       );
     },
   );
+});
+
+describe('delegated goal external action wording', () => {
+  it.each([
+    { text: '先起草邮件，然后发邮件给 Bob', execution: true },
+    { text: '先起草邮件，然后发送草稿给小王', execution: true },
+    { text: '起草邮件，然后帮我创建提醒', execution: false },
+  ])('recognizes whether "$text" asks to send email', ({ text, execution }) => {
+    expect(detectRequestedExternalExecutionKinds(text, ['email_send'])).toEqual(
+      execution ? ['email_send'] : [],
+    );
+  });
+
+  it.each([
+    { description: '未整理邮件附件', matches: false },
+    { description: '未发送短信', matches: false },
+    { description: '实际发送邮件', matches: true },
+  ])('checks the verb and object of "$description"', ({ description, matches }) => {
+    expect(matchesExternalActionNotDone('email_send', description)).toBe(matches);
+  });
 });
 
 describe('delegated goal document receipt validation', () => {
