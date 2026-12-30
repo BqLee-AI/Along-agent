@@ -84,6 +84,38 @@ import {
       return { owner, model, settings, botId, binding, epochs: epochs! };
     }
 
+    // The two ranking scenarios revoke only doc-rank-a. The second source must
+    // survive, otherwise the item disappears rather than losing its hint tier.
+    async function seedRankHint(
+      ownerId: string,
+      epoch: string | null,
+      title: string,
+      summary: string,
+      scope: string,
+    ) {
+      const observedAt = new Date().toISOString();
+      const evidence = ['doc-rank-a', 'doc-rank-b'].map((sourceId) => ({
+        kind: 'office',
+        sourceId,
+        version: 'v1',
+        permissionVersion: 'p1',
+        epoch,
+        sourceKey: `office:${sourceId}:v1:p1`,
+        observedAt,
+      }));
+      await db.pool.query(
+        `WITH item AS (
+           INSERT INTO account_memory_items(owner_id, topic_key) VALUES ($1, 'rank:m1')
+           RETURNING owner_id, id
+         )
+         INSERT INTO account_memory_revisions(owner_id, item_id, revision, category, title,
+           summary, scope, trigger_hints, evidence, created_at)
+         SELECT owner_id, id, 1, 'project', $2, $3, $4, ARRAY['XQ-4792'], $5, '2026-05-05T00:00:00Z'
+         FROM item`,
+        [ownerId, title, summary, scope, JSON.stringify(evidence)],
+      );
+    }
+
     async function seedFreezeRun(ownerId: string, runId: string) {
       const conversationId = await createFixtureConversation(db.pool, ownerId);
       await withOwnerTransaction(db.pool, ownerId, (client) =>
@@ -1492,40 +1524,12 @@ import {
           binding: rankBinding,
           epochs: rankEpochs,
         } = await seedAccountFixture(memory, { label: 'Rank', office: true });
-        const m1Id = randomUUID();
-        await db.pool.query(
-          `INSERT INTO account_memory_items(id, owner_id, topic_key, current_revision, forgotten)
-         VALUES ($1, $2, 'rank:m1', 1, false)`,
-          [m1Id, rankOwner.userId],
-        );
-        await db.pool.query(
-          `INSERT INTO account_memory_revisions(owner_id, item_id, revision, category, title, summary, scope, disclosure_scope, trigger_hints, evidence)
-         VALUES ($1, $2, 1, 'project', '备忘条目', '常规同步记录说明', '杂项', 'private_readonly', $3, $4)`,
-          [
-            rankOwner.userId,
-            m1Id,
-            ['XQ-4792'],
-            JSON.stringify([
-              {
-                kind: 'office',
-                sourceId: 'doc-rank-a',
-                version: 'v1',
-                permissionVersion: 'p1',
-                epoch: rankEpochs!.office_epoch,
-                sourceKey: 'office:doc-rank-a:v1:p1',
-                observedAt: new Date().toISOString(),
-              },
-              {
-                kind: 'office',
-                sourceId: 'doc-rank-b',
-                version: 'v1',
-                permissionVersion: 'p1',
-                epoch: rankEpochs!.office_epoch,
-                sourceKey: 'office:doc-rank-b:v1:p1',
-                observedAt: new Date().toISOString(),
-              },
-            ]),
-          ],
+        await seedRankHint(
+          rankOwner.userId,
+          rankEpochs.office_epoch,
+          '备忘条目',
+          '常规同步记录说明',
+          '杂项',
         );
         for (let i = 1; i <= 4; i++) {
           await memory.account.create(rankOwner.userId, randomUUID(), {
@@ -1593,52 +1597,15 @@ import {
         expect(afterPartialUnified.items[4]?.title).toBe('备忘条目');
         expect(afterPartialUnified.items[4]?.matchKind).toBe('literal');
 
-        // Unified Bot-scope branch-and-bound regression (> fetchLimit candidates with Bot
-        // tiebreak skew): limit=1 -> fetchLimit=5; M1 has revoked ID hint, M2..M6 carry a
-        // Bot role keyword (bot_tiebreak=1) with older timestamps, and M7 is the newest row
-        // without the Bot keyword (bot_tiebreak=0). Unified must still return M7 as #1!
+        // Keep the newest item behind five Bot-favoured rows in the SQL order.
+        // Truncating to the first five before unified ranking would lose the winner.
         const {
           owner: bbOwner,
           botId: bbBotId,
           binding: bbBinding,
           epochs: bbEpochs,
         } = await seedAccountFixture(memory, { label: 'BB', office: true, role: '财务审计专家' });
-        const bbM1Id = randomUUID();
-        await db.pool.query(
-          `INSERT INTO account_memory_items(id, owner_id, topic_key, current_revision, forgotten)
-         VALUES ($1, $2, 'bb:m1', 1, false)`,
-          [bbM1Id, bbOwner.userId],
-        );
-        await db.pool.query(
-          `INSERT INTO account_memory_revisions(owner_id, item_id, revision, category, title, summary, scope, disclosure_scope, trigger_hints, evidence, created_at)
-         VALUES ($1, $2, 1, 'project', '记录一', '普通同步事项', '常规', 'private_readonly', $3, $4, '2026-05-05T00:00:00Z')`,
-          [
-            bbOwner.userId,
-            bbM1Id,
-            ['XQ-4792'],
-            JSON.stringify([
-              {
-                kind: 'office',
-                sourceId: 'doc-rank-a',
-                version: 'v1',
-                permissionVersion: 'p1',
-                epoch: bbEpochs!.office_epoch,
-                sourceKey: 'office:doc-rank-a:v1:p1',
-                observedAt: new Date().toISOString(),
-              },
-              {
-                kind: 'office',
-                sourceId: 'doc-rank-b',
-                version: 'v1',
-                permissionVersion: 'p1',
-                epoch: bbEpochs!.office_epoch,
-                sourceKey: 'office:doc-rank-b:v1:p1',
-                observedAt: new Date().toISOString(),
-              },
-            ]),
-          ],
-        );
-        // M2..M6 carry Bot role word '审计' (bot_tiebreak > 0) and older timestamps than M7
+        await seedRankHint(bbOwner.userId, bbEpochs.office_epoch, '记录一', '普通同步事项', '常规');
         for (let i = 2; i <= 6; i++) {
           const created = await memory.account.create(bbOwner.userId, randomUUID(), {
             category: 'project',
