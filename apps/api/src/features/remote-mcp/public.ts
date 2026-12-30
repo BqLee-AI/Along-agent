@@ -28,11 +28,7 @@ export {
 } from './bindings.js';
 export {
   callManagedMcpTool,
-  REMOTE_MCP_CALL_DEADLINE_MS,
-  REMOTE_MCP_CALL_MAX_RESPONSE_BYTES,
-  type CallFailureCode,
   type CallManagedMcpInput,
-  type CallManagedMcpOptions,
   type CallManagedMcpResult,
 } from './call-client.js';
 export { REMOTE_MCP_MAX_TOOLS } from './sync-client.js';

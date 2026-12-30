@@ -2,10 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import * as http from 'node:http';
 import { once } from 'node:events';
 import { callManagedMcpTool } from '../src/features/remote-mcp/call-client.js';
-import {
-  REMOTE_MCP_SYNC_MAX_RESPONSE_BYTES,
-  syncManagedMcpCatalog,
-} from '../src/features/remote-mcp/sync-client.js';
+import { MANAGED_MCP_MAX_RESPONSE_BYTES } from '../src/features/remote-mcp/managed-session.js';
+import { syncManagedMcpCatalog } from '../src/features/remote-mcp/sync-client.js';
 import type { OutboundAddressPolicy } from '../src/platform/net/outbound-fetch.js';
 
 type RpcBody = { jsonrpc: '2.0'; id?: number | string; method: string; params?: unknown };
@@ -305,7 +303,7 @@ describe('remote-mcp Streamable HTTP sync client', () => {
   });
 
   test('rejects cumulative response over 131 KiB (134144 bytes) including SSE trailing data and rejects redirects', async () => {
-    expect(REMOTE_MCP_SYNC_MAX_RESPONSE_BYTES).toBe(134_144);
+    expect(MANAGED_MCP_MAX_RESPONSE_BYTES).toBe(134_144);
     let mode: 'sse-overflow' | 'redirect' | 'timeout' = 'sse-overflow';
     let redirectHits = 0;
 
