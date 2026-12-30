@@ -28,7 +28,10 @@ import {
 import { parseResult, resultKind } from '../result-schema.js';
 import { permitsNewInvocation } from '../run-policy.js';
 import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
-import { lockLocalEmailFolderGrant } from '../../../features/email-connectors/public.js';
+import {
+  checkEmailObservationGrant,
+  indexEmailReadScope,
+} from '../../../features/email-connectors/public.js';
 import { ReadRunObservationInputSchema } from '../schemas.js';
 import { readAcceptedInvocationResult } from './accepted-result.js';
 import {
@@ -102,32 +105,10 @@ export async function readInvocationSnapshots(
     if (row.tool_id === 'email_search_read' && accepted.status === 'ok') {
       if (accepted.result.kind !== 'email_search_read')
         throw stateConflict('invalid accepted email_search_read result');
-      const frozenByFolder = ctx.emailReadScope
-        ? new Map(ctx.emailReadScope.map((entry) => [entry.folderId.toLowerCase(), entry]))
-        : null;
+      const scope = indexEmailReadScope(ctx.emailReadScope);
       for (const folder of accepted.result.folders) {
-        if (frozenByFolder) {
-          const frozen = frozenByFolder.get(folder.folder_id.toLowerCase());
-          if (
-            !frozen ||
-            frozen.connectionId.toLowerCase() !== folder.connection_id.toLowerCase() ||
-            frozen.connectionGrantRevision.toLowerCase() !==
-              folder.connection_grant_revision.toLowerCase() ||
-            frozen.folderGrantRevision.toLowerCase() !==
-              folder.folder_grant_revision.toLowerCase() ||
-            frozen.folderName !== folder.folder_name
-          ) {
-            throw forbidden('email observation outside frozen scope');
-          }
-        }
-        const ok = await lockLocalEmailFolderGrant(client, ctx.ownerId, {
-          connectionId: folder.connection_id,
-          connectionGrantRevision: folder.connection_grant_revision,
-          folderId: folder.folder_id,
-          folderGrantRevision: folder.folder_grant_revision,
-          folderName: folder.folder_name,
-        });
-        if (!ok) throw forbidden('email observation authorization revoked');
+        const denial = await checkEmailObservationGrant(client, ctx.ownerId, scope, folder);
+        if (denial !== null) throw forbidden(denial);
       }
     }
     if (resultKind(accepted) !== row.outcome_kind)

@@ -29,6 +29,7 @@ export {
 } from './imap/decode.js';
 export {
   extractAcceptedEmailFolderRefs,
+  isEmailObservationFolder,
   resolveEmailReplyCorrelation,
   type AcceptedEmailFolderRef,
   type EmailCorrelationResolution,
@@ -59,6 +60,8 @@ export {
   type UpdateEmailConnectionInput,
 } from './service.js';
 export {
+  checkEmailObservationGrant,
+  indexEmailReadScope,
   createStandingEmailAccess,
   lockLocalEmailFolderGrant,
   type EmailSearchReadFolderMeta,
