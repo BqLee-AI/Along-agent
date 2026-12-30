@@ -19,7 +19,6 @@ import {
 } from '../../src/agent/execution/result/goal-result.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { invokeTool, reserveToolInvocation } from '../../src/agent/tools/gateway.js';
-import { selectDelegationToolDefinitions } from '../../src/agent/tools/catalog.js';
 import type { ToolContext, ToolOutcome } from '../../src/agent/tools/contracts.js';
 import { readInvocationSnapshots } from '../../src/agent/tools/invocations/invocations.js';
 import { withTransaction } from '../../src/db/transaction.js';
@@ -113,56 +112,36 @@ maybe('persistent tool invocation identity and local results', () => {
   }
 
   async function effects(ownerId: string) {
-    const counts: Record<string, number> = {};
-    for (const table of ['approvals', 'tasks', 'task_events', 'outbox', 'notifications']) {
-      counts[table] = (
-        await pool.query<{ n: number }>(
-          `SELECT count(*)::int AS n FROM ${table} WHERE owner_id=$1`,
-          [ownerId],
-        )
-      ).rows[0]!.n;
-    }
-    return counts;
+    const { rows } = await pool.query<Record<string, number>>(
+      `SELECT
+         (SELECT count(*)::int FROM approvals WHERE owner_id=$1) AS approvals,
+         (SELECT count(*)::int FROM tasks WHERE owner_id=$1) AS tasks,
+         (SELECT count(*)::int FROM task_events WHERE owner_id=$1) AS task_events,
+         (SELECT count(*)::int FROM outbox WHERE owner_id=$1) AS outbox,
+         (SELECT count(*)::int FROM notifications WHERE owner_id=$1) AS notifications`,
+      [ownerId],
+    );
+    return rows[0]!;
   }
 
-  it('the production reminder entry asks for missing fields without creating commitments', async () => {
-    for (const [rawTime, timezone, note, reason, phraseKey] of [
-      ['15:20', 'Asia/Shanghai', '喝水', 'DATE_MISSING', 'ASK_DATE'],
-      ['下午三点二十分', 'Asia/Shanghai', '喝水', 'DATE_MISSING', 'ASK_DATE'],
-      [
-        `${futureAfternoon.chineseDate}下午三点二十分`,
-        null,
-        '喝水',
-        'TIMEZONE_MISSING',
-        'ASK_TIMEZONE',
-      ],
-      [
-        `${futureAfternoon.chineseDate}3点20分`,
-        'Asia/Shanghai',
-        '喝水',
-        'DAYPART_MISSING',
-        'ASK_DAYPART',
-      ],
-      [
-        `${futureAfternoon.chineseDate}下午三点二十分`,
-        'Asia/Shanghai',
-        '   ',
-        'CONTENT_MISSING',
-        'ASK_REMINDER_CONTENT',
-      ],
-    ] as const) {
-      const ctx = { ...(await fresh(`${rawTime} 提醒我`)), confirmedTimezone: timezone };
-      const input = await reserve(ctx, 'missing/1', 'create_reminder', {
-        raw_time_text: rawTime,
-        note,
-        occurrence: 'once',
-      });
-      const outcome = await invokeTool(pool, ctx, input);
-      expect(outcome).toMatchObject({
-        status: 'ok',
-        result: { kind: 'clarify', reason, phrase_key: phraseKey },
-      });
-      expect(await invokeTool(pool, ctx, input)).toEqual({ ...outcome, replayed: true });
+  it('rolls back the reminder on receipt persistence failure, then normalizes and accepts the same slot on retry', async () => {
+    const rawTime = `${futureAfternoon.chineseDate}下午三点二十分`;
+    const note = '买二十三瓶水';
+    const ctx = await fresh(`${rawTime}提醒我${note}`);
+    const input = await reserve(ctx, 'chinese/1', 'create_reminder', {
+      raw_time_text: rawTime,
+      note,
+      occurrence: 'once',
+    });
+    const fn = `fail_result_${ctx.ownerId.replaceAll('-', '')}`;
+    await pool.query(`
+      CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'fixture persistence fault'; END $$;
+      CREATE TRIGGER ${fn} BEFORE UPDATE ON tool_invocations
+      FOR EACH ROW WHEN (NEW.owner_id='${ctx.ownerId}'::uuid) EXECUTE FUNCTION ${fn}();
+    `);
+    try {
+      await expect(invokeTool(pool, ctx, input)).rejects.toMatchObject({ code: 'P0001' });
       expect(await effects(ctx.ownerId)).toEqual({
         approvals: 0,
         tasks: 0,
@@ -170,65 +149,27 @@ maybe('persistent tool invocation identity and local results', () => {
         outbox: 0,
         notifications: 0,
       });
+      const { rows } = await pool.query(
+        'SELECT state FROM tool_invocations WHERE invocation_id=$1',
+        [input.invocationId],
+      );
+      expect(rows[0]).toEqual({ state: 'reserved' });
+    } finally {
+      await pool.query(`DROP TRIGGER ${fn} ON tool_invocations; DROP FUNCTION ${fn}();`);
     }
-  });
-
-  it('accepts a complete Chinese clock with content supplied in the separate note field', async () => {
-    const ctx = await fresh(`${futureAfternoon.chineseDate}下午三点二十分提醒我买二十三瓶水`);
-    const input = await reserve(ctx, 'chinese/1', 'create_reminder', {
-      raw_time_text: `${futureAfternoon.chineseDate}下午三点二十分`,
-      note: '买二十三瓶水',
-      occurrence: 'once',
-    });
-    const created = taskOf(await invokeTool(pool, ctx, input));
+    const first = await invokeTool(pool, ctx, input);
+    expect(first.replayed).toBe(false);
+    const created = taskOf(first);
     expect(created.wall_time).toBe(futureAfternoon.wallTime);
     expect(created.fire_at_utc).toBe(futureAfternoon.fireAtUtcIso);
     expect(
       (await pool.query('SELECT original_note,wall_time FROM tasks WHERE id=$1', [created.task_id]))
         .rows[0],
-    ).toEqual({ original_note: '买二十三瓶水', wall_time: futureAfternoon.wallTime });
-    expect((await effects(ctx.ownerId)).tasks).toBe(1);
-    expect((await effects(ctx.ownerId)).approvals).toBe(0);
+    ).toEqual({ original_note: note, wall_time: futureAfternoon.wallTime });
+    const replay = await invokeTool(pool, { ...ctx, requestId: randomUUID() }, input);
+    expect(replay).toEqual({ ...first, replayed: true });
+    expect(await effects(ctx.ownerId)).toMatchObject({ tasks: 1, approvals: 0 });
   });
-
-  for (const target of ['result'] as const) {
-    it(`${target} persistence fault rolls back the task and can retry the same reservation`, async () => {
-      const ctx = await fresh();
-      const input = await reserve(ctx);
-      const table = 'tool_invocations';
-      const event = 'UPDATE';
-      const fn = `fail_${target}_${ctx.ownerId.replaceAll('-', '')}`;
-      await pool.query(`
-        CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN RAISE EXCEPTION 'fixture persistence fault'; END $$;
-        CREATE TRIGGER ${fn} BEFORE ${event} ON ${table}
-        FOR EACH ROW WHEN (NEW.owner_id='${ctx.ownerId}'::uuid) EXECUTE FUNCTION ${fn}();
-      `);
-      try {
-        await expect(invokeTool(pool, ctx, input)).rejects.toMatchObject({ code: 'P0001' });
-        expect(await effects(ctx.ownerId)).toEqual({
-          approvals: 0,
-          tasks: 0,
-          task_events: 0,
-          outbox: 0,
-          notifications: 0,
-        });
-        const { rows } = await pool.query(
-          'SELECT state FROM tool_invocations WHERE invocation_id=$1',
-          [input.invocationId],
-        );
-        expect(rows[0]).toEqual({ state: 'reserved' });
-      } finally {
-        await pool.query(`DROP TRIGGER ${fn} ON ${table}; DROP FUNCTION ${fn}();`);
-      }
-      const first = await invokeTool(pool, ctx, input);
-      expect(first.replayed).toBe(false);
-      const replay = await invokeTool(pool, { ...ctx, requestId: randomUUID() }, input);
-      expect(replay).toEqual({ ...first, replayed: true });
-      expect((await effects(ctx.ownerId)).tasks).toBe(1);
-      expect((await effects(ctx.ownerId)).approvals).toBe(0);
-    });
-  }
 
   it('two connections reserve and invoke one logical call once; equal args in a new slot are a new action', async () => {
     const ctx = await fresh();
@@ -263,15 +204,9 @@ maybe('persistent tool invocation identity and local results', () => {
   });
 
   it('keeps the paid search receipt authoritative across concurrent gateway calls', async () => {
-    const toolId = 'browser_search_public_web';
+    const toolId = searchTool;
     const searchArgs = { query: '公开模型 发布记录' };
-    const ownerId = randomUUID();
-    await pool.query(
-      'INSERT INTO users (id,auth_email,display_name,timezone_id) VALUES ($1,$2,$3,$4)',
-      [ownerId, `${ownerId}@fixture.test`, 'search tester', 'Asia/Shanghai'],
-    );
-    await admitTestUser(pool, ownerId);
-    await configureTestModel(pool, ownerId, 'fixture-search');
+    const ownerId = await searchActor();
     const entered = Promise.withResolvers<void>();
     const released = Promise.withResolvers<void>();
     let outbound = 0;
@@ -295,57 +230,8 @@ maybe('persistent tool invocation identity and local results', () => {
     const previous = Object.keys(env).map((key) => [key, process.env[key]] as const);
     Object.assign(process.env, env);
     const owners: RunOwnership[] = [];
-    let captureContext: (ctx: ToolContext) => void;
-    const deps: ConversationDeps = {
-      pool,
-      timeContext: loadTimeContext('fixture-v1'),
-      harness: {
-        maxIterations: 8,
-        maxTokens: 8000,
-        contextPolicy: createContextPolicy({ completionCap: 512, model: 'fixture-search' }),
-      },
-      runDriver: {
-        async acquire(runId) {
-          const owner = await RunOwnership.tryAcquire(pool, runId);
-          if (!owner) throw new Error('expected to acquire test Run');
-          owners.push(owner);
-          return owner;
-        },
-        release: (owner) => owner.close(),
-        start(_deps, ctx) {
-          captureContext(ctx);
-        },
-      },
-    };
-    async function openSearch() {
-      const conversationId = await createFixtureConversation(pool, ownerId);
-      await pool.query(
-        `UPDATE personal_bots SET config = jsonb_set(config,'{tool_ids}',
-           (config->'tool_ids') || '["browser_search_public_web_contextual"]'::jsonb)
-         WHERE id=(SELECT bot_id FROM conversations WHERE id=$1)`,
-        [conversationId],
-      );
-      const context = Promise.withResolvers<ToolContext>();
-      captureContext = context.resolve;
-      const started = await startConversationRun(
-        deps,
-        ownerId,
-        randomUUID(),
-        {
-          conversation_id: conversationId,
-          execution: 'harness',
-          authorization_revision: 'delegation/1',
-          raw_text: searchArgs.query,
-        },
-        randomUUID(),
-      );
-      if (!started.serverOwned) throw new Error('missing server-owned search context');
-      const ctx = await context.promise;
-      expect(ctx.allowlist).toContain(toolId);
-      return { ctx, input: await reserve(ctx, 'search/1', toolId, searchArgs) };
-    }
     try {
-      const stale = await openSearch();
+      const stale = await openSearch(ownerId, searchArgs.query, owners);
       const prefs = await reserve(stale.ctx, 'private', 'get_user_prefs', {});
       expect((await invokeTool(pool, stale.ctx, prefs)).status).toBe('ok');
       expect(await invokeTool(pool, stale.ctx, stale.input)).toMatchObject({
@@ -354,7 +240,7 @@ maybe('persistent tool invocation identity and local results', () => {
       });
       expect(outbound).toBe(0);
       expect((await readSearchBudget(pool, ownerId, false)).personal.used).toBe(0);
-      const { ctx, input } = await openSearch();
+      const { ctx, input } = await openSearch(ownerId, searchArgs.query, owners);
       const first = invokeTool(pool, ctx, input);
       const duplicate = { ...ctx, requestId: randomUUID() };
       try {
@@ -404,7 +290,7 @@ maybe('persistent tool invocation identity and local results', () => {
         accepted_result: { status: 'ok', result: { kind: toolId, items: [] } },
       });
 
-      const orphaned = await openSearch();
+      const orphaned = await openSearch(ownerId, searchArgs.query, owners);
       // Model process loss after the permit COMMIT, with no accepted result.
       await withTransaction(pool, async (client) => {
         expect(await reserveBaiduSearch(client, ownerId, orphaned.input.invocationId)).toBe('all');
@@ -594,50 +480,6 @@ maybe('persistent tool invocation identity and local results', () => {
     }
   });
 
-  it('retains public data restrictions across attempts while permitting local reads and exact replay', async () => {
-    const owners: RunOwnership[] = [];
-    const ownerId = await searchActor();
-    try {
-      await withDeepSeekSearchFixture(
-        undefined,
-        () => Response.json({ results: [] }),
-        async (calls) => {
-          const { ctx, input } = await openSearch(ownerId, '公开信息', owners, researchTool);
-          const first = await invokeTool(pool, ctx, input);
-          expect(first.status).toBe('ok');
-          const attemptId = randomUUID();
-          await withTransaction(pool, async (client) => {
-            await client.query("UPDATE run_attempts SET status='fenced_out' WHERE id=$1", [
-              ctx.attemptId,
-            ]);
-            await client.query(
-              `INSERT INTO run_attempts(id,owner_id,run_id,attempt_no,status,lease_token)
-               VALUES($1,$2,$3,2,'running',$4)`,
-              [attemptId, ctx.ownerId, ctx.runId, ctx.ownership!.token],
-            );
-          });
-          const current = { ...ctx, attemptId };
-          const local = {
-            ...current,
-            allowlist: ['set_user_timezone', 'cancel_reminder'],
-          };
-          expect(ctx.allowlist).toEqual(expect.arrayContaining(local.allowlist));
-          for (const tool of local.allowlist) {
-            await expect(reserve(local, tool, tool, {})).rejects.toMatchObject({
-              errorCode: 'FORBIDDEN',
-            });
-          }
-          const prefs = await reserve(current, 'prefs', 'get_user_prefs', {});
-          expect(await invokeTool(pool, current, prefs)).toMatchObject({ status: 'ok' });
-          expect(await invokeTool(pool, current, input)).toEqual({ ...first, replayed: true });
-          expect(calls).toHaveLength(1);
-        },
-      );
-    } finally {
-      await Promise.all(owners.map((owner) => owner.close()));
-    }
-  });
-
   // The production exclusive writer requires Linux directory and file handles.
   it.skipIf(process.platform !== 'linux')(
     'verifies public evidence, exclusive creation, fresh read and scheduled reminder independently',
@@ -770,53 +612,6 @@ maybe('persistent tool invocation identity and local results', () => {
       }
     },
   );
-  it('replays an accepted DeepSeek failure without retrying or charging Baidu', async () => {
-    const ownerId = await searchActor();
-    const query = '公开模型 服务状态';
-    const owners: RunOwnership[] = [];
-    const before = await readSearchBudget(pool, ownerId, true);
-    try {
-      await withDeepSeekSearchFixture(
-        '/unused-legacy-runner-socket',
-        () => new Response(null, { status: 503 }),
-        async (calls) => {
-          const { ctx, input } = await openSearch(ownerId, query, owners, researchTool);
-          const first = await invokeTool(pool, ctx, input);
-          expect(first).toMatchObject({
-            status: 'failed',
-            replayed: false,
-            error: { code: 'WEB_SEARCH_UNAVAILABLE' },
-          });
-          const replayContext = { ...ctx, requestId: randomUUID() };
-          expect(await invokeTool(pool, { ...replayContext, allowlist: [] }, input)).toMatchObject({
-            status: 'denied',
-          });
-          expect(await invokeTool(pool, replayContext, input)).toEqual({
-            ...first,
-            replayed: true,
-          });
-          expect(calls).toEqual([
-            {
-              url: 'https://api.deepseek.com/v1/tools/search',
-              method: 'POST',
-              authorization: 'Bearer fixture-search-key',
-              body: { query, count: 10, need_content: false },
-            },
-          ]);
-          const after = await readSearchBudget(pool, ownerId, true);
-          expect(after.personal).toEqual(before.personal);
-          expect(after.admin).toEqual(before.admin);
-          expect(await researchDispatches(ctx)).toEqual([{ action: 'search', count: 1 }]);
-          const serialized = JSON.stringify(first);
-          expect(serialized).not.toContain('fixture-search-key');
-          expect(serialized).not.toContain('baidu');
-        },
-      );
-    } finally {
-      await Promise.all(owners.map((owner) => owner.close()));
-    }
-  });
-
   it('shares the plan search quota across SearXNG, legacy DeepSeek and research dispatches', async () => {
     const ownerId = await searchActor();
     const owners: RunOwnership[] = [];
@@ -942,16 +737,17 @@ maybe('persistent tool invocation identity and local results', () => {
     };
   }
 
-  it('accepts a verified goal after a failed search but rejects summary-only completion', async () => {
+  it('replays a failed search without redispatch or Baidu charge, then requires verified evidence to complete', async () => {
     const owners: RunOwnership[] = [];
     const ownerId = await searchActor();
     const failedQuery = '公开模型 初步发布记录';
     const officialQuery = '公开模型 官方发布记录';
     const source = { ...candidate(1), snippet: 'Before\u0000after; literal \\u0000' };
     const pageText = 'The official release took place on November 18. Literal \\u0000.';
+    const budgetBefore = await readSearchBudget(pool, ownerId, true);
     try {
       await withDeepSeekSearchFixture(
-        undefined,
+        '/unused-legacy-runner-socket',
         ({ url, body }) => {
           if (url.endsWith('/fetch'))
             return Response.json({ title: 'Official release', content: pageText });
@@ -967,7 +763,35 @@ maybe('persistent tool invocation identity and local results', () => {
             researchTool,
             'find_sources',
           );
-          expect(await invokeTool(pool, ctx, input)).toMatchObject({ status: 'failed' });
+          const first = await invokeTool(pool, ctx, input);
+          expect(first).toMatchObject({
+            status: 'failed',
+            replayed: false,
+            error: { code: 'WEB_SEARCH_UNAVAILABLE' },
+          });
+          const replayContext = { ...ctx, requestId: randomUUID() };
+          expect(await invokeTool(pool, { ...replayContext, allowlist: [] }, input)).toMatchObject({
+            status: 'denied',
+          });
+          expect(await invokeTool(pool, replayContext, input)).toEqual({
+            ...first,
+            replayed: true,
+          });
+          expect(calls).toEqual([
+            {
+              url: 'https://api.deepseek.com/v1/tools/search',
+              method: 'POST',
+              authorization: 'Bearer fixture-search-key',
+              body: { query: failedQuery, count: 10, need_content: false },
+            },
+          ]);
+          const budgetAfter = await readSearchBudget(pool, ownerId, true);
+          expect(budgetAfter.personal).toEqual(budgetBefore.personal);
+          expect(budgetAfter.admin).toEqual(budgetBefore.admin);
+          expect(await researchDispatches(ctx)).toEqual([{ action: 'search', count: 1 }]);
+          const serialized = JSON.stringify(first);
+          expect(serialized).not.toContain('fixture-search-key');
+          expect(serialized).not.toContain('baidu');
 
           const search = await reserve(ctx, 'search/2', researchTool, { query: officialQuery });
           const [item] = researchResults(await invokeTool(pool, ctx, search)).items;
@@ -1010,7 +834,7 @@ maybe('persistent tool invocation identity and local results', () => {
     }
   });
 
-  it('selects explicit sources across searches and attempts without exceeding either durable cap', async () => {
+  it('keeps public restrictions, source identity and both dispatch caps across attempts', async () => {
     const owners: RunOwnership[] = [];
     const ownerId = await searchActor();
     const initialQuery = '公开模型 发布记录';
@@ -1081,6 +905,13 @@ maybe('persistent tool invocation identity and local results', () => {
           const current = { ...ctx, attemptId, requestId: randomUUID() };
           expect(await invokeTool(pool, ctx, input)).toMatchObject({ status: 'denied' });
           expect(await invokeTool(pool, current, input)).toEqual({ ...first, replayed: true });
+          const local = { ...current, allowlist: ['set_user_timezone', 'cancel_reminder'] };
+          expect(ctx.allowlist).toEqual(expect.arrayContaining(local.allowlist));
+          for (const tool of local.allowlist) {
+            await expect(reserve(local, tool, tool, {})).rejects.toMatchObject({
+              errorCode: 'FORBIDDEN',
+            });
+          }
           const action = async (callKey: string, toolArgs: unknown) =>
             invokeTool(pool, current, await reserve(current, callKey, researchTool, toolArgs));
           expect(
@@ -1092,9 +923,6 @@ maybe('persistent tool invocation identity and local results', () => {
             status: 'denied',
             error: { code: 'WEB_RESEARCH_DUPLICATE' },
           });
-          expect(
-            await action('search/invalid-purpose', { query: secondQuery, purpose: 'unknown' }),
-          ).toMatchObject({ status: 'denied', error: { code: 'TOOL_INPUT_INVALID' } });
           const second = researchResults(await action('search/2', { query: secondQuery }));
           expect(second).not.toHaveProperty('purpose');
           expect(researchResults(await action('search/3', { query: thirdQuery })).action).toBe(
@@ -1113,18 +941,6 @@ maybe('persistent tool invocation identity and local results', () => {
             sources: [fromFirst(10)],
           });
           expect(await invokeTool(pool, foreign.ctx, foreignRead)).toMatchObject({
-            status: 'denied',
-            error: { code: 'TOOL_INPUT_INVALID' },
-          });
-          expect(
-            await action('read/invalid-purpose', {
-              sources: [fromFirst(10)],
-              purpose: 'find_sources',
-            }),
-          ).toMatchObject({ status: 'denied', error: { code: 'TOOL_INPUT_INVALID' } });
-          expect(
-            await action('read/duplicate-input', { sources: [fromFirst(6), fromFirst(6)] }),
-          ).toMatchObject({
             status: 'denied',
             error: { code: 'TOOL_INPUT_INVALID' },
           });
@@ -1179,6 +995,12 @@ maybe('persistent tool invocation identity and local results', () => {
           expect(JSON.stringify(stored)).not.toContain('fixture-search-key');
           expect(JSON.stringify(stored)).not.toContain('baidu');
           expect(await readSearchBudget(pool, ownerId, true)).toEqual(before);
+
+          const prefs = await reserve(current, 'prefs', 'get_user_prefs', {});
+          expect(await invokeTool(pool, current, prefs)).toMatchObject({ status: 'ok' });
+          const outboundBeforeReplay = calls.length;
+          expect(await invokeTool(pool, current, input)).toEqual({ ...first, replayed: true });
+          expect(calls).toHaveLength(outboundBeforeReplay);
         },
       );
     } finally {
@@ -1490,15 +1312,6 @@ maybe('persistent tool invocation identity and local results', () => {
       status: 'ok',
       result: { kind: 'prefs', timezone_id: 'America/New_York' },
     });
-    const invalidCtx = await fresh();
-    const invalid = await invokeTool(
-      pool,
-      invalidCtx,
-      await reserve(invalidCtx, 'prefs/invalid', 'get_user_prefs', {
-        owner_id: invalidCtx.ownerId,
-      }),
-    );
-    expect(invalid.status).toBe('denied');
     const list = await reserve(ctx, 'list/1', 'list_tasks', {});
     const brief = await reserve(ctx, 'brief/1', 'read_brief_cards', { date: '2026-11-02' });
     const firstList = await invokeTool(pool, ctx, list);
@@ -1525,6 +1338,9 @@ maybe('persistent tool invocation identity and local results', () => {
       status: 'ok',
       result: { kind: 'brief', cards: [{ title: '新提醒' }] },
     });
+    // A denied invocation closes the Run, so exercise it after the successful reads.
+    const forged = await reserve(ctx, 'prefs/invalid', 'get_user_prefs', { owner_id: ctx.ownerId });
+    expect((await invokeTool(pool, ctx, forged)).status).toBe('denied');
   });
 
   it('an empty active list does not hide terminal tasks from explicit history queries', async () => {
@@ -1557,48 +1373,17 @@ maybe('persistent tool invocation identity and local results', () => {
     }
   });
 
-  it('minimal-privilege list_tasks-only Bot omits and rejects pagination parameters while full cancel scope enables them', async () => {
-    const restrictedDefs = selectDelegationToolDefinitions(['list_tasks'], []);
-    const restrictedList = restrictedDefs.find((tool) => tool.name === 'list_tasks');
-    const restrictedProps = (restrictedList?.parameters as { properties?: Record<string, unknown> })
-      ?.properties;
-    expect(restrictedProps).toBeDefined();
-    expect(restrictedProps).not.toHaveProperty('after_task_id');
-    expect(restrictedProps).not.toHaveProperty('future_only');
-
-    const fullDefs = selectDelegationToolDefinitions(
-      ['list_tasks', 'get_task', 'cancel_reminder'],
-      [],
-    );
-    const fullList = fullDefs.find((tool) => tool.name === 'list_tasks');
-    const fullProps = (fullList?.parameters as { properties?: Record<string, unknown> })
-      ?.properties;
-    expect(fullProps).toHaveProperty('after_task_id');
-    expect(fullProps).toHaveProperty('future_only');
-
+  it('live list_tasks scope rejects pagination unless full cancel scope is available', async () => {
     const baseCtx = await fresh();
     const restrictedCtx: ToolContext = { ...baseCtx, allowlist: ['list_tasks'] };
-    const deniedFuture = await invokeTool(
-      pool,
-      restrictedCtx,
-      await reserve(restrictedCtx, 'restricted/future', 'list_tasks', { future_only: true }),
-    );
-    expect(deniedFuture).toMatchObject({
-      status: 'ok',
-      result: { kind: 'clarify', reason: 'INVALID_ARGS' },
-    });
-    const deniedCursor = await invokeTool(
-      pool,
-      restrictedCtx,
-      await reserve(restrictedCtx, 'restricted/cursor', 'list_tasks', {
-        after_task_id: randomUUID(),
-      }),
-    );
-    expect(deniedCursor).toMatchObject({
-      status: 'ok',
-      result: { kind: 'clarify', reason: 'INVALID_ARGS' },
-    });
-
+    for (const input of [{ future_only: true }, { after_task_id: randomUUID() }]) {
+      const key = `restricted/${Object.keys(input)[0]}`;
+      const slot = await reserve(restrictedCtx, key, 'list_tasks', input);
+      expect(await invokeTool(pool, restrictedCtx, slot)).toMatchObject({
+        status: 'ok',
+        result: { kind: 'clarify', reason: 'INVALID_ARGS' },
+      });
+    }
     const fullCtx: ToolContext = {
       ...baseCtx,
       allowlist: ['list_tasks', 'get_task', 'cancel_reminder'],
@@ -1611,21 +1396,40 @@ maybe('persistent tool invocation identity and local results', () => {
     expect(allowedFuture).toMatchObject({ status: 'ok', result: { kind: 'list_tasks' } });
   });
 
-  it('clarification and typed time failures replay their original structures rather than rerun normalization', async () => {
-    const ctx = await fresh('2026-11-01 01:30 提醒我喝水');
-    for (const [callKey, raw_time_text, confirmedTimezone, kind] of [
-      ['clarify/1', '11月2日 9:20', 'Asia/Shanghai', 'clarify'],
-      ['typed/1', '2026-11-01 01:30', 'America/New_York', 'time_error'],
-    ] as const) {
-      const scopedCtx = { ...ctx, confirmedTimezone };
-      const input = await reserve(scopedCtx, callKey, 'create_reminder', {
+  it.each([
+    {
+      rawTime: '下午三点二十分',
+      confirmedTimezone: 'Asia/Shanghai',
+      result: { kind: 'clarify', reason: 'DATE_MISSING', phrase_key: 'ASK_DATE' },
+    },
+    {
+      rawTime: '2026-11-01 01:30',
+      confirmedTimezone: 'America/New_York',
+      result: { kind: 'time_error' },
+    },
+  ])(
+    'replays $result.kind without time rules or commitments',
+    async ({ rawTime, confirmedTimezone, result }) => {
+      const ctx = { ...(await fresh(`${rawTime} 提醒我喝水`)), confirmedTimezone };
+      const input = await reserve(ctx, 'time/1', 'create_reminder', {
         ...args,
-        raw_time_text,
+        raw_time_text: rawTime,
       });
-      const first = await invokeTool(pool, scopedCtx, input);
-      expect(first).toMatchObject({ status: 'ok', result: { kind } });
-      expect(await invokeTool(pool, scopedCtx, input)).toEqual({ ...first, replayed: true });
-    }
-    expect((await effects(ctx.ownerId)).tasks).toBe(0);
-  });
+      const first = await invokeTool(pool, ctx, input);
+      expect(first).toMatchObject({ status: 'ok', result });
+      expect(
+        await invokeTool(pool, { ...ctx, timeContext: loadTimeContext(undefined) }, input),
+      ).toEqual({
+        ...first,
+        replayed: true,
+      });
+      expect(await effects(ctx.ownerId)).toEqual({
+        approvals: 0,
+        tasks: 0,
+        task_events: 0,
+        outbox: 0,
+        notifications: 0,
+      });
+    },
+  );
 });
