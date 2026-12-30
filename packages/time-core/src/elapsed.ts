@@ -1,7 +1,7 @@
 // Strict elapsed arithmetic and instant-to-wall conversion, independent of clocks and host timezone.
 import { civilFromEpoch, formatUtc, parseUtcEpoch, wallPartsToString } from './civil';
 import { normalize } from './normalize';
-import { isSupportedRuleset, utcInCoverage } from './profile';
+import { isSupportedRuleset, offsetAtUtc, utcInCoverage } from './profile';
 import type { TimeRuleset } from './types';
 
 const MAX_EPOCH = 253402300799; // 9999-12-31T23:59:59Z
@@ -31,13 +31,7 @@ export function utcToLocal(
   if (!Object.hasOwn(ruleset.zones, timezoneId))
     return { kind: 'error', error: 'UNKNOWN_TIMEZONE' };
   if (!utcInCoverage(ruleset, timezoneId, utc)) return { kind: 'error', error: 'TZDB_UNAVAILABLE' };
-  const zone = ruleset.zones[timezoneId];
-  let offset = zone.base_offset_seconds;
-  for (const transition of zone.transitions) {
-    const at = parseUtcEpoch(transition.at_utc);
-    if (at !== null && epoch >= at) offset = transition.offset_seconds;
-  }
-  const localEpoch = epoch + offset;
+  const localEpoch = epoch + offsetAtUtc(ruleset.zones[timezoneId], epoch);
   if (localEpoch < MIN_EPOCH || localEpoch > MAX_EPOCH)
     return { kind: 'error', error: 'TZDB_UNAVAILABLE' };
   const wall = wallPartsToString(civilFromEpoch(localEpoch));

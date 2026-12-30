@@ -9,7 +9,7 @@ import {
 } from './civil';
 import type { AliasTable, FoldChoice, TimeRuleset } from './types';
 import { freezeValue, sameValue } from './immutable';
-import { isSupportedRuleset, utcInCoverage } from './profile';
+import { isSupportedRuleset, offsetAtUtc, utcInCoverage } from './profile';
 
 export type EntryClass = 'normalize_ok' | 'clarify' | 'reject' | 'error';
 
@@ -73,23 +73,11 @@ function parseClockNumber(raw: string): number {
   );
 }
 
-function offsetAtUtc(ruleset: TimeRuleset, tz: string, epoch: number): number | null {
-  const zone = ruleset.zones[tz];
-  if (!zone) return null;
-  let offset = zone.base_offset_seconds;
-  for (const t of zone.transitions) {
-    const at = parseUtcEpoch(t.at_utc);
-    if (at !== null && epoch >= at) offset = t.offset_seconds;
-  }
-  return offset;
-}
-
 function localDate(ruleset: TimeRuleset, tz: string, utc: string): { date: string } | null {
   const epoch = parseUtcEpoch(utc);
-  if (epoch === null) return null;
-  const offset = offsetAtUtc(ruleset, tz, epoch);
-  if (offset === null) return null;
-  const local = civilFromEpoch(epoch + offset);
+  const zone = ruleset.zones[tz];
+  if (epoch === null || !zone) return null;
+  const local = civilFromEpoch(epoch + offsetAtUtc(zone, epoch));
   const mm = local.mo < 10 ? `0${local.mo}` : `${local.mo}`;
   const dd = local.d < 10 ? `0${local.d}` : `${local.d}`;
   return { date: `${local.y}-${mm}-${dd}` };
