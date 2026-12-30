@@ -7,14 +7,15 @@ import { ApplicationError, forbidden } from '../../../platform/errors.js';
 import { assertWithinResourceQuota, isBillingEnabled } from '../../entitlements/public.js';
 import { encryptCredential } from '../../model-providers/public.js';
 import { oauthVerifierPurpose, openOAuthVerifier } from '../credential-bindings.js';
+import { authorizationUrl, type TokenGrant } from '../feishu/user-oauth.js';
 import {
-  authorizationUrl,
   digest,
   FeishuError,
+  officeLearningPath,
+  scopes,
   type FeishuClient,
   type FeishuConfig,
   type Purpose,
-  type TokenGrant,
 } from './feishu.js';
 import {
   LocalAccessChanged,
@@ -324,7 +325,15 @@ export function oauth(
           [viewer.ownerId, purpose, viewer.sessionId, revision, stateHash, sealedVerifier],
         );
       });
-      return { authorizationUrl: authorizationUrl(config, purpose, state, verifier) };
+      return {
+        authorizationUrl: authorizationUrl(
+          config,
+          officeLearningPath,
+          scopes[purpose],
+          state,
+          digest(verifier),
+        ),
+      };
     },
 
     async finish(

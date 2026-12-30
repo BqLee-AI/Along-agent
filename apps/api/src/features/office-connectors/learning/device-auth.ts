@@ -6,13 +6,8 @@ import { forbidden } from '../../../platform/errors.js';
 import { lockViewerAccess } from '../../identity/public.js';
 import { decryptCredential, encryptCredential } from '../../model-providers/public.js';
 import { deviceCredentialPurpose } from '../credential-bindings.js';
-import {
-  FeishuError,
-  type FeishuClient,
-  type FeishuConfig,
-  type Purpose,
-  type TokenGrant,
-} from './feishu.js';
+import type { TokenGrant } from '../feishu/user-oauth.js';
+import { FeishuError, type FeishuClient, type FeishuConfig, type Purpose } from './feishu.js';
 import {
   LocalAccessChanged,
   lockIdentity,

@@ -10,6 +10,7 @@ import {
   stateConflict,
   validationError,
 } from '../../../platform/errors.js';
+import { deviceCheck, parseOAuthCallback } from '../feishu/user-oauth.js';
 import type { Viewer } from '../learning/grant-store.js';
 import { FeishuWriteError, officeWritePath as base } from './feishu-write.js';
 import type { WriteOAuthResult } from './auth.js';
@@ -17,7 +18,6 @@ import { LocalWriteAccessChanged } from './grants.js';
 import type { OfficeWriteService } from './index.js';
 
 const purposeBody = z.object({ purpose: OfficeWritePurposeSchema }).strict();
-const authStateRe = /^[A-Za-z0-9_-]{43}$/u;
 
 async function mapFeishuWriteError<T>(operation: () => Promise<T>): Promise<T> {
   try {
@@ -92,25 +92,16 @@ export function createOfficeWriteController(
   });
 
   app.get(`${base}/callback`, async ({ request }) => {
-    const url = new URL(request.url);
-    const state = url.searchParams.get('state');
-    const code = url.searchParams.get('code');
+    const callback = parseOAuthCallback(request.url);
     let result: WriteOAuthResult = 'expired';
-    if (
-      service &&
-      state &&
-      authStateRe.test(state) &&
-      (!code || code.length <= 1024) &&
-      url.searchParams.getAll('code').length <= 1 &&
-      url.searchParams.getAll('state').length === 1
-    ) {
+    if (service && callback) {
       const actor = await access.actor(request);
       if (actor?.sessionId) {
         result = await service.auth.finishOAuth(
           { ownerId: actor.ownerId, sessionId: actor.sessionId },
-          state,
-          code,
-          url.searchParams.has('error'),
+          callback.state,
+          callback.code,
+          callback.denied,
         );
       }
     }
@@ -130,10 +121,8 @@ export function createOfficeWriteController(
   post('device/start', purposeBody, (svc, viewer, { purpose }) =>
     svc.auth.startDevice(viewer, purpose),
   );
-  post(
-    'device/check',
-    z.object({ attemptId: z.string().uuid() }).strict(),
-    (svc, viewer, { attemptId }) => svc.auth.checkDevice(viewer, attemptId),
+  post('device/check', deviceCheck, (svc, viewer, { attemptId }) =>
+    svc.auth.checkDevice(viewer, attemptId),
   );
   post('disconnect', purposeBody, (svc, viewer, { purpose }) =>
     svc.grants.disconnect(viewer, purpose),

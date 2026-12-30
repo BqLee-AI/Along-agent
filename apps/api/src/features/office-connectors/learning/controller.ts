@@ -9,6 +9,7 @@ import {
   stateConflict,
   validationError,
 } from '../../../platform/errors.js';
+import { deviceCheck, parseOAuthCallback } from '../feishu/user-oauth.js';
 import { FeishuError, officeLearningPath as base, purposes } from './feishu.js';
 import { LocalAccessChanged, type Viewer } from './grant-store.js';
 import type { OAuthResult } from './oauth.js';
@@ -18,7 +19,6 @@ const rootKind = z.enum(['wiki', 'drive']);
 const rootId = z.string().regex(/^[a-zA-Z0-9._@-]{1,300}$/u);
 const cursor = z.string().min(1).max(4096);
 const action = z.object({ purpose: purposes }).strict();
-const authorizationState = /^[A-Za-z0-9_-]{43}$/u;
 
 async function withFeishu<T>(operation: () => Promise<T>) {
   try {
@@ -106,25 +106,16 @@ export function createOfficeLearningController(
     );
   });
   app.get(`${base}/callback`, async ({ request }) => {
-    const url = new URL(request.url);
-    const state = url.searchParams.get('state');
-    const code = url.searchParams.get('code');
+    const callback = parseOAuthCallback(request.url);
     let result: OAuthResult = 'expired';
-    if (
-      service &&
-      state &&
-      authorizationState.test(state) &&
-      (!code || code.length <= 1024) &&
-      url.searchParams.getAll('code').length <= 1 &&
-      url.searchParams.getAll('state').length === 1
-    ) {
+    if (service && callback) {
       const actor = await access.actor(request);
       if (actor?.sessionId)
         result = await service.finish(
           { ownerId: actor.ownerId, sessionId: actor.sessionId },
-          state,
-          code,
-          url.searchParams.has('error'),
+          callback.state,
+          callback.code,
+          callback.denied,
         );
     }
     return new Response(null, {
@@ -140,10 +131,8 @@ export function createOfficeLearningController(
   post('device/start', action, (learning, viewer, { purpose }) =>
     learning.startDevice(viewer, purpose),
   );
-  post(
-    'device/check',
-    z.object({ attemptId: z.string().uuid() }).strict(),
-    (learning, viewer, { attemptId }) => learning.checkDevice(viewer, attemptId),
+  post('device/check', deviceCheck, (learning, viewer, { attemptId }) =>
+    learning.checkDevice(viewer, attemptId),
   );
   post('disconnect', action, (learning, viewer, { purpose }) =>
     learning.disconnect(viewer, purpose),

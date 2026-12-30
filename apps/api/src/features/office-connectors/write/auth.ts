@@ -10,12 +10,13 @@ import {
   officeWriteDevicePurpose,
   officeWriteOAuthVerifierPurpose,
 } from '../credential-bindings.js';
-import type { FeishuConfig } from '../learning/feishu.js';
+import { authorizationUrl } from '../feishu/user-oauth.js';
+import { digest, type FeishuConfig } from '../learning/feishu.js';
 import type { Viewer } from '../learning/grant-store.js';
 import {
   FeishuWriteError,
-  writeAuthorizationUrl,
-  writeDigest,
+  officeWritePath,
+  writeScopes,
   type FeishuWriteClient,
 } from './feishu-write.js';
 import {
@@ -64,7 +65,7 @@ export function createOfficeWriteAuth(
       const { config } = requireConfigured();
       const state = randomBytes(32).toString('base64url');
       const verifier = randomBytes(32).toString('base64url');
-      const stateHash = writeDigest(state);
+      const stateHash = digest(state);
       const authRevision = randomUUID();
       const encryptedVerifier = encryptCredential(
         config.key,
@@ -99,7 +100,15 @@ export function createOfficeWriteAuth(
         );
         return reservation;
       });
-      return { url: writeAuthorizationUrl(config, purpose, state, verifier) };
+      return {
+        url: authorizationUrl(
+          config,
+          officeWritePath,
+          writeScopes[purpose],
+          state,
+          digest(verifier),
+        ),
+      };
     },
 
     async finishOAuth(
@@ -109,7 +118,7 @@ export function createOfficeWriteAuth(
       hasError: boolean,
     ): Promise<WriteOAuthResult> {
       if (!config || !client) return 'failed';
-      const stateHash = writeDigest(state);
+      const stateHash = digest(state);
       const consumed = await withOwnerTransaction(pool, viewer.ownerId, async (db) => {
         if (!(await lockViewerAccess(db, viewer.ownerId, viewer.sessionId))) return null;
         await lockWriteIdentity(db, viewer.ownerId);
