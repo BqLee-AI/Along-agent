@@ -21,6 +21,7 @@ import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { invokeTool, reserveToolInvocation } from '../../src/agent/tools/gateway.js';
 import { selectDelegationToolDefinitions } from '../../src/agent/tools/catalog.js';
 import type { ToolContext, ToolOutcome } from '../../src/agent/tools/contracts.js';
+import { readInvocationSnapshots } from '../../src/agent/tools/invocations/invocations.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import { readSearchBudget, reserveBaiduSearch } from '../../src/features/search-budget/public.js';
@@ -1325,8 +1326,11 @@ maybe('persistent tool invocation identity and local results', () => {
     expect((await effects(ctx.ownerId)).tasks).toBe(0);
   });
 
-  it('first reservation freezes temporal context; accepted results survive unavailable rules and terminal task state', async () => {
+  it('first reservation freezes time; replay and ordered read-only snapshots survive terminal task state', async () => {
     const ctx = await fresh('明天 9:20 提醒我喝水');
+    const prefs = await reserve(ctx, 'prefs/1', 'get_user_prefs', {});
+    const firstPrefs = await invokeTool(pool, ctx, prefs);
+    if (firstPrefs.status !== 'ok') throw new Error('expected an accepted preferences receipt');
     const input = await reserve(ctx, 'freeze/1', 'create_reminder', {
       ...args,
       raw_time_text: '明天 9:20',
@@ -1351,7 +1355,58 @@ maybe('persistent tool invocation identity and local results', () => {
       );
       expect(replay).toEqual({ ...first, replayed: true });
     }
-    expect((await effects(ctx.ownerId)).tasks).toBe(1);
+    await pool.query("UPDATE users SET timezone_id='Europe/Paris' WHERE id=$1", [ctx.ownerId]);
+    await pool.query("UPDATE run_attempts SET status='done' WHERE id=$1", [ctx.attemptId]);
+    await pool.query("UPDATE agent_runs SET status='done' WHERE id=$1", [ctx.runId]);
+
+    const ledger = async () =>
+      (
+        await pool.query('SELECT * FROM tool_invocations WHERE run_id=$1 ORDER BY invocation_id', [
+          ctx.runId,
+        ])
+      ).rows;
+    const before = await ledger();
+    expect(before).toHaveLength(2);
+    const effectsBefore = await effects(ctx.ownerId);
+    expect(effectsBefore.tasks).toBe(1);
+    const ids = [input.invocationId, prefs.invocationId];
+    const taskSnapshot = {
+      invocation_id: input.invocationId,
+      tool_id: input.toolId,
+      result: { status: 'ok' as const, result: created },
+    };
+    const prefsSnapshot = {
+      invocation_id: prefs.invocationId,
+      tool_id: prefs.toolId,
+      result: { status: 'ok' as const, result: firstPrefs.result },
+    };
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN READ ONLY');
+      const historical = { ...ctx, timeContext: loadTimeContext(undefined) };
+      expect(await readInvocationSnapshots(client, historical, ids)).toEqual([
+        taskSnapshot,
+        prefsSnapshot,
+      ]);
+      expect(
+        await readInvocationSnapshots(client, { ...historical, allowlist: [input.toolId] }, ids),
+      ).toEqual([
+        taskSnapshot,
+        {
+          invocation_id: prefs.invocationId,
+          tool_id: prefs.toolId,
+          result: { status: 'denied', error: { code: 'TOOL_DENIED', message: expect.any(String) } },
+        },
+      ]);
+    } finally {
+      try {
+        await client.query('ROLLBACK');
+      } finally {
+        client.release();
+      }
+    }
+    expect(await ledger()).toEqual(before);
+    expect(await effects(ctx.ownerId)).toEqual(effectsBefore);
   });
 
   it('current permission can hide an accepted result without replacing it, and an original denial never upgrades', async () => {
