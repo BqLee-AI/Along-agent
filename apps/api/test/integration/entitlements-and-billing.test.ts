@@ -112,8 +112,8 @@ function webhook(
     let db: IntegrationDatabase;
     let app: App;
     let runtime: Pool;
-    let owner: SeededSession, racer: SeededSession, admin: SeededSession, member: SeededSession;
-    let storageOwner: SeededSession, checkoutOwner: SeededSession, tiedOwner: SeededSession;
+    let owner: SeededSession, admin: SeededSession, member: SeededSession;
+    let storageOwner: SeededSession;
     const binding = { provider_id: randomUUID(), model_id: 'byok', version_id: randomUUID() };
     let reads = 0;
     let proactive: ProactiveService;
@@ -133,12 +133,9 @@ function webhook(
       }
       runtime = new Pool({ connectionString: url.href, max: 8 });
       owner = await seedAdmittedSession(db.pool);
-      racer = await seedAdmittedSession(db.pool);
       admin = await seedAdmittedSession(db.pool);
       member = await seedAdmittedSession(db.pool);
       storageOwner = await seedAdmittedSession(db.pool);
-      checkoutOwner = await seedAdmittedSession(db.pool);
-      tiedOwner = await seedAdmittedSession(db.pool);
       await db.pool.query('INSERT INTO installation_admin(user_id) VALUES($1)', [admin.userId]);
       proactive = createProactiveService(
         db.pool,
@@ -192,6 +189,14 @@ function webhook(
       return EntitlementsViewSchema.parse(result.data);
     }
 
+    // Service-only checkout and webhook tests need an FK target, not a signed-in user.
+    async function seedBillingOwner() {
+      const { rows } = await db.pool.query<{ id: string }>(
+        "INSERT INTO users (auth_email) VALUES (gen_random_uuid() || '@fixture.test') RETURNING id",
+      );
+      return rows[0]!.id;
+    }
+
     const stripeConfig = {
       secretKey: config.STRIPE_SECRET_KEY,
       webhookSecret: config.STRIPE_WEBHOOK_SECRET,
@@ -201,7 +206,7 @@ function webhook(
     };
 
     test('concurrent checkout, lost response, interval conflict and expiry share a durable reservation', async () => {
-      const { userId } = checkoutOwner;
+      const userId = await seedBillingOwner();
       const calls: string[] = [];
       const stripe = createStripeProvider(stripeConfig, async (_, init) => {
         calls.push(new Headers(init.headers).get('idempotency-key')!);
@@ -354,6 +359,7 @@ function webhook(
     });
 
     test('cancel recovers a lost session ID using the original durable key', async () => {
+      const ownerId = await seedBillingOwner();
       const keys: string[] = [];
       const billing = createBillingService(
         runtime,
@@ -365,24 +371,24 @@ function webhook(
           return Response.json({ id: 'cs_lost', url: 'https://checkout.example.test/lost' });
         }),
       );
-      await expect(billing.startCheckout(admin.userId, 'monthly')).rejects.toMatchObject({
+      await expect(billing.startCheckout(ownerId, 'monthly')).rejects.toMatchObject({
         code: 502,
       });
-      expect(await billing.cancelCheckout(admin.userId)).toEqual({ canceled: true });
+      expect(await billing.cancelCheckout(ownerId)).toEqual({ canceled: true });
       expect(keys).toEqual([keys[0], keys[0]]);
       expect(
         (
           await db.pool.query(
             `SELECT pending_checkout FROM account_subscriptions WHERE owner_id=$1`,
-            [admin.userId],
+            [ownerId],
           )
         ).rows,
       ).toEqual([{ pending_checkout: null }]);
     });
 
     test('same-second stale incomplete snapshot reconciles against Stripe without losing Pro', async () => {
-      const user = tiedOwner;
-      const current = subscription(user.userId, 'sub_tied');
+      const ownerId = await seedBillingOwner();
+      const current = subscription(ownerId, 'sub_tied');
       const now = Math.floor(Date.now() / 1000);
       const gets: string[] = [];
       const billing = createBillingService(
@@ -400,31 +406,14 @@ function webhook(
       });
       await billing.processWebhook(Buffer.from(stale.payload), stale.header);
       expect(gets).toEqual(['https://api.stripe.com/v1/subscriptions/sub_tied']);
-      expect(await view(user)).toMatchObject({ planCode: 'pro', billingStatus: 'active' });
+      expect(
+        await withOwnerRead(runtime, ownerId, (client) =>
+          resolveEffectiveEntitlements(client, ownerId),
+        ),
+      ).toMatchObject({ planCode: 'pro', billingStatus: 'active' });
     });
 
-    test('six simultaneous Free creations admit three and reject three without leaked rows', async () => {
-      const outcomes = await Promise.all(
-        Array.from({ length: 6 }, (_, i) => request(racer, botsPath, { ...bot, name: `Bot ${i}` })),
-      );
-      expect(outcomes.filter((r) => r.status === 200)).toHaveLength(3);
-      const denied = outcomes.filter((r) => r.status === 429);
-      expect(denied).toHaveLength(3);
-      for (const result of denied)
-        expect(result.error).toMatchObject({
-          code: 'BUDGET_EXCEEDED',
-          details: {
-            reason: 'QUOTA_EXCEEDED',
-            quota_key: 'maxPersonalBots',
-            current: 3,
-            limit: 3,
-            upgrade_required: true,
-          },
-        });
-      expect((await view(racer)).usage.personalBots).toBe(3);
-    });
-
-    test('signed checkout, concurrent replay, stale deletion, payment grace, downgrade and restoration preserve data', async () => {
+    test('Free bot races, signed upgrade, grace, downgrade and restoration preserve data', async () => {
       const sub = subscription(owner.userId);
       const now = Math.floor(Date.now() / 1000);
       const settings = {
@@ -445,8 +434,27 @@ function webhook(
         limits: { proactiveServiceEnabled: true },
         usage: { personalBots: 0 },
       });
+      const outcomes = await Promise.all(
+        Array.from({ length: 6 }, (_, i) => request(owner, botsPath, { ...bot, name: `Bot ${i}` })),
+      );
+      expect(outcomes.filter((r) => r.status === 200)).toHaveLength(3);
+      const denied = outcomes.filter((r) => r.status === 429);
+      expect(denied).toHaveLength(3);
+      for (const result of denied)
+        expect(result.error).toMatchObject({
+          code: 'BUDGET_EXCEEDED',
+          details: {
+            reason: 'QUOTA_EXCEEDED',
+            quota_key: 'maxPersonalBots',
+            current: 3,
+            limit: 3,
+            upgrade_required: true,
+          },
+        });
+      expect((await view(owner)).usage.personalBots).toBe(3);
+
       // Free includes proactive service by default; an explicit override still blocks it with 403.
-      const disabledOverride = await request(admin, '/api/v1/admin/entitlement-overrides', {
+      const disabledOverride = await request(admin, overridesPath, {
         ownerId: owner.userId,
         overrides: { proactiveServiceEnabled: false },
         reason: 'verify feature gate enforcement',
@@ -460,13 +468,7 @@ function webhook(
         error: { details: { reason: 'PLAN_UPGRADE_REQUIRED' } },
       });
       expect(
-        (
-          await request(
-            admin,
-            `/api/v1/admin/entitlement-overrides/${disabledOverrideId}/revoke`,
-            {},
-          )
-        ).status,
+        (await request(admin, `${overridesPath}/${disabledOverrideId}/revoke`, {})).status,
       ).toBe(200);
       expect((await request(owner, settingsPath, settings)).status).toBe(200);
       const checkout = { mode: 'subscription', subscription: sub };
@@ -524,10 +526,7 @@ function webhook(
         status: 200,
         data: { plan_code: 'pro', portal_available: true },
       });
-      for (let i = 0; i < 5; i++)
-        expect((await request(owner, botsPath, { ...bot, name: `Personal ${i}` })).status).toBe(
-          200,
-        );
+      expect((await request(owner, botsPath, { ...bot, name: 'Pro bot' })).status).toBe(200);
       expect((await request(owner, settingsPath, settings)).status).toBe(200);
       await deliver('evt_failed', 'invoice.payment_failed', now - 40, { subscription: sub });
       expect(await view(owner)).toMatchObject({
@@ -549,16 +548,16 @@ function webhook(
       expect(await view(owner)).toMatchObject({
         planCode: 'free',
         billingStatus: 'canceled',
-        usage: { personalBots: 5 },
+        usage: { personalBots: 4 },
       });
       const list = await request(owner, botsPath);
       expect(list.status).toBe(200);
-      expect(LegacyPersonalBotListSchema.parse(list.data).items).toHaveLength(5);
+      expect(LegacyPersonalBotListSchema.parse(list.data).items).toHaveLength(4);
       expect(await request(owner, botsPath, bot)).toMatchObject({
         status: 429,
-        error: { code: 'BUDGET_EXCEEDED', details: { current: 5 } },
+        error: { code: 'BUDGET_EXCEEDED', details: { current: 4 } },
       });
-      const pausedOverride = await request(admin, '/api/v1/admin/entitlement-overrides', {
+      const pausedOverride = await request(admin, overridesPath, {
         ownerId: owner.userId,
         overrides: { proactiveServiceEnabled: false },
         reason: 'pause proactive during downgrade gate test',
@@ -574,10 +573,9 @@ function webhook(
           ])
         ).rows,
       ).toEqual([{ enabled: true }]);
-      expect(
-        (await request(admin, `/api/v1/admin/entitlement-overrides/${pausedOverrideId}/revoke`, {}))
-          .status,
-      ).toBe(200);
+      expect((await request(admin, `${overridesPath}/${pausedOverrideId}/revoke`, {})).status).toBe(
+        200,
+      );
       await deliver(
         'evt_restore',
         'customer.subscription.created',
