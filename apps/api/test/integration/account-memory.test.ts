@@ -34,6 +34,7 @@ import {
   type ModelTransportFactory,
 } from '../../src/features/model-providers/public.js';
 import { createConfiguredSdkStep } from '../../src/features/model-providers/inference/sdk-step.js';
+import { updateBackgroundPause } from '../../src/features/oversight/pause.js';
 import {
   createOfficeLearning,
   type OfficeEvidence,
@@ -83,6 +84,7 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
     paragraphId: string,
     quote: string,
     dispatched: () => void,
+    afterDispatch?: () => Promise<void>,
   ): ModelTransportFactory {
     return async () => ({
       measure: measureSdkContext,
@@ -94,6 +96,7 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
           ),
         ).toBe(true);
         await authorize!(dispatched);
+        await afterDispatch?.();
         yield {
           type: 'complete',
           reply: {
@@ -109,6 +112,95 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
       },
     });
   }
+
+  async function accept({ ownerId, conversationId }: { ownerId: string; conversationId: string }) {
+    const messageId = randomUUID();
+    await withTransaction(db.pool, async (client) => {
+      await client.query(
+        "INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'user',$4)",
+        [messageId, ownerId, conversationId, sourceChat],
+      );
+      await enqueueLearningMessage(client, { ownerId, conversationId, messageId });
+    });
+    return messageId;
+  }
+
+  test('account pause skips queued learning and discards in-flight memory without losing reported usage', async () => {
+    const paused = await fixture();
+    const running = await fixture();
+    for (const { memory, ownerId, model } of [paused, running]) {
+      await memory.account.saveSettings(ownerId, {
+        expectedRevision: 0,
+        chat: true,
+        office: false,
+        model,
+      });
+    }
+    const time = loadTimeContext('fixture-v1');
+    const setPause = (action: 'indefinite' | 'resume') =>
+      updateBackgroundPause(db.pool, paused, action, time);
+    const job = async (messageId: string) =>
+      (
+        await db.pool.query(
+          "SELECT state,lease FROM account_memory_learning_jobs WHERE owner_id=$1 AND source->>'messageId'=$2",
+          [paused.ownerId, messageId],
+        )
+      ).rows;
+    const learned = async () =>
+      (
+        await db.pool.query('SELECT owner_id FROM account_memory_items WHERE owner_id=ANY($1)', [
+          [paused.ownerId, running.ownerId],
+        ])
+      ).rows;
+
+    let dispatches = 0;
+    let interrupt = false;
+    const factory = transport(
+      preference,
+      'message',
+      '先讲这版改了什么',
+      () => {
+        dispatches++;
+      },
+      async () => {
+        if (!interrupt) return;
+        // Commit both changes after dispatch but before delivering the model's result.
+        await setPause('indefinite');
+        await setPause('resume');
+      },
+    );
+    const queued = await accept(paused);
+    await accept(running);
+    await setPause('indefinite');
+    await runAccountMemoryLearning(db.pool, { factory });
+    expect(dispatches).toBe(1);
+    expect(await learned()).toEqual([{ owner_id: running.ownerId }]);
+    expect(await job(queued)).toEqual([{ state: 'pending', lease: null }]);
+
+    await setPause('resume');
+    await runAccountMemoryLearning(db.pool, { factory });
+    expect(dispatches).toBe(1);
+    expect(await job(queued)).toEqual([{ state: 'done', lease: null }]);
+
+    const inFlight = await accept(paused);
+    interrupt = true;
+    await runAccountMemoryLearning(db.pool, { factory });
+    expect(dispatches).toBe(2);
+    expect(await job(inFlight)).toEqual([{ state: 'done', lease: null }]);
+    expect(await learned()).toEqual([{ owner_id: running.ownerId }]);
+    expect(
+      (
+        await db.pool.query(
+          'SELECT dispatched,actual_tokens FROM account_inference_calls WHERE owner_id=$1',
+          [paused.ownerId],
+        )
+      ).rows,
+    ).toEqual([{ dispatched: true, actual_tokens: 30 }]);
+
+    interrupt = false;
+    await runAccountMemoryLearning(db.pool, { factory });
+    expect(dispatches).toBe(2);
+  });
 
   test('management HTTP routes protect writes and isolate account revision details', async () => {
     const owner = await seedAdmittedSession(db.pool);
@@ -147,23 +239,13 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
   });
 
   test('learns only new messages with consent; forgotten sources cannot replay after reauthorization', async () => {
-    const { memory, ownerId, botId, conversationId, model } = await fixture();
+    const account = await fixture();
+    const { memory, ownerId, botId, conversationId, model } = account;
     let dispatches = 0;
     const factory = transport(preference, 'message', '先讲这版改了什么', () => {
       dispatches++;
     });
-    async function accept() {
-      const messageId = randomUUID();
-      await withTransaction(db.pool, async (client) => {
-        await client.query(
-          "INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'user',$4)",
-          [messageId, ownerId, conversationId, sourceChat],
-        );
-        await enqueueLearningMessage(client, { ownerId, conversationId, messageId });
-      });
-      return messageId;
-    }
-    await accept();
+    await accept(account);
     const enabled = await memory.account.saveSettings(ownerId, {
       expectedRevision: 0,
       chat: true,
@@ -172,7 +254,7 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
     });
     await runAccountMemoryLearning(db.pool, { factory });
     expect(dispatches).toBe(0);
-    const messageId = await accept();
+    const messageId = await accept(account);
     let rejected = 0;
     let upstreamStatus = 429;
     const limited: ModelTransportFactory = async (config) => ({
@@ -251,7 +333,7 @@ const sourceChat = '给客户演示时，我希望先讲这版改了什么。';
     await runAccountMemoryLearning(db.pool, { factory });
     expect(dispatches).toBe(1);
     expect((await readSharedMemory(db.pool, query)).entries).toEqual([]);
-    const freshMessageId = await accept();
+    const freshMessageId = await accept(account);
     await runAccountMemoryLearning(db.pool, { factory });
     expect(dispatches).toBe(2);
     expect((await readSharedMemory(db.pool, query)).entries).toEqual([]);
