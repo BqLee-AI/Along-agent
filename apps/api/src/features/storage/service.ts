@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isStorageUploadMime } from '@along/contracts';
 import { z } from 'zod';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '../../db/pool.js';
@@ -22,22 +23,6 @@ import {
 const uploadTtl = 300;
 const downloadTtl = 120;
 const images = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
-const allowedTypes = new Set([
-  ...images,
-  'text/plain',
-  'text/markdown',
-  'text/csv',
-  'application/json',
-  'application/pdf',
-  'application/zip',
-  'application/octet-stream',
-  'audio/mpeg',
-  'audio/wav',
-  'video/mp4',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-]);
 export const uploadSchema = z
   .strictObject({
     // Clients may never reserve internal server-only categories such as `sandbox_artifact`.
@@ -48,7 +33,7 @@ export const uploadSchema = z
       .min(1)
       .max(255)
       .refine((name) => name !== '.' && name !== '..' && !/[\\/\p{Cc}\p{Cs}]/u.test(name)),
-    content_type: z.string().refine((type) => allowedTypes.has(type)),
+    content_type: z.string().refine(isStorageUploadMime),
     byte_size: z
       .number()
       .int()

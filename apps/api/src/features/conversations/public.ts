@@ -138,7 +138,7 @@ export {
   CONTEXT_ADAPTER_REVISION,
   UNAVAILABLE_METER_REVISION,
 } from './run/context-policy.js';
-export { classifyAttachmentMime, isDocumentAttachmentKind } from './attachments/constants.js';
+export { isDocumentAttachmentKind } from './attachments/constants.js';
 export {
   insertMessageAttachments,
   listAttachmentsByMessageIds,

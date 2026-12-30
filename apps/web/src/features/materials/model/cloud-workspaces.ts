@@ -1,4 +1,4 @@
-import type { WorkspaceSummary } from '@along/contracts';
+import { isStorageUploadMime, type WorkspaceSummary } from '@along/contracts';
 import { z } from 'zod';
 import { ApiReadError, getEnvelope, sendEnvelope } from '@/shared/http/client';
 import { MeSchema } from '@/shared/session/identity';
@@ -72,26 +72,6 @@ export async function createCloudWorkspace(label: string, csrf: string, signal?:
   return write<WorkspaceSummary>(workspacesPath, 'POST', csrf, signal, { label: label.trim() });
 }
 
-const uploadTypes: Record<string, true> = {
-  'image/png': true,
-  'image/jpeg': true,
-  'image/webp': true,
-  'image/gif': true,
-  'text/plain': true,
-  'text/markdown': true,
-  'text/csv': true,
-  'application/json': true,
-  'application/pdf': true,
-  'application/zip': true,
-  'application/octet-stream': true,
-  'audio/mpeg': true,
-  'audio/wav': true,
-  'video/mp4': true,
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': true,
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': true,
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation': true,
-};
-
 export function cloudFilePathError(relativePath: string, files: readonly CloudFile[] = []) {
   const parts = relativePath.split('/');
   const filename = parts.at(-1)!;
@@ -142,9 +122,7 @@ export async function uploadCloudFile(
     await write(`${storagePath}/uploads`, 'POST', csrf, signal, {
       category: 'workspace_file',
       filename: relativePath.split('/').at(-1)!,
-      content_type: Object.hasOwn(uploadTypes, contentType)
-        ? contentType
-        : 'application/octet-stream',
+      content_type: isStorageUploadMime(contentType) ? contentType : 'application/octet-stream',
       byte_size: file.size,
       sha256,
     }),

@@ -2,12 +2,8 @@
 // Isolates PDF/XLSX/DOCX/CSV parsing off the main API event loop and guarantees real
 // CPU termination via `worker.terminate()` when `timeoutMs` elapses.
 import { Worker } from 'node:worker_threads';
-import type { DocumentAttachmentKind } from '@along/contracts';
-import {
-  ATTACHMENT_DOC_MAX_BYTES,
-  ATTACHMENT_PARSE_MAX_CONCURRENCY,
-  ATTACHMENT_PARSE_TIMEOUT_MS,
-} from './constants.js';
+import { ATTACHMENT_DOC_MAX_BYTES, type DocumentAttachmentKind } from '@along/contracts';
+import { ATTACHMENT_PARSE_MAX_CONCURRENCY, ATTACHMENT_PARSE_TIMEOUT_MS } from './constants.js';
 import type { ParsedDocument } from './parse-document.js';
 
 const defaultWorkerUrl = new URL(

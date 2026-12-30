@@ -9,6 +9,7 @@ import {
   readFeishuBotObservationKey,
 } from '../../../features/office-connectors/public.js';
 import { ApplicationError, forbidden } from '../../../platform/errors.js';
+import { exceedsToolResultBudget } from '../../../platform/tool-result-budget.js';
 import type { InvocationInput, ToolContext, ToolResult } from '../contracts.js';
 import { executeReadOnlyInvocation } from '../invocations/invocations.js';
 import { TOOL_INPUT_SCHEMAS } from '../schemas.js';
@@ -85,7 +86,7 @@ export async function invokeFeishuDocxRead(pool: Pool, ctx: ToolContext, input: 
           content: read.content,
         },
       };
-      if (Buffer.byteLength(JSON.stringify(result), 'utf8') > 240_000)
+      if (exceedsToolResultBudget(result))
         return {
           status: 'failed',
           error: { code: 'FEISHU_DOCX_READ_FAILED', message: '飞书文档未读到：range_too_large。' },

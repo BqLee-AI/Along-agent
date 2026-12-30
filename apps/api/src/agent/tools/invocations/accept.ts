@@ -18,6 +18,7 @@ import {
   sealFeishuBotObservation,
 } from '../../../features/office-connectors/public.js';
 import { ApplicationError, forbidden, notFound, stateConflict } from '../../../platform/errors.js';
+import { TOOL_RESULT_MAX_BYTES } from '../../../platform/tool-result-budget.js';
 import {
   EXTERNAL_ACTION_TOOL_IDS,
   type InvocationInput,
@@ -339,7 +340,8 @@ export async function accept(
       data: Buffer.from(logical, 'utf8').toString('base64'),
     });
   }
-  if (logicalBytes > 240000) throw stateConflict('tool result exceeds safe snapshot bound');
+  if (logicalBytes > TOOL_RESULT_MAX_BYTES)
+    throw stateConflict('tool result exceeds safe snapshot bound');
   if (result.status === 'ok' && result.result.kind === 'context_slice' && logicalBytes > 16384)
     throw stateConflict('context page exceeds safe snapshot bound');
   if (

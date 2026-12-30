@@ -1,42 +1,29 @@
 // Two-stage binary attachment upload helper for chat messages (#399 Phase 1).
 // Reuses features/storage presigned PUT + commit; never embeds base64 into chat JSON.
-import { ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_IMAGES, type AttachmentKind } from '@along/contracts';
+import {
+  ATTACHMENT_MAX_COUNT,
+  ATTACHMENT_MAX_IMAGES,
+  CHAT_ATTACHMENT_FORMATS,
+  chatAttachmentUploadMaxBytes,
+  classifyAttachmentMime,
+  type AttachmentKind,
+} from '@along/contracts';
 import { z } from 'zod';
 import { readEnvelope } from '@/shared/http/client';
 import { writeOptions } from '@/shared/http/eden';
 import { sha256HexFromFile } from '@/features/materials/model/sha256';
 
-export const chatBinaryAttachmentAccept =
-  'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.pdf,.xlsx,.docx,.csv';
+type ChatAttachmentType = { contentType: string; kind: AttachmentKind };
 
-export const MAX_CHAT_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const EXT_TO_META = new Map<string, ChatAttachmentType>();
+const acceptedImageMimes: string[] = [];
+for (const [contentType, { kind, extensions }] of Object.entries(CHAT_ATTACHMENT_FORMATS)) {
+  const metadata = { contentType, kind };
+  if (kind === 'image') acceptedImageMimes.push(contentType);
+  for (const extension of extensions) EXT_TO_META.set(extension, metadata);
+}
 
-const EXT_TO_META: Record<string, { contentType: string; kind: AttachmentKind }> = {
-  '.png': { contentType: 'image/png', kind: 'image' },
-  '.jpg': { contentType: 'image/jpeg', kind: 'image' },
-  '.jpeg': { contentType: 'image/jpeg', kind: 'image' },
-  '.webp': { contentType: 'image/webp', kind: 'image' },
-  '.pdf': { contentType: 'application/pdf', kind: 'pdf' },
-  '.xlsx': {
-    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    kind: 'xlsx',
-  },
-  '.docx': {
-    contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    kind: 'docx',
-  },
-  '.csv': { contentType: 'text/csv', kind: 'csv' },
-};
-
-const MIME_TO_KIND: Record<string, AttachmentKind> = {
-  'image/png': 'image',
-  'image/jpeg': 'image',
-  'image/webp': 'image',
-  'application/pdf': 'pdf',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
-  'text/csv': 'csv',
-};
+export const chatBinaryAttachmentAccept = [...acceptedImageMimes, ...EXT_TO_META.keys()].join(',');
 
 const storageUrlSchema = z
   .string()
@@ -62,14 +49,13 @@ export interface StagedChatAttachment {
 
 export function resolveBinaryAttachmentType(
   file: Pick<File, 'name' | 'type'>,
-): { contentType: string; kind: AttachmentKind } | null {
+): ChatAttachmentType | null {
   const extIdx = file.name.lastIndexOf('.');
-  const ext = extIdx >= 0 ? file.name.slice(extIdx).toLowerCase() : '';
-  if (ext && EXT_TO_META[ext]) return EXT_TO_META[ext]!;
-  if (file.type && MIME_TO_KIND[file.type]) {
-    return { contentType: file.type, kind: MIME_TO_KIND[file.type]! };
-  }
-  return null;
+  const byExtension =
+    extIdx >= 0 ? EXT_TO_META.get(file.name.slice(extIdx).toLowerCase()) : undefined;
+  if (byExtension) return byExtension;
+  const kind = classifyAttachmentMime(file.type);
+  return kind ? { contentType: file.type, kind } : null;
 }
 
 export function isBinaryOnlyChatFile(file: Pick<File, 'name' | 'type'>): boolean {
@@ -100,8 +86,9 @@ export async function uploadChatAttachment(
   if (!file.name.trim() || file.name.length > 255 || /[\\/\p{Cc}\p{Cs}]/u.test(file.name)) {
     throw new Error(`“${file.name}”文件名不合法。`);
   }
-  if (file.size <= 0 || file.size > MAX_CHAT_ATTACHMENT_BYTES) {
-    throw new Error(`“${file.name}”大小须在 1 字节至 20 MiB 之间。`);
+  const maxBytes = chatAttachmentUploadMaxBytes(resolved.kind);
+  if (file.size <= 0 || file.size > maxBytes) {
+    throw new Error(`“${file.name}”大小须在 1 字节至 ${maxBytes / (1024 * 1024)} MiB 之间。`);
   }
 
   const sha256 = await sha256HexFromFile(file, signal);

@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import { workspaceGrantSchema, type WorkspaceResult } from '@along/contracts';
 import { withOwnerRead, withOwnerTransaction, withSessionClient } from '../../../db/transaction.js';
 import { ApplicationError } from '../../../platform/errors.js';
+import { exceedsToolResultBudget } from '../../../platform/tool-result-budget.js';
 import {
   createDocumentApproval,
   validateDocumentApprovalApply,
@@ -16,7 +17,6 @@ import {
   strictUtf8,
   WorkspaceDeniedError,
   workspaceBackend,
-  WORKSPACE_MAX_RESULT_BYTES,
 } from '../../../features/workspaces/public.js';
 import {
   TOOL_INPUT_SCHEMAS,
@@ -271,11 +271,8 @@ function boundWorkspaceReadResult(
   workspaceId: string,
   result: WorkspaceResult,
 ): ToolResult {
-  const observed = { ...result, workspace_id: workspaceId };
-  if (
-    Buffer.byteLength(JSON.stringify({ status: 'ok', result: observed })) >
-    WORKSPACE_MAX_RESULT_BYTES
-  ) {
+  const observed: ToolResult = { status: 'ok', result: { ...result, workspace_id: workspaceId } };
+  if (exceedsToolResultBudget(observed)) {
     return {
       status: 'ok',
       result: {
@@ -286,7 +283,7 @@ function boundWorkspaceReadResult(
       },
     };
   }
-  return { status: 'ok', result: observed };
+  return observed;
 }
 
 export function invokeWorkspaceRead(

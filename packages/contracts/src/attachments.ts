@@ -5,6 +5,8 @@ import { z } from 'zod';
 
 export const ATTACHMENT_MAX_COUNT = 5;
 export const ATTACHMENT_MAX_IMAGES = 4;
+export const ATTACHMENT_IMAGE_MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+export const ATTACHMENT_DOC_MAX_BYTES = 20 * 1024 * 1024;
 export const ATTACHMENT_MAX_IMAGE_MODEL_BYTES = 512 * 1024;
 export const ATTACHMENT_IMAGE_ESTIMATED_TOKENS = 1500;
 export const ATTACHMENT_SLICE_MAX_BYTES = 16384;
@@ -33,6 +35,59 @@ export type AttachmentKind = z.infer<typeof AttachmentKindSchema>;
 
 export const DocumentAttachmentKindSchema = z.enum(['pdf', 'xlsx', 'docx', 'csv']);
 export type DocumentAttachmentKind = z.infer<typeof DocumentAttachmentKindSchema>;
+
+export const CHAT_ATTACHMENT_FORMATS = {
+  'image/png': { kind: 'image', extensions: ['.png'] },
+  'image/jpeg': { kind: 'image', extensions: ['.jpg', '.jpeg'] },
+  'image/webp': { kind: 'image', extensions: ['.webp'] },
+  'application/pdf': { kind: 'pdf', extensions: ['.pdf'] },
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {
+    kind: 'xlsx',
+    extensions: ['.xlsx'],
+  },
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': {
+    kind: 'docx',
+    extensions: ['.docx'],
+  },
+  'text/csv': { kind: 'csv', extensions: ['.csv'] },
+} as const satisfies Record<string, { kind: AttachmentKind; extensions: readonly string[] }>;
+
+type ChatAttachmentMime = keyof typeof CHAT_ATTACHMENT_FORMATS;
+export type SupportedImageMime = {
+  [Mime in ChatAttachmentMime]: (typeof CHAT_ATTACHMENT_FORMATS)[Mime]['kind'] extends 'image'
+    ? Mime
+    : never;
+}[ChatAttachmentMime];
+
+export function classifyAttachmentMime(contentType: string): AttachmentKind | null {
+  return Object.hasOwn(CHAT_ATTACHMENT_FORMATS, contentType)
+    ? CHAT_ATTACHMENT_FORMATS[contentType as ChatAttachmentMime].kind
+    : null;
+}
+
+export function chatAttachmentUploadMaxBytes(kind: AttachmentKind): number {
+  return kind === 'image' ? ATTACHMENT_IMAGE_MAX_UPLOAD_BYTES : ATTACHMENT_DOC_MAX_BYTES;
+}
+
+const storageOnlyUploadMimes = {
+  'image/gif': true,
+  'text/plain': true,
+  'text/markdown': true,
+  'application/json': true,
+  'application/zip': true,
+  'application/octet-stream': true,
+  'audio/mpeg': true,
+  'audio/wav': true,
+  'video/mp4': true,
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': true,
+};
+
+export function isStorageUploadMime(contentType: string): boolean {
+  return (
+    Object.hasOwn(CHAT_ATTACHMENT_FORMATS, contentType) ||
+    Object.hasOwn(storageOnlyUploadMimes, contentType)
+  );
+}
 
 const AttachmentParseStatusSchema = z.enum([
   'ready',

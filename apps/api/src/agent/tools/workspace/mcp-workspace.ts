@@ -1,7 +1,6 @@
 import { type WorkspaceResult } from '@along/contracts';
 import {
   canonicalRelativePath,
-  WORKSPACE_MAX_RESULT_BYTES,
   isWorkspaceOutputDirectory,
   isWorkspaceReadableDirectory,
   isWorkspaceReadablePath,
@@ -11,6 +10,7 @@ import {
   validateWorkspaceGrant,
   WorkspaceDeniedError,
 } from '../../../features/workspaces/public.js';
+import { exceedsToolResultBudget } from '../../../platform/tool-result-budget.js';
 import type { ToolContext } from '../contracts.js';
 import { ToolExecutionError } from '../invocations/invocations.js';
 
@@ -57,10 +57,7 @@ export async function callWorkspaceMcp(
       result = await readWorkspaceFile(ctx.ownerId, grant, args.path, authorizedCreatedPaths);
     }
     ctx.signal?.throwIfAborted();
-    if (
-      Buffer.byteLength(JSON.stringify({ status: 'ok', result }), 'utf8') >
-      WORKSPACE_MAX_RESULT_BYTES
-    ) {
+    if (exceedsToolResultBudget({ status: 'ok', result })) {
       return { kind: 'operation_error', path: args.path, reason: 'range_too_large' };
     }
     return result;
