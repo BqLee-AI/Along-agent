@@ -8,7 +8,12 @@ import {
   type ActivityEntry,
 } from '@along/contracts';
 import { withOwnerRead } from '../../db/transaction.js';
-import type { HttpAccess } from '../../http/access.js';
+import {
+  configuredAppOrigin,
+  matchesConfiguredOrigin,
+  requireSignedSession,
+  type HttpAccess,
+} from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { responses } from '../../http/model.js';
 import { forbidden, notReady, unauthorized, validationError } from '../../platform/errors.js';
@@ -87,7 +92,7 @@ export function createOversightController(
   access: HttpAccess,
   origin = process.env.APP_ORIGIN ?? 'http://localhost:3000',
 ) {
-  const expectedOrigin = URL.parse(origin)?.origin;
+  const expectedOrigin = configuredAppOrigin(origin);
   const parse = access.parser();
   const projections: ActivityProjection[] = [
     { label: '提醒事件', read: readTaskActivity },
@@ -99,9 +104,12 @@ export function createOversightController(
     { label: '常事', read: readStandingActivity },
     ...(deps.projections ?? []),
   ];
+  const loginRequired = () => unauthorized('请先登录 Along。');
   async function signed(request: Request) {
-    const { ownerId, sessionId } = await access.requireActor(request);
-    if (!sessionId) throw unauthorized('请先登录 Along。');
+    const { ownerId, sessionId } = requireSignedSession(
+      await access.requireActor(request),
+      loginRequired,
+    );
     if (!deps.pool) throw notReady('暂时无法读取行迹与边界。');
     return { ownerId, sessionId, pool: deps.pool };
   }
@@ -149,7 +157,7 @@ export function createOversightController(
       async ({ request, set }) => {
         set.headers['cache-control'] = 'no-store';
         const { ownerId, sessionId, pool } = await signed(request);
-        if (!expectedOrigin || request.headers.get('origin') !== expectedOrigin)
+        if (!matchesConfiguredOrigin(request, expectedOrigin))
           throw forbidden('无法验证暂停操作的请求来源。');
         const input = BackgroundPauseCommandSchema.safeParse(await parse({ request }));
         if (!input.success) throw validationError('无效的后台暂停操作。');

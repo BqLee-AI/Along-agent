@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { Elysia } from 'elysia';
 import type { Pool } from 'pg';
 import { workspaceSummarySchema } from '@along/contracts';
-import type { HttpAccess } from '../../../http/access.js';
+import {
+  configuredAppOrigin,
+  requireSignedSession,
+  type HttpAccess,
+} from '../../../http/access.js';
 import { okEnvelope } from '../../../http/errors.js';
 import { responses } from '../../../http/model.js';
 import { withOwnerRead, withOwnerTransaction } from '../../../db/transaction.js';
@@ -42,7 +46,7 @@ const base = workspaceWriteScope;
 const files = `${base}/:workspaceId/files`;
 
 function isSameAppOrigin(origin: string, requestUrl: string): boolean {
-  const configured = URL.parse(process.env.APP_ORIGIN ?? 'http://localhost:3000')?.origin;
+  const configured = configuredAppOrigin();
   if (configured && origin === configured) return true;
   const target = URL.parse(requestUrl)?.origin;
   return Boolean(target && origin === target);
@@ -53,6 +57,7 @@ function fileMetadata(row: CloudFileRow) {
 }
 
 export function createWorkspaceController(access: HttpAccess, pool?: Pool | null) {
+  const loginRequired = () => forbidden('signed session required');
   async function cloudContext(request: Request, id?: string) {
     const actor = await access.requireActor(request);
     if (request.method !== 'GET') await access.csrf(request, actor);
@@ -114,8 +119,10 @@ export function createWorkspaceController(access: HttpAccess, pool?: Pool | null
     .post(
       `${base}/:workspaceId/archive`,
       async ({ request, params }) => {
-        const { db, owner, sessionId, requestId } = await cloudContext(request, params.workspaceId);
-        if (!sessionId) throw forbidden('signed session required');
+        const { db, owner, requestId } = requireSignedSession(
+          await cloudContext(request, params.workspaceId),
+          loginRequired,
+        );
         const origin = request.headers.get('origin');
         if (!origin || !isSameAppOrigin(origin, request.url)) throw forbidden('Origin mismatch');
         const workspace_id = params.workspaceId;

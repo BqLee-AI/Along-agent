@@ -2,7 +2,12 @@ import { Elysia } from 'elysia';
 import { z } from 'zod';
 import { isIP } from 'node:net';
 import type { Pool } from 'pg';
-import type { HttpAccess } from '../../http/access.js';
+import {
+  configuredAppOrigin,
+  matchesConfiguredOrigin,
+  requireSignedSession,
+  type HttpAccess,
+} from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { responses } from '../../http/model.js';
 import { checkDeclaredBodySize, readRawBody } from '../../http/request/body.js';
@@ -33,7 +38,7 @@ const subscriptionResponse = responses(
 );
 
 export function createBillingController(pool: Pool | null, access: HttpAccess) {
-  const origin = URL.parse(process.env.APP_ORIGIN ?? 'http://localhost:3000')?.origin;
+  const origin = configuredAppOrigin();
   // Anonymous traffic is bounded before reading a body or touching PostgreSQL.
   // One fixed window and a capped number of peer keys keeps spoof-resistant
   // transport metadata from becoming an unbounded memory allocation.
@@ -58,13 +63,13 @@ export function createBillingController(pool: Pool | null, access: HttpAccess) {
     if (!isBillingEnabled()) throw notFound('billing disabled');
     return createBillingService(requirePool(), configuredStripeProvider());
   }
+  const loginRequired = () =>
+    new ApplicationError(403, 'FORBIDDEN', 'signed session required', {
+      reason: 'SIGNED_SESSION_REQUIRED',
+    });
   async function signedWrite(request: Request) {
-    const actor = await access.requireActor(request);
-    if (!actor.sessionId)
-      throw new ApplicationError(403, 'FORBIDDEN', 'signed session required', {
-        reason: 'SIGNED_SESSION_REQUIRED',
-      });
-    if (!origin || request.headers.get('origin') !== origin)
+    const actor = requireSignedSession(await access.requireActor(request), loginRequired);
+    if (!matchesConfiguredOrigin(request, origin))
       throw new ApplicationError(403, 'FORBIDDEN', 'origin mismatch', {
         reason: 'ORIGIN_MISMATCH',
       });

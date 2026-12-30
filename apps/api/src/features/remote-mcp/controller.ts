@@ -9,7 +9,13 @@ import {
 } from '@along/contracts';
 import { Elysia } from 'elysia';
 import { z } from 'zod';
-import type { HttpAccess } from '../../http/access.js';
+import {
+  configuredAppOrigin,
+  matchesConfiguredOrigin,
+  ownerSessionOf,
+  requireSignedSession,
+  type HttpAccess,
+} from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { responses } from '../../http/model.js';
 import { literalUuidAt } from '../../http/request/path.js';
@@ -38,16 +44,14 @@ export function createRemoteMcpController(
   const parseCredential = access.parser({ model: true });
   const parseWrite = access.parser();
 
+  const loginRequired = () => forbidden('signed session required');
   async function signedActor(
     request: Request,
   ): Promise<{ service: RemoteMcpService; actor: McpActor }> {
-    const actor = await access.requireActor(request);
     // Managed MCP servers require a real signed session; dev auth cannot manage them.
-    if (!actor.sessionId) {
-      throw forbidden('signed session required');
-    }
+    const actor = requireSignedSession(await access.requireActor(request), loginRequired);
     if (!service) throw notReady('managed MCP service unavailable');
-    return { service, actor: { ownerId: actor.ownerId, sessionId: actor.sessionId } };
+    return { service, actor: ownerSessionOf(actor) };
   }
 
   async function parseSignedWrite<T>(
@@ -58,10 +62,8 @@ export function createRemoteMcpController(
     const context = await signedActor(request);
     // Match email-connectors / billing / entitlements: strictly check configured APP_ORIGIN,
     // never trusting request.url which may reflect an internal reverse-proxy hop.
-    const expectedOrigin = URL.parse(process.env.APP_ORIGIN ?? 'http://localhost:3000')?.origin;
-    if (!expectedOrigin || request.headers.get('origin') !== expectedOrigin) {
+    if (!matchesConfiguredOrigin(request, configuredAppOrigin()))
       throw forbidden('Origin mismatch');
-    }
     const raw = await (credentialCapable ? parseCredential : parseWrite)({ request });
     const parsed = schema.safeParse(raw);
     if (!parsed.success) {

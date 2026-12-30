@@ -1,6 +1,12 @@
 import { Elysia } from 'elysia';
 import { z } from 'zod';
-import type { HttpAccess } from '../../http/access.js';
+import {
+  configuredAppOrigin,
+  matchesConfiguredOrigin,
+  ownerSessionOf,
+  requireSignedSession,
+  type HttpAccess,
+} from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { forbidden, notFound, notReady, validationError } from '../../platform/errors.js';
 import type { EmailConnectorService } from './service.js';
@@ -124,15 +130,15 @@ export function createEmailConnectorController(
   service: EmailConnectorService | undefined,
   access: HttpAccess,
 ) {
-  const expectedOrigin = URL.parse(process.env.APP_ORIGIN ?? 'http://localhost:3000')?.origin;
+  const expectedOrigin = configuredAppOrigin();
   const parseCredential = access.parser({ model: true });
   const parseWrite = access.parser();
 
+  const loginRequired = () => forbidden('请先登录 Along。');
   async function signed(request: Request) {
-    const actor = await access.requireActor(request);
-    if (!actor.sessionId) throw forbidden('请先登录 Along。');
+    const actor = requireSignedSession(await access.requireActor(request), loginRequired);
     if (!service) throw notReady('个人邮箱连接器暂不可用。');
-    return { service, actor: { ownerId: actor.ownerId, sessionId: actor.sessionId } };
+    return { service, actor: ownerSessionOf(actor) };
   }
 
   async function parseBody<T>(
@@ -141,9 +147,7 @@ export function createEmailConnectorController(
     credential = false,
   ) {
     const context = await signed(request);
-    if (!expectedOrigin || request.headers.get('origin') !== expectedOrigin) {
-      throw forbidden('Origin mismatch');
-    }
+    if (!matchesConfiguredOrigin(request, expectedOrigin)) throw forbidden('Origin mismatch');
     const raw = await (credential ? parseCredential : parseWrite)({ request });
     const parsed = schema.safeParse(raw);
     if (!parsed.success) {

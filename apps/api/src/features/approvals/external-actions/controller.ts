@@ -7,7 +7,13 @@ import {
   ExternalActionReconciliationBodySchema,
   ExternalActionRevisionBodySchema,
 } from '@along/contracts';
-import type { HttpAccess } from '../../../http/access.js';
+import {
+  configuredAppOrigin,
+  matchesConfiguredOrigin,
+  ownerSessionOf,
+  requireSignedSession,
+  type HttpAccess,
+} from '../../../http/access.js';
 import { okEnvelope } from '../../../http/errors.js';
 import { responses } from '../../../http/model.js';
 import { literalUuidAt } from '../../../http/request/path.js';
@@ -24,11 +30,13 @@ export function createExternalActionController(
   config: ExternalActionConfig,
   access: HttpAccess,
 ) {
-  const expectedOrigin = URL.parse(process.env.APP_ORIGIN ?? 'http://localhost:3000')?.origin;
+  const expectedOrigin = configuredAppOrigin();
+  const loginRequired = () => unauthorized('请先登录 Along。');
   function viewer(actor: Actor) {
-    if (actor.authKind !== 'session' || !actor.sessionId) throw unauthorized('请先登录 Along。');
+    if (actor.authKind !== 'session') throw loginRequired();
+    const signed = requireSignedSession(actor, loginRequired);
     if (!pool) throw notReady();
-    return { ownerId: actor.ownerId, sessionId: actor.sessionId };
+    return ownerSessionOf(signed);
   }
   const parse = access.parser();
   function validatePath({ path, params }: { path: string; params: { id: string } }) {
@@ -39,8 +47,7 @@ export function createExternalActionController(
   const writeOptions = {
     parse: async ({ request }: { request: Request }) => {
       viewer(await access.requireActor(request));
-      if (!expectedOrigin || request.headers.get('origin') !== expectedOrigin)
-        throw forbidden('Origin mismatch');
+      if (!matchesConfiguredOrigin(request, expectedOrigin)) throw forbidden('Origin mismatch');
       return parse({ request });
     },
     transform: validatePath,

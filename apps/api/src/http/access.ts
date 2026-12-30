@@ -11,6 +11,7 @@ import type { AppDeps } from './contracts.js';
 import {
   csrfMismatch,
   ApplicationError,
+  forbidden,
   notReady,
   unauthorized,
   validationError,
@@ -42,6 +43,34 @@ export function queryOf(request: Request): Record<string, string | string[] | un
 }
 export function idempotencyKeyOf(request: Request): string | null {
   return request.headers.get('idempotency-key')?.trim() || null;
+}
+
+export function configuredAppOrigin(
+  configured = process.env.APP_ORIGIN ?? 'http://localhost:3000',
+): string | undefined {
+  return URL.parse(configured)?.origin;
+}
+
+export function matchesConfiguredOrigin(request: Request, expected: string | undefined): boolean {
+  return Boolean(expected && request.headers.get('origin') === expected);
+}
+
+type SignedActor = Actor & { sessionId: string };
+
+function signedSessionRequired() {
+  return forbidden('Signed session required');
+}
+
+export function requireSignedSession<T extends Pick<Actor, 'sessionId'>>(
+  actor: T,
+  onMissing = signedSessionRequired,
+): T & { sessionId: string } {
+  if (!actor.sessionId) throw onMissing();
+  return actor as T & { sessionId: string };
+}
+
+export function ownerSessionOf({ ownerId, sessionId }: SignedActor) {
+  return { ownerId, sessionId };
 }
 
 /** The request ID is echoed in HTTP and stored in the bounded checkpoint envelope. */

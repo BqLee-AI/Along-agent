@@ -1,7 +1,13 @@
 import { Elysia } from 'elysia';
 import { StandingActionProposalPolicySchema } from '@along/contracts';
 import { z } from 'zod';
-import type { HttpAccess } from '../../http/access.js';
+import {
+  configuredAppOrigin,
+  matchesConfiguredOrigin,
+  ownerSessionOf,
+  requireSignedSession,
+  type HttpAccess,
+} from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { forbidden, notFound, notReady, validationError } from '../../platform/errors.js';
 import type { StandingAction, StandingTasksService } from './public.js';
@@ -57,18 +63,17 @@ export function createStandingTasksController(
   service: StandingTasksService | undefined,
   access: HttpAccess,
 ) {
-  const expectedOrigin = URL.parse(process.env.APP_ORIGIN ?? 'http://localhost:3000')?.origin;
+  const expectedOrigin = configuredAppOrigin();
+  const loginRequired = () => forbidden('请先登录 Along。');
   async function signed(request: Request) {
-    const actor = await access.requireActor(request);
-    if (!actor.sessionId) throw forbidden('请先登录 Along。');
+    const actor = requireSignedSession(await access.requireActor(request), loginRequired);
     if (!service) throw notReady('常事服务暂不可用。');
-    return { service, actor: { ownerId: actor.ownerId, sessionId: actor.sessionId } };
+    return { service, actor: ownerSessionOf(actor) };
   }
   const parse = access.parser();
   async function write<T>(request: Request, schema: z.ZodType<T, z.ZodTypeDef, unknown>) {
     const context = await signed(request);
-    if (!expectedOrigin || request.headers.get('origin') !== expectedOrigin)
-      throw forbidden('Origin mismatch');
+    if (!matchesConfiguredOrigin(request, expectedOrigin)) throw forbidden('Origin mismatch');
     const parsed = schema.safeParse(await parse({ request }));
     if (!parsed.success)
       throw validationError(parsed.error.issues[0]?.message ?? '请确认常事设置。');

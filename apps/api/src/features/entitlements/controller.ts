@@ -4,7 +4,12 @@ import { Elysia } from 'elysia';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { setTransactionOwner, withOwnerTransaction } from '../../db/transaction.js';
-import type { HttpAccess } from '../../http/access.js';
+import {
+  configuredAppOrigin,
+  matchesConfiguredOrigin,
+  requireSignedSession,
+  type HttpAccess,
+} from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { responses } from '../../http/model.js';
 import { recordSecurityAuditEvent } from '../../platform/audit/security-audit.js';
@@ -32,7 +37,7 @@ const overrideInput = z
   .strict();
 
 export function createEntitlementsController(pool: Pool | null, access: HttpAccess) {
-  const origin = URL.parse(process.env.APP_ORIGIN ?? 'http://localhost:3000')?.origin;
+  const origin = configuredAppOrigin();
   return new Elysia({ name: 'entitlements', strictPath: true })
     .get(
       '/api/v1/me/entitlements',
@@ -69,9 +74,9 @@ export function createEntitlementsController(pool: Pool | null, access: HttpAcce
     .post(
       '/api/v1/admin/entitlement-overrides',
       async ({ request, body }) => {
-        const { ownerId: actorId, sessionId } = await access.requireActor(request);
-        if (!sessionId) throw unauthorized();
-        if (!origin || request.headers.get('origin') !== origin) throw forbidden('Origin mismatch');
+        const actor = requireSignedSession(await access.requireActor(request), unauthorized);
+        const { ownerId: actorId, sessionId } = actor;
+        if (!matchesConfiguredOrigin(request, origin)) throw forbidden('Origin mismatch');
         if (!pool) throw notReady();
         const requestId = access.requestId(request);
         const id = randomUUID();
@@ -109,10 +114,9 @@ export function createEntitlementsController(pool: Pool | null, access: HttpAcce
     .post(
       '/api/v1/admin/entitlement-overrides/:overrideId/revoke',
       async ({ request, params }) => {
-        const actor = await access.requireActor(request);
+        const actor = requireSignedSession(await access.requireActor(request), unauthorized);
         const { ownerId: actorId, sessionId } = actor;
-        if (!sessionId) throw unauthorized();
-        if (!origin || request.headers.get('origin') !== origin) throw forbidden('Origin mismatch');
+        if (!matchesConfiguredOrigin(request, origin)) throw forbidden('Origin mismatch');
         await access.csrf(request, actor);
         if (!pool) throw notReady();
         const requestId = access.requestId(request);

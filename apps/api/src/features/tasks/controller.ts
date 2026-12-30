@@ -10,8 +10,13 @@ import { forbidden, notReady, validationError } from '../../platform/errors.js';
 import { lockViewerAccess, type Actor } from '../identity/public.js';
 import type { TimeContext } from '../time/public.js';
 import type { CancelDeps } from './public.js';
-import type { HttpAccess } from '../../http/access.js';
-import { queryOf } from '../../http/access.js';
+import {
+  configuredAppOrigin,
+  matchesConfiguredOrigin,
+  queryOf,
+  requireSignedSession,
+  type HttpAccess,
+} from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { responses } from '../../http/model.js';
 import { literalUuidAt } from '../../http/request/path.js';
@@ -35,11 +40,11 @@ export function createTaskController(
   deps: CancelDeps & { timeContext: TimeContext },
   access: HttpAccess,
 ) {
-  const expectedOrigin = URL.parse(process.env.APP_ORIGIN ?? 'http://localhost:3000')?.origin;
+  const expectedOrigin = configuredAppOrigin();
   const parse = access.parser();
+  const loginRequired = () => forbidden('请先登录 Along。');
   function viewer(actor: Actor) {
-    const { ownerId, sessionId } = actor;
-    if (!sessionId) throw forbidden('请先登录 Along。');
+    const { ownerId, sessionId } = requireSignedSession(actor, loginRequired);
     const { pool } = deps;
     if (!pool) throw notReady('database unavailable');
     return <T>(work: (client: PoolClient) => Promise<T>) =>
@@ -67,8 +72,7 @@ export function createTaskController(
       recurringPath,
       async ({ actor, request, requestId }) => {
         const transaction = viewer(actor);
-        if (!expectedOrigin || request.headers.get('origin') !== expectedOrigin)
-          throw forbidden('Origin mismatch');
+        if (!matchesConfiguredOrigin(request, expectedOrigin)) throw forbidden('Origin mismatch');
         // Parse explicitly after session and Origin admission; the common parser enforces CSRF
         // and the body limit before taking transaction locks.
         const parsed = RecurringCommandSchema.safeParse(await parse({ request }));
@@ -93,8 +97,7 @@ export function createTaskController(
       '/api/v1/tasks',
       async ({ actor, request, requestId }) => {
         const transaction = viewer(actor);
-        if (!expectedOrigin || request.headers.get('origin') !== expectedOrigin)
-          throw forbidden('Origin mismatch');
+        if (!matchesConfiguredOrigin(request, expectedOrigin)) throw forbidden('Origin mismatch');
         const parsed = model.CreateManualTaskBodySchema.safeParse(await parse({ request }));
         if (!parsed.success)
           throw validationError(parsed.error.issues[0]?.message ?? '请检查提醒内容与时间。');

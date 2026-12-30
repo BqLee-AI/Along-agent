@@ -1,7 +1,13 @@
 import { Elysia } from 'elysia';
 import { z } from 'zod';
 import { OfficeWritePurposeSchema } from '@along/contracts';
-import type { HttpAccess } from '../../../http/access.js';
+import {
+  configuredAppOrigin,
+  matchesConfiguredOrigin,
+  ownerSessionOf,
+  requireSignedSession,
+  type HttpAccess,
+} from '../../../http/access.js';
 import { okEnvelope } from '../../../http/errors.js';
 import {
   ApplicationError,
@@ -50,13 +56,11 @@ export function createOfficeWriteController(
   origin = process.env.APP_ORIGIN ?? 'http://localhost:3000',
 ) {
   const app = new Elysia({ name: 'office-write', strictPath: true });
-  const expectedOrigin = URL.parse(origin)?.origin;
+  const expectedOrigin = configuredAppOrigin(origin);
   const parse = access.parser();
 
   async function signed(request: Request): Promise<Viewer> {
-    const actor = await access.requireActor(request);
-    if (!actor.sessionId) throw forbidden('Signed session required');
-    return { ownerId: actor.ownerId, sessionId: actor.sessionId };
+    return ownerSessionOf(requireSignedSession(await access.requireActor(request)));
   }
 
   function post<S extends z.ZodTypeAny, T>(
@@ -69,9 +73,7 @@ export function createOfficeWriteController(
       async ({ request, set }) => {
         set.headers['cache-control'] = 'no-store';
         const viewer = await signed(request);
-        if (!expectedOrigin || request.headers.get('origin') !== expectedOrigin) {
-          throw forbidden('Origin mismatch');
-        }
+        if (!matchesConfiguredOrigin(request, expectedOrigin)) throw forbidden('Origin mismatch');
         const input = schema.safeParse(await parse({ request }));
         if (!input.success) throw validationError('无效的飞书写授权请求。');
         if (!service) throw notReady('飞书写授权暂不可用。');

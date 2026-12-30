@@ -1,6 +1,12 @@
 import { Elysia } from 'elysia';
 import { z } from 'zod';
-import type { HttpAccess } from '../../http/access.js';
+import {
+  configuredAppOrigin,
+  matchesConfiguredOrigin,
+  ownerSessionOf,
+  requireSignedSession,
+  type HttpAccess,
+} from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { forbidden, notReady, validationError } from '../../platform/errors.js';
 import { feedbackSchema, proactiveServicePath, settingsUpdateSchema } from './model.js';
@@ -16,17 +22,15 @@ export function createProactiveServiceController(
 ) {
   const app = new Elysia({ name: 'proactive-service', strictPath: true });
   const parse = access.parser();
-  const expectedOrigin = URL.parse(origin)?.origin;
+  const expectedOrigin = configuredAppOrigin(origin);
   async function signed(request: Request) {
-    const actor = await access.requireActor(request);
-    if (!actor.sessionId) throw forbidden('Signed session required');
+    const actor = requireSignedSession(await access.requireActor(request));
     if (!service) throw notReady('主动服务暂不可用。');
-    return { actor: { ownerId: actor.ownerId, sessionId: actor.sessionId }, service };
+    return { actor: ownerSessionOf(actor), service };
   }
   async function posted<T>(request: Request, schema: z.ZodType<T>) {
     const context = await signed(request);
-    if (!expectedOrigin || request.headers.get('origin') !== expectedOrigin)
-      throw forbidden('Origin mismatch');
+    if (!matchesConfiguredOrigin(request, expectedOrigin)) throw forbidden('Origin mismatch');
     const result = schema.safeParse(await parse({ request }));
     if (!result.success) throw validationError('无效的主动服务请求。');
     return { ...context, input: result.data };
