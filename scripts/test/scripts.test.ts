@@ -102,7 +102,7 @@ describe('governance scripts', () => {
   ])('common CI rejects banned copy claims in %s without selecting tooling', (path) => {
     const target = mkdtempSync(join(tmpdir(), 'along-common-gates-'));
     try {
-      for (const script of ['ci/checks.mjs', 'scan-copy-claims.mjs']) {
+      for (const script of ['ci/checks.mjs', 'test-unit.mjs', 'scan-copy-claims.mjs']) {
         const destination = join(target, 'scripts', script);
         mkdirSync(dirname(destination), { recursive: true });
         copyFileSync(join(root, 'scripts', script), destination);
@@ -256,17 +256,7 @@ describe('CI checks lanes run directly from source without dist builds or receip
 });
 
 describe('Playwright E2E and Bun unit discovery isolation', () => {
-  it('excludes apps/web/e2e from root unit and Web CI unit lanes while preserving static checks', () => {
-    const unitScript = readFileSync(join(root, 'scripts/test-unit.mjs'), 'utf8');
-    expect(unitScript).toContain('--path-ignore-patterns "**/e2e/**"');
-
-    const webSteps = planLaneSteps('web');
-    const webUnitSteps = webSteps.filter((step) => step.kind === 'unit');
-    expect(webUnitSteps.length).toBeGreaterThanOrEqual(1);
-    for (const step of webUnitSteps) {
-      expect(step.args).toContain('**/e2e/**');
-    }
-
+  it('keeps static checks on the dedicated Web E2E suite', () => {
     const webTsconfig = JSON.parse(readFileSync(join(root, 'apps/web/tsconfig.json'), 'utf8')) as {
       include?: string[];
     };
@@ -278,27 +268,30 @@ describe('Playwright E2E and Bun unit discovery isolation', () => {
     expect(oxlintConfig.ignorePatterns?.some((pattern) => pattern.includes('e2e'))).toBe(false);
   });
 
-  it('runs ordinary unit tests and skips e2e files when Bun applies the e2e ignore glob', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'along-e2e-isolation-'));
+  it.each(['web', 'api'])('discovers only ordinary tests in the %s lane', (lane) => {
+    const dir = mkdtempSync(join(tmpdir(), 'along-lane-'));
     try {
-      mkdirSync(join(dir, 'test'), { recursive: true });
-      mkdirSync(join(dir, 'e2e'), { recursive: true });
+      const app = join(dir, 'apps', lane);
+      mkdirSync(join(app, 'test'), { recursive: true });
       writeFileSync(
-        join(dir, 'test', 'ordinary.test.ts'),
-        `import { expect, it } from 'bun:test';\nit('runs ordinary unit test', () => { expect(1 + 1).toBe(2); });\n`,
+        join(app, 'test', 'ordinary.test.ts'),
+        `import { test } from 'bun:test';
+         import { writeFileSync } from 'node:fs';
+         test('ordinary', () => writeFileSync('ran.txt', 'ran'));`,
       );
-      writeFileSync(
-        join(dir, 'e2e', 'playwright-only.test.ts'),
-        `throw new Error('e2e test must never be loaded by unit discovery');\n`,
-      );
-      const result = spawnSync(
-        process.execPath,
-        ['test', '--path-ignore-patterns', '**/e2e/**', dir],
-        { cwd: root, encoding: 'utf8' },
-      );
+      for (const path of lane === 'web'
+        ? ['browser-test', 'e2e']
+        : ['test/integration', 'test/contracts']) {
+        mkdirSync(join(app, path), { recursive: true });
+        writeFileSync(
+          join(app, path, 'excluded.test.ts'),
+          `throw new Error('unexpected ${path}');`,
+        );
+      }
+      const unit = planLaneSteps(lane).find((step) => step.kind === 'unit')!;
+      const result = spawnSync(process.execPath, unit.args, { cwd: dir, encoding: 'utf8' });
       expect(result.status).toBe(0);
-      expect(`${result.stdout}${result.stderr}`).toContain('runs ordinary unit test');
-      expect(`${result.stdout}${result.stderr}`).not.toContain('playwright-only.test.ts');
+      expect(readFileSync(join(dir, 'ran.txt'), 'utf8')).toBe('ran');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

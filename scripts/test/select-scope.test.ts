@@ -136,6 +136,21 @@ describe('affected CI selection', () => {
     );
   });
 
+  it('keeps new and moved tests in the right environment', () => {
+    const storage = 'apps/api/test/integration/object-storage.test.ts';
+    expect(select([storage], 'A')).toEqual(plan(['api'], 'api-tests', false, [storage]));
+    expect(
+      classifyChanges(
+        [
+          { status: 'D', path: databaseTest },
+          { status: 'A', path: runtimeTest },
+        ],
+        new Set([runtimeTest]),
+      ),
+    ).toEqual(plan(['api'], 'api', 'contracts'));
+    expect(select(['apps/api/test/helpers/pdf.ts'])).toEqual(plan(['api'], 'full', true));
+  });
+
   it('widens shared integration setup and backend shared state', () => {
     expect(select(['apps/api/test/integration/setup.ts'])).toEqual(
       plan(['api'], 'full', true, [], true),
@@ -234,7 +249,10 @@ describe('affected CI selection', () => {
       ['scripts/scan-copy-claims.mjs', plan(['tooling'])],
       ['scripts/check-docs-links.mjs', plan(['tooling'])],
       ['scripts/verify.mjs', plan(['tooling'])],
-      ['scripts/test-unit.mjs', plan(['tooling'])],
+      ['scripts/test-unit.mjs', plan(allChecks)],
+      ['ci/scheduler-tests.txt', plan(['tooling'], 'full')],
+      ['scripts/test-scheduler.mjs', plan(['tooling'], 'full')],
+      ['compose.yaml', all],
       ['scripts/lint-rules.mjs', plan(['web', 'tooling'])],
       ['scripts/test/fixtures/migrations.ts', plan(['tooling'], 'full')],
       [
@@ -535,6 +553,8 @@ describe('prior successful gate reuse', () => {
     ['apps/api/src/features/workspaces/registry/service.ts', plan(['tooling'])],
     ['apps/api/src/http/errors.ts', plan(['tooling'])],
     ['scripts/ci/verify-junit.mjs', plan(['tooling'], 'api', 'contracts')],
+    ['scripts/test-unit.mjs', plan(allChecks)],
+    ['ci/scheduler-tests.txt', plan(['tooling'], 'full')],
     ['scripts/ci/select-scope.mjs', all],
   ] as const)('invalidates %s for its consumers', async (path, requested) => {
     await fixture(async (repo, base) => {
