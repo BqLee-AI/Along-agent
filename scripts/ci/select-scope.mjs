@@ -152,6 +152,13 @@ export function classifyChanges(changes, runtimeTests = []) {
       // The dedicated browser workflow builds and exercises this standalone service.
       continue;
     } else if (
+      path === 'scripts/ci/verify-junit.mjs' ||
+      path === 'scripts/ci/verify-d8-report.mjs'
+    ) {
+      checks.add('tooling');
+      runtime ||= 'contracts';
+      if (path === 'scripts/ci/verify-junit.mjs') webE2e = true;
+    } else if (
       path === 'scripts/ci/web-e2e.sh' ||
       path === 'scripts/ci/web-e2e-host.ts' ||
       path === 'scripts/ci/web-e2e-api.ts' ||

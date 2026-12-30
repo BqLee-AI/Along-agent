@@ -224,6 +224,8 @@ describe('affected CI selection', () => {
       ['scripts/db/apply.sh', plan([], 'full')],
       ['scripts/db/d3-d5.test.sql', plan([], 'full')],
       ['scripts/test/other.test.ts', plan(['tooling'])],
+      ['scripts/ci/verify-junit.mjs', plan(['tooling'], 'none', 'contracts', [], true)],
+      ['scripts/ci/verify-d8-report.mjs', plan(['tooling'], 'none', 'contracts')],
       ['scripts/ci/web-e2e.sh', plan(['tooling'], 'none', false, [], true)],
       ['scripts/ci/web-e2e-host.ts', plan(['tooling'], 'none', false, [], true)],
       ['scripts/ci/web-e2e-api.ts', plan(['tooling'], 'none', false, [], true)],

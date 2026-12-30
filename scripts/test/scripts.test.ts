@@ -355,6 +355,15 @@ describe('Playwright E2E and Bun unit discovery isolation', () => {
     expect(() => verifyWebE2eJunit(withDuplicate)).toThrow('Duplicate required Web E2E journeys');
 
     expect(() => verifyWebE2eJunit(renderJunit([]))).toThrow('recorded zero testcases');
+    expect(() => verifyWebE2eJunit(complete.slice(0, -1))).toThrow();
+    expect(() =>
+      verifyWebE2eJunit(complete.replace('</testsuites>', '<error/></testsuites>')),
+    ).toThrow();
+    const fake = withOneMissing.replace(
+      '</testsuites>',
+      `<!-- <testcase name="${REQUIRED_WEB_E2E_JOURNEYS.at(-1)}"/> --></testsuites>`,
+    );
+    expect(() => verifyWebE2eJunit(fake)).toThrow('Missing required');
   });
 
   it('shares a single cleanup promise across overlapping shutdown signals and preserves failures without skipping later steps', async () => {
