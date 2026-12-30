@@ -67,25 +67,17 @@ export class RuntimeResearch {
     return { sources: value.sources };
   }
 
-  restore(observation: HarnessObservation): void {
-    if (!this.recordTool(observation.tool_id)) return;
-    if (observation.view !== 'full')
-      protocolError('a research receipt must be a full same-Run observation');
-    this.accept(observation.invocation_id, observation.result);
-  }
-
-  recordTool(toolId: string): boolean {
+  record(
+    toolId: string,
+    id: string,
+    outcome: ToolResult | FullObservation['result'] | null,
+    args?: Record<string, unknown>,
+  ): void {
     const role = researchToolRole(this.toolPolicyContext, toolId);
     if (role === null) protocolError('unresolved tool policy in Run observation');
     if (role === 'business') this.mixed = true;
-    return role === 'research';
-  }
-
-  accept(
-    id: string,
-    outcome: ToolResult | FullObservation['result'],
-    args?: Record<string, unknown>,
-  ): void {
+    if (role !== 'research') return;
+    if (outcome === null) protocolError('a research receipt must be a full same-Run observation');
     if (outcome.status === 'ok') {
       const payload = outcome.result;
       if (payload.kind !== 'browser_research_public_web')

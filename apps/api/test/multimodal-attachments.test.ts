@@ -1218,11 +1218,9 @@ describe('RuntimeContext attachment_slice projectOldest() and restoreBootstrap()
         },
       },
       {
-        protocol: 'harness/v8',
         toolNames: new Set(['read_attachment_slice']),
         contextPolicy: policy,
         historyIndex: 1,
-        originalHistoryCount: 0,
         protectedMessages: [{ role: 'user', content: 'Analyze attachment' }],
         historyMessages: [],
         units: [],
