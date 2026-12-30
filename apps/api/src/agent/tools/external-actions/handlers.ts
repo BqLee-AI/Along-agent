@@ -12,7 +12,8 @@ import {
 } from '../../../features/approvals/public.js';
 import {
   createEmailConnectorService,
-  lockLocalEmailFolderGrant,
+  checkEmailObservationGrant,
+  indexEmailReadScope,
   normalizeEmailAddressIdentity,
 } from '../../../features/email-connectors/public.js';
 import { forbidden } from '../../../platform/errors.js';
@@ -42,32 +43,11 @@ async function validateEmailReadFoldersLocally(
   result: ToolResult,
 ): Promise<boolean> {
   if (result.status !== 'ok' || result.result.kind !== 'email_search_read') return true;
-  const frozenByFolder = ctx.emailReadScope
-    ? new Map(ctx.emailReadScope.map((entry) => [entry.folderId.toLowerCase(), entry]))
-    : null;
-  if (frozenByFolder && frozenByFolder.size === 0) return false;
+  const scope = indexEmailReadScope(ctx.emailReadScope);
+  if (scope?.size === 0) return false;
   for (const folder of result.result.folders) {
-    if (frozenByFolder) {
-      const frozen = frozenByFolder.get(folder.folder_id.toLowerCase());
-      if (
-        !frozen ||
-        frozen.connectionId.toLowerCase() !== folder.connection_id.toLowerCase() ||
-        frozen.connectionGrantRevision.toLowerCase() !==
-          folder.connection_grant_revision.toLowerCase() ||
-        frozen.folderGrantRevision.toLowerCase() !== folder.folder_grant_revision.toLowerCase() ||
-        frozen.folderName !== folder.folder_name
-      ) {
-        return false;
-      }
-    }
-    const ok = await lockLocalEmailFolderGrant(client, ctx.ownerId, {
-      connectionId: folder.connection_id,
-      connectionGrantRevision: folder.connection_grant_revision,
-      folderId: folder.folder_id,
-      folderGrantRevision: folder.folder_grant_revision,
-      folderName: folder.folder_name,
-    });
-    if (!ok) return false;
+    if ((await checkEmailObservationGrant(client, ctx.ownerId, scope, folder)) !== null)
+      return false;
   }
   return true;
 }

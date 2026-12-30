@@ -5,7 +5,7 @@ import { lockOwner } from '../model-providers/public.js';
 import { backgroundPauseGate, BackgroundPausedError } from '../oversight/public.js';
 import { emailCredentialKey, openEmailCredential } from './crypto.js';
 import { normalizeEmailAddressIdentity } from './crypto.js';
-import type { EmailMessageEvidence } from './correlation.js';
+import type { EmailFolderGrantRow, EmailMessageEvidence } from './correlation.js';
 import {
   EmailProviderError,
   type EmailConnectionTarget,
@@ -172,13 +172,47 @@ export interface StandingEmailAccess {
   searchRead(input: EmailSearchReadInput): Promise<EmailSearchReadResult>;
 }
 
-interface ScopedFolderRow {
-  folder_id: string;
-  connection_id: string;
+export function indexEmailReadScope(scope: readonly FrozenEmailReadScopeEntry[] | undefined) {
+  // Background reads may have no Run scope. An explicit empty scope permits nothing.
+  return scope && new Map(scope.map((entry) => [entry.folderId.toLowerCase(), entry]));
+}
+
+function matchesEmailReadScope(
+  scope: ReadonlyMap<string, FrozenEmailReadScopeEntry> | undefined,
+  folder: EmailFolderGrantRow,
+): boolean {
+  if (!scope) return true;
+  const frozen = scope.get(folder.folder_id.toLowerCase());
+  return (
+    frozen !== undefined &&
+    frozen.connectionId.toLowerCase() === folder.connection_id.toLowerCase() &&
+    frozen.connectionGrantRevision.toLowerCase() ===
+      folder.connection_grant_revision.toLowerCase() &&
+    frozen.folderGrantRevision.toLowerCase() === folder.folder_grant_revision.toLowerCase() &&
+    frozen.folderName === folder.folder_name
+  );
+}
+
+// Never reuse a previous grant check: acceptance, replay and context reads can straddle revocation.
+export async function checkEmailObservationGrant(
+  client: PoolClient,
+  ownerId: string,
+  scope: ReadonlyMap<string, FrozenEmailReadScopeEntry> | undefined,
+  folder: EmailFolderGrantRow,
+): Promise<string | null> {
+  if (!matchesEmailReadScope(scope, folder)) return 'email observation outside frozen scope';
+  const current = await lockLocalEmailFolderGrant(client, ownerId, {
+    connectionId: folder.connection_id,
+    connectionGrantRevision: folder.connection_grant_revision,
+    folderId: folder.folder_id,
+    folderGrantRevision: folder.folder_grant_revision,
+    folderName: folder.folder_name,
+  });
+  return current ? null : 'email observation authorization revoked';
+}
+
+interface ScopedFolderRow extends EmailFolderGrantRow {
   connection_revision: string;
-  connection_grant_revision: string;
-  folder_grant_revision: string;
-  folder_name: string;
   display_name: string;
   connection_label: string;
   email_address: string;
@@ -670,10 +704,7 @@ export function createStandingEmailAccess(
       if (input.frozenScope !== undefined && input.frozenScope.length === 0) {
         throw forbidden('本轮没有已冻结的邮箱读取授权范围。');
       }
-      const frozenByFolder =
-        input.frozenScope !== undefined
-          ? new Map(input.frozenScope.map((entry) => [entry.folderId.toLowerCase(), entry]))
-          : null;
+      const frozenByFolder = indexEmailReadScope(input.frozenScope);
       const connFilter =
         input.connectionIds && input.connectionIds.length > 0
           ? new Set(input.connectionIds.map((id) => id.toLowerCase()))
@@ -691,21 +722,7 @@ export function createStandingEmailAccess(
           return all.filter((row) => {
             if (connFilter && !connFilter.has(row.connection_id.toLowerCase())) return false;
             if (folderFilter && !folderFilter.has(row.folder_id.toLowerCase())) return false;
-            if (frozenByFolder) {
-              const frozen = frozenByFolder.get(row.folder_id.toLowerCase());
-              if (
-                !frozen ||
-                frozen.connectionId.toLowerCase() !== row.connection_id.toLowerCase() ||
-                frozen.connectionGrantRevision.toLowerCase() !==
-                  row.connection_grant_revision.toLowerCase() ||
-                frozen.folderGrantRevision.toLowerCase() !==
-                  row.folder_grant_revision.toLowerCase() ||
-                frozen.folderName !== row.folder_name
-              ) {
-                return false;
-              }
-            }
-            return true;
+            return matchesEmailReadScope(frozenByFolder, row);
           });
         });
       };

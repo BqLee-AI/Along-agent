@@ -21,7 +21,11 @@ import { findFrozenMcpTool } from '../definitions.js';
 import { assertSkillLoadDisclosure, readRunSkillScope } from '../skill-scope.js';
 import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
 import { lockOwner } from '../../../features/model-providers/public.js';
-import { lockLocalEmailFolderGrant } from '../../../features/email-connectors/public.js';
+import {
+  checkEmailObservationGrant,
+  indexEmailReadScope,
+  isEmailObservationFolder,
+} from '../../../features/email-connectors/public.js';
 
 export function contextSourceCorrupt(): ApplicationError {
   return new ApplicationError(422, 'HARNESS_PROTOCOL_ERROR', '原接受工具来源缺失或损坏。');
@@ -330,49 +334,11 @@ export async function authorizeContextSource(
     ) {
       throw contextSourceCorrupt();
     }
-    const frozenByFolder = ctx.emailReadScope
-      ? new Map(ctx.emailReadScope.map((entry) => [entry.folderId.toLowerCase(), entry]))
-      : null;
-    for (const rawFolder of row.source.folders) {
-      if (!rawFolder || typeof rawFolder !== 'object') throw contextSourceCorrupt();
-      const folder = rawFolder as Record<string, unknown>;
-      if (
-        typeof folder.connection_id !== 'string' ||
-        typeof folder.connection_grant_revision !== 'string' ||
-        typeof folder.folder_id !== 'string' ||
-        typeof folder.folder_grant_revision !== 'string' ||
-        typeof folder.folder_name !== 'string' ||
-        !Object.prototype.hasOwnProperty.call(folder, 'uid_validity') ||
-        !(
-          folder.uid_validity === null ||
-          (typeof folder.uid_validity === 'number' &&
-            Number.isInteger(folder.uid_validity) &&
-            folder.uid_validity >= 0)
-        )
-      ) {
-        throw contextSourceCorrupt();
-      }
-      if (frozenByFolder) {
-        const frozen = frozenByFolder.get(folder.folder_id.toLowerCase());
-        if (
-          !frozen ||
-          frozen.connectionId.toLowerCase() !== folder.connection_id.toLowerCase() ||
-          frozen.connectionGrantRevision.toLowerCase() !==
-            folder.connection_grant_revision.toLowerCase() ||
-          frozen.folderGrantRevision.toLowerCase() !== folder.folder_grant_revision.toLowerCase() ||
-          frozen.folderName !== folder.folder_name
-        ) {
-          throw forbidden('email observation outside frozen scope');
-        }
-      }
-      const ok = await lockLocalEmailFolderGrant(client, ctx.ownerId, {
-        connectionId: folder.connection_id,
-        connectionGrantRevision: folder.connection_grant_revision,
-        folderId: folder.folder_id,
-        folderGrantRevision: folder.folder_grant_revision,
-        folderName: folder.folder_name,
-      });
-      if (!ok) throw forbidden('email observation authorization revoked');
+    const frozenScope = indexEmailReadScope(ctx.emailReadScope);
+    for (const folder of row.source.folders) {
+      if (!isEmailObservationFolder(folder)) throw contextSourceCorrupt();
+      const denial = await checkEmailObservationGrant(client, ctx.ownerId, frozenScope, folder);
+      if (denial !== null) throw forbidden(denial);
     }
   }
 }

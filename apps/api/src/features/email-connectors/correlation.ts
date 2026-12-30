@@ -93,6 +93,35 @@ export function resolveEmailReplyCorrelation(
   return { kind: 'blocked', reason: 'missing_correlation_identity' };
 }
 
+export interface EmailFolderGrantRow {
+  folder_id: string;
+  connection_id: string;
+  connection_grant_revision: string;
+  folder_grant_revision: string;
+  folder_name: string;
+}
+
+// Both the accepted payload and its context projection must carry UID validity,
+// even when the mailbox explicitly reported it as unknown.
+export function isEmailObservationFolder(
+  raw: unknown,
+): raw is EmailFolderGrantRow & { uid_validity: number | null } {
+  if (!raw || typeof raw !== 'object') return false;
+  const item = raw as Record<string, unknown>;
+  return (
+    typeof item.connection_id === 'string' &&
+    typeof item.connection_grant_revision === 'string' &&
+    typeof item.folder_id === 'string' &&
+    typeof item.folder_grant_revision === 'string' &&
+    typeof item.folder_name === 'string' &&
+    Object.prototype.hasOwnProperty.call(item, 'uid_validity') &&
+    (item.uid_validity === null ||
+      (typeof item.uid_validity === 'number' &&
+        Number.isInteger(item.uid_validity) &&
+        item.uid_validity >= 0))
+  );
+}
+
 export interface AcceptedEmailFolderRef {
   connectionId: string;
   connectionGrantRevision: string;
@@ -138,35 +167,15 @@ export function extractAcceptedEmailFolderRefs(
     return null;
   }
   const refs: AcceptedEmailFolderRef[] = [];
-  for (const raw of result.folders) {
-    if (!raw || typeof raw !== 'object') return null;
-    const item = raw as Record<string, unknown>;
-    if (
-      typeof item.connection_id !== 'string' ||
-      typeof item.connection_grant_revision !== 'string' ||
-      typeof item.folder_id !== 'string' ||
-      typeof item.folder_grant_revision !== 'string' ||
-      typeof item.folder_name !== 'string' ||
-      !Object.prototype.hasOwnProperty.call(item, 'uid_validity')
-    ) {
-      return null;
-    }
-    const uidValidity =
-      item.uid_validity === null
-        ? null
-        : typeof item.uid_validity === 'number' &&
-            Number.isInteger(item.uid_validity) &&
-            item.uid_validity >= 0
-          ? item.uid_validity
-          : undefined;
-    if (uidValidity === undefined) return null;
+  for (const item of result.folders) {
+    if (!isEmailObservationFolder(item)) return null;
     refs.push({
       connectionId: item.connection_id,
       connectionGrantRevision: item.connection_grant_revision,
       folderId: item.folder_id,
       folderGrantRevision: item.folder_grant_revision,
       folderName: item.folder_name,
-      uidValidity,
+      uidValidity: item.uid_validity,
     });
   }
   return refs;
