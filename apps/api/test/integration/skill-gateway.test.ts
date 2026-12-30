@@ -137,7 +137,12 @@ maybe('local skill gateway', () => {
 
   it('loads frozen revisions, narrows old reservations and retains historical loader disclosure', async () => {
     const f = await fixture(['first'], [['list_tasks']]);
+    expect(await f.call('list_tasks', { future_only: true })).toMatchObject({
+      status: 'ok',
+      result: { kind: 'list_tasks' },
+    });
     const old = await f.reserve('get_user_prefs', {});
+    const paginated = await f.reserve('list_tasks', { future_only: true });
     const loader = await f.reserve('load_skill', { name: 'first' });
     const [skill] = f.skills;
     await updatePersonalSkill(db.pool, f.actor, skill!.id, 1, {
@@ -164,7 +169,8 @@ maybe('local skill gateway', () => {
     await expect(f.reserve('get_task', { task_id: randomUUID() })).rejects.toMatchObject({
       errorCode: 'FORBIDDEN',
     });
-    expect(await f.call('list_tasks', { future_only: true })).toMatchObject({
+    // A page reserved before activation must use the skill intersection at execution.
+    expect(await f.invoke(paginated)).toMatchObject({
       status: 'ok',
       result: { kind: 'clarify', reason: 'INVALID_ARGS' },
     });

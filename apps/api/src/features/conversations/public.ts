@@ -45,7 +45,7 @@ export {
   listConversationEvents,
   listRunEvents,
 } from './run/checkpoints.js';
-export { getConversation, freezeConversationTimezone, insertMessage } from './run/messages.js';
+export { getConversation, insertMessage } from './run/messages.js';
 export { deleteExpiredIdempotency, findIdempotency, insertIdempotency } from './run/idempotency.js';
 export type { IdempotencyRow } from './run/idempotency.js';
 export type { FollowupRunScope, LockedRun, RunRow } from './run/repository.js';
@@ -70,6 +70,8 @@ export {
   lockPendingPrivateDisclosure,
   PrivateDisclosureUnavailable,
   readRunDurableDisclosureSources,
+  readRunPrivateSourceFacts,
+  type DisclosureSource,
   releasePrivateDisclosure,
   runRequiresAccountMemoryDisclosure,
   runRequiresEmailDisclosure,
@@ -126,7 +128,6 @@ export {
   writeHarnessSnapshotWithinTransaction,
   suspendRunWithinTransaction,
   hasPendingPauseWithinTransaction,
-  listPendingApprovalRuns,
 } from './run/attempt-facts.js';
 export { decodeRunSnapshot, encodeRunSnapshot } from './run/snapshot-storage.js';
 export {

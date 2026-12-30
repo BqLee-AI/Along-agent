@@ -16,7 +16,7 @@ import { hasRunBoundAttachment } from '../../../features/conversations/public.js
 import { canonicalJson } from './args.js';
 import { ApplicationError, forbidden, notFound } from '../../../platform/errors.js';
 import type { InvocationInput, ToolContext, ToolResult } from '../contracts.js';
-import { assertSkillLoadDisclosure, readRunSkillScope } from '../skill-scope.js';
+import { readRunSkillScope, type RunSkillScope } from '../skill-scope.js';
 
 export const frozenSchema = z
   .object({
@@ -257,50 +257,51 @@ export async function sandboxInputsAuthorized(
   return true;
 }
 
+export async function readAuthorizedInvocationSkills(
+  client: PoolClient,
+  ctx: ToolContext,
+  row: Invocation,
+): Promise<RunSkillScope | null> {
+  try {
+    const scope = await lockRunBotScope(client, ctx);
+    const skill = await readRunSkillScope(client, ctx, scope);
+    // Historical content retains its source permission, not the narrowed new-call
+    // capability. Revoked activated skills invalidate every subsequent disclosure.
+    if (row.state === 'completed' && row.tool_id === 'load_skill')
+      return row.outcome_kind === 'success' && !skill.disclosed.has(row.invocation_id)
+        ? null
+        : skill;
+    if (row.state !== 'completed' && !skill.allowedTools.has(row.tool_id)) return null;
+    if (row.tool_id === 'load_skill') return skill;
+    // Check EVERY frozen sandbox workspace mount even when the tool is still enabled.
+    if (row.tool_id === 'sandbox_run') {
+      if (!botScopeAllows(scope, 'sandbox_run')) return null;
+      for (const mount of row.frozen_context.sandboxMounts ?? []) {
+        if (
+          mount.source === 'workspace' &&
+          !botScopeAllows(scope, 'sandbox_run', mount.workspace_grant.workspace_id)
+        )
+          return null;
+      }
+    } else if (
+      !botScopeAllows(scope, row.tool_id, row.frozen_context.workspaceGrant?.workspace_id)
+    ) {
+      return null;
+    }
+    return skill;
+  } catch (error) {
+    // An external fact may still require accounting after permission is lost.
+    if (error instanceof ApplicationError && error.errorCode === 'FORBIDDEN') return null;
+    throw error;
+  }
+}
+
 export async function liveBotAllows(
   client: PoolClient,
   ctx: ToolContext,
   row: Invocation,
 ): Promise<boolean> {
-  try {
-    const scope = await lockRunBotScope(client, ctx);
-    // Historical content retains its source permission, not the narrowed new-call
-    // capability. Revoked activated skills invalidate every subsequent disclosure.
-    if (
-      row.tool_id === 'load_skill' &&
-      row.state === 'completed' &&
-      row.outcome_kind === 'success'
-    ) {
-      await assertSkillLoadDisclosure(client, ctx, scope, row.invocation_id);
-      return true;
-    }
-    const skill = await readRunSkillScope(client, ctx, scope);
-    if (row.tool_id === 'load_skill')
-      return row.state === 'completed' || skill.allowedTools.has('load_skill');
-    if (row.tool_id === 'sandbox_run') {
-      if (row.state !== 'completed' && !skill.allowedTools.has('sandbox_run')) return false;
-      if (!botScopeAllows(scope, 'sandbox_run')) return false;
-      // Check EVERY workspace mount in frozen sandboxMounts so revoking one workspace
-      // while keeping sandbox_run enabled blocks dispatch, in-flight execution, and acceptance.
-      for (const mount of row.frozen_context.sandboxMounts ?? []) {
-        if (
-          mount.source === 'workspace' &&
-          !botScopeAllows(scope, 'sandbox_run', mount.workspace_grant.workspace_id)
-        ) {
-          return false;
-        }
-      }
-      return true;
-    }
-    return (
-      (row.state === 'completed' || skill.allowedTools.has(row.tool_id)) &&
-      botScopeAllows(scope, row.tool_id, row.frozen_context.workspaceGrant?.workspace_id)
-    );
-  } catch (error) {
-    // An external fact may still require accounting after permission is lost.
-    if (error instanceof ApplicationError && error.errorCode === 'FORBIDDEN') return false;
-    throw error;
-  }
+  return (await readAuthorizedInvocationSkills(client, ctx, row)) !== null;
 }
 
 export async function executionContext(

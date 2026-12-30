@@ -2,7 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { encodeChatMessage, type GoalResult } from '@along/contracts';
 import { type BrowserSearchPublicWebPayload } from '../../src/platform/harness-contracts';
-import { prepareRunWechatResult } from '../../src/agent/execution/result/wechat-summary.js';
+import {
+  prepareImRunWechatReply,
+  prepareRunWechatResult,
+} from '../../src/agent/execution/result/wechat-summary.js';
 import { withTransaction } from '../../src/db/transaction.js';
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import {
@@ -119,6 +122,25 @@ suite('Bot Run WeChat content on PostgreSQL', () => {
   const readResult = (name: string) => ({
     status: 'ok',
     result: { kind: 'browser_read_public_page', ...page(name) },
+  });
+
+  it('reuses the accepted WeChat answer only while the ordinary full-answer input gate holds', async () => {
+    const run = await seedRun({
+      goal: completed,
+      frozen: { channelOrigin: { authKind: 'channel_im', channelKind: 'wechat_ilink' } },
+    });
+    const prepareIm = () =>
+      withTransaction(db.pool, (client) => prepareImRunWechatReply(client, run, '研究助理'));
+    expect(await prepareIm()).toBe(`研究助理 · 任务结果\n\n${conclusion}`);
+
+    // The input is still bound and the IM origin is genuine, but full answers
+    // require a user turn, not an assistant message.
+    await db.pool.query(
+      `UPDATE messages SET role='assistant'
+       WHERE id=(SELECT input_message_id FROM agent_runs WHERE id=$1)`,
+      [run.runId],
+    );
+    expect(await prepareIm()).toBe('该结果包含受限内容，暂无法通过微信展示，请前往网页端查看。');
   });
 
   it('uses the accepted terminal answer and shows public sources alongside evidence gaps', async () => {

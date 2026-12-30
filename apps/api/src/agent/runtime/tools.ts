@@ -38,10 +38,11 @@ export function createToolHandlers(
     assertActionAuthority,
     sessionSignal,
   } = environment;
-  const eventPayload = (context: AttemptEnvironment['context']) => ({
+  const eventPayload = {
     conversation_id: context.conversationId,
     run_id: context.runId,
-  });
+  };
+  const toolContext = () => ({ ...context, signal: sessionSignal });
   async function approvalEvents(
     payload: Extract<ToolPayload, { kind: 'approval' | 'document_approval' | 'browser_approval' }>,
   ): Promise<void> {
@@ -49,7 +50,7 @@ export function createToolHandlers(
       const prefix = payload.kind === 'browser_approval' ? 'browser' : 'document';
       const event = await guarded((client) =>
         appendEvent(client, context, 'approval_required', {
-          ...eventPayload(context),
+          ...eventPayload,
           approval_id: payload.approval.approval_id,
           card_id: `${prefix}-approval:${payload.approval.approval_id}`,
           presentation_hash: payload.approval.presentation_hash,
@@ -60,7 +61,7 @@ export function createToolHandlers(
     }
     const events = await guarded(async (client) => [
       await appendEvent(client, context, 'card.proposed', {
-        ...eventPayload(context),
+        ...eventPayload,
         card_id: payload.card_id,
         schema_version: 'v1',
         wall_time: payload.approval.wallTime,
@@ -68,7 +69,7 @@ export function createToolHandlers(
         original_text: payload.original_text,
       }),
       await appendEvent(client, context, 'approval_required', {
-        ...eventPayload(context),
+        ...eventPayload,
         approval_id: payload.approval.approvalId,
         card_id: payload.card_id,
         presentation_hash: payload.approval.presentationHash,
@@ -122,12 +123,9 @@ export function createToolHandlers(
     if (!(await permitsBatch(inputs.map((input) => input.tool_id))))
       throw forbidden('batch outside model catalog');
     await guarded(assertActionAuthority);
-    const reserved = await reserveToolBatch(
-      pool,
-      { ...context, signal: sessionSignal },
-      reservations,
-      { deferOnPause: true },
-    );
+    const reserved = await reserveToolBatch(pool, toolContext(), reservations, {
+      deferOnPause: true,
+    });
     if ('pauseRequested' in reserved) return { pause_requested: true };
     await guarded(async () => undefined);
     activeBatch = new Set(reserved.invocationIds);
@@ -164,8 +162,7 @@ export function createToolHandlers(
       toolId: request.tool_id,
       args: request.args,
     };
-    const toolCtx = { ...context, signal: sessionSignal };
-    const reserved = await reserveToolInvocation(pool, toolCtx, reservation, {
+    const reserved = await reserveToolInvocation(pool, toolContext(), reservation, {
       deferOnPause: true,
     });
     if ('pauseRequested' in reserved) return { pause_requested: true };
@@ -238,7 +235,7 @@ export function createToolHandlers(
       const proposal = outcome.result;
       const proposalEvent = await guarded((client) =>
         appendEvent(client, context, 'card.proposed', {
-          ...eventPayload(context),
+          ...eventPayload,
           card_id: `external-action-proposal:${proposal.approval_id}`,
           schema_version: 'external_action_proposal/v1',
           approval_kind: proposal.approval_kind,

@@ -211,10 +211,10 @@ async function reserveInvocations(
     }
     const scope = await lockRunBotScope(client, ctx);
     const skill = await readRunSkillScope(client, ctx, scope);
-    const allowed = ctx.allowlist.filter(
-      (name) => skill.allowedTools.has(name) && permitsRunTool(name, run),
-    );
-    if (batch && !existing.length && !allowsParallelReads(allowed))
+    const allowed = parallelBatch
+      ? ctx.allowlist.filter((name) => skill.allowedTools.has(name) && permitsRunTool(name, run))
+      : [];
+    if (parallelBatch && !existing.length && !allowsParallelReads(allowed))
       throw forbidden('parallel read authority unavailable');
     for (let i = 0; i < reservations.length; i++) {
       const input = reservations[i]!;
@@ -407,16 +407,16 @@ async function insertReservation(
       );
       if (approvals.length || actions.rowCount) {
         const evidence = await readRunDocumentEvidence(client, ctx);
-        const read = evidence.reads
-          .filter(
-            (item) =>
-              item.workspace_id === args.workspace_id &&
-              item.relative_path === relativePath &&
-              item.registration_digest === selected!.registration_digest,
-          )
-          .at(-1);
+        const read = evidence.reads.findLast(
+          (item) =>
+            item.workspace_id === args.workspace_id &&
+            item.relative_path === relativePath &&
+            item.registration_digest === selected!.registration_digest,
+        );
         if (!read) throw stateConflict('same-target action requires a fresh verified read');
-        await assertDocumentTargetAvailable(client, ctx, read);
+        await assertDocumentTargetAvailable(client, ctx, read, evidence, {
+          matchingApprovals: approvals,
+        });
       }
       documentCreate = {
         output_directory: args.output_directory,
@@ -454,7 +454,7 @@ async function insertReservation(
         baseBytes.length !== read.result.byte_length
       )
         throw forbidden();
-      const replaces = await assertDocumentTargetAvailable(client, ctx, read, {
+      const replaces = await assertDocumentTargetAvailable(client, ctx, read, evidence, {
         proposal: input.toolId === 'workspace_propose_replace',
       });
       const compiled = compileWorkspaceEdit(read.result.content, args.change);
@@ -471,8 +471,6 @@ async function insertReservation(
     if (!botScopeAllows(scope, input.toolId, selected.workspace_id)) throw forbidden();
   }
   const invocationId = randomUUID();
-  if (input.toolId === 'workspace_apply_replace')
-    documentApprovalId ??= WorkspaceApplyReplaceInputSchema.parse(input.args).approval_id;
   await client.query(
     `INSERT INTO tool_invocations (invocation_id, owner_id, conversation_id, run_id, call_key,
         first_attempt_id, first_request_id, tool_id, args_hash, args_bytes, execution_kind, frozen_context)

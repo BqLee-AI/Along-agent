@@ -72,7 +72,7 @@ attempt: running → done | failed | fenced_out
 - GET `after_seq` 与同入站幂等键仅补读已存可见帧；running 同键冲突，suspended 可返回前缀。刷新、重连、历史读取不启动执行。
 - 文档或浏览器批准提议接受后，保存快照并原子进入等待，正常挂起不产生 completed。当前决议由真实原批准取得；pending 不继续，approved 仅授权原绑定动作，文档 rejected 原子终结 Run 为 cancelled（无新 attempt、无文件写入）。拒绝早于挂起也不能绕行。提醒独立批准由 `/api/v1/approvals/*` 单事务接口处理，不再经 Harness task 批准挂起恢复。
 - 仅最后有效批准等待点可显式 resume；同点并发、换键或丢回答不多启动，不重放旧 started/delta 或原提议调用。文档继续执行唯一 apply 后新读；浏览器继续释放原绑定请求，不能重新模拟原操作。
-- 普通安全点 pause/continue 与批准 resume 分离，手动及自动 compact 依赖这一机制（见 [23](23-r3-short-term-memory-and-compact.md)）。两者均非任意 checkpoint 自动恢复。
+- 普通安全点 pause/continue 与批准 resume 分离，均非任意 checkpoint 自动恢复。会话压缩只在空闲时显式执行，不消费暂停点（见 [23](23-r3-short-term-memory-and-compact.md)）。
 - 暂停先于预约提交，整批零槽并保留完整 `pending_model`；继续时复验原提议，不重复请求模型或扣费。预约先提交则待整批合入后再暂停，显式停止不等安全点。两类恢复均从冻结上下文和全 Run 接受账重建来源限制与研究证据，不因正文已投影或混有其他工具重做调用。
 - 断开订阅不等于停止：server-owned 按原预算继续；request-bound 按冻结连接合同收尾。显式停止是持久控制动作。未知外部效果不能靠重启、换键或新 Run 重发。
 
@@ -96,8 +96,8 @@ SSE 实际交付与账户/会话/扩展令牌撤销串行裁决；`feishu_pendin
 
 ## 10. 有界上下文与记忆
 
-[18 §2–§9](18-r2a-harness-context.md) 定义独立额度、确定性投影、不可变观察和原事实回取；[23](23-r3-short-term-memory-and-compact.md) 定义安全点 compact 与新的上下文选择。保护集无法容纳时停止，不静默截断冻结输入或扩大旧 Run 能力。
+[18 §2–§9](18-r2a-harness-context.md) 定义独立额度、确定性投影、不可变观察和原事实回取；[23](23-r3-short-term-memory-and-compact.md) 定义会话摘要与新 Run 的上下文选择。保护集无法容纳时停止，不静默截断冻结输入或扩大旧 Run 能力。
 
 ## 11. 源码与验收边界
 
-R2-B 旧只读意图路由已退役，新 Run 不冻结路由策略或执行 route probe；历史数据保持不变。运行代码与版本化 schema 见 `apps/api/src/agent/runtime/`、`packages/contracts/src/harness.ts`、`packages/stream-protocol/`；行为验收以 [Agent Runtime 主规范](../../openspec/specs/agent-runtime/spec.md) 为准。`apps/api/test/runtime-context.test.ts`、`test/integration/pause-http.test.ts`、`test/integration/r3-compact-http.test.ts` 等覆盖受控运行、恢复、预算和并发；实际 provider、真实文件效果、真实部署及未收口 R3 验收分开取证。不存在任意崩溃无人值守恢复保证。
+R2-B 旧只读意图路由已退役，新 Run 不冻结路由策略或执行 route probe；历史数据保持不变。运行代码与版本化 schema 见 `apps/api/src/agent/runtime/`、`apps/api/src/platform/harness-contracts.ts`、`packages/stream-protocol/`；行为验收以 [Agent Runtime 主规范](../../openspec/specs/agent-runtime/spec.md) 为准。`apps/api/test/runtime-context.test.ts`、`apps/api/test/integration/pause-http.test.ts`、`apps/api/test/integration/compact.test.ts` 等覆盖受控运行、恢复、预算和并发。不存在任意崩溃无人值守恢复保证。

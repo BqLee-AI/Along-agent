@@ -1,10 +1,7 @@
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { ZodError } from 'zod';
-import {
-  decodeCurrentSnapshot,
-  decodePauseSnapshot,
-} from '../../src/agent/runtime/snapshot-codec.js';
+import { HarnessR3SnapshotSchema } from '../../src/platform/harness-contracts';
 
 test('accepts only v4 R3 snapshots and rejects retired v1, v2, and v3 snapshots', () => {
   const messageId = randomUUID();
@@ -32,8 +29,7 @@ test('accepts only v4 R3 snapshots and rejects retired v1, v2, and v3 snapshots'
     },
   };
 
-  expect(decodeCurrentSnapshot(current)).toEqual(current);
-  expect(decodePauseSnapshot(current)).toEqual(current);
+  expect(HarnessR3SnapshotSchema.parse(current)).toEqual(current);
 
   const retiredV1 = {
     version: 1,
@@ -57,7 +53,6 @@ test('accepts only v4 R3 snapshots and rejects retired v1, v2, and v3 snapshots'
   };
 
   for (const retired of [retiredV1, retiredV2, retiredV3]) {
-    expect(() => decodeCurrentSnapshot(retired)).toThrow(ZodError);
-    expect(() => decodePauseSnapshot(retired)).toThrow(ZodError);
+    expect(() => HarnessR3SnapshotSchema.parse(retired)).toThrow(ZodError);
   }
 });

@@ -40,7 +40,20 @@ const receiptSchema = z
 const key = (skill: Pick<FrozenSkillCandidate, 'id' | 'revision'>) =>
   `${skill.id}/${skill.revision}`;
 
-async function readScope(client: PoolClient, binding: Binding, scope: BotScope) {
+export interface RunSkillScope {
+  allowedTools: ReadonlySet<string>;
+  catalog: readonly FrozenSkillCandidate[];
+  active: readonly FrozenSkillCandidate[];
+  frozen: readonly FrozenSkillCandidate[];
+  disclosed: ReadonlySet<string>;
+}
+
+/** Authoritative intersection; the caller holds Run, memory and current Bot authority. */
+export async function readRunSkillScope(
+  client: PoolClient,
+  binding: Binding,
+  scope: BotScope,
+): Promise<RunSkillScope> {
   const run = (
     await client.query<{
       execution: string;
@@ -157,19 +170,6 @@ async function readScope(client: PoolClient, binding: Binding, scope: BotScope) 
   return { allowedTools, catalog, active: [...active.values()], frozen, disclosed };
 }
 
-/** Authoritative intersection; the caller holds Run, memory and current Bot authority. */
-export async function readRunSkillScope(
-  client: PoolClient,
-  binding: Binding,
-  scope: BotScope,
-): Promise<{
-  allowedTools: ReadonlySet<string>;
-  catalog: readonly FrozenSkillCandidate[];
-  active: readonly FrozenSkillCandidate[];
-}> {
-  return readScope(client, binding, scope);
-}
-
 /** Historical accepted loader receipts do not require permission for a NEW loader call. */
 export async function assertSkillLoadDisclosure(
   client: PoolClient,
@@ -177,7 +177,7 @@ export async function assertSkillLoadDisclosure(
   scope: BotScope,
   invocationId: string,
 ): Promise<void> {
-  if (!(await readScope(client, binding, scope)).disclosed.has(invocationId))
+  if (!(await readRunSkillScope(client, binding, scope)).disclosed.has(invocationId))
     throw forbidden('skill receipt unavailable');
 }
 
@@ -219,13 +219,8 @@ export async function runLoadSkill(
   client: PoolClient,
   ctx: ToolContext,
   args: unknown,
+  scope: RunSkillScope,
 ): Promise<ToolResult> {
-  const scope = await readScope(client, ctx, await lockRunBotScope(client, ctx));
-  if (!scope.allowedTools.has('load_skill'))
-    return {
-      status: 'denied',
-      error: { code: 'TOOL_DENIED', message: 'skill loader unavailable' },
-    };
   const parsed = TOOL_INPUT_SCHEMAS.load_skill.safeParse(args);
   if (!parsed.success) return invalid('需要技能目录中的精确名称。');
   const matches = scope.frozen.filter((skill) => skill.name === parsed.data.name);

@@ -33,17 +33,16 @@ export async function commitTerminal(
       payload && typeof payload === 'object' && 'goal_result' in payload
         ? payload.goal_result
         : undefined;
-    if (supplied === undefined && status === 'done' && !options?.prepareGoal)
-      throw stateConflict('delegated terminal result is required');
-    if (!options?.prepareGoal) {
-      goal =
-        supplied === undefined
-          ? await interruptedGoalResult(client, context, status as 'failed' | 'cancelled')
-          : GoalResultSchema.parse(supplied);
-      payload = { ...(payload as Record<string, unknown>), goal_result: goal };
+    if (supplied !== undefined) {
+      goal = GoalResultSchema.parse(supplied);
+    } else {
+      if (status === 'done') throw stateConflict('delegated terminal result is required');
+      goal = await interruptedGoalResult(client, context, status);
     }
+    payload = { ...(payload as Record<string, unknown>), goal_result: goal };
   }
-  const excludeAssistantFromHistory = await hasPrivateOutput(client, context);
+  const excludeAssistantFromHistory =
+    options?.excludeAssistantFromHistory ?? (await hasPrivateOutput(client, context));
   return commitTerminalFacts(client, context, status, payload, goal, {
     ...options,
     excludeAssistantFromHistory,

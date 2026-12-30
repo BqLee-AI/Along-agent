@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import { GoalResultSchema } from '@along/contracts';
+import { GoalResultSchema, type GoalResult } from '@along/contracts';
 import {
   BrowserReadPublicPagePayloadSchema,
   BrowserSearchPublicWebPayloadSchema,
@@ -164,6 +164,14 @@ function privateToolExistsSql(extraSuccessCondition: string): string {
             OR ${extraSuccessCondition}))))`;
 }
 
+// IM and ordinary delivery share these Run/input requirements only for full answers.
+const DELEGATED_CHAT_ANSWER_SQL = `
+  r.status='done' AND r.mode='chat' AND r.execution='harness'
+  AND r.frozen_context->>'authorization_revision'='delegation/1'
+  AND EXISTS (SELECT 1 FROM messages m
+    WHERE m.id=r.input_message_id AND m.owner_id=r.owner_id
+      AND m.conversation_id=r.conversation_id AND m.role='user')`;
+
 /** Only the accepted delegated terminal answer is eligible for the external sink. */
 export async function prepareRunWechatResult(
   client: PoolClient,
@@ -177,11 +185,8 @@ export async function prepareRunWechatResult(
     `SELECT r.goal_result
        FROM agent_runs r
        JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
-       JOIN messages m ON m.id=r.input_message_id AND m.owner_id=r.owner_id
-         AND m.conversation_id=r.conversation_id AND m.role='user'
        WHERE r.owner_id=$1 AND r.conversation_id=$2 AND r.id=$3
-         AND r.status='done' AND r.mode='chat' AND r.execution='harness'
-         AND r.frozen_context->>'authorization_revision'='delegation/1'
+         AND ${DELEGATED_CHAT_ANSWER_SQL}
          AND NOT (${RESTRICTED_RUN_ARTIFACTS_SQL})
          AND NOT ${privateToolExistsSql(
            `(i.tool_id='read_run_observation'
@@ -195,6 +200,16 @@ export async function prepareRunWechatResult(
   if (!parsed.success) return null;
   const goal = parsed.data;
   if (goal.status !== 'completed' && goal.status !== 'partial') return null;
+  return formatWechatAnswer(client, binding, botName, goal);
+}
+
+async function formatWechatAnswer(
+  client: PoolClient,
+  binding: Binding,
+  botName: string,
+  goal: GoalResult,
+): Promise<string | null> {
+  const { ownerId, conversationId, runId } = binding;
   const answer = plain(goal.answer);
   if (!answer) return null;
 
@@ -272,6 +287,7 @@ export async function prepareImRunWechatReply(
     goal_result: unknown;
     is_im_origin: boolean;
     has_private_context: boolean;
+    full_answer_eligible: boolean | null;
   }>(
     `SELECT r.status,
             r.goal_result,
@@ -289,7 +305,10 @@ export async function prepareImRunWechatReply(
                 `starts_with(i.tool_id, 'mcp__')
                   OR i.tool_id IN ('remember_memory', 'recall_memories', 'read_memory_source', 'read_brief_cards', 'read_run_observation', 'browser_use', 'browser_read_public_page', 'load_skill', 'read_attachment_slice')`,
               )}
-            ) AS has_private_context
+            ) AS has_private_context,
+            CASE WHEN r.goal_result->>'status' IN ('completed','partial')
+              THEN ${DELEGATED_CHAT_ANSWER_SQL}
+            END AS full_answer_eligible
        FROM agent_runs r
        JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
       WHERE r.owner_id=$1 AND r.conversation_id=$2 AND r.id=$3`,
@@ -316,6 +335,8 @@ export async function prepareImRunWechatReply(
     const summary = fit(plain(goal.answer), 1024);
     return summary ? `${label} · 暂无法完成\n\n${summary}` : IM_FAILED_TEXT;
   }
-  const full = await prepareRunWechatResult(client, binding, botName);
-  return full ?? IM_NON_DISCLOSABLE_TEXT;
+  // The IM privacy gate already covers all ordinary restricted artifacts and
+  // tools, and rejects every successful observation read, not just private ones.
+  if (!run.full_answer_eligible) return IM_NON_DISCLOSABLE_TEXT;
+  return (await formatWechatAnswer(client, binding, botName, goal)) ?? IM_NON_DISCLOSABLE_TEXT;
 }

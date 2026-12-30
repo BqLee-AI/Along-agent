@@ -22,20 +22,6 @@ export async function getConversation(
   return rows[0] ?? null;
 }
 
-// First confirmed timezone wins and freezes for the conversation; later
-// messages cannot move the anchor's clock.
-export async function freezeConversationTimezone(
-  client: Pick<Pool | PoolClient, 'query'>,
-  conversationId: string,
-  timezoneId: string,
-): Promise<void> {
-  await client.query(
-    `UPDATE conversations SET confirmed_timezone_id = $2, updated_at = now()
-     WHERE id = $1 AND confirmed_timezone_id IS NULL`,
-    [conversationId, timezoneId],
-  );
-}
-
 export async function insertMessage(
   client: Pick<Pool | PoolClient, 'query'>,
   args: {

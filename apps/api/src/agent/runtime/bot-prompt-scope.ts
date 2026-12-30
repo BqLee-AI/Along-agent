@@ -52,6 +52,15 @@ export async function assertBotPromptScope(
       throw stateConflict('所选技能已取消分配，无法继续本轮。');
     await assertSkillActive(client, context.ownerId, skill.id);
   }
+  await assertBotPromptSources(client, context, scope);
+}
+
+/** Workspaces and predecessor receipts are not locked by the current Run or Bot. */
+export async function assertBotPromptSources(
+  client: PoolClient,
+  context: RunContext,
+  scope: BotScope,
+): Promise<void> {
   for (const grant of context.workspaceGrants ?? []) {
     if (!scope.workspace_ids.includes(grant.workspace_id))
       throw forbidden('Bot workspace scope changed');

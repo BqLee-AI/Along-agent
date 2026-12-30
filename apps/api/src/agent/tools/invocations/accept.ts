@@ -27,7 +27,7 @@ import {
   type ToolResult,
 } from '../contracts.js';
 import { parseResult, resultKind } from '../result-schema.js';
-import { permitsNewInvocation } from '../run-policy.js';
+import { permitsRunTool, readRunPolicy, type RunPolicy } from '../run-policy.js';
 import { assertAccountMemoryScopeForRun } from '../../../features/memory/public.js';
 import {
   checkEmailObservationGrant,
@@ -38,7 +38,7 @@ import { readAcceptedInvocationResult } from './accepted-result.js';
 import {
   denied,
   invocationSchema,
-  liveBotAllows,
+  readAuthorizedInvocationSkills,
   type LockedInvocation,
   permissionDenied,
   workspaceAuthorized,
@@ -50,6 +50,7 @@ import {
   assertSkillLoadDisclosure,
   readRunSkillScope,
   verifySkillLoadedBody,
+  type RunSkillScope,
 } from '../skill-scope.js';
 import { lockRunBotScope } from '../../../features/bots/public.js';
 
@@ -128,10 +129,9 @@ export async function accept(
   ctx: ToolContext,
   row: Invocation,
   value: ToolResult,
-  _recordKind: string,
-  evidenceRef: string | null = null,
-  fileIdentity?: string,
+  details?: { evidenceRef?: string; fileIdentity?: string; skillScope?: RunSkillScope },
 ): Promise<ToolResult> {
+  const { evidenceRef = null, fileIdentity } = details ?? {};
   const result = parseResult(value);
   if (result.status === 'unknown') throw stateConflict('unknown is not a completed tool result');
   if (
@@ -142,7 +142,9 @@ export async function accept(
   if (result.status === 'ok' && result.result.kind === 'skill_loaded') {
     const { skill } = result.result;
     const digest = digestInvocationArgs({ name: skill.name });
-    const scope = await readRunSkillScope(client, ctx, await lockRunBotScope(client, ctx));
+    const scope =
+      details?.skillScope ??
+      (await readRunSkillScope(client, ctx, await lockRunBotScope(client, ctx)));
     if (
       row.execution_kind !== 'local' ||
       row.args_hash !== digest.argsHash ||
@@ -376,9 +378,14 @@ export async function denyInvocation(
   mode: 'audit' | 'complete-reservation' = 'audit',
 ): Promise<ToolOutcome> {
   if (mode === 'complete-reservation' && row.state === 'reserved') {
-    await accept(client, ctx, row, result, 'denied');
+    await accept(client, ctx, row, result);
   }
   return { ...result, invocationId: row.invocation_id, replayed: false };
+}
+
+export interface InvocationAuthorization {
+  policy: RunPolicy;
+  skillScope: RunSkillScope;
 }
 
 export async function gate(
@@ -388,7 +395,7 @@ export async function gate(
   input: InvocationInput,
   validateReplay?: (client: PoolClient, result: ToolResult) => Promise<boolean>,
   denialMode: 'audit' | 'complete-reservation' = 'complete-reservation',
-): Promise<ToolOutcome | null> {
+): Promise<ToolOutcome | InvocationAuthorization | null> {
   const digest = digestInvocationArgs(input.args);
   const requiresOwnerFence =
     (EXTERNAL_ACTION_TOOL_IDS as readonly string[]).includes(row.tool_id) ||
@@ -449,15 +456,19 @@ export async function gate(
   if (!ctx.allowlist.includes(row.tool_id))
     return denyInvocation(client, ctx, row, permissionDenied, denialMode);
   // Both fresh policy and replay disclosure can take the owner lock. Do this before
-  // liveBotAllows or source validation locks the Bot, matching configuration writers.
+  // skill or source validation locks the Bot, matching configuration writers.
+  let policy: RunPolicy | null = null;
   if (row.state === 'completed') await assertAccountMemoryScopeForRun(client, ctx);
   if (row.state === 'reserved') {
     if (!canExecute) return denyInvocation(client, ctx, row);
-    if (!(await permitsNewInvocation(client, ctx, row.tool_id, row.invocation_id)))
+    policy = await readRunPolicy(client, ctx);
+    if (!permitsRunTool(row.tool_id, policy, row.invocation_id))
       return denyInvocation(client, ctx, row, denied, denialMode);
   }
   // An unknown effect may only be reconciled, never dispatched again.
-  if (row.state !== 'unknown' && !(await liveBotAllows(client, ctx, row)))
+  const skillScope =
+    row.state === 'unknown' ? null : await readAuthorizedInvocationSkills(client, ctx, row);
+  if (row.state !== 'unknown' && !skillScope)
     return denyInvocation(client, ctx, row, permissionDenied, denialMode);
   if (
     [
@@ -499,5 +510,5 @@ export async function gate(
       return denyInvocation(client, ctx, row);
     return { ...result, invocationId: row.invocation_id, replayed: true };
   }
-  return null;
+  return policy && skillScope ? { policy, skillScope } : null;
 }
