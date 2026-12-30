@@ -1,13 +1,14 @@
 import { createFixtureConversation } from '../helpers/bot-conversation.js';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
 import type { HarnessServices } from '../../src/agent/execution/contracts.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { loadTimeContext } from '../../src/features/time/context.js';
+import type { ToolContext } from '../../src/agent/tools/contracts.js';
 import { invokeTool, reserveToolInvocation } from '../../src/agent/tools/gateway.js';
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
 import { readRunGoalDocumentEvidence } from '../../src/agent/tools/evidence/run-evidence.js';
@@ -31,6 +32,127 @@ maybe('workspace create once permit', () => {
     await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
     await database?.close();
   });
+  async function startWorkspaceRun(ownerId: string, rawText: string) {
+    const started = await startConversationRun(
+      controlledModelDeps({
+        pool: database.pool,
+        timeContext: loadTimeContext('fixture-v1'),
+        harness: {
+          maxIterations: 24,
+          maxTokens: 8000,
+          contextPolicy: createContextPolicy({ completionCap: 512, model: 'test' }),
+          // oxlint-disable-next-line require-yield -- Failure-only provider intentionally emits no events.
+          model: async function* () {
+            throw new Error('model not used');
+          },
+        } satisfies HarnessServices,
+      }),
+      ownerId,
+      randomUUID(),
+      {
+        conversation_id: await createFixtureConversation(database.pool, ownerId),
+        execution: 'harness',
+        authorization_revision: 'delegation/1',
+        raw_text: rawText,
+        idempotency_key: randomUUID(),
+      },
+      null,
+    );
+    if (!started.context) throw new Error('missing context');
+    return started.context;
+  }
+
+  it('allows a later Run to discover and read creations only under current owner authority', async () => {
+    const { userId: owner } = await seedAdmittedSession(database.pool);
+    const { userId: other } = await seedAdmittedSession(database.pool);
+    await configureTestModel(database.pool, owner, 'test');
+    await configureTestModel(database.pool, other, 'test');
+    const root = await mkdtemp(join(tmpdir(), 'along-created-read-'));
+    roots.push(root);
+    const output = join(root, 'out');
+    const path = 'out/report.txt';
+    const content = 'report marker';
+    await mkdir(output);
+    await mkdir(join(root, 'other'));
+    await writeFile(join(output, 'existing.txt'), 'private marker');
+    const register = (ownerId: string, outputDirectories: string[]) =>
+      configureWorkspaceRegistry([
+        {
+          workspace_id: 'docs',
+          owner_id: ownerId,
+          label: 'Docs',
+          root,
+          readable_paths: [],
+          writable_paths: [],
+          output_directories: outputDirectories,
+        },
+      ]);
+    const call = async (ctx: ToolContext, toolId: string, args: Record<string, unknown>) => {
+      const params = { toolId, args: { workspace_id: 'docs', ...args } };
+      const reserved = await reserveToolInvocation(database.pool, ctx, {
+        callKey: randomUUID(),
+        ...params,
+      });
+      return invokeTool(database.pool, ctx, { ...reserved, ...params });
+    };
+    const startReader = (ownerId = owner) => startWorkspaceRun(ownerId, 'Find the saved report');
+    const read = (ctx: ToolContext) => call(ctx, 'workspace_read', { path });
+
+    await register(owner, ['out']);
+    const older = await startReader();
+    const creator = await startWorkspaceRun(owner, 'Create a report');
+    expect(
+      await call(creator, 'workspace_create', {
+        output_directory: 'out',
+        filename: 'report.txt',
+        content,
+      }),
+    ).toMatchObject({ status: 'ok', result: { kind: 'create_applied', path } });
+    expect(await read(older)).toMatchObject({ status: 'denied' });
+
+    // A new registration still covering the original output need not be identical.
+    await register(owner, ['out', 'other']);
+    const later = await startReader();
+    const readable = { status: 'ok', result: { kind: 'read', content } };
+    expect(await read(later)).toMatchObject(readable);
+    expect(await call(later, 'workspace_list', { path: 'out' })).toMatchObject({
+      status: 'ok',
+      result: { kind: 'list', entries: [{ path, kind: 'file' }] },
+    });
+    expect(await call(later, 'workspace_grep', { path: 'out', literal: 'marker' })).toMatchObject({
+      status: 'ok',
+      result: { kind: 'search', matches: [{ path, line: 1, text: content }] },
+    });
+    expect(await call(later, 'workspace_read', { path: 'out/existing.txt' })).toMatchObject({
+      status: 'denied',
+    });
+
+    await register(other, ['out']);
+    expect(await read(await startReader(other))).toMatchObject({ status: 'denied' });
+    await register(owner, ['other']);
+    expect(await read(await startReader())).toMatchObject({ status: 'denied' });
+
+    await register(owner, ['out']);
+    const reader = await startReader();
+    expect(await read(reader)).toMatchObject(readable);
+    const file = join(root, path);
+    await writeFile(file, 'changed contents, same file');
+    expect(await read(reader)).toMatchObject({ status: 'denied' });
+    await writeFile(file, content);
+
+    const saved = join(root, 'original-report.txt');
+    await rename(file, saved);
+    await writeFile(file, content);
+    expect(await read(await startReader())).toMatchObject({ status: 'denied' });
+
+    // Return the same inode and bytes to the same path under a different parent.
+    await rename(output, join(root, 'old-out'));
+    await mkdir(output);
+    await rename(saved, file);
+    await register(owner, ['out']);
+    expect(await read(await startReader())).toMatchObject({ status: 'denied' });
+  });
+
   it('freezes the grant and bytes, replays a completed slot and never dispatches an unknown slot', async () => {
     const actor = await seedAdmittedSession(database.pool, {});
     await configureTestModel(database.pool, actor.userId, 'test');
@@ -49,33 +171,7 @@ maybe('workspace create once permit', () => {
         output_directories: ['out'],
       },
     ]);
-    const started = await startConversationRun(
-      controlledModelDeps({
-        pool: database.pool,
-        timeContext: loadTimeContext('fixture-v1'),
-        harness: {
-          maxIterations: 24,
-          maxTokens: 8000,
-          contextPolicy: createContextPolicy({ completionCap: 512, model: 'test' }),
-          // oxlint-disable-next-line require-yield -- Failure-only provider intentionally emits no events.
-          model: async function* () {
-            throw new Error('model not used');
-          },
-        } satisfies HarnessServices,
-      }),
-      actor.userId,
-      randomUUID(),
-      {
-        conversation_id: await createFixtureConversation(database.pool, actor.userId),
-        execution: 'harness',
-        authorization_revision: 'delegation/1',
-        raw_text: 'Create a file',
-        idempotency_key: randomUUID(),
-      },
-      null,
-    );
-    if (!started.context) throw new Error('missing context');
-    const ctx = started.context;
+    const ctx = await startWorkspaceRun(actor.userId, 'Create a file');
     const args = {
       workspace_id: 'docs',
       output_directory: 'out/nested',

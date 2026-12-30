@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { Pool } from 'pg';
 import {
   createExecutorIdentity,
+  createExternalActionApprovalProjection,
   executeExternalAction,
 } from '../../src/features/approvals/public.js';
 import { withOwnerTransaction } from '../../src/db/transaction.js';
@@ -378,6 +379,76 @@ test('frozen proposal approval, replacement and revocation preserve original fac
   expect((await request(successor, 'reject', decision)).status).toBe(200);
   expect((await get(successor)).state).toBe('rejected');
   expect((await request(successor, 'reject', decision)).status).toBe(200);
+});
+
+test('refusing an external action blocks the same delegation across Runs, including prepared delivery', async () => {
+  const { config } = fixtureAuthority();
+  const first = await seedExternalActionSource(db.pool);
+  const { ownerId, session, input, matter } = first;
+  const deps = { pool: db.pool, config };
+  const viewer = { ownerId, sessionId: session!.sessionId };
+  const create = (proposal: typeof input) =>
+    withOwnerTransaction(db.pool, ownerId, (client) =>
+      createExternalAction(client, config, ownerId, proposal),
+    );
+  const original = await create(input);
+  const second = await seedExternalActionSource(db.pool, first);
+  const sibling = await create({ ...input, source: second.input.source });
+  expect(sibling.approval_id).not.toBe(original.approval_id);
+  const detail = await readExternalAction(deps, viewer, original.approval_id);
+  const siblingDetail = await readExternalAction(deps, viewer, sibling.approval_id);
+  expect(siblingDetail).toMatchObject({
+    action_correlation_key: detail.action_correlation_key,
+    can_confirm: true,
+  });
+  const projection = createExternalActionApprovalProjection(deps);
+  const prepared = await projection.prepareDisclosure(ownerId, sibling);
+  expect(prepared).not.toBeNull();
+
+  await expect(
+    decideExternalAction(deps, viewer, original.approval_id, {
+      action: 'reject',
+      body: {
+        idempotency_key: randomUUID(),
+        presentation_hash: detail.presentation_hash!,
+        seen_content: detail.preview!.body,
+      },
+    }),
+  ).resolves.toMatchObject({ status: 'rejected' });
+  expect(await readExternalAction(deps, viewer, sibling.approval_id)).toMatchObject({
+    state: 'pending',
+    can_confirm: false,
+    effect: { status: 'not_started' },
+  });
+  expect(
+    await withOwnerTransaction(db.pool, ownerId, (client) =>
+      projection.revalidateForDelivery(client, ownerId, prepared),
+    ),
+  ).toEqual({ status: 'skipped', reason: 'ineligible' });
+
+  const third = await seedExternalActionSource(db.pool, first);
+  const retry = { ...input, source: third.input.source };
+  await expect(create(retry)).rejects.toMatchObject({
+    errorCode: 'STATE_CONFLICT',
+    details: { approval_id: original.approval_id, reason: 'delegation_rejected' },
+  });
+  expect(await create(input)).toEqual(original);
+  const independent = await create({
+    ...retry,
+    source_claim: { matter, delegation: randomUUID() },
+  });
+  expect(await readExternalAction(deps, viewer, independent.approval_id)).toMatchObject({
+    action_correlation_key: detail.action_correlation_key,
+    state: 'pending',
+    can_confirm: true,
+  });
+  const { rows } = await db.pool.query<{ id: string }>(
+    'SELECT id FROM external_action_approvals WHERE owner_id=$1',
+    [ownerId],
+  );
+  expect(rows.map(({ id }) => id).sort()).toEqual(
+    [original.approval_id, sibling.approval_id, independent.approval_id].sort(),
+  );
 });
 
 test('pause prevents confirmation while rejection remains an owner decision; concurrent opposite decisions are unique', async () => {
