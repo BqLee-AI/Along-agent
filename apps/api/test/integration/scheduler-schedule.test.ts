@@ -83,7 +83,7 @@ maybe('scheduler schedule/claim/send', () => {
     }
   });
 
-  it('registers, claims and fires exactly one notice', async () => {
+  it('F1 registers, claims and fires exactly one notice even after a repeated send scan', async () => {
     const { taskId, ownerId } = await confirmTask(pool);
 
     // Schedule: outbox kind=schedule -> task scheduled + receipt + event.
@@ -121,6 +121,7 @@ maybe('scheduler schedule/claim/send', () => {
 
     // A repeated send scan does not double-fire.
     await runSendPhase(pool, provider);
+    expect((await getTaskDetail({ pool }, ownerId, taskId)).state).toBe('fired');
     const { rows: firedAgain } = await pool.query(
       "SELECT count(*) AS n FROM task_events WHERE task_id = $1 AND type = 'fired'",
       [taskId],

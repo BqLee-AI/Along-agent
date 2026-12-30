@@ -1,5 +1,5 @@
-// Deterministic PostgreSQL scheduler regressions: repeated terminal scans,
-// cancel-before-fire, stale versions and expired leases. SQL time/queue
+// Deterministic PostgreSQL scheduler regressions: cancel-before-fire,
+// stale versions and expired leases. SQL time/queue
 // fixtures exercise behavior; these tests are not process-kill evidence.
 import { beforeAll, afterAll, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -65,7 +65,7 @@ async function scheduleAndArm(pool: Pool, taskId: string, ownerId: string): Prom
   await setFixtureFireTime(pool, taskId, 10);
 }
 
-maybe('scheduler fault injection (F1/F2, D9)', () => {
+maybe('scheduler fault injection (D9)', () => {
   let database: IntegrationDatabase;
   let pool: Pool;
   let receivePool: Pool;
@@ -82,33 +82,6 @@ maybe('scheduler fault injection (F1/F2, D9)', () => {
     } finally {
       await database?.close();
     }
-  });
-
-  it('F1 repeated send scans preserve exactly one notice and fired event', async () => {
-    const { taskId, ownerId } = await confirmTask(pool);
-    await scheduleAndArm(pool, taskId, ownerId);
-
-    // Claim and complete normally, then scan the terminal task again.
-    await driveClaimUntilLeased(pool, taskId, 'worker-f1-a');
-    await driveSendUntilFired(pool, provider, taskId, ownerId);
-    const firstDetail = await getTaskDetail({ pool }, ownerId, taskId);
-    expect(firstDetail.state).toBe('fired');
-
-    // A second scan cannot acquire a new invocation permit.
-    await runSendPhase(pool, provider);
-
-    const { rows: notices } = await pool.query(
-      'SELECT count(*) AS n FROM notifications WHERE task_id = $1',
-      [taskId],
-    );
-    expect(Number(notices[0]?.n)).toBe(1);
-    const { rows: fired } = await pool.query(
-      "SELECT count(*) AS n FROM task_events WHERE task_id = $1 AND type = 'fired'",
-      [taskId],
-    );
-    expect(Number(fired[0]?.n)).toBe(1);
-    const detail = await getTaskDetail({ pool }, ownerId, taskId);
-    expect(detail.state).toBe('fired');
   });
 
   it('F2 cancel-before-fire: zero triggers after cancel commits', async () => {
