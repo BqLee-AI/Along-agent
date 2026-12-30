@@ -48,7 +48,6 @@ function fixture(operations: Partial<Operations>, options: Partial<Options> = {}
       ...operations,
     },
     {
-      protocol: 'harness/v8',
       toolNames: new Set(['read_run_observation']),
       contextPolicy: {
         revision: 'r2a/1',
@@ -60,7 +59,6 @@ function fixture(operations: Partial<Operations>, options: Partial<Options> = {}
         model_binding: { model: 'fixture', adapter_revision: 'fixture/1' },
       },
       historyIndex: 1,
-      originalHistoryCount: 4,
       protectedMessages: [system, input],
       historyMessages: [history],
       units: [],
@@ -116,37 +114,18 @@ function toolPair(id: string, observation: HarnessObservation): RuntimeModelMess
   ];
 }
 
-test('remeasures the final output and maintains v8 history placement and compact reserves', async () => {
+test('remeasures the final output and preserves v4 history placement', async () => {
   const candidates: Parameters<Operations['measureContext']>[0][] = [];
-  const context = fixture(
-    {
-      measureContext: async (candidate) => {
-        candidates.push(candidate);
-        return measurement;
-      },
+  const context = fixture({
+    measureContext: async (candidate) => {
+      candidates.push(candidate);
+      return measurement;
     },
-    {
-      autoCompact: {
-        window_tokens: 100,
-        trigger_ratio: 0.75,
-        input_reserve: 80,
-        output_reserve: 50,
-        continuation_tokens: 100,
-        continuation_iterations: 2,
-      },
-    },
-  );
-  const result = await context.measure(budget, true);
+  });
+  const candidate = await context.measure(budget, true);
   expect(candidates.map(({ max_output_tokens }) => max_output_tokens)).toEqual([100, 35]);
-  expect(result.candidate).toBe(candidates[1]);
-  expect(result.candidate.messages).toEqual([system, history, input]);
-  expect(result.autoCompactRequested).toBe(true);
-  expect((await context.measure({ ...budget, iterations: 6 }, true)).autoCompactRequested).toBe(
-    false,
-  );
-  expect((await context.measure({ ...budget, knownTokens: 271 }, true)).autoCompactRequested).toBe(
-    false,
-  );
+  expect(candidate).toBe(candidates[1]);
+  expect(candidate.messages).toEqual([system, history, input]);
 });
 
 test('projects the oldest seen pair under full-request pressure and keeps the new pair intact', async () => {
@@ -168,7 +147,7 @@ test('projects the oldest seen pair under full-request pressure and keeps the ne
   context.markSeen();
   const newPair = toolPair('new', newRead);
   context.append(newRead, newPair);
-  const { candidate } = await context.measure(budget, true);
+  const candidate = await context.measure(budget, true);
   expect(requests).toEqual([`projected:${oldId}`]);
   expect(context.units[0]?.observation).toBe(oldProjection);
   expect(context.units[1]?.observation).toBe(newRead);
@@ -231,12 +210,7 @@ test('projects a seen read group together, including a full error, and leaves an
   expect(requests).toEqual([`projected:${oldId}`, `projected:${thirdId}`]);
   const views = [projected(oldId), failed, projected(thirdId)];
   expect(context.units.map((unit) => unit.observation)).toEqual(views);
-  expect(shown.candidate.messages).toEqual([
-    system,
-    history,
-    input,
-    ...views.map(observationEntry),
-  ]);
+  expect(shown.messages).toEqual([system, history, input, ...views.map(observationEntry)]);
   expect(context.units.map((unit) => unit.projected)).toEqual([true, false, true]);
 });
 

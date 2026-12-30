@@ -485,11 +485,9 @@ describe('chart-only multimodal HTTP limit without user images', () => {
         },
       },
       {
-        protocol: 'harness/v8',
         toolNames: new Set(['sandbox_run']),
         contextPolicy: policy,
         historyIndex: 0,
-        originalHistoryCount: 0,
         protectedMessages: [{ role: 'user', content: 'draw a chart' }],
         historyMessages: [],
         units: [],
@@ -506,7 +504,7 @@ describe('chart-only multimodal HTTP limit without user images', () => {
       },
       false,
     );
-    expect(prepared.candidate.max_output_tokens).toBe(512);
+    expect(prepared.max_output_tokens).toBe(512);
 
     // Explicit PG COMMIT errors (e.g. 23505/40001) are definite rollbacks; 08*/57P*/timeouts remain uncertain.
     const uniqueErr = new DatabaseError('dup', 0, 'error');

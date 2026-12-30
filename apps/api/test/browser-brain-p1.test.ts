@@ -24,7 +24,7 @@ import { ESTIMATED_METER_REVISION } from '../src/features/model-providers/infere
 import { RuntimeContext } from '../src/agent/runtime/runtime-context.js';
 import { RuntimeState } from '../src/agent/runtime/runtime-state.js';
 import { bootstrapPrompts } from '../src/agent/runtime/runtime-prompts.js';
-import { browserLoopFingerprint, executeRuntimeLoop } from '../src/agent/runtime/runtime-loop.js';
+import { executeRuntimeLoop } from '../src/agent/runtime/runtime-loop.js';
 import type { HarnessSessionOperations } from '../src/agent/runtime/session.js';
 
 const policy: ContextPolicy = {
@@ -294,11 +294,9 @@ describe('P1-2 browser history projection & snapshot v4 compatibility', () => {
         },
       },
       {
-        protocol: 'harness/v8',
         toolNames: new Set(['browser_use']),
         contextPolicy: policy,
         historyIndex: 1,
-        originalHistoryCount: 0,
         protectedMessages: [{ role: 'user', content: 'Browse' }],
         historyMessages: [],
         units: [],
@@ -396,11 +394,9 @@ describe('P1-2 browser history projection & snapshot v4 compatibility', () => {
         },
       },
       {
-        protocol: 'harness/v8',
         toolNames: new Set(['browser_use']),
         contextPolicy: policy,
         historyIndex: 1,
-        originalHistoryCount: 0,
         protectedMessages: [{ role: 'user', content: 'Browse' }],
         historyMessages: [],
         units: [],
@@ -527,7 +523,6 @@ describe('P1-2 stripBrowserSnapshotImage, browser budget, loop guard, and zero o
 
   it('injects a corrective system prompt after 4 identical no-progress browser_use steps', async () => {
     const inv1 = randomUUID();
-    const inv2 = randomUUID();
     const sameOutcome = {
       status: 'ok' as const,
       invocationId: inv1,
@@ -543,9 +538,6 @@ describe('P1-2 stripBrowserSnapshotImage, browser budget, loop guard, and zero o
         },
       },
     };
-    expect(browserLoopFingerprint({ type: 'observe' }, sameOutcome)).toBe(
-      browserLoopFingerprint({ type: 'observe' }, { ...sameOutcome, invocationId: inv2 }),
-    );
 
     const msgId = randomUUID();
     const browserTool = selectDelegationToolDefinitions(['browser_use'], [])[0]!;
