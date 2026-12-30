@@ -7,6 +7,7 @@ import type {
 } from '@along/contracts';
 import { withOwnerRead } from '../../../db/transaction.js';
 import { forbidden, notReady, stateConflict, validationError } from '../../../platform/errors.js';
+import { exceedsToolResultBudget } from '../../../platform/tool-result-budget.js';
 import {
   assertCurrentWorkspaceGrant,
   validateCurrentWorkspaceGrant,
@@ -162,10 +163,10 @@ export async function createDocumentApproval(
       }),
       'utf8',
     ) > 131_072 ||
-    Buffer.byteLength(
-      JSON.stringify({ status: 'ok', result: { kind: 'document_approval', approval: receipt } }),
-      'utf8',
-    ) > 240_000
+    exceedsToolResultBudget({
+      status: 'ok',
+      result: { kind: 'document_approval', approval: receipt },
+    })
   )
     throw new DocumentProposalOperationError('range_too_large');
   await client.query(

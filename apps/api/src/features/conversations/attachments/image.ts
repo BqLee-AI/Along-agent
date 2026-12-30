@@ -1,14 +1,13 @@
 // Image magic-byte verification, header-only pixel-bomb protection, metadata
 // stripping, and bounded model-payload normalization (<= 512 KiB) via sharp.
-import sharp from 'sharp';
-import { ApplicationError } from '../../../platform/errors.js';
 import {
-  ATTACHMENT_IMAGE_MAX_EDGE,
-  ATTACHMENT_IMAGE_MAX_PIXELS,
   ATTACHMENT_IMAGE_MAX_UPLOAD_BYTES,
   ATTACHMENT_MAX_IMAGE_MODEL_BYTES,
   type SupportedImageMime,
-} from './constants.js';
+} from '@along/contracts';
+import sharp from 'sharp';
+import { ApplicationError } from '../../../platform/errors.js';
+import { ATTACHMENT_IMAGE_MAX_EDGE, ATTACHMENT_IMAGE_MAX_PIXELS } from './constants.js';
 
 export interface ValidatedImageInfo {
   mediaType: SupportedImageMime;

@@ -1,12 +1,19 @@
 // Attachment orchestration: pre-admission validation & document parsing (outside DB locks),
 // owner-only download with safe headers, on-demand in-memory image assembly, and bounded slicing.
 import type { Pool, PoolClient } from 'pg';
-import type {
-  AttachmentExtractedMeta,
-  AttachmentKind,
-  AttachmentParseStatus,
-  AttachmentSlicePayload,
-  ReadAttachmentSliceInput,
+import {
+  ATTACHMENT_DOC_MAX_BYTES,
+  ATTACHMENT_IMAGE_MAX_UPLOAD_BYTES,
+  ATTACHMENT_MAX_COUNT,
+  ATTACHMENT_MAX_IMAGES,
+  chatAttachmentUploadMaxBytes,
+  classifyAttachmentMime,
+  type AttachmentExtractedMeta,
+  type AttachmentKind,
+  type AttachmentParseStatus,
+  type AttachmentSlicePayload,
+  type ReadAttachmentSliceInput,
+  type SupportedImageMime,
 } from '@along/contracts';
 import { withOwnerRead } from '../../../db/transaction.js';
 import {
@@ -23,15 +30,7 @@ import {
   storageEnabled,
   type ClaimedAttachmentObject,
 } from '../../storage/public.js';
-import {
-  ATTACHMENT_DOC_MAX_BYTES,
-  ATTACHMENT_IMAGE_MAX_UPLOAD_BYTES,
-  ATTACHMENT_MAX_COUNT,
-  ATTACHMENT_MAX_IMAGES,
-  classifyAttachmentMime,
-  isDocumentAttachmentKind,
-  type SupportedImageMime,
-} from './constants.js';
+import { isDocumentAttachmentKind } from './constants.js';
 import { normalizeImageForModel, validateImageHeader } from './image.js';
 import { boundAdmissionSummaryDtos, sliceParsedDocument } from './parse-document.js';
 import { parseDocumentInWorker } from './worker-runner.js';
@@ -85,8 +84,7 @@ export async function prepareAttachmentsForAdmission(
         reason: 'UNSUPPORTED_ATTACHMENT_MIME',
       });
     }
-    const maxBytes =
-      kind === 'image' ? ATTACHMENT_IMAGE_MAX_UPLOAD_BYTES : ATTACHMENT_DOC_MAX_BYTES;
+    const maxBytes = chatAttachmentUploadMaxBytes(kind);
     if (!Number.isSafeInteger(obj.byte_size) || obj.byte_size < 1 || obj.byte_size > maxBytes) {
       throw new ApplicationError(
         422,
