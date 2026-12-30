@@ -6,7 +6,7 @@ import {
   ownerAuditPage,
 } from '../../../platform/audit/security-audit.js';
 import { csrfTokenFor } from '../../../http/auth.js';
-import type { HttpAccess } from '../../../http/access.js';
+import { requireSignedSession, type HttpAccess } from '../../../http/access.js';
 import type { AppDeps } from '../../../http/contracts.js';
 import type { TimeContext } from '../../time/public.js';
 import { updateAccountProfile } from '../profile/preferences.js';
@@ -68,14 +68,14 @@ export function createAccountController(
     if (!deps.invitedAccountService) throw notReady('account service unavailable');
     return deps.invitedAccountService;
   }
+  const loginRequired = () =>
+    new ApplicationError(403, 'FORBIDDEN', 'signed session required', {
+      reason: 'SIGNED_SESSION_REQUIRED',
+    });
   async function signed(request: Request, claim = false) {
     const actor = await access.actor(request, claim ? { allowLegacyClaim: true } : undefined);
     if (!actor) throw unauthorized();
-    if (!actor.sessionId)
-      throw new ApplicationError(403, 'FORBIDDEN', 'signed session required', {
-        reason: 'SIGNED_SESSION_REQUIRED',
-      });
-    return actor;
+    return requireSignedSession(actor, loginRequired);
   }
   function parse(signedSession: boolean, claim = false, target = false, requireService = true) {
     return async ({ request }: { request: Request }) => {
@@ -315,7 +315,7 @@ export function createAccountController(
       async ({ request, set }) => {
         const actor = await signed(request);
         const session = await service().signOut(
-          actor.sessionId!,
+          actor.sessionId,
           actor.ownerId,
           headers(request),
           access.requestId(request),

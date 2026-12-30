@@ -1,7 +1,7 @@
 import { Elysia } from 'elysia';
 import type { Pool } from 'pg';
 import { z } from 'zod';
-import type { HttpAccess } from '../../../http/access.js';
+import { requireSignedSession, type HttpAccess } from '../../../http/access.js';
 import { okEnvelope } from '../../../http/errors.js';
 import {
   ApplicationError,
@@ -74,9 +74,7 @@ export function createTencentDocsController(pool: Pool | null, access: HttpAcces
   const parseWrite = access.parser();
 
   async function signedOwner(request: Request): Promise<string> {
-    const actor = await access.requireActor(request);
-    if (!actor.sessionId) throw forbidden('Signed session required');
-    return actor.ownerId;
+    return requireSignedSession(await access.requireActor(request)).ownerId;
   }
 
   function post<S extends z.ZodTypeAny, Data>(

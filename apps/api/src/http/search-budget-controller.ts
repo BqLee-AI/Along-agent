@@ -11,7 +11,7 @@ import {
 } from '../features/identity/public.js';
 import { readSearchBudget, updateSearchBudget } from '../features/search-budget/public.js';
 import { forbidden, notReady, unauthorized } from '../platform/errors.js';
-import type { HttpAccess } from './access.js';
+import { requireSignedSession, type HttpAccess } from './access.js';
 import { okEnvelope } from './errors.js';
 import { responses } from './model.js';
 
@@ -49,8 +49,10 @@ export function createSearchBudgetController(pool: Pool | null, access: HttpAcce
     .put(
       adminSearchBudgetPath,
       async ({ request, body }) => {
-        const { ownerId, sessionId } = await access.requireActor(request);
-        if (!sessionId) throw unauthorized();
+        const { ownerId, sessionId } = requireSignedSession(
+          await access.requireActor(request),
+          unauthorized,
+        );
         if (!pool) throw notReady();
         const budget = await withTransaction(pool, async (client) => {
           if (!(await lockViewerAccess(client, ownerId, sessionId))) throw unauthorized();

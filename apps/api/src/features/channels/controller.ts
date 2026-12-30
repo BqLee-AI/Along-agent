@@ -1,7 +1,7 @@
 import { Elysia } from 'elysia';
 import type { Pool } from 'pg';
 import { z } from 'zod';
-import type { HttpAccess } from '../../http/access.js';
+import { requireSignedSession, type HttpAccess } from '../../http/access.js';
 import { okEnvelope } from '../../http/errors.js';
 import { forbidden, notReady, validationError } from '../../platform/errors.js';
 import { createChannelBindings } from './bindings.js';
@@ -78,8 +78,7 @@ export function createChannelsController(pool: Pool | null, access: HttpAccess) 
   const origin = process.env.APP_ORIGIN ?? 'http://localhost:3000';
 
   async function admitted(request: Request, write = false) {
-    const actor = await access.requireActor(request);
-    if (!actor.sessionId) throw forbidden('Signed session required');
+    const actor = requireSignedSession(await access.requireActor(request));
     if (write) {
       if (request.headers.get('origin') !== origin) throw forbidden('Origin mismatch');
       await access.csrf(request, actor);
