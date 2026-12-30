@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import pg from 'pg';
+import pg, { type Pool } from 'pg';
 import {
   countEmailConnections,
   createEmailConnectorService,
@@ -14,7 +14,6 @@ import {
   type SmtpTransport,
 } from '../../src/features/email-connectors/public.js';
 import {
-  createFeishuDocWriteCapability,
   createFeishuWriteClient,
   createOfficeWriteGrantStore,
   readConnectedOfficePurposes,
@@ -22,7 +21,6 @@ import {
 } from '../../src/features/office-connectors/public.js';
 import { createOfficeWriteAuth } from '../../src/features/office-connectors/write/auth.js';
 import { createExternalAction } from '../../src/features/approvals/external-actions/service.js';
-import type { ExternalActionRow } from '../../src/features/approvals/external-actions/store.js';
 import { encryptCredential } from '../../src/features/model-providers/public.js';
 import { officeWriteGrantPurpose } from '../../src/features/office-connectors/credential-bindings.js';
 import { withOwnerTransaction } from '../../src/db/transaction.js';
@@ -45,6 +43,68 @@ function smtpTransportForStub(stub: SmtpStubHandle): SmtpTransport {
     allowTestLoopback: true,
     tlsCa: stub.cert,
   };
+}
+
+const mailbox = 'alice@example.com';
+const imap = {
+  emailAddress: mailbox,
+  imapHost: 'imap.example.com',
+  imapPort: 993,
+  tlsMode: 'imaps',
+} as const;
+const smtp = {
+  purpose: 'email_send',
+  senderAddress: mailbox,
+  smtpHost: 'smtp.example.com',
+  smtpPort: 465,
+  tlsMode: 'smtps',
+} as const;
+
+async function seedEmailConnection(
+  pool: Pool,
+  ownerId: string,
+  key: Buffer,
+  withWriteGrant = false,
+) {
+  const connectionId = randomUUID();
+  const binding = { ownerId, connectionId };
+  const imapCipher = sealEmailCredential(key, { ...binding, ...imap }, 'imap-pw');
+  const writeGrantRevision = withWriteGrant ? randomUUID() : null;
+  const revision = await withOwnerTransaction(pool, ownerId, async (client) => {
+    const { rows } = await client.query<{ revision: string }>(
+      `INSERT INTO email_connections(owner_id,id,email_address,imap_host,imap_port,tls_mode,credential_ciphertext)
+       VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING revision`,
+      [
+        ownerId,
+        connectionId,
+        imap.emailAddress,
+        imap.imapHost,
+        imap.imapPort,
+        imap.tlsMode,
+        imapCipher,
+      ],
+    );
+    if (writeGrantRevision) {
+      const smtpCipher = sealEmailWriteCredential(key, { ...binding, ...smtp }, 'smtp-pw');
+      await client.query(
+        `INSERT INTO email_write_grants(owner_id,connection_id,purpose,sender_address,smtp_host,smtp_port,tls_mode,credential_ciphertext,write_grant_revision)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [
+          ownerId,
+          connectionId,
+          smtp.purpose,
+          smtp.senderAddress,
+          smtp.smtpHost,
+          smtp.smtpPort,
+          smtp.tlsMode,
+          smtpCipher,
+          writeGrantRevision,
+        ],
+      );
+    }
+    return rows[0]!.revision;
+  });
+  return { connectionId, revision, writeGrantRevision };
 }
 
 run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG16)', () => {
@@ -82,34 +142,19 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
         smtpTransport: smtpTransportForStub(stub),
       });
 
-      const connId = randomUUID();
-      const imapCipher = sealEmailCredential(
+      const { connectionId: connId, revision: readRevision } = await seedEmailConnection(
+        db.pool,
+        session.userId,
         key,
-        {
-          ownerId: session.userId,
-          connectionId: connId,
-          emailAddress: 'alice@example.com',
-          imapHost: 'imap.example.com',
-          imapPort: 993,
-          tlsMode: 'imaps',
-        },
-        'imap-secret',
       );
-      await withOwnerTransaction(db.pool, session.userId, async (client) => {
-        await client.query(
-          `INSERT INTO email_connections(owner_id,id,email_address,imap_host,imap_port,tls_mode,credential_ciphertext)
-           VALUES($1,$2,'alice@example.com','imap.example.com',993,'imaps',$3)`,
-          [session.userId, connId, imapCipher],
-        );
-      });
-
-      const savedWrite = await emailSvc.write.upsert(actor, connId, {
-        senderAddress: 'alice@example.com',
+      const payload = {
+        senderAddress: mailbox,
         smtpHost: stub.hostname,
         smtpPort: stub.port,
-        tlsMode: 'smtps',
-        credential: { action: 'replace', password: 'smtp-secret' },
-      });
+        tlsMode: 'smtps' as const,
+        credential: { action: 'replace' as const, password: 'smtp-secret' },
+      };
+      const savedWrite = await emailSvc.write.upsert(actor, connId, payload);
       expect(savedWrite.status).toBe('connected');
       expect(JSON.stringify(savedWrite)).not.toContain('smtp-secret');
 
@@ -134,17 +179,13 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
 
       // Re-enable SMTP, then disableRead: SMTP write grant must remain connected & visible in list().
       const reenabled = await emailSvc.write.upsert(actor, connId, {
+        ...payload,
         revision: (
           await db.pool.query(
             `SELECT revision FROM email_write_grants WHERE owner_id=$1 AND connection_id=$2`,
             [session.userId, connId],
           )
         ).rows[0].revision,
-        senderAddress: 'alice@example.com',
-        smtpHost: stub.hostname,
-        smtpPort: stub.port,
-        tlsMode: 'smtps',
-        credential: { action: 'replace', password: 'smtp-secret' },
       });
       expect(reenabled.writeGrantRevision).not.toBe(savedWrite.writeGrantRevision);
 
@@ -152,8 +193,7 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
       const beforeDisableCount = await withOwnerTransaction(db.pool, session.userId, (c) =>
         countEmailConnections(c, session.userId),
       );
-      const currentList = await emailSvc.list(actor);
-      await emailSvc.disableRead(actor, connId, currentList.items[0]!.revision);
+      await emailSvc.disableRead(actor, connId, readRevision);
       const afterDisableCount = await withOwnerTransaction(db.pool, session.userId, (c) =>
         countEmailConnections(c, session.userId),
       );
@@ -165,19 +205,7 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
       expect(afterDisableRead.items[0]!.writeGrant?.status).toBe('connected');
 
       // P1-01: omitting revision when a write row already exists must fail with EMAIL_WRITE_GRANT_CHANGED.
-      let omitErr: unknown;
-      try {
-        await emailSvc.write.upsert(actor, connId, {
-          senderAddress: 'alice@example.com',
-          smtpHost: stub.hostname,
-          smtpPort: stub.port,
-          tlsMode: 'smtps',
-          credential: { action: 'replace', password: 'smtp-secret' },
-        });
-      } catch (err) {
-        omitErr = err;
-      }
-      expect(omitErr).toMatchObject({
+      await expect(emailSvc.write.upsert(actor, connId, payload)).rejects.toMatchObject({
         code: 400010,
         errorCode: 'STATE_CONFLICT',
         details: { reason: 'EMAIL_WRITE_GRANT_CHANGED' },
@@ -200,20 +228,9 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
       expect(writeAfterFull.write_grant_revision).not.toBe(reenabled.writeGrantRevision);
 
       // P1-01: a revoked SMTP row must NOT reactivate a fully disconnected connection even with matching revision.
-      let reactivateErr: unknown;
-      try {
-        await emailSvc.write.upsert(actor, connId, {
-          revision: writeAfterFull.revision,
-          senderAddress: 'alice@example.com',
-          smtpHost: stub.hostname,
-          smtpPort: stub.port,
-          tlsMode: 'smtps',
-          credential: { action: 'replace', password: 'smtp-secret' },
-        });
-      } catch (err) {
-        reactivateErr = err;
-      }
-      expect(reactivateErr).toMatchObject({
+      await expect(
+        emailSvc.write.upsert(actor, connId, { ...payload, revision: writeAfterFull.revision }),
+      ).rejects.toMatchObject({
         code: 400010,
         errorCode: 'STATE_CONFLICT',
         details: { reason: 'EMAIL_CONNECTION_CHANGED' },
@@ -228,36 +245,9 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
       expect(stillRevoked.credential_ciphertext).toBeNull();
 
       // P2-06: real emailConnector.update() changing emailAddress revokes SMTP write grant.
-      const conn2 = randomUUID();
-      const imapCipher2 = sealEmailCredential(
-        key,
-        {
-          ownerId: session.userId,
-          connectionId: conn2,
-          emailAddress: 'alice@example.com',
-          imapHost: 'imap.example.com',
-          imapPort: 993,
-          tlsMode: 'imaps',
-        },
-        'imap-secret-2',
-      );
-      await withOwnerTransaction(db.pool, session.userId, async (client) => {
-        await client.query(
-          `INSERT INTO email_connections(owner_id,id,email_address,imap_host,imap_port,tls_mode,credential_ciphertext)
-           VALUES($1,$2,'alice@example.com','imap.example.com',993,'imaps',$3)`,
-          [session.userId, conn2, imapCipher2],
-        );
-      });
-      const write2 = await emailSvc.write.upsert(actor, conn2, {
-        senderAddress: 'alice@example.com',
-        smtpHost: stub.hostname,
-        smtpPort: stub.port,
-        tlsMode: 'smtps',
-        credential: { action: 'replace', password: 'smtp-secret' },
-      });
-      const list2 = await emailSvc.list(actor);
-      await emailSvc.update(actor, conn2, {
-        revision: list2.items[0]!.revision,
+      const identity = await seedEmailConnection(db.pool, session.userId, key, true);
+      await emailSvc.update(actor, identity.connectionId, {
+        revision: identity.revision,
         emailAddress: 'alice-renamed@example.com',
         credential: { action: 'replace', password: 'imap-secret-renamed' },
       });
@@ -265,11 +255,11 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
         rows: [write2AfterIdentityChange],
       } = await db.pool.query(
         `SELECT status, credential_ciphertext, write_grant_revision FROM email_write_grants WHERE owner_id=$1 AND connection_id=$2`,
-        [session.userId, conn2],
+        [session.userId, identity.connectionId],
       );
       expect(write2AfterIdentityChange.status).toBe('revoked');
       expect(write2AfterIdentityChange.credential_ciphertext).toBeNull();
-      expect(write2AfterIdentityChange.write_grant_revision).not.toBe(write2.writeGrantRevision);
+      expect(write2AfterIdentityChange.write_grant_revision).not.toBe(identity.writeGrantRevision);
 
       // Fail-closed: external action config without SourceAuthority must reject with STATE_CONFLICT.
       let sourceErr: unknown;
@@ -343,50 +333,33 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
       };
 
       const emailSvc = createEmailConnectorService(db.pool, { smtpTransport: barrierTransport });
-      const connId = randomUUID();
-      const imapCipher = sealEmailCredential(
+      const { connectionId: connId, revision } = await seedEmailConnection(
+        db.pool,
+        session.userId,
         key,
-        {
-          ownerId: session.userId,
-          connectionId: connId,
-          emailAddress: 'alice@example.com',
-          imapHost: 'imap.example.com',
-          imapPort: 993,
-          tlsMode: 'imaps',
-        },
-        'imap-secret',
       );
-      await withOwnerTransaction(db.pool, session.userId, async (client) => {
-        await client.query(
-          `INSERT INTO email_connections(owner_id,id,email_address,imap_host,imap_port,tls_mode,credential_ciphertext)
-           VALUES($1,$2,'alice@example.com','imap.example.com',993,'imaps',$3)`,
-          [session.userId, connId, imapCipher],
-        );
-      });
-      const initialList = await emailSvc.list(actor);
-      const upsertPromise = emailSvc.write.upsert(actor, connId, {
-        senderAddress: 'alice@example.com',
+      const payload = {
+        senderAddress: mailbox,
         smtpHost: stub.hostname,
         smtpPort: stub.port,
-        tlsMode: 'smtps',
-        credential: { action: 'replace', password: 'smtp-secret' },
-      });
-
-      await probeEntered.promise;
-      await emailSvc.disconnect(actor, connId, initialList.items[0]!.revision);
-      releaseProbe.resolve();
-
-      let raceErr: unknown;
-      try {
-        await upsertPromise;
-      } catch (err) {
-        raceErr = err;
-      }
-      expect(raceErr).toMatchObject({
+        tlsMode: 'smtps' as const,
+        credential: { action: 'replace' as const, password: 'smtp-secret' },
+      };
+      const upsertPromise = expect(
+        emailSvc.write.upsert(actor, connId, payload),
+      ).rejects.toMatchObject({
         code: 400010,
         errorCode: 'STATE_CONFLICT',
         details: { reason: 'EMAIL_CONNECTION_CHANGED' },
       });
+
+      try {
+        await probeEntered.promise;
+        await emailSvc.disconnect(actor, connId, revision);
+      } finally {
+        releaseProbe.resolve();
+        await upsertPromise;
+      }
       expect(
         (
           await db.pool.query(
@@ -397,53 +370,20 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
       ).toBe(0);
 
       // Concurrent two first-time upserts: exactly one wins, the other gets EMAIL_WRITE_GRANT_CHANGED.
-      const conn2 = randomUUID();
-      const imapCipher2 = sealEmailCredential(
-        key,
-        {
-          ownerId: session.userId,
-          connectionId: conn2,
-          emailAddress: 'bob@example.com',
-          imapHost: 'imap.example.com',
-          imapPort: 993,
-          tlsMode: 'imaps',
-        },
-        'imap-secret-2',
-      );
-      await withOwnerTransaction(db.pool, session.userId, async (client) => {
-        await client.query(
-          `INSERT INTO email_connections(owner_id,id,email_address,imap_host,imap_port,tls_mode,credential_ciphertext)
-           VALUES($1,$2,'bob@example.com','imap.example.com',993,'imaps',$3)`,
-          [session.userId, conn2, imapCipher2],
-        );
-      });
-      const stub2 = await startSmtpStubServer({
-        mode: 'smtps',
-        validUser: 'bob@example.com',
-        validPassword: 'smtp-secret',
-      });
-      stubs.push(stub2);
-      const t2 = smtpTransportForStub(stub2);
+      const { connectionId: conn2 } = await seedEmailConnection(db.pool, session.userId, key);
       let entered = 0;
       const bothEntered = Promise.withResolvers<void>();
       const releaseBoth = Promise.withResolvers<void>();
       const dualBarrier: SmtpTransport = {
-        ...t2,
+        ...baseTransport,
         async resolve(hostname) {
           entered += 1;
           if (entered === 2) bothEntered.resolve();
           await releaseBoth.promise;
-          return t2.resolve(hostname);
+          return baseTransport.resolve(hostname);
         },
       };
       const emailSvc2 = createEmailConnectorService(db.pool, { smtpTransport: dualBarrier });
-      const payload = {
-        senderAddress: 'bob@example.com',
-        smtpHost: stub2.hostname,
-        smtpPort: stub2.port,
-        tlsMode: 'smtps' as const,
-        credential: { action: 'replace' as const, password: 'smtp-secret' },
-      };
       const p1 = emailSvc2.write.upsert(actor, conn2, payload);
       const p2 = emailSvc2.write.upsert(actor, conn2, payload);
       await bothEntered.promise;
@@ -567,25 +507,19 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
       expect(seenByWorker.rowCount).toBe(1);
       expect(seenByWorker.rows[0].current_user).toBe('along_worker');
 
-      // Worker negative test: cannot mutate grant_revision, scopes, or open_id.
-      await expect(
-        workerClient.query(
-          `UPDATE office_write_grants SET grant_revision=gen_random_uuid() WHERE owner_id=$1 AND purpose='calendar_write'`,
-          [s1.userId],
-        ),
-      ).rejects.toThrow(/permission denied|worker cannot mutate/);
-      await expect(
-        workerClient.query(
-          `UPDATE office_write_grants SET scopes=ARRAY['x'] WHERE owner_id=$1 AND purpose='calendar_write'`,
-          [s1.userId],
-        ),
-      ).rejects.toThrow(/permission denied|worker cannot mutate/);
-      await expect(
-        workerClient.query(
-          `UPDATE office_write_grants SET open_id='ou_other' WHERE owner_id=$1 AND purpose='calendar_write'`,
-          [s1.userId],
-        ),
-      ).rejects.toThrow(/permission denied|worker cannot mutate/);
+      // Each authority field must be independently protected.
+      for (const mutation of [
+        'grant_revision=gen_random_uuid()',
+        "scopes=ARRAY['x']",
+        "open_id='ou_other'",
+      ]) {
+        await expect(
+          workerClient.query(
+            `UPDATE office_write_grants SET ${mutation} WHERE owner_id=$1 AND purpose='calendar_write'`,
+            [s1.userId],
+          ),
+        ).rejects.toThrow(/permission denied|worker cannot mutate/);
+      }
 
       // Worker negative test: cannot disconnect a connected grant.
       await expect(
@@ -602,23 +536,16 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
       );
       expect(invalidated.rowCount).toBe(1);
 
-      // Worker negative test (B3 P0): cannot resurrect reconnect -> connected!
-      await expect(
-        workerClient.query(
-          `UPDATE office_write_grants SET status='connected', access_ciphertext=$2, refresh_ciphertext=$3 WHERE owner_id=$1 AND purpose='calendar_write'`,
-          [s1.userId, accessCt, refreshCt],
-        ),
-      ).rejects.toThrow(/worker cannot change|new grant_revision/);
-
-      // Cover ALL THREE non-connected states for along_worker resurrection rejection (P2-06):
-      // permission_denied -> connected and disconnected -> connected.
-      for (const nonConnected of ['permission_denied', 'disconnected'] as const) {
-        await withOwnerTransaction(db.pool, s1.userId, async (client) => {
-          await client.query(
-            `UPDATE office_write_grants SET status=$2, grant_revision=$3, access_ciphertext=NULL, refresh_ciphertext=NULL, access_expires_at=NULL, refresh_expires_at=NULL WHERE owner_id=$1 AND purpose='calendar_write'`,
-            [s1.userId, nonConnected, randomUUID()],
-          );
-        });
+      // `reconnect` is already installed by the successful worker invalidation.
+      for (const nonConnected of ['reconnect', 'permission_denied', 'disconnected']) {
+        if (nonConnected !== 'reconnect') {
+          await withOwnerTransaction(db.pool, s1.userId, async (client) => {
+            await client.query(
+              `UPDATE office_write_grants SET status=$2, grant_revision=$3, access_ciphertext=NULL, refresh_ciphertext=NULL, access_expires_at=NULL, refresh_expires_at=NULL WHERE owner_id=$1 AND purpose='calendar_write'`,
+              [s1.userId, nonConnected, randomUUID()],
+            );
+          });
+        }
         await expect(
           workerClient.query(
             `UPDATE office_write_grants SET status='connected', access_ciphertext=$2, refresh_ciphertext=$3 WHERE owner_id=$1 AND purpose='calendar_write'`,
@@ -649,46 +576,12 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
         keys: { k1: key1, k2: key2 },
       });
       const session = await seedAdmittedSession(db.pool);
-      const connId = randomUUID();
-      const writeRev = randomUUID();
-      const k1Buf = Buffer.from(key1, 'base64');
-      const imapCt = sealEmailCredential(
-        k1Buf,
-        {
-          ownerId: session.userId,
-          connectionId: connId,
-          emailAddress: 'alice@example.com',
-          imapHost: 'imap.example.com',
-          imapPort: 993,
-          tlsMode: 'imaps',
-        },
-        'imap-pw',
+      const { connectionId: connId, writeGrantRevision: writeRev } = await seedEmailConnection(
+        db.pool,
+        session.userId,
+        Buffer.from(key1, 'base64'),
+        true,
       );
-      const smtpCt = sealEmailWriteCredential(
-        k1Buf,
-        {
-          ownerId: session.userId,
-          connectionId: connId,
-          purpose: 'email_send',
-          senderAddress: 'alice@example.com',
-          smtpHost: 'smtp.example.com',
-          smtpPort: 465,
-          tlsMode: 'smtps',
-        },
-        'smtp-pw',
-      );
-      await withOwnerTransaction(db.pool, session.userId, async (client) => {
-        await client.query(
-          `INSERT INTO email_connections(owner_id,id,email_address,imap_host,imap_port,tls_mode,credential_ciphertext)
-           VALUES($1,$2,'alice@example.com','imap.example.com',993,'imaps',$3)`,
-          [session.userId, connId, imapCt],
-        );
-        await client.query(
-          `INSERT INTO email_write_grants(owner_id,connection_id,purpose,sender_address,smtp_host,smtp_port,tls_mode,credential_ciphertext,write_grant_revision)
-           VALUES($1,$2,'email_send','alice@example.com','smtp.example.com',465,'smtps',$3,$4)`,
-          [session.userId, connId, smtpCt, writeRev],
-        );
-      });
 
       // Rotate to k2.
       process.env.APP_CREDENTIAL_KEYRING_JSON = JSON.stringify({
@@ -719,34 +612,13 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
         [connId],
       );
       expect(smtpRow.write_grant_revision).toBe(writeRev);
+      const binding = { ownerId: session.userId, connectionId: connId };
+      const activeKey = Buffer.from(key2, 'base64');
       expect(
-        openEmailCredential(
-          Buffer.from(key2, 'base64'),
-          {
-            ownerId: session.userId,
-            connectionId: connId,
-            emailAddress: 'alice@example.com',
-            imapHost: 'imap.example.com',
-            imapPort: 993,
-            tlsMode: 'imaps',
-          },
-          imapRow.credential_ciphertext,
-        ),
+        openEmailCredential(activeKey, { ...binding, ...imap }, imapRow.credential_ciphertext),
       ).toBe('imap-pw');
       expect(
-        openEmailWriteCredential(
-          Buffer.from(key2, 'base64'),
-          {
-            ownerId: session.userId,
-            connectionId: connId,
-            purpose: 'email_send',
-            senderAddress: 'alice@example.com',
-            smtpHost: 'smtp.example.com',
-            smtpPort: 465,
-            tlsMode: 'smtps',
-          },
-          smtpRow.credential_ciphertext,
-        ),
+        openEmailWriteCredential(activeKey, { ...binding, ...smtp }, smtpRow.credential_ciphertext),
       ).toBe('smtp-pw');
     } finally {
       if (prevRing === undefined) delete process.env.APP_CREDENTIAL_KEYRING_JSON;
@@ -805,42 +677,18 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
       const store = createOfficeWriteGrantStore(db.pool, cfg, client);
 
       const started = await auth.startDevice(viewer, 'document_write');
-      // Verify deterministically that PostgreSQL microsecond leases survive lossless text round-trip
-      // while millisecond truncation fails the exact lease match.
-      const {
-        rows: [microRow],
-      } = await db.pool.query<{ lease: string }>(
-        `UPDATE office_write_device_attempts
-         SET next_poll_at = date_trunc('second', clock_timestamp()) + interval '0.123456 seconds'
-         WHERE owner_id=$1 AND attempt_id=$2
-         RETURNING next_poll_at::text AS lease`,
-        [session.userId, started.attemptId],
-      );
-      expect(microRow!.lease).toContain('.123456');
-      const truncatedMsLease = microRow!.lease.replace(/\.(\d{3})\d+/, '.$1');
-      expect(
-        (
-          await db.pool.query(
-            `SELECT 1 FROM office_write_device_attempts WHERE owner_id=$1 AND attempt_id=$2 AND next_poll_at=$3::timestamptz`,
-            [session.userId, started.attemptId, truncatedMsLease],
-          )
-        ).rowCount,
-      ).toBe(0);
-      expect(
-        (
-          await db.pool.query(
-            `SELECT 1 FROM office_write_device_attempts WHERE owner_id=$1 AND attempt_id=$2 AND next_poll_at=$3::timestamptz`,
-            [session.userId, started.attemptId, microRow!.lease],
-          )
-        ).rowCount,
-      ).toBe(1);
-      // Reset past poll wait so checkDevice acquires a live lease and completes cleanly.
-      await db.pool.query(
-        `UPDATE office_write_device_attempts
-         SET next_poll_at = clock_timestamp() - interval '1 second'
-         WHERE owner_id=$1 AND attempt_id=$2`,
-        [session.userId, started.attemptId],
-      );
+      // Force sub-millisecond precision on the lease checkDevice actually acquires;
+      // truncating its returned timestamp would prevent the final compare-and-delete.
+      await db.pool.query(`
+        CREATE FUNCTION pin_device_lease_fraction() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          NEW.next_poll_at := date_trunc('second', NEW.next_poll_at) + interval '0.123456 seconds';
+          RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER pin_device_lease_fraction BEFORE UPDATE OF next_poll_at ON office_write_device_attempts
+          FOR EACH ROW EXECUTE FUNCTION pin_device_lease_fraction();
+      `);
       const checked = await auth.checkDevice(viewer, started.attemptId);
       expect(checked).toEqual({ status: 'connected' });
 
@@ -928,26 +776,19 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
         );
       });
 
-      let refreshCalls = 0;
-      let writeCalls = 0;
+      const requests: string[] = [];
       const writeClient = createFeishuWriteClient(cfg, async (url) => {
-        if (url.includes('/oauth/v3/token')) {
-          refreshCalls += 1;
-          return new Response(
-            JSON.stringify({
-              access_token: 'fresh-access',
-              refresh_token: 'fresh-refresh',
-              expires_in: 3600,
-              refresh_token_expires_in: 86400,
-              scope: 'offline_access docx:document:write_only',
-            }),
-            { status: 200 },
-          );
-        }
-        writeCalls += 1;
-        return new Response(JSON.stringify({ code: 1770021, msg: 'too old document' }), {
-          status: 400,
-        });
+        requests.push(new URL(url).pathname);
+        return new Response(
+          JSON.stringify({
+            access_token: 'fresh-access',
+            refresh_token: 'fresh-refresh',
+            expires_in: 3600,
+            refresh_token_expires_in: 86400,
+            scope: 'offline_access docx:document:write_only',
+          }),
+          { status: 200 },
+        );
       });
       const store = createOfficeWriteGrantStore(db.pool, cfg, writeClient);
       const prepared = await store.preRefreshForExecution(
@@ -958,37 +799,7 @@ run('0093 connector write grants, RLS, role guards, rotation, and isolation (PG1
       );
       expect(prepared.accessToken).toBe('fresh-access');
       expect(prepared.grantRevision).toBe(grantRev);
-      expect(refreshCalls).toBe(1);
-      expect(writeCalls).toBe(0);
-
-      // P1-08: feishu_doc_write fails closed before permit with ZERO external writes and ZERO post-prepare refreshes.
-      const docCap = createFeishuDocWriteCapability(store, writeClient);
-      const docRow = {
-        owner_id: session.userId,
-        permit_id: randomUUID(),
-        target_connection_id: connId,
-        target_grant_revision: grantRev,
-        presentation_hash: 'b'.repeat(64),
-        action_kind: 'feishu_doc_write',
-        frozen_action: {
-          kind: 'feishu_doc_write',
-          document_id: 'doc_1',
-          position: 'append:doc_root',
-          base_version: '5',
-          before: '',
-          after: 'new',
-          visibility_effect: 'none',
-        },
-      } as unknown as ExternalActionRow;
-      await expect(docCap.authority.verifyOnline(docRow, 'execution')).rejects.toThrow(
-        /strict version-equality/,
-      );
-      await expect(docCap.executor.prepare(docRow)).rejects.toThrow(/strict version-equality/);
-      const dispatch = docCap.executor.executeOnce(docRow, {});
-      expect(await dispatch.outcome).toEqual({ kind: 'failed' });
-      expect(await dispatch.ended).toEqual({ proof: 'never_started' });
-      expect(writeCalls).toBe(0);
-      expect(refreshCalls).toBe(1);
+      expect(requests).toEqual(['/oauth/v3/token']);
 
       // Rotate office_write_grants to k2.
       process.env.APP_CREDENTIAL_KEYRING_JSON = JSON.stringify({

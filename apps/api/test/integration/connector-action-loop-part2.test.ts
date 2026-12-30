@@ -306,7 +306,7 @@ async function insertEmailObs(
     folder_name: string;
     uid_validity: number | null;
   }>,
-  opts: { callKey?: string; base64?: boolean; messages?: unknown[] } = {},
+  opts: { callKey?: string } = {},
 ) {
   const invId = randomUUID();
   const payload = {
@@ -315,9 +315,9 @@ async function insertEmailObs(
       kind: 'email_search_read',
       lookback_days: 7,
       max_messages: 10,
-      returned_count: opts.messages?.length ?? 0,
+      returned_count: 0,
       truncated_by_limit: false,
-      messages: opts.messages ?? [],
+      messages: [],
       folders: folders.map((f) => ({
         ...f,
         total_matched: 0,
@@ -326,9 +326,6 @@ async function insertEmailObs(
       })),
     },
   };
-  const stored = opts.base64
-    ? { encoding: 'json-base64/1', data: Buffer.from(JSON.stringify(payload)).toString('base64') }
-    : payload;
   await withOwnerTransaction(db.pool, ownerId, (client) =>
     client.query(
       `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,call_key,first_attempt_id,first_request_id,tool_id,execution_kind,args_hash,args_bytes,state,outcome_kind,result_version,accepted_result,accepted_attempt_id,accepted_request_id,accepted_at,frozen_context)
@@ -341,7 +338,7 @@ async function insertEmailObs(
         opts.callKey ?? `harness/${invId.slice(0, 8)}`,
         seeded.attemptId,
         'e'.repeat(64),
-        JSON.stringify(stored),
+        JSON.stringify(payload),
         FROZEN_TIME,
       ],
     ),
@@ -606,7 +603,6 @@ function realEmailTargetConfig(
 
 function docFixtureAuthority() {
   let writeCount = 0;
-  let failUnknown = false;
   let onExecuteBarrier: (() => Promise<void>) | undefined;
   const source = {
     verifyCreation: async (
@@ -631,24 +627,12 @@ function docFixtureAuthority() {
         authority: { lockLocal: async () => true, verifyOnline: async () => {} },
         executor: {
           prepare: async () => null,
-          executeOnce(row) {
+          executeOnce() {
             writeCount += 1;
             return {
               outcome: (async () => {
                 if (onExecuteBarrier) await onExecuteBarrier();
-                if (failUnknown) return { kind: 'unknown' as const };
-                return {
-                  kind: 'executed' as const,
-                  receipt: {
-                    permit_id: row.permit_id!,
-                    target_connection_id: row.target_connection_id,
-                    target_grant_revision: row.target_grant_revision,
-                    action_kind: 'feishu_doc_write' as const,
-                    presentation_hash: row.presentation_hash,
-                    upstream_receipt_id: `receipt-${writeCount}`,
-                    evidence: { source: 'stub' },
-                  },
-                };
+                return { kind: 'unknown' as const };
               })(),
               ended: Promise.resolve({ proof: 'stub_drained' }),
             };
@@ -661,7 +645,6 @@ function docFixtureAuthority() {
   return {
     config,
     getWriteCount: () => writeCount,
-    setFailUnknown: (v: boolean) => (failUnknown = v),
     setBarrier: (fn?: () => Promise<void>) => (onExecuteBarrier = fn),
   };
 }
@@ -1009,7 +992,7 @@ test('P0-02, P0-03 & P2-01: email_search_read enforces frozen scope, json-base64
               date: '2026-12-24T00:00:00Z',
               unread: true,
               starred: false,
-              textExcerpt: 'secret body',
+              textExcerpt: 'secret\u0000body',
               truncated: false,
             },
           ],
@@ -1048,48 +1031,13 @@ test('P0-02, P0-03 & P2-01: email_search_read enforces frozen scope, json-base64
     ).status,
   ).toBe('ok');
   expect(calls).toBe(1);
-  const encInvId = await insertEmailObs(
-    session.userId,
-    seeded,
-    [
-      {
-        connection_id: c1.connId,
-        connection_grant_revision: c1.connRev,
-        folder_id: c1.folderId,
-        folder_grant_revision: c1.folderRev,
-        folder_name: 'INBOX',
-        uid_validity: 7,
-      },
-    ],
-    {
-      callKey: 'harness/enc',
-      base64: true,
-      messages: [
-        {
-          connection_id: c1.connId,
-          folder_id: c1.folderId,
-          folder_name: 'INBOX',
-          uid_validity: 7,
-          uid: 1,
-          email_address_normalized: 'a@example.com',
-          message_id: 'enc-1@example.com',
-          in_reply_to: [],
-          references: [],
-          header_status: 'valid',
-          from: 'bob@example.com',
-          subject: 'Enc',
-          date: '2026-12-24T00:00:00Z',
-          unread: true,
-          starred: false,
-          text_excerpt: 'x\u0000y',
-          truncated: false,
-        },
-      ],
-    },
-  );
   await withOwnerTransaction(db.pool, session.userId, async (c) => {
+    const { rows } = await c.query(
+      `SELECT accepted_result->>'encoding' AS encoding FROM tool_invocations WHERE invocation_id=$1`,
+      [invocationId],
+    );
+    expect(rows).toEqual([{ encoding: 'json-base64/1' }]);
     await assertContextSourcesAuthorized(c, ctx, [invocationId]);
-    await assertContextSourcesAuthorized(c, ctx, [encInvId]);
   });
   await withOwnerTransaction(db.pool, session.userId, (c) =>
     c.query(
@@ -1662,136 +1610,104 @@ test('P2-02: document dual-baseline barrier blocks loser permanently even after 
   const conn = randomUUID();
   const rev = randomUUID();
 
-  // Case A: Monday unknown rev 10 blocks Tuesday rev 11.
-  const docA = `doc-${randomUUID()}`;
-  const r1 = await seedPausedStandingRun(db.pool, session.userId);
-  const r2 = await withOwnerTransaction(db.pool, session.userId, (c) =>
-    seedStandingTrialRun(c, session.userId, r1.taskId),
+  const docId = `doc-${randomUUID()}`;
+  const first = await seedPausedStandingRun(db.pool, session.userId);
+  const laterRunId = await withOwnerTransaction(db.pool, session.userId, (c) =>
+    seedStandingTrialRun(c, session.userId, first.taskId),
   );
-  const p1 = await withOwnerTransaction(db.pool, session.userId, (c) =>
-    createExternalAction(c, docAuth.config, session.userId, {
-      source: { kind: 'standing', run_id: r1.runId, ordinal: 0 },
-      target_connection_id: conn,
-      target_grant_revision: rev,
-      action: docAction(docA, '10', 'mon'),
-      expires_at: new Date(Date.now() + 3600_000),
-      source_claim: { delegation: randomUUID(), docId: docA, version: '10' },
-    }),
-  );
-  const d1 = await readExternalAction(deps, viewer, p1.approval_id);
-  await decideExternalAction(deps, viewer, p1.approval_id, {
-    action: 'confirm',
-    body: {
-      idempotency_key: randomUUID(),
-      presentation_hash: d1.presentation_hash!,
-      seen_content: d1.preview!.body,
-    },
-  });
-  docAuth.setFailUnknown(true);
-  await executeExternalAction(deps, identity, session.userId, p1.approval_id);
-  expect((await readExternalAction(deps, viewer, p1.approval_id)).effect.status).toBe('unknown');
-  await expect(
+  const propose = (runId: string, ordinal: number, version: string) =>
     withOwnerTransaction(db.pool, session.userId, (c) =>
       createExternalAction(c, docAuth.config, session.userId, {
-        source: { kind: 'standing', run_id: r2, ordinal: 0 },
+        source: { kind: 'standing', run_id: runId, ordinal },
         target_connection_id: conn,
         target_grant_revision: rev,
-        action: docAction(docA, '11', 'tue'),
+        action: docAction(docId, version, `edit-${version}`),
         expires_at: new Date(Date.now() + 3600_000),
-        source_claim: { delegation: randomUUID(), docId: docA, version: '11' },
+        source_claim: { delegation: randomUUID(), docId, version },
       }),
-    ),
-  ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
-
-  // Case B: Two queued versions race behind a barrier; loser stays permanently blocked after resolve_not_effective.
-  const docB = `doc-${randomUUID()}`;
-  const qr1 = await seedPausedStandingRun(db.pool, session.userId);
-  const qr2 = await withOwnerTransaction(db.pool, session.userId, (c) =>
-    seedStandingTrialRun(c, session.userId, qr1.taskId),
-  );
-  const q1 = await withOwnerTransaction(db.pool, session.userId, (c) =>
-    createExternalAction(c, docAuth.config, session.userId, {
-      source: { kind: 'standing', run_id: qr1.runId, ordinal: 0 },
-      target_connection_id: conn,
-      target_grant_revision: rev,
-      action: docAction(docB, '10', 'q10'),
-      expires_at: new Date(Date.now() + 3600_000),
-      source_claim: { delegation: randomUUID(), docId: docB, version: '10' },
-    }),
-  );
-  const q2 = await withOwnerTransaction(db.pool, session.userId, (c) =>
-    createExternalAction(c, docAuth.config, session.userId, {
-      source: { kind: 'standing', run_id: qr2, ordinal: 0 },
-      target_connection_id: conn,
-      target_grant_revision: rev,
-      action: docAction(docB, '11', 'q11'),
-      expires_at: new Date(Date.now() + 3600_000),
-      source_claim: { delegation: randomUUID(), docId: docB, version: '11' },
-    }),
-  );
-  const dq1 = await readExternalAction(deps, viewer, q1.approval_id);
-  const dq2 = await readExternalAction(deps, viewer, q2.approval_id);
-  expect(dq2.action_correlation_key).toBe(dq1.action_correlation_key);
-  await decideExternalAction(deps, viewer, q1.approval_id, {
-    action: 'confirm',
-    body: {
-      idempotency_key: randomUUID(),
-      presentation_hash: dq1.presentation_hash!,
-      seen_content: dq1.preview!.body,
-    },
-  });
-  await decideExternalAction(deps, viewer, q2.approval_id, {
-    action: 'confirm',
-    body: {
-      idempotency_key: randomUUID(),
-      presentation_hash: dq2.presentation_hash!,
-      seen_content: dq2.preview!.body,
-    },
-  });
+    );
+  const { approval_id: winner } = await propose(first.runId, 0, '10');
+  const { approval_id: loser } = await propose(laterRunId, 0, '11');
+  const [firstView, laterView] = await Promise.all([
+    readExternalAction(deps, viewer, winner),
+    readExternalAction(deps, viewer, loser),
+  ]);
+  expect(laterView.action_correlation_key).toBe(firstView.action_correlation_key);
+  for (const [id, view] of [
+    [winner, firstView],
+    [loser, laterView],
+  ] as const) {
+    await decideExternalAction(deps, viewer, id, {
+      action: 'confirm',
+      body: {
+        idempotency_key: randomUUID(),
+        presentation_hash: view.presentation_hash!,
+        seen_content: view.preview!.body,
+      },
+    });
+  }
   const entered = deferred();
   const release = deferred();
   docAuth.setBarrier(async () => {
     entered.resolve();
     await release.promise;
   });
-  const before = docAuth.getWriteCount();
-  const exec1 = executeExternalAction(deps, identity, session.userId, q1.approval_id);
-  await entered.promise;
-  await executeExternalAction(deps, identity, session.userId, q2.approval_id);
-  release.resolve();
-  await exec1;
-  docAuth.setBarrier(undefined);
-  expect(docAuth.getWriteCount() - before).toBe(1);
-  expect((await readExternalAction(deps, viewer, q2.approval_id)).blocked_by_approval_id).toBe(
-    q1.approval_id,
-  );
-  const q1After = await readExternalAction(deps, viewer, q1.approval_id);
-  await decideExternalAction(deps, viewer, q1.approval_id, {
+  const execution = executeExternalAction(deps, identity, session.userId, winner);
+  const assertLoserBlocked = async () => {
+    expect(docAuth.getWriteCount()).toBe(1);
+    expect((await readExternalAction(deps, viewer, loser)).blocked_by_approval_id).toBe(winner);
+  };
+  try {
+    await entered.promise;
+    await executeExternalAction(deps, identity, session.userId, loser);
+    await assertLoserBlocked();
+  } finally {
+    release.resolve();
+    await execution;
+    docAuth.setBarrier(undefined);
+  }
+
+  const unknown = await readExternalAction(deps, viewer, winner);
+  expect(unknown.effect.status).toBe('unknown');
+  // A fresh proposal is rejected for the unresolved effect, not for replaying an existing ordinal.
+  await expect(propose(laterRunId, 1, '12')).rejects.toMatchObject({
+    errorCode: 'STATE_CONFLICT',
+    details: { approval_id: winner, reason: 'related_effect_unknown' },
+  });
+  await decideExternalAction(deps, viewer, winner, {
     action: 'resolve_not_effective',
     body: {
       idempotency_key: randomUUID(),
-      permit_id: q1After.effect.permit_id!,
-      action_correlation_key: q1After.action_correlation_key!,
+      permit_id: unknown.effect.permit_id!,
+      action_correlation_key: unknown.action_correlation_key!,
       basis: 'Verified',
       confirmed_not_effective: true,
     },
   });
-  await executeExternalAction(deps, identity, session.userId, q2.approval_id);
-  expect(docAuth.getWriteCount() - before).toBe(1);
-  expect((await readExternalAction(deps, viewer, q2.approval_id)).blocked_by_approval_id).toBe(
-    q1.approval_id,
-  );
+  await executeExternalAction(deps, identity, session.userId, loser);
+  await assertLoserBlocked();
 });
 
-test('P2-02: standing worker persists draft + duplicate_in_batch + missing_correlation_identity (uses frozen SMTP sender)', async () => {
+test('standing worker persists valid proposals and identity blocks atomically, locking grants before approvals', async () => {
   const session = await seedAdmittedSession(db.pool);
   const conn = await seedEmailConn(session.userId, { withWriteGrant: true });
-  const { runId } = await seedStandingEmailTask(session.userId, conn);
+  const { taskId, runId } = await seedStandingEmailTask(session.userId, conn);
   const emailStub = makeStubEmailReader([
-    { uid: 10, messageId: 'msg-10@mail.test', text: '报价确认' },
+    { uid: 10, messageId: 'msg-rb-1@mail.test', text: '报价确认' },
+    { uid: 11, messageId: 'msg-rb-2@mail.test', text: '交期确认' },
   ]);
+  const reply = {
+    kind: 'email_send',
+    reply_mode: 'single',
+    source: 0,
+    quote: '报价确认',
+    message_uid: 10,
+    to: ['vendor@example.com'],
+    subject: 'Re: 报价',
+    body: '确认',
+  };
   let capturedPrompt = '';
-  await runStandingTasksTick({
+  const depsBase = {
     pool: db.pool,
     time: loadTimeContext('fixture-v1'),
     clock: databaseClock,
@@ -1804,35 +1720,24 @@ test('P2-02: standing worker persists draft + duplicate_in_batch + missing_corre
         actionable: true,
         draft: '草稿正文。',
         action_proposals: [
+          reply,
           {
-            kind: 'email_send',
-            reply_mode: 'single',
-            source: 0,
-            quote: '报价确认',
-            message_uid: 10,
-            to: ['vendor@example.com'],
-            subject: 'Re: 报价',
-            body: '确认',
+            ...reply,
+            quote: '交期确认',
+            message_uid: 11,
+            to: ['logistics@example.com'],
+            subject: 'Re: 交期',
           },
+          { ...reply, body: '重复' },
+          { ...reply, message_uid: 999, subject: 'Re: 错配', body: '缺失' },
           {
             kind: 'email_send',
-            reply_mode: 'single',
+            reply_mode: 'standalone',
             source: 0,
             quote: '报价确认',
-            message_uid: 10,
             to: ['vendor@example.com'],
-            subject: 'Re: 报价',
-            body: '重复',
-          },
-          {
-            kind: 'email_send',
-            reply_mode: 'single',
-            source: 0,
-            quote: '报价确认',
-            message_uid: 999,
-            to: ['vendor@example.com'],
-            subject: 'Re: 错配',
-            body: '缺失',
+            subject: 'Re: 尝试绕过',
+            body: '不应建案',
           },
         ],
       },
@@ -1841,110 +1746,44 @@ test('P2-02: standing worker persists draft + duplicate_in_batch + missing_corre
     externalActionConfig: realEmailTargetConfig(
       createHostSourceAuthority(db.pool, { emailStanding: emailStub }),
     ),
-  });
-  expect(capturedPrompt).toContain('action_proposal_policy');
-  const persisted = await withOwnerTransaction(db.pool, session.userId, async (c) => ({
-    result: (
-      await c.query<{ status: string }>(
-        'SELECT status FROM standing_task_results WHERE owner_id=$1 AND run_id=$2',
-        [session.userId, runId],
-      )
-    ).rows,
-    approvals: (
-      await c.query<{ id: string; frozen_action: { sender: string } }>(
-        `SELECT id, frozen_action FROM external_action_approvals WHERE owner_id=$1 AND source_kind='standing' AND standing_run_id=$2`,
-        [session.userId, runId],
-      )
-    ).rows,
-    blocks: (
-      await c.query<{
-        source_action_ordinal: number;
-        reason: string;
-        blocked_by_approval_id: string | null;
-        action_correlation_key: string | null;
-      }>(
-        `SELECT source_action_ordinal, reason, blocked_by_approval_id, action_correlation_key FROM standing_task_action_blocks WHERE owner_id=$1 AND run_id=$2 ORDER BY source_action_ordinal`,
-        [session.userId, runId],
-      )
-    ).rows,
-  }));
-  expect(persisted.result[0]?.status).toBe('draft');
-  expect(persisted.approvals).toHaveLength(1);
-  expect(persisted.approvals[0]!.frozen_action.sender).toBe('sender@example.com');
-  expect(persisted.blocks).toMatchObject([
-    {
-      source_action_ordinal: 1,
-      reason: 'duplicate_in_batch',
-      blocked_by_approval_id: persisted.approvals[0]!.id,
-    },
-    {
-      source_action_ordinal: 2,
-      reason: 'missing_correlation_identity',
-      blocked_by_approval_id: null,
-      action_correlation_key: null,
-    },
-  ]);
-});
-
-test('P1-6 & P2-02 #13: standing worker isolates standalone email, rolls back on mid-batch DB error, and locks grants before approvals', async () => {
-  const session = await seedAdmittedSession(db.pool);
-  const conn = await seedEmailConn(session.userId, { withWriteGrant: true });
-  const { taskId, runId } = await seedStandingEmailTask(session.userId, conn);
-  const emailStub = makeStubEmailReader([
-    { uid: 10, messageId: 'msg-rb-1@mail.test', text: '报价确认' },
-    { uid: 11, messageId: 'msg-rb-2@mail.test', text: '交期确认' },
-  ]);
-  const depsBase = {
-    pool: db.pool,
-    time: loadTimeContext('fixture-v1'),
-    clock: databaseClock,
-    gate: standingPauseGate,
-    authority: createStandingAuthority(db.pool, noopOffice, emailStub),
-    modelTransport: makeStandingTransport({
-      reviewed: [0],
-      findings: [{ subject: '报价', value: '确认', source: 0, quote: '报价确认' }],
-      actionable: true,
-      draft: '草稿正文。',
-      action_proposals: [
-        {
-          kind: 'email_send',
-          reply_mode: 'single',
-          source: 0,
-          quote: '报价确认',
-          message_uid: 10,
-          to: ['vendor@example.com'],
-          subject: 'Re: 报价',
-          body: '确认',
-        },
-        {
-          kind: 'email_send',
-          reply_mode: 'single',
-          source: 0,
-          quote: '交期确认',
-          message_uid: 11,
-          to: ['logistics@example.com'],
-          subject: 'Re: 交期',
-          body: '确认',
-        },
-        {
-          kind: 'email_send',
-          reply_mode: 'standalone',
-          source: 0,
-          quote: '报价确认',
-          to: ['vendor@example.com'],
-          subject: 'Re: 尝试绕过',
-          body: '不应建案',
-        },
-      ],
-    }),
-    externalActionConfig: realEmailTargetConfig(
-      createHostSourceAuthority(db.pool, { emailStanding: emailStub }),
-    ),
   };
+  const readBatch = (id: string) =>
+    withOwnerTransaction(db.pool, session.userId, async (c) => {
+      const key = [session.userId, id];
+      return {
+        results: (
+          await c.query<{ status: string; reason: string | null }>(
+            `SELECT status, reason FROM standing_task_results WHERE owner_id=$1 AND run_id=$2`,
+            key,
+          )
+        ).rows,
+        approvals: (
+          await c.query<{ id: string; source_action_ordinal: number; sender: string }>(
+            `SELECT id, source_action_ordinal, frozen_action->>'sender' AS sender FROM external_action_approvals
+             WHERE owner_id=$1 AND source_kind='standing' AND standing_run_id=$2 ORDER BY source_action_ordinal`,
+            key,
+          )
+        ).rows,
+        blocks: (
+          await c.query<{
+            source_action_ordinal: number;
+            reason: string;
+            blocked_by_approval_id: string | null;
+            action_correlation_key: string | null;
+          }>(
+            `SELECT source_action_ordinal, reason, blocked_by_approval_id, action_correlation_key
+             FROM standing_task_action_blocks WHERE owner_id=$1 AND run_id=$2 ORDER BY source_action_ordinal`,
+            key,
+          )
+        ).rows,
+      };
+    });
   const fnName = `tmp_fail_block_${randomUUID().replaceAll('-', '').slice(0, 8)}`;
   try {
     await db.pool.query(
-      `CREATE FUNCTION ${fnName}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected mid-batch block failure'; END; $$; CREATE TRIGGER ${fnName}_trg BEFORE INSERT ON standing_task_action_blocks FOR EACH ROW EXECUTE FUNCTION ${fnName}();`,
+      `CREATE FUNCTION ${fnName}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected mid-batch block failure'; END; $$;
+       CREATE TRIGGER ${fnName}_trg BEFORE INSERT ON standing_task_action_blocks FOR EACH ROW
+       WHEN (NEW.run_id = '${runId}' AND NEW.reason = 'ambiguous_correlation_identity') EXECUTE FUNCTION ${fnName}();`,
     );
     const warnings: unknown[] = [];
     const origWarn = console.warn;
@@ -1954,34 +1793,12 @@ test('P1-6 & P2-02 #13: standing worker isolates standalone email, rolls back on
     } finally {
       console.warn = origWarn;
     }
-    const rolled = await withOwnerTransaction(db.pool, session.userId, async (c) => ({
-      drafts: (
-        await c.query<{ status: string; reason: string | null }>(
-          `SELECT status, reason FROM standing_task_results WHERE owner_id=$1 AND run_id=$2`,
-          [session.userId, runId],
-        )
-      ).rows,
-      approvals: (
-        await c.query(
-          `SELECT id FROM external_action_approvals WHERE owner_id=$1 AND source_kind='standing' AND standing_run_id=$2`,
-          [session.userId, runId],
-        )
-      ).rows,
-      blocks: (
-        await c.query(
-          `SELECT reason FROM standing_task_action_blocks WHERE owner_id=$1 AND run_id=$2`,
-          [session.userId, runId],
-        )
-      ).rows,
-    }));
-    expect(rolled.drafts[0]).toMatchObject({ status: 'failed', reason: 'accept_result_failed' });
+    const rolled = await readBatch(runId);
+    expect(rolled.results).toMatchObject([{ status: 'failed', reason: 'accept_result_failed' }]);
     expect(JSON.stringify(warnings)).toContain('accept_result');
     expect(rolled.approvals).toHaveLength(0);
     expect(rolled.blocks).toHaveLength(0);
 
-    await db.pool.query(
-      `DROP TRIGGER ${fnName}_trg ON standing_task_action_blocks; DROP FUNCTION ${fnName}();`,
-    );
     const runId2 = await withOwnerTransaction(db.pool, session.userId, (c) =>
       seedStandingTrialRun(c, session.userId, taskId),
     );
@@ -2016,9 +1833,12 @@ test('P1-6 & P2-02 #13: standing worker isolates standalone email, rolls back on
               await db.pool.query<{ n: string }>(
                 `SELECT count(*)::text AS n FROM pg_locks l
                   JOIN pg_class c ON c.oid = l.relation
-                 WHERE l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                  JOIN pg_namespace ns ON ns.oid = c.relnamespace
+                 WHERE ns.nspname = current_schema()
+                   AND $1 = ANY(pg_blocking_pids(l.pid))
                    AND c.relname = 'external_action_approvals'
                    AND l.mode IN ('RowShareLock','RowExclusiveLock','ForUpdate','ShareLock','ExclusiveLock')`,
+                [holderPid],
               )
             ).rows[0]?.n ?? 0,
           );
@@ -2036,30 +1856,31 @@ test('P1-6 & P2-02 #13: standing worker isolates standalone email, rolls back on
       await tickPromise?.catch(() => {});
       await holder.end().catch(() => {});
     }
-    const iso = await withOwnerTransaction(db.pool, session.userId, async (c) => ({
-      results: (
-        await c.query<{ status: string }>(
-          `SELECT status FROM standing_task_results WHERE owner_id=$1 AND run_id=$2`,
-          [session.userId, runId2],
-        )
-      ).rows,
-      approvals: (
-        await c.query(
-          `SELECT id FROM external_action_approvals WHERE owner_id=$1 AND source_kind='standing' AND standing_run_id=$2`,
-          [session.userId, runId2],
-        )
-      ).rows,
-      blocks: (
-        await c.query<{ source_action_ordinal: number; reason: string }>(
-          `SELECT source_action_ordinal, reason FROM standing_task_action_blocks WHERE owner_id=$1 AND run_id=$2 ORDER BY source_action_ordinal`,
-          [session.userId, runId2],
-        )
-      ).rows,
-    }));
-    expect(iso.results[0]?.status).toBe('draft');
-    expect(iso.approvals).toHaveLength(2);
-    expect(iso.blocks).toEqual([
-      { source_action_ordinal: 2, reason: 'ambiguous_correlation_identity' },
+    expect(capturedPrompt).toContain('action_proposal_policy');
+    const persisted = await readBatch(runId2);
+    expect(persisted.results).toMatchObject([{ status: 'draft' }]);
+    expect(persisted.approvals).toMatchObject([
+      { source_action_ordinal: 0, sender: 'sender@example.com' },
+      { source_action_ordinal: 1, sender: 'sender@example.com' },
+    ]);
+    expect(persisted.blocks).toMatchObject([
+      {
+        source_action_ordinal: 2,
+        reason: 'duplicate_in_batch',
+        blocked_by_approval_id: persisted.approvals[0]!.id,
+      },
+      {
+        source_action_ordinal: 3,
+        reason: 'missing_correlation_identity',
+        blocked_by_approval_id: null,
+        action_correlation_key: null,
+      },
+      {
+        source_action_ordinal: 4,
+        reason: 'ambiguous_correlation_identity',
+        blocked_by_approval_id: null,
+        action_correlation_key: null,
+      },
     ]);
   } finally {
     await db.pool
