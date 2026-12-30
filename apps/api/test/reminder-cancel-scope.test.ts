@@ -16,9 +16,10 @@ describe('independent cancellation scope', () => {
     ['取消“同名提醒”11月5日那条', null, 'first', false],
     ['取消“同名提醒”11月5日上午9点20分那条', null, 'second', true],
     ['取消“同名提醒”11月5日下午9点20分那条', null, 'second', false],
-    ['取消“同名提醒”的全部提醒', null, 'first', true],
+    ['取消“同名提醒”的全部提醒。', null, 'first', true],
+    ['取消“同名提醒”的全部提醒。', null, 'second', true],
     ['取消所有名叫“同名提醒”的提醒', null, 'second', true],
-    ['不要取消“同名提醒”11月5日那条', null, 'second', false],
+    ['不要取消“同名提醒”11月5日那条。', null, 'second', false],
     ['取消“同名提醒”的全部提醒？', null, 'second', false],
     ['取消“同名提醒”，除了11月5日的其他全部取消', null, 'second', false],
     ['11月5日那条', '帮我取消“同名提醒”这条提醒', 'second', true],
@@ -27,25 +28,24 @@ describe('independent cancellation scope', () => {
     ['11月5日那条', '不要取消“同名提醒”', 'second', false],
     ['第二条', '帮我取消“同名提醒”这条提醒', 'second', false],
     ['取消“其他提醒”11月5日那条', null, 'second', false],
-  ])('%s', (input, original, target, expected) => {
+  ])('%s / original=%s / target=%s', (input, original, target, expected) => {
     expect(cancellationScopeIncludes(input, original, '同名提醒', candidates, target)).toBe(
       expected,
     );
   });
 
-  test('a named reminder before the title is unique only with one live candidate', () => {
-    expect(
-      cancellationScopeIncludes(
-        '请取消提醒“同名提醒”。',
-        null,
-        '同名提醒',
-        [candidates[0]!],
-        'first',
-      ),
-    ).toBe(true);
-    expect(
-      cancellationScopeIncludes('请取消提醒“同名提醒”。', null, '同名提醒', candidates, 'first'),
-    ).toBe(false);
+  test.each([
+    ['请取消提醒“同名提醒”。', [candidates[0]!], true],
+    ['请取消提醒“同名提醒”。', candidates, false],
+    ['帮我取消“同名提醒”这条提醒。', [candidates[0]!], true],
+    ['帮我取消“同名提醒”这条提醒。', candidates, false],
+    ['不要取消“同名提醒”提醒。', [candidates[0]!], false],
+    ['请只取消“同名提醒”这条2027年11月4日09:20上海时间的提醒。', candidates, true],
+    ['请只取消“同名提醒”这条2028年11月4日09:20上海时间的提醒。', candidates, false],
+  ] as const)('%s / candidates=%j', (request, matches, expected) => {
+    expect(cancellationScopeIncludes(request, null, '同名提醒', [...matches], 'first')).toBe(
+      expected,
+    );
   });
 
   test('an explicit cancellation can resolve the single candidate shown in a clarification', () => {
@@ -84,27 +84,19 @@ describe('independent cancellation scope', () => {
     ).toBe(false);
   });
 
-  test('a shown ordinal must remain inside the original dated target scope', () => {
+  test.each([
+    ['第二条', '取消“喝水”11月5日那条', '喝水', 'second', true],
+    ['取消第2条提醒', '取消“喝水”11月5日那条', '喝水', 'second', true],
+    ['第二条', '取消“喝水”11月5日那条', '喝水', 'first', false],
+    ['取消第二条', '取消“喝水”11月5日那条', '吃药', 'second', false],
+    ['第二条', '取消“喝水”11月4日那条', '喝水', 'second', false],
+    ['第三条', '取消“喝水”11月5日那条', '喝水', 'second', false],
+  ])('%s stays within %s / live note=%s / target=%s', (input, original, note, target, expected) => {
     const shown = [
       { id: 'first', wall_time: '2027-11-05 09:00', timezone_id: 'Asia/Shanghai' },
       { id: 'second', wall_time: '2027-11-05 10:00', timezone_id: 'Asia/Shanghai' },
     ];
-    expect(
-      cancellationScopeIncludes('第二条', '取消“喝水”11月5日那条', '喝水', shown, 'second', shown),
-    ).toBe(true);
-    expect(
-      cancellationScopeIncludes(
-        '取消第二条',
-        '取消“喝水”11月5日那条',
-        '吃药',
-        shown,
-        'second',
-        shown,
-      ),
-    ).toBe(false);
-    expect(
-      cancellationScopeIncludes('第二条', '取消“喝水”11月4日那条', '喝水', shown, 'second', shown),
-    ).toBe(false);
+    expect(cancellationScopeIncludes(input, original, note, shown, target, shown)).toBe(expected);
   });
 
   test('a date alone cannot choose between two reminders on that date', () => {

@@ -185,241 +185,229 @@ describe('direct reminder accepted facts', () => {
       expected_timezone_id: task.timezone_id,
     };
   }
-  for (const scenario of [
-    {
-      name: 'wrong ID with requested metadata',
-      sameNote: false,
-      wrongMetadata: true,
-      allowed: false,
-    },
-    {
-      name: 'self-consistent unrelated target',
-      sameNote: false,
-      wrongMetadata: false,
-      allowed: false,
-    },
-    {
-      name: 'self-consistent ambiguous target',
-      sameNote: true,
-      wrongMetadata: false,
-      allowed: false,
-    },
-    { name: 'explicit unique target', sameNote: false, wrongMetadata: false, allowed: true },
-    { name: 'explicit dated target', sameNote: true, wrongMetadata: false, allowed: true },
-  ]) {
-    it(`checks actual cancellation receipts for ${scenario.name}`, async () => {
-      const targetYear = new Date().getUTCFullYear() + 1;
-      const request = scenario.allowed
-        ? scenario.sameNote
-          ? `取消“核对报告”${targetYear}年11月5日那条。`
-          : '取消“另一条”这条提醒。'
-        : '取消“核对报告”这条提醒。';
-      const ctx = await fresh(['cancel_reminder'], request);
-      const ids: string[] = [];
-      const client = await db.pool.connect();
-      try {
-        await client.query('BEGIN');
-        for (const [index, note] of [
-          '核对报告',
-          scenario.sameNote ? '核对报告' : '另一条',
-        ].entries()) {
-          const source = await seedApproval(db.pool, { ownerId: ctx.ownerId, state: 'consumed' });
-          const task = await createTaskWithinTransaction(client, {
-            ownerId: ctx.ownerId,
-            source: { approvalId: source.id },
-            fireAtUtc: `${targetYear}-11-0${index + 4}T01:20:00Z`,
-            wallTime: `${targetYear}-11-0${index + 4} 09:20`,
-            timezoneId: 'Asia/Shanghai',
-            fold: 0,
-            resolvedUtcOffsetSeconds: 28800,
-            tzdbVersion: 'fixture-v1',
-            originalNote: note,
-            idempotencyKey: randomUUID(),
-          });
-          ids.push(task.task_id);
-        }
-        await client.query('COMMIT');
-      } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
-      } finally {
-        client.release();
+  it.each([
+    ['wrong ID with requested metadata', 'TARGET_IDENTITY_REQUIRED'],
+    ['self-consistent unrelated target', 'TARGET_SCOPE_UNCLEAR'],
+    ['explicit dated target among same-name reminders', null],
+  ] as const)('checks actual cancellation receipts for %s', async (_scenario, rejection) => {
+    const targetYear = new Date().getUTCFullYear() + 1;
+    const request = rejection
+      ? '取消“核对报告”这条提醒。'
+      : `取消“核对报告”${targetYear}年11月5日那条。`;
+    const ctx = await fresh(['cancel_reminder'], request);
+    const ids: string[] = [];
+    const client = await db.pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const [index, note] of ['核对报告', rejection ? '另一条' : '核对报告'].entries()) {
+        const source = await seedApproval(db.pool, { ownerId: ctx.ownerId, state: 'consumed' });
+        const task = await createTaskWithinTransaction(client, {
+          ownerId: ctx.ownerId,
+          source: { approvalId: source.id },
+          fireAtUtc: `${targetYear}-11-0${index + 4}T01:20:00Z`,
+          wallTime: `${targetYear}-11-0${index + 4} 09:20`,
+          timezoneId: 'Asia/Shanghai',
+          fold: 0,
+          resolvedUtcOffsetSeconds: 28800,
+          tzdbVersion: 'fixture-v1',
+          originalNote: note,
+          idempotencyKey: randomUUID(),
+        });
+        ids.push(task.task_id);
       }
-      await runSchedulePhase(db.pool);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+    await runSchedulePhase(db.pool);
+    expect(
+      (await db.pool.query('SELECT state FROM tasks WHERE id=ANY($1::uuid[])', [ids])).rows,
+    ).toEqual([{ state: 'scheduled' }, { state: 'scheduled' }]);
+    if (!rejection) {
+      const before = await counts(ctx);
       expect(
-        (await db.pool.query('SELECT state FROM tasks WHERE id=ANY($1::uuid[])', [ids])).rows,
-      ).toEqual([{ state: 'scheduled' }, { state: 'scheduled' }]);
-      const input = await cancelInput(ids[scenario.wrongMetadata ? 0 : 1]!);
-      input.task_id = ids[1]!;
-      const { outcome } = await call(ctx, 'receipt/scope', input, 'cancel_reminder');
-      expect(outcome).toMatchObject({
+        (await call(ctx, 'receipt/wrong-date', await cancelInput(ids[0]!), 'cancel_reminder'))
+          .outcome,
+      ).toMatchObject({
         status: 'ok',
-        result: { kind: scenario.allowed ? 'reminder_cancelled' : 'clarify' },
+        result: { kind: 'clarify', reason: 'TARGET_SCOPE_UNCLEAR' },
       });
-      expect((await db.pool.query('SELECT state FROM tasks WHERE id=$1', [ids[1]])).rows).toEqual([
-        { state: scenario.allowed ? 'cancel_pending' : 'scheduled' },
-      ]);
-      await runCancelPhase(db.pool);
-      const tasks = await db.pool.query('SELECT id,state FROM tasks WHERE id=ANY($1::uuid[])', [
-        ids,
-      ]);
-      const states = new Map(tasks.rows.map((task) => [task.id, task.state]));
-      expect(states.get(ids[0])).toBe('scheduled');
-      expect(states.get(ids[1])).toBe(scenario.allowed ? 'cancelled' : 'scheduled');
-      const receipts = await db.pool.query(
-        `SELECT o.task_id, o.provider_receipt_id, e.evidence_ref FROM outbox o
+      expect(await counts(ctx)).toEqual(before);
+    }
+    const input = await cancelInput(ids[rejection === 'TARGET_IDENTITY_REQUIRED' ? 0 : 1]!);
+    input.task_id = ids[1]!;
+    const { outcome } = await call(ctx, 'receipt/scope', input, 'cancel_reminder');
+    expect(outcome).toMatchObject({
+      status: 'ok',
+      result: rejection
+        ? { kind: 'clarify', reason: rejection }
+        : { kind: 'reminder_cancelled', task_id: ids[1], state: 'cancel_pending' },
+    });
+    expect((await db.pool.query('SELECT state FROM tasks WHERE id=$1', [ids[1]])).rows).toEqual([
+      { state: rejection ? 'scheduled' : 'cancel_pending' },
+    ]);
+    await runCancelPhase(db.pool);
+    const tasks = await db.pool.query('SELECT id,state FROM tasks WHERE id=ANY($1::uuid[])', [ids]);
+    const states = new Map(tasks.rows.map((task) => [task.id, task.state]));
+    expect(states.get(ids[0])).toBe('scheduled');
+    expect(states.get(ids[1])).toBe(rejection ? 'scheduled' : 'cancelled');
+    const receipts = await db.pool.query(
+      `SELECT o.task_id, o.provider_receipt_id, e.evidence_ref FROM outbox o
          JOIN task_events e ON e.task_id=o.task_id AND e.type='cancelled'
          WHERE o.task_id=ANY($1::uuid[]) AND o.command->>'kind'='cancel'
            AND o.status='dispatched'`,
-        [ids],
-      );
-      if (scenario.allowed) {
-        expect(receipts.rows).toEqual([
-          {
-            task_id: ids[1],
-            provider_receipt_id: expect.stringMatching(/^pg-cancel:/u),
-            evidence_ref: expect.stringMatching(/^pg-cancel:/u),
-          },
-        ]);
-        expect(receipts.rows[0].evidence_ref).toBe(receipts.rows[0].provider_receipt_id);
-      } else {
-        expect(receipts.rows).toEqual([]);
-        expect(
-          (
-            await db.pool.query(
-              "SELECT 1 FROM task_events WHERE task_id=ANY($1::uuid[]) AND type='cancel_requested'",
-              [ids],
-            )
-          ).rows,
-        ).toEqual([]);
-      }
-    });
-  }
-  for (const [request, allowed] of [
-    ['帮我取消“同名提醒”这条提醒。', false],
-    ['取消“同名提醒”11月5日那条。', true],
-    ['取消“同名提醒”的全部提醒。', true],
-    ['不要取消“同名提醒”11月5日那条。', false],
-  ] as const) {
-    it(`checks the user's actual same-name scope: ${request}`, async () => {
-      const ctx = await fresh(['cancel_reminder'], request);
-      const ids = [randomUUID(), randomUUID()];
-      for (const [index, id] of ids.entries()) {
-        const source = await seedApproval(db.pool, { ownerId: ctx.ownerId, state: 'consumed' });
-        const day = index === 0 ? '04' : '05';
-        await db.pool.query(
-          `INSERT INTO tasks(id,owner_id,original_note,fire_at_utc,wall_time,timezone_id,fold,
-            resolved_utc_offset_seconds,tzdb_version,occurrence,state,state_version,source_approval_id)
-           VALUES($1,$2,'同名提醒',$3,$4,'Asia/Shanghai',0,28800,'fixture-v1','once','scheduled',1,$5)`,
-          [id, ctx.ownerId, `2027-11-${day}T01:20:00Z`, `2027-11-${day} 09:20`, source.id],
-        );
-      }
-      const before = await counts(ctx);
-      const result = await call(ctx, 'cancel/scope', await cancelInput(ids[1]!), 'cancel_reminder');
-      expect(result.outcome).toMatchObject({
-        status: 'ok',
-        result: { kind: allowed ? 'reminder_cancelled' : 'clarify' },
-      });
-      const states = await db.pool.query('SELECT id,state FROM tasks WHERE id=ANY($1::uuid[])', [
-        ids,
+      [ids],
+    );
+    if (!rejection) {
+      expect(receipts.rows).toEqual([
+        {
+          task_id: ids[1],
+          provider_receipt_id: expect.stringMatching(/^pg-cancel:/u),
+          evidence_ref: expect.stringMatching(/^pg-cancel:/u),
+        },
       ]);
-      const byId = new Map(states.rows.map((row) => [row.id, row.state]));
-      expect(byId.get(ids[0])).toBe('scheduled');
-      expect(byId.get(ids[1])).toBe(allowed ? 'cancel_pending' : 'scheduled');
-      if (!allowed) expect(await counts(ctx)).toEqual(before);
-      if (request === '取消“同名提醒”的全部提醒。') {
-        const other = await call(
-          ctx,
-          'cancel/all-other',
-          await cancelInput(ids[0]!),
-          'cancel_reminder',
-        );
-        expect(other.outcome).toMatchObject({
-          status: 'ok',
-          result: { kind: 'reminder_cancelled', task_id: ids[0], state: 'cancel_pending' },
-        });
-        const completed = await db.pool.query(
-          "SELECT count(*)::int n FROM tasks WHERE id=ANY($1::uuid[]) AND state='cancel_pending'",
-          [ids],
-        );
-        expect(completed.rows[0].n).toBe(2);
-      }
-    });
-  }
-  for (const [request, note, allowed] of [
-    ['不要取消“另一条”提醒。', '另一条', false],
-    ['帮我取消“同名提醒”这条提醒。', '另一条', false],
-    ['帮我取消“另一条”这条提醒。', '另一条', true],
-    ['请只取消“另一条”这条2027年11月4日09:20上海时间的提醒。', '另一条', true],
-    ['请取消名称以“批量”开头的全部未来提醒，别的提醒不要取消。', '批量甲', true],
-    ['请取消名称以“批量”开头的全部未来提醒，别的提醒不要取消。', '其他', false],
-    ['请取消名称以“批量”开头的全部未来提醒，别的提醒不要取消。', '批量过期', false],
-    ['请取消全部未来提醒。', '另一条', true],
-    ['请取消全部未来提醒。', '批量过期', false],
-    ['请取消全部未来提醒。', '全部未来提醒', false],
-    [
-      '请取消名称以“批量”开头的全部未来提醒，别的提醒不要取消。',
-      '名称以“批量”开头的全部未来提醒，别的提醒不要取消',
-      false,
-    ],
-  ] as const) {
-    it(`verifies unique and batch cancellation scope: ${request} / ${note}`, async () => {
-      const ctx = await fresh(['cancel_reminder'], request, {
-        ...(['批量过期', '全部未来提醒'].includes(note) ? { anchor: '2027-11-05T00:00:00Z' } : {}),
-      });
-      const id = randomUUID();
-      const source = await seedApproval(db.pool, { ownerId: ctx.ownerId, state: 'consumed' });
-      await db.pool.query(
-        `INSERT INTO tasks(id,owner_id,original_note,fire_at_utc,wall_time,timezone_id,fold,
-          resolved_utc_offset_seconds,tzdb_version,occurrence,state,state_version,source_approval_id)
-         VALUES($1,$2,$3,'2027-11-04T01:20:00Z','2027-11-04 09:20','Asia/Shanghai',0,28800,'fixture-v1','once','scheduled',1,$4)`,
-        [id, ctx.ownerId, note, source.id],
-      );
-      const before = await counts(ctx);
-      const result = await call(ctx, 'cancel/single', await cancelInput(id), 'cancel_reminder');
-      expect(result.outcome).toMatchObject({
-        status: 'ok',
-        result: { kind: allowed ? 'reminder_cancelled' : 'clarify' },
-      });
-      if (!allowed) expect(await counts(ctx)).toEqual(before);
-    });
-  }
-  for (const [request, note, anchor] of [
-    ['取消全部未来提醒。', '全部未来提醒', '2027-11-05T00:00:00Z'],
-    [
-      '取消名称以“批量”开头的全部未来提醒，别的提醒不要取消。',
-      '名称以“批量”开头的全部未来提醒，别的提醒不要取消',
-      '2027-11-03T00:00:00Z',
-    ],
-  ] as const) {
-    it(`keeps batch scope exclusive in a continuation: ${request}`, async () => {
-      const ctx = await fresh(['cancel_reminder'], request, { anchor, original: request });
-      const id = randomUUID();
-      const source = await seedApproval(db.pool, { ownerId: ctx.ownerId, state: 'consumed' });
-      await db.pool.query(
-        `INSERT INTO tasks(id,owner_id,original_note,fire_at_utc,wall_time,timezone_id,fold,
-          resolved_utc_offset_seconds,tzdb_version,occurrence,state,state_version,source_approval_id)
-         VALUES($1,$2,$3,'2027-11-04T01:20:00Z','2027-11-04 09:20','Asia/Shanghai',0,28800,'fixture-v1','once','scheduled',1,$4)`,
-        [id, ctx.ownerId, note, source.id],
-      );
-      const before = await counts(ctx);
+      expect(receipts.rows[0].evidence_ref).toBe(receipts.rows[0].provider_receipt_id);
+    } else {
+      expect(receipts.rows).toEqual([]);
       expect(
-        (await call(ctx, 'cancel/continuation-batch', await cancelInput(id), 'cancel_reminder'))
-          .outcome,
-      ).toMatchObject({ status: 'ok', result: { kind: 'clarify' } });
-      expect(await counts(ctx)).toEqual(before);
-    });
-  }
-  it('waits for a concurrent same-name creation before checking ambiguity', async () => {
-    const ctx = await fresh(['cancel_reminder'], '帮我取消“同名提醒”这条提醒。');
-    const oldId = randomUUID();
-    const oldSource = await seedApproval(db.pool, { ownerId: ctx.ownerId, state: 'consumed' });
+        (
+          await db.pool.query(
+            "SELECT 1 FROM task_events WHERE task_id=ANY($1::uuid[]) AND type='cancel_requested'",
+            [ids],
+          )
+        ).rows,
+      ).toEqual([]);
+    }
+  });
+
+  async function seedStandalone(
+    ctx: ToolContext,
+    note: string,
+    day: '03' | '04' | '05',
+    state: 'scheduled' | 'cancel_pending' | 'cancelled' = 'scheduled',
+  ) {
+    const id = randomUUID();
+    const source = await seedApproval(db.pool, { ownerId: ctx.ownerId, state: 'consumed' });
     await db.pool.query(
       `INSERT INTO tasks(id,owner_id,original_note,fire_at_utc,wall_time,timezone_id,fold,
-        resolved_utc_offset_seconds,tzdb_version,occurrence,state,state_version,source_approval_id)
-       VALUES($1,$2,'同名提醒','2027-11-04T01:20:00Z','2027-11-04 09:20','Asia/Shanghai',0,28800,'fixture-v1','once','scheduled',1,$3)`,
-      [oldId, ctx.ownerId, oldSource.id],
+         resolved_utc_offset_seconds,tzdb_version,state,source_approval_id)
+       VALUES($1,$2,$3,$4,$5,'Asia/Shanghai',0,28800,'fixture-v1',$6,$7)`,
+      [id, ctx.ownerId, note, `2027-11-${day}T01:20:00Z`, `2027-11-${day} 09:20`, state, source.id],
     );
+    return id;
+  }
+
+  it.each(['cancel_pending', 'cancelled'] as const)(
+    'checks same-note uniqueness with a %s sibling',
+    async (state) => {
+      const ctx = await fresh(['cancel_reminder'], '帮我取消“同名提醒”这条提醒。');
+      const sibling = await seedStandalone(ctx, '同名提醒', '04', state);
+      const target = await seedStandalone(ctx, '同名提醒', '05');
+      const before = await counts(ctx);
+      const { outcome } = await call(
+        ctx,
+        'cancel/sibling',
+        await cancelInput(target),
+        'cancel_reminder',
+      );
+      if (state === 'cancel_pending') {
+        expect(outcome).toMatchObject({
+          status: 'ok',
+          result: {
+            kind: 'clarify',
+            reason: 'TARGET_SCOPE_UNCLEAR',
+            text: expect.stringContaining(sibling),
+          },
+        });
+        expect(await counts(ctx)).toEqual(before);
+      } else {
+        expect(outcome).toMatchObject({
+          status: 'ok',
+          result: { kind: 'reminder_cancelled', task_id: target, state: 'cancel_pending' },
+        });
+      }
+    },
+  );
+
+  it.each([
+    {
+      request: '请取消名称以“批量”开头的全部未来提醒，别的提醒不要取消。',
+      continuation: false,
+      accepted: [
+        ['批量甲', '05'],
+        ['批量乙', '05'],
+      ],
+      excluded: [
+        ['批量过期', '03'],
+        ['名称以“批量”开头的全部未来提醒，别的提醒不要取消', '05'],
+      ],
+    },
+    {
+      request: '请取消全部未来提醒。',
+      continuation: true,
+      accepted: [['另一条', '05']],
+      excluded: [
+        ['批量过期', '03'],
+        ['全部未来提醒', '04'],
+      ],
+    },
+  ] as const)(
+    'writes cancellation events only for batch targets: $request',
+    async ({ request, continuation, accepted, excluded }) => {
+      const ctx = await fresh(['cancel_reminder'], request, {
+        anchor: '2027-11-04T01:20:00Z',
+        ...(continuation ? { original: request } : {}),
+      });
+      const excludedIds: string[] = [];
+      for (const [note, day] of excluded) excludedIds.push(await seedStandalone(ctx, note, day));
+      const acceptedIds: string[] = [];
+      for (const [note, day] of accepted) acceptedIds.push(await seedStandalone(ctx, note, day));
+
+      const before = await counts(ctx);
+      for (const id of excludedIds) {
+        expect(
+          (await call(ctx, `batch/excluded/${id}`, await cancelInput(id), 'cancel_reminder'))
+            .outcome,
+        ).toMatchObject({
+          status: 'ok',
+          result: { kind: 'clarify', reason: 'TARGET_SCOPE_UNCLEAR' },
+        });
+      }
+      expect(await counts(ctx)).toEqual(before);
+
+      for (const id of acceptedIds) {
+        expect(
+          (await call(ctx, `batch/accepted/${id}`, await cancelInput(id), 'cancel_reminder'))
+            .outcome,
+        ).toMatchObject({
+          status: 'ok',
+          result: { kind: 'reminder_cancelled', task_id: id, state: 'cancel_pending' },
+        });
+      }
+      expect(
+        (
+          await db.pool.query(
+            'SELECT task_id,type FROM task_events WHERE owner_id=$1 ORDER BY task_id',
+            [ctx.ownerId],
+          )
+        ).rows,
+      ).toEqual(acceptedIds.sort().map((id) => ({ task_id: id, type: 'cancel_requested' })));
+      expect(
+        (
+          await db.pool.query(
+            "SELECT id FROM tasks WHERE owner_id=$1 AND state='scheduled' ORDER BY id",
+            [ctx.ownerId],
+          )
+        ).rows,
+      ).toEqual(excludedIds.sort().map((id) => ({ id })));
+    },
+  );
+  it('waits for a concurrent same-name creation before checking ambiguity', async () => {
+    const ctx = await fresh(['cancel_reminder'], '帮我取消“同名提醒”这条提醒。');
+    const oldId = await seedStandalone(ctx, '同名提醒', '04');
     const source = await seedApproval(db.pool, { ownerId: ctx.ownerId, state: 'consumed' });
     const creator = await db.pool.connect();
     let pending: Promise<{ outcome: ToolOutcome }> | undefined;
@@ -496,9 +484,13 @@ describe('direct reminder accepted facts', () => {
     );
   }
 
-  it('clarifies an unspecified recurring cancellation', async () => {
-    const ctx = await fresh(['cancel_reminder'], '取消核对账单');
-    const { input } = await recurringFixture(ctx);
+  it('does not select an occurrence by date and time when a standalone reminder also matches', async () => {
+    const ctx = await fresh(
+      ['cancel_reminder'],
+      '请只取消核对账单2027年11月4日09:20时区Asia/Shanghai的提醒',
+    );
+    const { series, input } = await recurringFixture(ctx);
+    await seedStandalone(ctx, '核对账单', '04');
     const before = await counts(ctx);
     expect(
       (await call(ctx, 'recurring/ambiguous', input, 'cancel_reminder')).outcome,
@@ -507,6 +499,7 @@ describe('direct reminder accepted facts', () => {
       result: { kind: 'clarify', reason: 'TARGET_SCOPE_UNCLEAR' },
     });
     expect(await counts(ctx)).toEqual(before);
+    expect(await recurringAfter(ctx, series.series_id)).toEqual(series);
   });
 
   it('accepts an explicit single occurrence and replays only the original task', async () => {
