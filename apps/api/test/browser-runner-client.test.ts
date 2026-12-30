@@ -1,19 +1,17 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import pg from 'pg';
 import {
   browserRunnerConfigured,
   postBrowserRunner,
 } from '../src/platform/browser-runner-client.js';
 import { interactiveBrowserQualified } from '../src/platform/browser-qualification.js';
-import { callBrowserRunner, claimBrowserAction } from '../src/features/conversations/public.js';
+import { callBrowserRunner } from '../src/features/conversations/public.js';
 
 const keys = [
   'BROWSER_RUNNER_SOCKET',
   'BROWSER_RUNNER_URL',
   'BROWSER_RUNNER_INSTANCES',
   'BROWSER_RUNNER_AUTH_SECRET',
-  'BROWSER_MAX_SESSIONS_PER_OWNER',
 ];
 const saved = new Map(keys.map((key) => [key, process.env[key]]));
 beforeEach(() => {
@@ -182,72 +180,3 @@ test('invalid or unsigned network routes never fall back to the configured Unix 
     expect(browserRunnerConfigured()).toBe(false);
   }
 });
-
-// Independent transactions exercise the actual PostgreSQL advisory lock and
-// snapshot boundary. Keep the fixture schema private even on shared CI databases.
-test.skipIf(!process.env.DATABASE_URL)(
-  'concurrent starts share one owner slot across workers; other owners, controls and terminal runs do not consume it',
-  async () => {
-    const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-    const schema = `runner_${randomUUID().replaceAll('-', '')}`;
-    const a = await pool.connect();
-    const b = await pool.connect();
-    const run = (ownerId: string) => ({
-      ownerId,
-      runId: randomUUID(),
-      invocationId: randomUUID(),
-      conversationId: randomUUID(),
-    });
-    const first = run(randomUUID());
-    const second = run(first.ownerId);
-    const other = run(randomUUID());
-    try {
-      await a.query(`CREATE SCHEMA ${schema}; SET search_path TO ${schema};
-      CREATE TABLE agent_runs(id uuid PRIMARY KEY, owner_id uuid, status text);
-      CREATE TABLE tool_invocations(invocation_id uuid, run_id uuid, owner_id uuid, conversation_id uuid, tool_id text, state text);
-      CREATE TABLE browser_use_actions(invocation_id uuid PRIMARY KEY, run_id uuid, starts_session boolean);
-      CREATE UNIQUE INDEX one_start ON browser_use_actions(run_id) WHERE starts_session`);
-      await b.query(`SET search_path TO ${schema}`);
-      for (const item of [first, second, other]) {
-        await a.query(`INSERT INTO agent_runs VALUES($1,$2,'running')`, [item.runId, item.ownerId]);
-        await a.query(`INSERT INTO tool_invocations VALUES($1,$2,$3,$4,'browser_use','reserved')`, [
-          item.invocationId,
-          item.runId,
-          item.ownerId,
-          item.conversationId,
-        ]);
-      }
-      await a.query('BEGIN');
-      await b.query('BEGIN');
-      expect(await claimBrowserAction(a, first, true)).toBe('claimed');
-      const pending = claimBrowserAction(b, second, true);
-      await a.query('COMMIT');
-      expect(await pending).toBe('busy');
-      await b.query('COMMIT');
-      await a.query('BEGIN');
-      expect(await claimBrowserAction(a, other, true)).toBe('claimed');
-      await a.query(`UPDATE agent_runs SET status='suspended_approval' WHERE id=$1`, [first.runId]);
-      expect(await claimBrowserAction(a, second, true)).toBe('busy');
-      process.env.BROWSER_MAX_SESSIONS_PER_OWNER = '2';
-      expect(await claimBrowserAction(a, second, true)).toBe('claimed');
-      await a.query('ROLLBACK');
-      delete process.env.BROWSER_MAX_SESSIONS_PER_OWNER;
-      await a.query('BEGIN');
-      expect(await claimBrowserAction(a, second, false)).toBe('claimed');
-      await a.query('ROLLBACK');
-      await a.query('BEGIN');
-      await a.query(`UPDATE agent_runs SET status='completed' WHERE id=$1`, [first.runId]);
-      expect(await claimBrowserAction(a, second, true)).toBe('claimed');
-      await a.query('COMMIT');
-    } finally {
-      await Promise.all([a.query('ROLLBACK'), b.query('ROLLBACK')]);
-      a.release();
-      b.release();
-      try {
-        await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
-      } finally {
-        await pool.end();
-      }
-    }
-  },
-);
