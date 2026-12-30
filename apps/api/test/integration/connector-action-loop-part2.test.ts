@@ -1085,6 +1085,32 @@ test('P0-04: real 5-entry positive delivery -> revoke masking (incl. replay afte
     ],
     { callKey: 'harness/1' },
   );
+  const ids = { conversation_id: seeded.convId, run_id: seeded.runId };
+  const batch: ThreadEvent[] = [
+    {
+      protocol_version: 'v2',
+      seq: 2,
+      type: 'message.delta',
+      payload: { ...ids, delta: '秘密邮件增量' },
+      request_id: 'req-e2',
+    },
+    {
+      protocol_version: 'v2',
+      seq: 3,
+      type: 'card.proposed',
+      payload: {
+        ...ids,
+        card_id: `external-action-proposal:${seeded.runId}`,
+        schema_version: 'external_action_proposal/v1',
+        approval_kind: 'external_action',
+        approval_id: seeded.runId,
+        action_kind: 'email_send',
+        presentation_hash: 'a'.repeat(64),
+        expires_at: '2026-12-25T00:00:00.000Z',
+      },
+      request_id: 'req-e3',
+    },
+  ];
   await withOwnerTransaction(db.pool, session.userId, async (c) => {
     await c.query(
       `INSERT INTO tool_invocations(invocation_id,owner_id,conversation_id,run_id,call_key,first_attempt_id,first_request_id,tool_id,execution_kind,args_hash,args_bytes,state,outcome_kind,result_version,accepted_result,accepted_attempt_id,accepted_request_id,accepted_at,frozen_context)
@@ -1114,7 +1140,7 @@ test('P0-04: real 5-entry positive delivery -> revoke masking (incl. replay afte
       [session.userId, seeded.convId, randomUUID(), seeded.runId],
     );
     await c.query(
-      `INSERT INTO feishu_pending_disclosures(run_id,event_seq,is_terminal,source_kind) VALUES($1,1,false,'email_read')`,
+      `INSERT INTO feishu_pending_disclosures(run_id,event_seq,is_terminal,source_kind) VALUES($1,2,false,'email_read')`,
       [seeded.runId],
     );
     await c.query(
@@ -1140,42 +1166,13 @@ test('P0-04: real 5-entry positive delivery -> revoke masking (incl. replay afte
           request_id: 'req-e1',
         }),
         randomUUID(),
-        JSON.stringify({
-          protocol_version: 'v2',
-          seq: 2,
-          type: 'message.delta',
-          payload: { conversation_id: seeded.convId, run_id: seeded.runId, delta: '秘密邮件增量' },
-          request_id: 'req-e2',
-        }),
+        JSON.stringify(batch[0]),
         randomUUID(),
-        JSON.stringify({
-          protocol_version: 'v2',
-          seq: 3,
-          type: 'card.proposed',
-          payload: {
-            conversation_id: seeded.convId,
-            run_id: seeded.runId,
-            card_id: `external-action-proposal:${seeded.runId}`,
-            schema_version: 'external_action_proposal/v1',
-            approval_kind: 'external_action',
-            approval_id: seeded.runId,
-            action_kind: 'email_send',
-            presentation_hash: 'a'.repeat(64),
-            expires_at: '2026-12-25T00:00:00.000Z',
-          },
-          request_id: 'req-e3',
-        }),
+        JSON.stringify(batch[1]),
       ],
     );
   });
 
-  const event: ThreadEvent = {
-    protocol_version: 'v2',
-    seq: 1,
-    type: 'message.delta',
-    payload: { conversation_id: seeded.convId, run_id: seeded.runId, delta: '秘密' },
-    request_id: randomUUID(),
-  };
   const spy = spyPositiveEmailProvider({ INBOX: 7 });
   try {
     expect(await verifyEmailReadDisclosure(db.pool, session.userId, seeded.runId)).toBe(true);
@@ -1203,15 +1200,15 @@ test('P0-04: real 5-entry positive delivery -> revoke masking (incl. replay afte
         ),
       ),
     ).toBeNull();
-    let delivered = 0;
+    const delivered: ThreadEvent[] = [];
     await writeAuthorizedBatch(
       db.pool,
       session.userId,
-      async (b) => ((delivered += b.length), true),
-      [event],
+      async (events) => (delivered.push(...events), true),
+      batch,
       session.sessionId,
     );
-    expect(delivered).toBe(1);
+    expect(delivered).toEqual(batch);
     expect(
       Number(
         (
@@ -1280,15 +1277,15 @@ test('P0-04: real 5-entry positive delivery -> revoke masking (incl. replay afte
         ),
       ),
     ).toBe('withhold');
-    delivered = 0;
+    delivered.length = 0;
     await writeAuthorizedBatch(
       db.pool,
       session.userId,
-      async (b) => ((delivered += b.length), true),
-      [event],
+      async (events) => (delivered.push(...events), true),
+      batch,
       session.sessionId,
     );
-    expect(delivered).toBe(0);
+    expect(delivered).toEqual([]);
     expect(
       (
         await getConversationMessages({ pool: db.pool }, session.userId, seeded.convId, {

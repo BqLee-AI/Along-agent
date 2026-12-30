@@ -119,16 +119,3 @@ export async function hasPendingPauseWithinTransaction(
     )
   ).rowCount;
 }
-
-export async function listPendingApprovalRuns(
-  client: PoolClient,
-  binding: Pick<AttemptBinding, 'ownerId' | 'conversationId'>,
-) {
-  return (
-    await client.query<{ id: string; waiting_invocation_id: string; waiting_approval_id: string }>(
-      `SELECT id,waiting_invocation_id,waiting_approval_id FROM agent_runs
-              WHERE owner_id=$1 AND conversation_id=$2 AND status='suspended_approval'`,
-      [binding.ownerId, binding.conversationId],
-    )
-  ).rows;
-}

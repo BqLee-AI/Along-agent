@@ -55,12 +55,13 @@ const recurringWriteTools = [
   'update_recurring_reminder',
   'cancel_recurring_reminder',
 ] as const;
-type ReceiptTool =
-  | 'create_reminder'
-  | 'cancel_reminder'
-  | 'remember_memory'
-  | 'set_user_timezone'
-  | (typeof recurringWriteTools)[number];
+const terminalEffectTools = [
+  'set_user_timezone',
+  'create_reminder',
+  'cancel_reminder',
+  ...recurringWriteTools,
+] as const;
+type ReceiptTool = (typeof terminalEffectTools)[number] | 'remember_memory';
 
 async function readCompletedReceipts(
   client: PoolClient,
@@ -95,33 +96,61 @@ export async function readRunTimezoneSettings(
   binding: RunBinding,
 ): Promise<Array<{ invocation_id: string } & Omit<TimezoneSettingPayload, 'kind'>>> {
   await assertToolRunBinding(client, binding);
-  return readTimezoneSettings(client, binding);
+  return readTimezoneSettings(
+    client,
+    binding,
+    await readCompletedReceipts(client, binding, ['set_user_timezone']),
+  );
 }
 
 export async function readRunCreatedReminders(client: PoolClient, binding: RunBinding) {
   await assertToolRunBinding(client, binding);
-  return readCreatedReminders(client, binding);
+  return readCreatedReminders(
+    client,
+    binding,
+    await readCompletedReceipts(client, binding, ['create_reminder']),
+  );
 }
 
-export async function readRunRecurringChanges(client: PoolClient, binding: RunBinding) {
+// Read the mutation receipt families together, but validate each family and
+// its omission rule in order. A later malformed receipt must not mask an
+// earlier omission. Documents and interruption keep their own eligibility.
+export async function readRunGoalEffectEvidence(
+  client: PoolClient,
+  binding: RunBinding,
+  achieved: ReadonlySet<string>,
+  referenced: ReadonlySet<string>,
+) {
   await assertToolRunBinding(client, binding);
-  return readRecurringChanges(client, binding);
+  const receipts = await readCompletedReceipts(client, binding, terminalEffectTools);
+  const settings = await readTimezoneSettings(client, binding, receipts);
+  if (settings.some(({ invocation_id }) => !achieved.has(invocation_id)))
+    throw stateConflict('goal omits an accepted setting effect');
+
+  const creations = await readCreatedReminders(client, binding, receipts);
+  if (creations.some(({ invocation_id }) => !achieved.has(invocation_id)))
+    throw stateConflict('goal omits an accepted reminder creation');
+
+  const recurring = await readRecurringChanges(client, binding, receipts);
+  if (recurring.some((id) => !achieved.has(id)))
+    throw stateConflict('goal omits an accepted recurring reminder change');
+
+  const cancellations = await readCancelledReminders(client, binding, receipts);
+  if (cancellations.some(({ invocation_id }) => !referenced.has(invocation_id)))
+    throw stateConflict('goal omits an accepted reminder cancellation');
+
+  return { settings, creations, cancellations };
 }
 
-async function readRecurringChanges(client: PoolClient, binding: RunBinding, rows?: ReceiptRow[]) {
+async function readRecurringChanges(client: PoolClient, binding: RunBinding, rows: ReceiptRow[]) {
   const changes: string[] = [];
-  for (const row of rows ?? (await readCompletedReceipts(client, binding, recurringWriteTools))) {
+  for (const row of rows) {
     if (!recurringWriteTools.some((tool) => tool === row.tool_id)) continue;
     const result = await readAcceptedInvocationResult(client, binding, row);
     if (result.status === 'ok' && result.result.kind === 'recurring_reminder_changed')
       changes.push(row.invocation_id);
   }
   return changes;
-}
-
-export async function readRunCancelledReminders(client: PoolClient, binding: RunBinding) {
-  await assertToolRunBinding(client, binding);
-  return readCancelledReminders(client, binding);
 }
 
 export async function readRunReminderTimeErrors(
@@ -137,10 +166,10 @@ export async function readRunReminderTimeErrors(
 async function readCreatedReminders(
   client: PoolClient,
   binding: RunBinding,
-  rows?: ReceiptRow[],
+  rows: ReceiptRow[],
 ): Promise<Array<{ invocation_id: string } & TaskCreatedPayload>> {
   const receipts: Array<{ invocation_id: string } & TaskCreatedPayload> = [];
-  for (const row of rows ?? (await readCompletedReceipts(client, binding, ['create_reminder']))) {
+  for (const row of rows) {
     if (row.tool_id !== 'create_reminder') continue;
     const result = await readAcceptedInvocationResult(client, binding, row);
     if (result.status !== 'ok' || result.result.kind !== 'task_created') continue;
@@ -152,10 +181,10 @@ async function readCreatedReminders(
 async function readCancelledReminders(
   client: PoolClient,
   binding: RunBinding,
-  rows?: ReceiptRow[],
+  rows: ReceiptRow[],
 ): Promise<Array<{ invocation_id: string } & ReminderCancelledPayload>> {
   const receipts: Array<{ invocation_id: string } & ReminderCancelledPayload> = [];
-  for (const row of rows ?? (await readCompletedReceipts(client, binding, ['cancel_reminder']))) {
+  for (const row of rows) {
     if (row.tool_id !== 'cancel_reminder') continue;
     const result = await readAcceptedInvocationResult(client, binding, row);
     if (result.status !== 'ok' || result.result.kind !== 'reminder_cancelled') continue;
@@ -179,11 +208,8 @@ export async function readRunInterruptionEvidence(client: PoolClient, binding: R
     [binding.ownerId, binding.conversationId, binding.runId],
   );
   const receipts = await readCompletedReceipts(client, binding, [
-    'set_user_timezone',
-    'create_reminder',
-    'cancel_reminder',
+    ...terminalEffectTools,
     'remember_memory',
-    ...recurringWriteTools,
   ]);
   const recurringChanges = await readRecurringChanges(client, binding, receipts);
   const settings = await readTimezoneSettings(client, binding, receipts);
@@ -212,10 +238,10 @@ export async function readRunInterruptionEvidence(client: PoolClient, binding: R
 async function readTimezoneSettings(
   client: PoolClient,
   binding: RunBinding,
-  rows?: ReceiptRow[],
+  rows: ReceiptRow[],
 ): Promise<Array<{ invocation_id: string } & Omit<TimezoneSettingPayload, 'kind'>>> {
   const settings: Array<{ invocation_id: string } & Omit<TimezoneSettingPayload, 'kind'>> = [];
-  for (const row of rows ?? (await readCompletedReceipts(client, binding, ['set_user_timezone']))) {
+  for (const row of rows) {
     if (row.tool_id !== 'set_user_timezone') continue;
     const result = await readAcceptedInvocationResult(client, binding, row);
     if (result.status !== 'ok') continue;

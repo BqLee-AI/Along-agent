@@ -4,7 +4,7 @@
 
 `account_memory_*` 是现役长期记忆事实源。手动录入、聊天和办公资料学习均归账号记忆模块管理。旧 `r3_memories*` 便签与对应召回栈已下线（迁移 `0006`），不是第二套可检索或写入的存储。
 
-[会话压缩上下文](23-r3-short-term-memory-and-compact.md)由 `compact_summaries`、`r3_context_freezes` 等存储管理，只服务于会话历史装配与运行接续，不形成独立的长期记忆。两者均使用 PostgreSQL；不引入 Redis，不默认启用向量检索。
+[会话压缩上下文](23-r3-short-term-memory-and-compact.md)由 `conversation_summaries` 和 `agent_runs.r3_context` 管理，只服务于会话历史装配与运行接续，不形成独立的长期记忆。两者均使用 PostgreSQL；不引入 Redis，不默认启用向量检索。
 
 ## 2. 账号记忆的来源与生命周期
 

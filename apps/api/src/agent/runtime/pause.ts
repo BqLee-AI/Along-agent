@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import type { HarnessR3Snapshot } from '../../platform/harness-contracts';
+import { HarnessR3SnapshotSchema, type HarnessR3Snapshot } from '../../platform/harness-contracts';
 import { notifyRunChanged } from '../../db/signal-hub.js';
 import { stateConflict } from '../../platform/errors.js';
 import {
@@ -39,6 +39,7 @@ export function createPauseHandlers(
 
   async function pausePoint(request: { context: HarnessR3Snapshot }) {
     const paused = await guarded(async (client) => {
+      const snapshot = HarnessR3SnapshotSchema.parse(request.context);
       const pending = (
         await client.query<{ id: string }>(
           `SELECT id FROM harness_pauses WHERE owner_id=$1 AND run_id=$2
@@ -51,7 +52,6 @@ export function createPauseHandlers(
         return false;
       }
       await assertActionAuthority(client);
-      const snapshot = request.context;
       if (snapshot.waiting) throw stateConflict('pause cannot consume approval waiting');
       // Both pause and approval use the same snapshot validator, including
       // exact pending-model identity and complete delivered slot order.

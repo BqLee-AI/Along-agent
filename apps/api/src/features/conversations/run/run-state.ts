@@ -57,8 +57,6 @@ export interface TerminalFactOptions {
   /** The terminal answer may depend on a Run-scoped private receipt. */
   excludeAssistantFromHistory?: boolean;
   suppressAssistantMessage?: boolean;
-  /** Combines other owners' evidence with this transaction's one delta aggregation. */
-  prepareGoal?: (client: PoolClient, answer: string) => Promise<GoalResult>;
 }
 
 export async function commitTerminalFacts(
@@ -71,26 +69,22 @@ export async function commitTerminalFacts(
 ): Promise<ThreadEvent> {
   // The caller holds current attempt -> Run; the message and visible terminal
   // checkpoint are part of that same transaction, including persistence faults.
-  // Failure and cancellation can preserve delivered output, not unpublished
-  // private deltas that the owner stream never received.
-  const deltas = await client.query<{ delta: string }>(
-    `SELECT c.payload->'payload'->>'delta' AS delta FROM run_checkpoints c
-      JOIN run_attempts a ON a.id=c.attempt_id WHERE a.run_id=$1 AND c.kind='message.delta'
-      AND ($2 OR NOT EXISTS (
-        SELECT 1 FROM feishu_pending_disclosures p WHERE p.run_id=a.run_id AND p.event_seq=c.event_seq
-      ))
-      ORDER BY c.event_seq`,
-    [context.runId, status === 'done'],
-  );
-  const answer = deltas.rows.map((row) => row.delta).join('');
-  if (options?.prepareGoal) {
-    goal = await options.prepareGoal(client, answer);
-    payload = { ...(payload as Record<string, unknown>), goal_result: goal };
+  let text = options?.suppressAssistantMessage ? '' : goal?.answer;
+  if (text === undefined) {
+    // Legacy replies use accepted deltas. Failure/cancellation may retain only
+    // delivered content, not unpublished private deltas.
+    const deltas = await client.query<{ delta: string }>(
+      `SELECT c.payload->'payload'->>'delta' AS delta FROM run_checkpoints c
+        JOIN run_attempts a ON a.id=c.attempt_id WHERE a.run_id=$1 AND c.kind='message.delta'
+        AND ($2 OR NOT EXISTS (
+          SELECT 1 FROM feishu_pending_disclosures p WHERE p.run_id=a.run_id AND p.event_seq=c.event_seq
+        ))
+        ORDER BY c.event_seq`,
+      [context.runId, status === 'done'],
+    );
+    text = deltas.rows.map((row) => row.delta).join('');
   }
-  // Only accepted assistant deltas become a message. A structured failure
-  // without assistant output is a terminal event, not a synthesized turn.
-  const text = goal?.answer ?? answer;
-  if (text && !options?.suppressAssistantMessage) {
+  if (text) {
     // Admission and compact publication freeze visible history under this same
     // owner-scoped row lock. Hold it until the assistant message commits.
     const conversation = await client.query(

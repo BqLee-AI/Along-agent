@@ -80,26 +80,3 @@ export async function readRunInvocationStates(
     });
   });
 }
-
-export interface RunInvocationIdentity {
-  invocation_id: string;
-  tool_id: string;
-  args_hash: string;
-  first_attempt_id: string;
-  call_key: string;
-  execution_kind: string;
-}
-
-/** Caller already holds execution qualification; this only reads invocation facts. */
-export async function readRunInvocationIdentities(
-  client: PoolClient,
-  binding: Pick<ToolContext, 'ownerId' | 'conversationId' | 'runId'>,
-): Promise<RunInvocationIdentity[]> {
-  return (
-    await client.query<RunInvocationIdentity>(
-      `SELECT invocation_id,tool_id,args_hash,first_attempt_id,call_key,execution_kind
-        FROM tool_invocations WHERE owner_id=$1 AND conversation_id=$2 AND run_id=$3`,
-      [binding.ownerId, binding.conversationId, binding.runId],
-    )
-  ).rows;
-}

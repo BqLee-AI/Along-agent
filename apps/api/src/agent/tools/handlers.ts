@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import type { InvocationInput, ToolContext, ToolId, ToolOutcome, ToolResult } from './contracts.js';
 import { executeLocalInvocation } from './invocations/invocations.js';
+import type { InvocationAuthorization } from './invocations/accept.js';
 import type { ToolExecution } from './handler-common.js';
 import {
   runCreateReminder,
@@ -43,12 +44,13 @@ type LocalHandler = (
   client: PoolClient,
   context: ToolContext,
   input: InvocationInput,
+  authorization: InvocationAuthorization,
 ) => Promise<ToolResult>;
 const local =
   (handler: LocalHandler): Handler =>
   (pool, context, input) =>
-    executeLocalInvocation(pool, context, input, (client, frozen) =>
-      handler(pool, client, frozen, input),
+    executeLocalInvocation(pool, context, input, (client, frozen, authorization) =>
+      handler(pool, client, frozen, input, authorization),
     );
 
 async function project(executed: Promise<ToolExecution>): Promise<ToolResult> {
@@ -60,7 +62,9 @@ async function project(executed: Promise<ToolExecution>): Promise<ToolResult> {
 
 // Handlers depend on the invocation gate. Keep its static definitions independent of dispatch.
 export const handlers: Record<ToolId, Handler> = {
-  load_skill: local((_pool, client, ctx, input) => runLoadSkill(client, ctx, input.args)),
+  load_skill: local((_pool, client, ctx, input, { skillScope }) =>
+    runLoadSkill(client, ctx, input.args, skillScope),
+  ),
   create_reminder: local((_pool, client, ctx, input) =>
     runCreateReminder(client, ctx, input.args, input.invocationId),
   ),
@@ -105,7 +109,9 @@ export const handlers: Record<ToolId, Handler> = {
   set_user_timezone: local((_pool, client, ctx, input) =>
     runSetUserTimezone(client, ctx, input.args),
   ),
-  list_tasks: local((_pool, client, ctx, input) => project(runListTasks(client, ctx, input.args))),
+  list_tasks: local((_pool, client, ctx, input, { policy, skillScope }) =>
+    project(runListTasks(client, ctx, input.args, policy, skillScope)),
+  ),
   get_task: local((_pool, client, ctx, input) => runGetTask(client, ctx, input.args)),
   read_brief_cards: local((_pool, client, ctx, input) =>
     project(runReadBriefCards(client, ctx, input.args)),

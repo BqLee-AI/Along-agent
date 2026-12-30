@@ -52,7 +52,7 @@
 - `run_attempts` 保存 owner、Run FK、`attempt_no`（与 Run 联合唯一）、执行 token、时间及 `running/done/failed/fenced_out` 状态。动作检查最新有效 attempt 和真实资格；server-owned attempt 还绑定持有 PostgreSQL session advisory lock 的执行 token。旧 `lease_expires_at` 不构成独立恢复权。锁序 attempt→Run→invocation；恢复产生新 attempt 而不是重新执行旧调用。
 - `run_checkpoints` 只追加，保存 attempt FK、局部 `seq`（attempt 内唯一）、全局唯一 `event_seq`、`kind/payload/stream_protocol_version/created_at`。0015 触发器先持会话 NO KEY UPDATE 再分配全局游标并持锁至提交，避免小游标晚提交被漏读，同时兼容消息插入 FK KEY SHARE。游标不透明，允许间隙。
 - 外部流仅取公开七词、`stream_protocol_version='v2'`：`thread.started/message.delta/card.proposed/approval_required/thread.completed/thread.failed/thread.cancelled`。GET 补读与同入站键重放不启动执行；内部 snapshot 及 0020 的三类历史 `harness_routing_*` 行不进入外部流。退役 v1 行原样保留，不转造 v2。
-- 当前 `harness/v8` 的有效批准或安全点暂停快照使用版本 4（[snapshot codec](../../apps/api/src/agent/runtime/snapshot-codec.ts)），记录有界上下文、实际引用与累计进度。snapshot 不是任意崩溃恢复点；退役协议快照不能继续。私密观察使用专门受控密文格式，见下文。
+- `harness/v8` 的有效批准或安全点暂停快照使用版本 4（[快照校验规则](../../apps/api/src/platform/harness-contracts.ts)），记录有界上下文、实际引用与累计进度。snapshot 不是任意崩溃恢复点；退役协议快照不能继续。私密观察使用专门受控密文格式，见下文。
 
 ## `harness_resumes` / `harness_cancellations`
 
@@ -120,9 +120,9 @@ memory 持有账号共享记忆；会话压缩另有独立存储，不属于长�
 
 ## R3 compact 与冻结上下文
 
-0033 的 `compact_freezes/compact_freeze_sources` 冻结来源消息集合、来源 hash 和前驱；`compact_summaries/compact_summary_sources` 按冻结操作与会话修订保存只追加摘要和覆盖证据，`compact_heads` 为可变发布指针，以版本比较推进，不删原消息。0034 的 `compact_operations` 跟踪暂停操作、模型调用及用量、摘要发布和候选处理；`compact_continuations` 按 pause 唯一保存实际后继 attempt 与有界 snapshot/context（0034 不可改删，0041 密文封套）。
+迁移 `0009` 将会话摘要收敛到 `conversation_summaries`，按 `(conversation_id, revision)` 唯一，按 owner 强制 RLS。`covered_message_ids` 明确记录累计覆盖的原消息，最新修订由会话内最大版本号确定。发布不删除原消息。
 
-`r3_context_freezes`（0035/0036）按 Run 唯一、不可改删，冻结摘要、未覆盖原始历史及输入；受控 idle compact 可无 input_message_id。`idle_compact_requests` 按本人/key、Run 唯一只追加控制动作，不能伪造用户消息。新 Run 与继续读取冻结上下文，不以当前 head 悄悄替换此前覆盖证据。
+`agent_runs.r3_context` 保存接纳时冻结的摘要、未覆盖历史及输入。恢复同一 Run 读取原冻结上下文，不以会话最新摘要替换此前覆盖证据。
 
 ## 浏览器与私密资料
 
@@ -136,7 +136,7 @@ memory 持有账号共享记忆；会话压缩另有独立存储，不属于长�
 | `browser_private_releases`（0060）         | `(run_id,request_id)` PK，一次性人工私密放行记录，出站前提交，不假装模型 invocation                               |
 | `feishu_pending_disclosures`（0041、0066） | `(run_id,event_seq)` PK、终态标识及真实来源类型；首次合法披露清除待披露标记，原 Run 与事件不改写                  |
 
-0041 对飞书成功观察和私密执行快照采用 AEAD 封套；`compact_continuations` snapshot/context 的逻辑上限仍为 1MiB，密文允许加密和 Base64 开销。私密原文不能被回放、向其他 Run 提示或派生记忆绕过重新核验。只读历史、取消、待披露标识和执行恢复是不同权限边界。
+飞书成功观察和私密执行快照采用 AEAD 封套。私密原文不能被回放、向其他 Run 提示或派生记忆绕过重新核验。只读历史、取消、待披露标识和执行恢复是不同权限边界。
 
 ## 代码与测试入口
 

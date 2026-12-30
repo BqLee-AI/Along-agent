@@ -76,10 +76,7 @@ import {
   type InvocationSnapshot,
 } from '../../tools/invocations/invocations.js';
 import {
-  readRunTimezoneSettings,
-  readRunCreatedReminders,
-  readRunCancelledReminders,
-  readRunRecurringChanges,
+  readRunGoalEffectEvidence,
   readRunInterruptionEvidence,
   readRunGoalDocumentEvidence,
   validateCreateResolutionEvidence,
@@ -360,7 +357,14 @@ export async function validateGoalResult(
     if (role === 'research') hasResearch = true;
     if (role === 'business') mixed = true;
   }
-  const refs = [...new Set(goal.outcomes.flatMap((item) => item.receipt_refs))];
+  const refs = new Set<string>();
+  const achievedRefs = new Set<string>();
+  for (const item of goal.outcomes) {
+    for (const ref of item.receipt_refs) {
+      refs.add(ref);
+      if (item.status === 'achieved') achievedRefs.add(ref);
+    }
+  }
   const inherited = await inheritedGoal(client, context);
   const inheritedRefs = new Set(
     inherited?.goal.outcomes
@@ -379,21 +383,17 @@ export async function validateGoalResult(
       context.timeContext,
     );
     for (const ref of inheritedRefs) {
-      if (
-        !goal.outcomes.some((item) => item.status === 'achieved' && item.receipt_refs.includes(ref))
-      )
-        throw stateConflict('goal omits an inherited accepted effect');
+      if (!achievedRefs.has(ref)) throw stateConflict('goal omits an inherited accepted effect');
     }
     for (const ref of inheritedCancellations) {
-      if (!goal.outcomes.some((item) => item.receipt_refs.includes(ref)))
-        throw stateConflict('goal omits an inherited cancellation request');
+      if (!refs.has(ref)) throw stateConflict('goal omits an inherited cancellation request');
     }
   }
-  const accepted = await readInvocationSnapshots(
-    client,
-    context,
-    refs.filter((ref) => !inheritedRefs.has(ref) && !inheritedCancellations.has(ref)),
-  );
+  const currentRefs: string[] = [];
+  for (const ref of refs) {
+    if (!inheritedRefs.has(ref) && !inheritedCancellations.has(ref)) currentRefs.push(ref);
+  }
+  const accepted = await readInvocationSnapshots(client, context, currentRefs);
   if (accepted.some((row) => row.result.status !== 'ok'))
     throw stateConflict('goal references unsuccessful receipt');
   for (const snapshot of accepted) {
@@ -401,18 +401,14 @@ export async function validateGoalResult(
       snapshot.result.status === 'ok' &&
       snapshot.result.result.kind === 'browser_use' &&
       (snapshot.result.result.result.kind === 'stale' || snapshot.result.result.blocked_origin) &&
-      goal.outcomes.some(
-        (item) => item.status === 'achieved' && item.receipt_refs.includes(snapshot.invocation_id),
-      )
+      achievedRefs.has(snapshot.invocation_id)
     )
       throw stateConflict('goal claims a blocked browser action as a result');
     if (
       snapshot.tool_id.startsWith('workspace_') &&
       snapshot.result.status === 'ok' &&
       snapshot.result.result.kind === 'operation_error' &&
-      goal.outcomes.some(
-        (item) => item.status === 'achieved' && item.receipt_refs.includes(snapshot.invocation_id),
-      )
+      achievedRefs.has(snapshot.invocation_id)
     )
       throw stateConflict('goal claims a document operation error as an effect');
   }
@@ -421,43 +417,16 @@ export async function validateGoalResult(
       state.tool_id === 'remember_memory' &&
       state.state === 'completed' &&
       state.outcome_kind === 'success' &&
-      !goal.outcomes.some(
-        (item) => item.status === 'achieved' && item.receipt_refs.includes(state.invocation_id),
-      )
+      !achievedRefs.has(state.invocation_id)
     )
       throw stateConflict('goal omits an accepted memory save');
   }
-  const settings = await readRunTimezoneSettings(client, context);
-  for (const setting of settings) {
-    if (
-      !goal.outcomes.some(
-        (item) => item.status === 'achieved' && item.receipt_refs.includes(setting.invocation_id),
-      )
-    )
-      throw stateConflict('goal omits an accepted setting effect');
-  }
-  const creations = await readRunCreatedReminders(client, context);
-  for (const creation of creations) {
-    if (
-      !goal.outcomes.some(
-        (item) => item.status === 'achieved' && item.receipt_refs.includes(creation.invocation_id),
-      )
-    )
-      throw stateConflict('goal omits an accepted reminder creation');
-  }
-  for (const invocationId of await readRunRecurringChanges(client, context)) {
-    if (
-      !goal.outcomes.some(
-        (item) => item.status === 'achieved' && item.receipt_refs.includes(invocationId),
-      )
-    )
-      throw stateConflict('goal omits an accepted recurring reminder change');
-  }
-  const cancellations = await readRunCancelledReminders(client, context);
-  for (const cancellation of cancellations) {
-    if (!goal.outcomes.some((item) => item.receipt_refs.includes(cancellation.invocation_id)))
-      throw stateConflict('goal omits an accepted reminder cancellation');
-  }
+  const { settings, creations, cancellations } = await readRunGoalEffectEvidence(
+    client,
+    context,
+    achievedRefs,
+    refs,
+  );
   const documents = await readRunGoalDocumentEvidence(client, context);
   await applyCreateResolutions(client, context, goal, documents);
   validateGoalDocuments(goal, documents);
@@ -492,28 +461,33 @@ export async function validateGoalResult(
     )
     .map((row) => row.invocation_id);
   if (ledgerProposalIds.length > 0) {
-    const achievedRefs = goal.outcomes
-      .filter((o) => o.status === 'achieved')
-      .flatMap((o) => o.receipt_refs);
-    const missingFromAchieved = ledgerProposalIds.filter((id) => !achievedRefs.includes(id));
-    if (missingFromAchieved.length > 0) {
+    if (ledgerProposalIds.some((id) => !achievedRefs.has(id))) {
       throw stateConflict(
         'goal omits accepted external action proposal receipt; record each proposal invocation_id as achieved in outcomes',
       );
     }
-    const proposalSnapshots = await readInvocationSnapshots(client, context, ledgerProposalIds);
-    const verifiedProposalKinds = [
-      ...new Set(
-        proposalSnapshots.flatMap((snapshot) =>
-          snapshot.result.status === 'ok' &&
-          snapshot.result.result.kind === 'external_action_proposal'
-            ? [snapshot.result.result.action_kind]
-            : [],
-        ),
-      ),
-    ];
+    const acceptedById = new Map<string, InvocationSnapshot['result']>();
+    for (const { invocation_id, result } of accepted) acceptedById.set(invocation_id, result);
+    // Normally every achieved proposal already passed the current-Run snapshot
+    // checks. If a stored continuation pointed back to this Run, an inherited
+    // read alone must not replace the current-Run scope check.
+    const unread = ledgerProposalIds.filter((id) => !acceptedById.has(id));
+    if (unread.length > 0) {
+      for (const { invocation_id, result } of await readInvocationSnapshots(
+        client,
+        context,
+        unread,
+      ))
+        acceptedById.set(invocation_id, result);
+    }
+    const verifiedProposalKinds = new Set<string>();
+    for (const id of ledgerProposalIds) {
+      const result = acceptedById.get(id)!;
+      if (result.status === 'ok' && result.result.kind === 'external_action_proposal')
+        verifiedProposalKinds.add(result.result.action_kind);
+    }
     if (
-      verifiedProposalKinds.length > 0 &&
+      verifiedProposalKinds.size > 0 &&
       (goal.status === 'completed' || goal.status === 'partial')
     ) {
       const {
@@ -526,10 +500,9 @@ export async function validateGoalResult(
          WHERE r.owner_id = $1 AND r.conversation_id = $2 AND r.id = $3`,
         [context.ownerId, context.conversationId, context.runId],
       );
-      const asksExecutionKinds = detectRequestedExternalExecutionKinds(
-        inputMsg?.content ?? '',
-        verifiedProposalKinds,
-      );
+      const asksExecutionKinds = detectRequestedExternalExecutionKinds(inputMsg?.content ?? '', [
+        ...verifiedProposalKinds,
+      ]);
       if (asksExecutionKinds.length > 0 && goal.status === 'completed') {
         throw stateConflict(
           'external action proposal receipt proves proposal creation only, not execution; report partial with not_done',

@@ -1,12 +1,11 @@
 import type { PoolClient } from 'pg';
-import type { HarnessR3Snapshot } from '../../platform/harness-contracts';
+import { HarnessR3SnapshotSchema, type HarnessR3Snapshot } from '../../platform/harness-contracts';
 import { stateConflict } from '../../platform/errors.js';
 import {
   readRunSnapshotPayload,
   isActiveExecutionProfile,
   type RunRow,
 } from '../../features/conversations/public.js';
-import { decodeCompactSnapshot } from './snapshot-codec.js';
 
 export async function readSnapshot(
   client: PoolClient,
@@ -26,5 +25,5 @@ export async function readSnapshot(
   );
   if (!payload || typeof payload !== 'object' || !('version' in payload) || payload.version !== 4)
     throw stateConflict('retired historical snapshot cannot resume');
-  return decodeCompactSnapshot(payload);
+  return HarnessR3SnapshotSchema.parse(payload);
 }

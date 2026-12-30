@@ -14,7 +14,7 @@ import { ApplicationError, stateConflict } from '../../../platform/errors.js';
 import { withRunTransaction } from '../../execution/driver/ownership.js';
 import type { InvocationInput, ToolContext, ToolOutcome, ToolResult } from '../contracts.js';
 import { parseResult } from '../result-schema.js';
-import { accept, denyInvocation, gate } from './accept.js';
+import { accept, denyInvocation, gate, type InvocationAuthorization } from './accept.js';
 import { readAcceptedInvocationResult } from './accepted-result.js';
 import { canonicalJson } from './args.js';
 import {
@@ -35,21 +35,25 @@ export async function executeLocalInvocation(
   pool: Pool,
   ctx: ToolContext,
   input: InvocationInput,
-  execute: (client: PoolClient, frozenContext: ToolContext) => Promise<ToolResult>,
+  execute: (
+    client: PoolClient,
+    frozenContext: ToolContext,
+    authorization: InvocationAuthorization,
+  ) => Promise<ToolResult>,
   validateBeforeReplay?: (client: PoolClient, accepted: ToolResult) => Promise<boolean>,
 ): Promise<ToolOutcome> {
   return withRunTransaction(pool, ctx.ownership, async (client) => {
     const locked = await loadInvocation(client, ctx, input);
     const { row } = locked;
     const gated = await gate(client, ctx, locked, input, validateBeforeReplay);
-    if (gated) return gated;
-    if (row.execution_kind === 'non_transactional' || row.state !== 'reserved')
+    if (gated && 'status' in gated) return gated;
+    if (!gated || row.execution_kind === 'non_transactional' || row.state !== 'reserved')
       throw stateConflict('invocation requires non-transactional coordinator');
     const frozenContext = await executionContext(client, ctx, row);
     await client.query('SAVEPOINT tool_business');
     let result: ToolResult;
     try {
-      result = await execute(client, frozenContext);
+      result = await execute(client, frozenContext, gated);
     } catch (error) {
       if (!(error instanceof ToolExecutionError)) throw error;
       result = failed;
@@ -59,13 +63,7 @@ export async function executeLocalInvocation(
       result = failed;
     }
     await client.query('RELEASE SAVEPOINT tool_business');
-    const accepted = await accept(
-      client,
-      ctx,
-      row,
-      result,
-      result.status === 'failed' ? 'failed' : 'accepted',
-    );
+    const accepted = await accept(client, ctx, row, result, { skillScope: gated.skillScope });
     return { ...accepted, invocationId: row.invocation_id, replayed: false };
   });
 }
@@ -93,7 +91,7 @@ export async function executeReadOnlyInvocation(
       validateBeforeReplay,
       prepareRead ? 'audit' : 'complete-reservation',
     );
-    if (gated) return { outcome: gated, frozen: null };
+    if (gated && 'status' in gated) return { outcome: gated, frozen: null };
     if (row.execution_kind !== 'read_only' || row.state !== 'reserved')
       throw stateConflict('invocation is not a reserved read');
     const frozen = await executionContext(client, ctx, row);
@@ -127,10 +125,10 @@ export async function executeReadOnlyInvocation(
     )
       return denyInvocation(client, ctx, row);
     const gated = await gate(client, ctx, locked, input, validateBeforeReplay);
-    if (gated) return gated;
+    if (gated && 'status' in gated) return gated;
     await executionContext(client, ctx, row);
     const replacement = await validateBeforeAccept?.(client, observed);
-    const accepted = await accept(client, ctx, row, replacement ?? observed, 'accepted');
+    const accepted = await accept(client, ctx, row, replacement ?? observed);
     return { ...accepted, invocationId: row.invocation_id, replayed: false };
   }).catch((error: unknown) => {
     if (error instanceof ApplicationError && httpStatusForError(error.code) === 403)
@@ -302,7 +300,7 @@ export async function executeNonTransactionalInvocation(
         const locked = await loadInvocation(client, ctx, input);
         const { row } = locked;
         const gated = await gate(client, ctx, locked, input);
-        if (gated) return { outcome: gated };
+        if (gated && 'status' in gated) return { outcome: gated };
         if (row.execution_kind !== 'non_transactional')
           throw stateConflict('invocation is not non-transactional');
         const binding = { invocationId: row.invocation_id, argsHash: row.args_hash };
@@ -334,7 +332,7 @@ export async function executeNonTransactionalInvocation(
           const locked = await loadInvocation(client, ctx, input);
           const { row } = locked;
           const gated = await gate(client, ctx, locked, input);
-          if (gated) return { outcome: gated };
+          if (gated && 'status' in gated) return { outcome: gated };
           if (row.execution_kind !== 'non_transactional')
             throw stateConflict('invocation is not non-transactional');
           const binding = { invocationId: row.invocation_id, argsHash: row.args_hash };
@@ -515,14 +513,9 @@ export async function executeNonTransactionalInvocation(
             throw new ApplicationError(403, 'FORBIDDEN', 'sandbox acceptance authority revoked');
           }
           const finalized = await prepared?.finalize(client, row);
-          const accepted = await accept(
-            client,
-            ctx,
-            row,
-            finalized ?? result,
-            (finalized ?? result).status === 'failed' ? 'failed' : 'accepted',
-            evidence.evidenceRef,
-          );
+          const accepted = await accept(client, ctx, row, finalized ?? result, {
+            evidenceRef: evidence.evidenceRef,
+          });
           return { ...accepted, invocationId: row.invocation_id, replayed: false };
         },
         {
@@ -591,15 +584,10 @@ export async function executeNonTransactionalInvocation(
       return { ...accepted, invocationId: row.invocation_id, replayed: true };
     }
     if (row.state !== 'unknown') throw stateConflict('external effect was not dispatched');
-    const accepted = await accept(
-      client,
-      ctx,
-      row,
-      result,
-      dispatch.permission ? 'accepted' : 'reconciled',
-      evidence.evidenceRef,
-      'result' in evidence ? evidence.fileIdentity : undefined,
-    );
+    const accepted = await accept(client, ctx, row, result, {
+      evidenceRef: evidence.evidenceRef,
+      fileIdentity: 'result' in evidence ? evidence.fileIdentity : undefined,
+    });
     if (!disclose) return denyInvocation(client, ctx, row, permissionDenied);
     return { ...accepted, invocationId: row.invocation_id, replayed: false };
   }).catch((error: unknown) => {

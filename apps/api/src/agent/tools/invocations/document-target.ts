@@ -7,10 +7,11 @@ import {
   matchingDocumentApply,
   verifiedDocumentRead,
   listDocumentApprovals,
+  type DocumentApprovalRow,
   type DocumentReadEvidence,
+  type DocumentRunEvidence,
 } from '../../../features/approvals/public.js';
 import type { ToolContext } from '../contracts.js';
-import { readRunDocumentEvidence } from '../evidence/run-evidence.js';
 import { parseResult } from '../result-schema.js';
 import { hydrateWorkspaceReadResult } from './accepted-result.js';
 
@@ -20,7 +21,8 @@ export async function assertDocumentTargetAvailable(
   client: PoolClient,
   ctx: ToolContext,
   read: DocumentReadEvidence,
-  options: { proposal?: boolean } = {},
+  evidence: DocumentRunEvidence,
+  options: { proposal?: boolean; matchingApprovals?: readonly DocumentApprovalRow[] } = {},
 ): Promise<string | undefined> {
   const creates = await client.query<{
     state: string;
@@ -52,12 +54,13 @@ export async function assertDocumentTargetAvailable(
     )
       throw stateConflict('same-target create requires a fresh verified read');
   }
-  const approvals = await listDocumentApprovals(client, ctx.ownerId, ctx.conversationId, ctx.runId);
-  const matching = approvals.filter(
-    (a) => a.workspace_id === read.workspace_id && a.relative_path === read.relative_path,
-  );
-  if (!options.proposal && matching.length) {
-    const evidence = await readRunDocumentEvidence(client, ctx);
+  const matching = options.proposal
+    ? []
+    : (options.matchingApprovals ??
+      (await listDocumentApprovals(client, ctx.ownerId, ctx.conversationId, ctx.runId)).filter(
+        (a) => a.workspace_id === read.workspace_id && a.relative_path === read.relative_path,
+      ));
+  if (matching.length) {
     const replaced = new Set(
       matching.flatMap((item) => (item.replaces_approval_id ? [item.replaces_approval_id] : [])),
     );

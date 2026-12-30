@@ -65,7 +65,6 @@ export const DELEGATION_WORKSPACE_WRITE_TOOL_IDS = [
   'workspace_apply_replace',
 ] as const;
 export const DELEGATION_WORKSPACE_CREATE_TOOL_IDS = ['workspace_create'] as const;
-export const CONTEXT_TOOL_IDS = ['read_run_observation'] as const;
 export const DELEGATION_TOOL_IDS = [
   'get_user_prefs',
   'set_user_timezone',

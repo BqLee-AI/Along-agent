@@ -12,15 +12,13 @@ import { lockOwner } from '../../model-providers/public.js';
 import {
   evaluateLockedPrivateDisclosure,
   hasPendingAccountMemoryDisclosures,
-  hasPendingEmailDisclosures,
   isContentBearingEvent,
   lockPendingPrivateDisclosures,
   readRunDurableDisclosureSources,
   releasePrivateDisclosures,
-  runRequiresEmailDisclosure,
   verifyAccountMemoryDisclosure,
-  verifyEmailReadDisclosure,
-  type RunDurableDisclosureSources,
+  verifyBatchEmailDisclosure,
+  type PrivateDisclosureBatch,
 } from './private-disclosure.js';
 
 /**
@@ -43,22 +41,14 @@ export async function writeAuthorizedBatch(
 
   const hasContentEvent = events.some(isContentBearingEvent);
   // Live source verification runs outside the local handoff transaction.
-  // `account_memory` is gated on first delivery (while `pending` exists) so an
-  // already-handed-off answer remains owner-visible; revocable external sources
-  // (`email_read`, `feishu_docx`) remain continuously re-verified on every
-  // content-bearing replay even after the pending marker is released (P0-04).
+  // Memory and Feishu are gated at first delivery. Email is also re-verified
+  // on content-bearing replay after the pending marker is released (P0-04).
   let memoryVerified = false;
   if (sessionId && (await hasPendingAccountMemoryDisclosures(pool, ownerId, runId, seqs))) {
     memoryVerified = await verifyAccountMemoryDisclosure(pool, ownerId, runId);
   }
-  let emailVerified = false;
-  if (
-    sessionId &&
-    ((await hasPendingEmailDisclosures(pool, ownerId, runId, seqs)) ||
-      (hasContentEvent && (await runRequiresEmailDisclosure(pool, ownerId, runId))))
-  ) {
-    emailVerified = await verifyEmailReadDisclosure(pool, ownerId, runId);
-  }
+  const emailVerified =
+    !!sessionId && (await verifyBatchEmailDisclosure(pool, ownerId, runId, seqs, hasContentEvent));
 
   return withOwnerTransaction(pool, ownerId, async (client) => {
     if (sessionId === undefined && authKind === undefined) {
@@ -73,22 +63,16 @@ export async function writeAuthorizedBatch(
     // memory source rows so mixed-source subscription disclosures never form a
     // `email_connections <-> lockOwner` deadlock against concurrent revoke (P0-1).
     if (sessionId) {
-      const durablePreview = await readRunDurableDisclosureSources(client, ownerId, runId);
-      if (
-        pendingMap.size > 0 ||
-        durablePreview.emailRead ||
-        durablePreview.feishuDocx ||
-        durablePreview.accountMemory
-      ) {
+      if (pendingMap.size > 0) {
         await lockOwner(client, ownerId);
+      } else {
+        const preview = await readRunDurableDisclosureSources(client, ownerId, runId);
+        if (preview.emailRead || preview.feishuDocx || preview.accountMemory) {
+          await lockOwner(client, ownerId);
+        }
       }
     }
-    const memo: {
-      accountMemory?: boolean;
-      feishuDocx?: boolean;
-      emailRead?: boolean;
-      durable?: RunDurableDisclosureSources;
-    } = {};
+    const memo: PrivateDisclosureBatch = {};
     const deliverable: ThreadEvent[] = [];
     const toRelease: number[] = [];
 

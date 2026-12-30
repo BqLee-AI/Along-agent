@@ -17,7 +17,6 @@ import {
   verifyEmailReadDisclosure,
 } from '../../features/conversations/public.js';
 import { createFinishHandlers, type FinishGoalReply } from '../execution/result/finish.js';
-import { decodeCurrentSnapshot, decodePauseSnapshot } from './snapshot-codec.js';
 import { createModelHandlers, type ModelStartReply } from './model.js';
 import {
   createToolHandlers,
@@ -33,6 +32,7 @@ import { lockOwner } from '../../features/model-providers/public.js';
 import { type GoalResult } from '@along/contracts';
 import {
   HarnessModelInputSchema,
+  HarnessR3SnapshotSchema,
   type HarnessContextMeasurement,
   type HarnessModelInput,
   type HarnessModelStep,
@@ -328,13 +328,16 @@ export async function createHarnessSession(
   }
 
   async function beforeOperation(request: OperationControl): Promise<void> {
-    // Skip redundant empty guarded transactions on hot delta streaming steps:
-    // `emitDelta` and terminal `nextModelStep` each enforce full transactional authority.
-    if (request.type !== 'model_next' && request.type !== 'answer') {
-      await guarded(async () => undefined);
-    } else if (attemptState.stopped || sessionSignal.aborted) {
+    if (attemptState.stopped || sessionSignal.aborted)
       throw stateConflict('harness attempt stopped');
-    }
+    // Only preflight when local work precedes the first locked action. In particular,
+    // stale attempts must fail before consuming tool permits or closing a live stream.
+    if (
+      request.type !== 'model_next' &&
+      request.type !== 'answer' &&
+      (attemptState.modelStream || request.type === 'reserve' || request.type === 'invoke')
+    )
+      await guarded(async () => undefined);
     if (attemptState.modelStream && request.type === 'finish' && request.outcome !== 'done')
       await modelHandlers.close();
     if (attemptState.modelStream && request.type !== 'model_next' && request.type !== 'answer')
@@ -348,17 +351,18 @@ export async function createHarnessSession(
     invocation_id: string;
     view: 'full' | 'projected';
   }) {
-    if (!attemptState.delivered.has(invocation_id))
-      throw forbidden('context source outside accepted Run references');
-    const observation = await guarded((client) =>
-      readRunContextSource(client, context, invocation_id, view),
-    );
+    const observation = await guarded((client) => {
+      if (!attemptState.delivered.has(invocation_id))
+        throw forbidden('context source outside accepted Run references');
+      return readRunContextSource(client, context, invocation_id, view);
+    });
     await guarded(async () => undefined);
     return observation;
   }
 
   async function writeSnapshot(snapshot: HarnessR3Snapshot) {
     const id = await guarded(async (client) => {
+      snapshot = HarnessR3SnapshotSchema.parse(snapshot);
       await validateSnapshot(client, snapshot);
       return writeHarnessSnapshotWithinTransaction(client, context, snapshot, start.protocol);
     });
@@ -410,11 +414,10 @@ export async function createHarnessSession(
     }
     const { event, privateOutput } = await guarded(async (client) => {
       await assertActionAuthority(client);
-      const { privateOutput } = await authorizePrivateOutput(client, context);
+      const { disclosureSource } = await authorizePrivateOutput(client, context);
       return stageAttemptOutput(
         client,
-        context,
-        privateOutput,
+        disclosureSource,
         await appendEvent(client, context, 'message.delta', { ...eventPayload(context), delta }),
       );
     });
@@ -486,15 +489,8 @@ export async function createHarnessSession(
       ),
     pauseProbe: () => runDirect({ type: 'pause_probe' }, () => pauseHandlers.pauseProbe()),
     pausePoint: (input) =>
-      runDirect({ type: 'pause_point' }, () => {
-        const snapshot = decodePauseSnapshot(input.context);
-        return pauseHandlers.pausePoint({ context: snapshot });
-      }),
-    writeSnapshot: (snapshot) =>
-      runDirect({ type: 'snapshot' }, () => {
-        const parsed = decodeCurrentSnapshot(snapshot);
-        return writeSnapshot(parsed);
-      }),
+      runDirect({ type: 'pause_point' }, () => pauseHandlers.pausePoint(input)),
+    writeSnapshot: (snapshot) => runDirect({ type: 'snapshot' }, () => writeSnapshot(snapshot)),
     suspend: (input) => runDirect({ type: 'suspend' }, () => suspend(input)),
     finishGoal: (input) =>
       runDirect({ type: 'finish_goal' }, () => finishHandlers.finishGoal(input)),

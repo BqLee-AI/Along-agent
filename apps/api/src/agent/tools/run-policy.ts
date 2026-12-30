@@ -172,8 +172,12 @@ export function deriveRunTaint(
 
 // Attempt → Run → invocation (if any) → memory owner → model/Bot. Load the projection
 // once for this locked decision; a new transaction must take its own fresh snapshot.
-export async function readRunPolicy(client: PoolClient, context: ToolContext): Promise<RunPolicy> {
-  const states = await readRunInvocationStates(client, context);
+export async function readRunPolicy(
+  client: PoolClient,
+  context: ToolContext,
+  lockedStates?: readonly RunInvocationState[],
+): Promise<RunPolicy> {
+  const states = lockedStates ?? (await readRunInvocationStates(client, context));
   const memory = await assertAccountMemoryScopeForRun(client, context);
   const externalToolDefinitionExposed = await hasRunExternalToolExposure(client, context);
   return deriveRunTaint(context, states, memory, { externalToolDefinitionExposed });

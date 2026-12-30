@@ -42,15 +42,13 @@ export interface RunDurableDisclosureSources {
   feishuGrant: unknown;
 }
 
-/**
- * Durable source-set fact query for long-term disclosure checks.
- * Never depends solely on `feishu_pending_disclosures`, which is deleted on first delivery.
- */
-export async function readRunDurableDisclosureSources(
+/** Immutable source facts shared by the attempt and disclosure paths. */
+export async function readRunPrivateSourceFacts(
   client: PoolClient,
   ownerId: string,
   runId: string,
-): Promise<RunDurableDisclosureSources> {
+  conversationId?: string,
+) {
   const {
     rows: [row],
   } = await client.query<{
@@ -62,27 +60,46 @@ export async function readRunDurableDisclosureSources(
        EXISTS (
          SELECT 1 FROM tool_invocations
          WHERE owner_id=$1 AND run_id=$2
+           AND ($4::uuid IS NULL OR conversation_id=$4)
            AND tool_id='feishu_docx_read'
            AND state='completed' AND outcome_kind='success'
        ) AS feishu_tool,
        EXISTS (
          SELECT 1 FROM tool_invocations
          WHERE owner_id=$1 AND run_id=$2
+           AND ($4::uuid IS NULL OR conversation_id=$4)
            AND tool_id = ANY($3::text[])
            AND state='completed' AND outcome_kind='success'
        ) AS email_tool,
        r.frozen_context->'feishuDocx' AS feishu_grant
      FROM agent_runs r
      WHERE r.owner_id=$1 AND r.id=$2`,
-    [ownerId, runId, [...EMAIL_DISCLOSURE_TOOLS]],
+    [ownerId, runId, EMAIL_DISCLOSURE_TOOLS, conversationId ?? null],
   );
-  const accountMemory = await hasAccountMemoryForRun(client, { ownerId, runId });
-  const hasFeishuGrant = feishuBotDocxGrantSchema.safeParse(row?.feishu_grant).success;
   return {
-    feishuDocx: Boolean(row?.feishu_tool || hasFeishuGrant),
+    feishuTool: Boolean(row?.feishu_tool),
     emailRead: Boolean(row?.email_tool),
-    accountMemory,
+    accountMemory: await hasAccountMemoryForRun(client, { ownerId, runId }),
     feishuGrant: row?.feishu_grant ?? null,
+  };
+}
+
+/** Pending markers may be deleted on first delivery; durable facts remain. */
+export async function readRunDurableDisclosureSources(
+  client: PoolClient,
+  ownerId: string,
+  runId: string,
+): Promise<RunDurableDisclosureSources> {
+  const { feishuTool, feishuGrant, emailRead, accountMemory } = await readRunPrivateSourceFacts(
+    client,
+    ownerId,
+    runId,
+  );
+  return {
+    feishuDocx: feishuTool || feishuBotDocxGrantSchema.safeParse(feishuGrant).success,
+    emailRead,
+    accountMemory,
+    feishuGrant,
   };
 }
 
@@ -95,6 +112,11 @@ interface RunEmailFolderRef {
   uidValidity: number | null;
 }
 
+interface RunEmailDisclosureRefs {
+  refs: RunEmailFolderRef[];
+  corrupt: boolean;
+}
+
 /**
  * Extract all accepted email folder grant refs from a Run's ledger (`email_search_read`
  * accepted results) so disclosure re-verification checks current grant/folder/revisions
@@ -104,7 +126,7 @@ export async function readRunEmailDisclosureRefs(
   client: PoolClient,
   ownerId: string,
   runId: string,
-): Promise<{ refs: RunEmailFolderRef[]; corrupt: boolean }> {
+): Promise<RunEmailDisclosureRefs> {
   const { rows } = await client.query<{ accepted_result: unknown }>(
     `SELECT accepted_result
      FROM tool_invocations
@@ -143,9 +165,16 @@ export async function assertLocalEmailReadDisclosure(
   ownerId: string,
   runId: string,
 ): Promise<boolean> {
-  const { refs, corrupt } = await readRunEmailDisclosureRefs(client, ownerId, runId);
+  const refs = await readRunEmailDisclosureRefs(client, ownerId, runId);
+  return lockEmailDisclosureRefs(client, ownerId, refs);
+}
+
+async function lockEmailDisclosureRefs(
+  client: PoolClient,
+  ownerId: string,
+  { refs, corrupt }: RunEmailDisclosureRefs,
+): Promise<boolean> {
   if (corrupt) return false;
-  if (refs.length === 0) return true;
   for (const ref of refs) {
     const ok = await lockLocalEmailFolderGrant(client, ownerId, ref);
     if (!ok) return false;
@@ -183,25 +212,27 @@ export async function runRequiresFeishuDisclosure(
   });
 }
 
-export async function hasPendingEmailDisclosures(
+export async function verifyBatchEmailDisclosure(
   pool: Pool,
   ownerId: string,
   runId: string,
   seqs: readonly number[],
+  hasContentEvent: boolean,
 ): Promise<boolean> {
-  if (seqs.length === 0) return false;
-  return !!(
-    await withOwnerRead(pool, ownerId, (client) =>
-      client.query(
-        `SELECT 1 FROM feishu_pending_disclosures p
-         JOIN agent_runs r ON r.id=p.run_id
-         WHERE p.run_id=$1 AND p.event_seq = ANY($2::bigint[]) AND r.owner_id=$3
-           AND p.source_kind IN ('email_read','multi_source')
-         LIMIT 1`,
-        [runId, seqs, ownerId],
-      ),
-    )
-  ).rowCount;
+  const emailState = await withOwnerRead(pool, ownerId, async (client) => {
+    const pending = await client.query(
+      `SELECT 1 FROM feishu_pending_disclosures p
+       JOIN agent_runs r ON r.id=p.run_id
+       WHERE p.run_id=$1 AND p.event_seq = ANY($2::bigint[]) AND r.owner_id=$3
+         AND p.source_kind IN ('email_read','multi_source')
+       LIMIT 1`,
+      [runId, seqs, ownerId],
+    );
+    if (!pending.rowCount && !hasContentEvent) return null;
+    const state = await readRunEmailDisclosureRefs(client, ownerId, runId);
+    return pending.rowCount || state.corrupt || state.refs.length ? state : null;
+  });
+  return emailState !== null && verifyEmailRefsOnline(pool, ownerId, emailState);
 }
 
 export async function runRequiresEmailDisclosure(
@@ -274,9 +305,18 @@ export async function verifyEmailReadDisclosure(
   runId: string,
   emailStandingOverride?: StandingEmailAccess,
 ): Promise<boolean> {
-  const { refs, corrupt } = await withOwnerRead(pool, ownerId, (client) =>
+  const state = await withOwnerRead(pool, ownerId, (client) =>
     readRunEmailDisclosureRefs(client, ownerId, runId),
   );
+  return verifyEmailRefsOnline(pool, ownerId, state, emailStandingOverride);
+}
+
+async function verifyEmailRefsOnline(
+  pool: Pool,
+  ownerId: string,
+  { refs, corrupt }: RunEmailDisclosureRefs,
+  emailStandingOverride?: StandingEmailAccess,
+): Promise<boolean> {
   if (corrupt) return false;
   if (refs.length === 0) return true;
   const emailStanding = emailStandingOverride ?? createEmailConnectorService(pool).standing;
@@ -379,6 +419,14 @@ export async function lockPendingPrivateDisclosures(
   return result;
 }
 
+export interface PrivateDisclosureBatch {
+  accountMemory?: boolean;
+  feishuDocx?: boolean;
+  emailRead?: boolean;
+  durable?: RunDurableDisclosureSources;
+  emailState?: RunEmailDisclosureRefs;
+}
+
 export async function evaluateLockedPrivateDisclosure(
   client: PoolClient,
   ownerId: string,
@@ -386,12 +434,7 @@ export async function evaluateLockedPrivateDisclosure(
   runId: string,
   pending: LockedPrivateDisclosure | undefined,
   memoryVerified: boolean,
-  memo?: {
-    accountMemory?: boolean;
-    feishuDocx?: boolean;
-    emailRead?: boolean;
-    durable?: RunDurableDisclosureSources;
-  },
+  memo?: PrivateDisclosureBatch,
   emailVerified = false,
   isContentEvent = false,
 ): Promise<'public' | 'allowed' | 'withhold'> {
@@ -437,13 +480,6 @@ export async function evaluateLockedPrivateDisclosure(
     if (memo) memo.feishuDocx = ok;
     return ok;
   };
-  const checkEmail = async (): Promise<boolean> => {
-    if (!emailVerified) return false;
-    if (memo?.emailRead !== undefined) return memo.emailRead;
-    const ok = await assertLocalEmailReadDisclosure(client, ownerId, runId);
-    if (memo) memo.emailRead = ok;
-    return ok;
-  };
 
   // `account_memory` and `feishu_docx` are enforced while first-delivery `pending` exists
   // so already-handed-off owner answers stay visible after later revocation/disconnect;
@@ -451,7 +487,8 @@ export async function evaluateLockedPrivateDisclosure(
   const needsMemory = Boolean(
     pending && (durable?.accountMemory || pending.source_kind === 'account_memory'),
   );
-  const emailState = await readRunEmailDisclosureRefs(client, ownerId, runId);
+  const emailState = memo?.emailState ?? (await readRunEmailDisclosureRefs(client, ownerId, runId));
+  if (memo) memo.emailState = emailState;
   const needsEmail = Boolean(
     emailState.corrupt || emailState.refs.length > 0 || pending?.source_kind === 'email_read',
   );
@@ -464,7 +501,12 @@ export async function evaluateLockedPrivateDisclosure(
   if (!needsMemory && !needsEmail && !needsFeishu) {
     return pending ? 'withhold' : 'public';
   }
-  if (needsEmail && !(await checkEmail())) return 'withhold';
+  if (needsEmail) {
+    if (!emailVerified) return 'withhold';
+    const allowed = memo?.emailRead ?? (await lockEmailDisclosureRefs(client, ownerId, emailState));
+    if (memo) memo.emailRead = allowed;
+    if (!allowed) return 'withhold';
+  }
   if (needsFeishu && !(await checkFeishu())) return 'withhold';
   if (needsMemory && !(await checkMemory())) return 'withhold';
   return 'allowed';
@@ -509,28 +551,4 @@ export async function lockPendingPrivateDisclosure(
     [event.payload.run_id, event.seq, ownerId],
   );
   return rows[0];
-}
-
-/** The pending row orders first delivery across inline and subscription sinks. */
-export async function privateDisclosureAccess(
-  client: PoolClient,
-  ownerId: string,
-  sessionId: string | null | undefined,
-  event: ThreadEvent,
-  memoryVerified: boolean,
-  emailVerified = false,
-): Promise<'public' | 'allowed' | 'withhold'> {
-  const pending = await lockPendingPrivateDisclosure(client, ownerId, event);
-  if (!pending) return 'public';
-  if (!sessionId) return 'withhold';
-  return evaluateLockedPrivateDisclosure(
-    client,
-    ownerId,
-    sessionId,
-    event.payload.run_id,
-    { event_seq: event.seq, grant: pending.grant, source_kind: pending.source_kind },
-    memoryVerified,
-    undefined,
-    emailVerified,
-  );
 }

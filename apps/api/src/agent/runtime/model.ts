@@ -12,7 +12,6 @@ import {
   recordRunExternalToolExposure,
   runRequiresEmailDisclosure,
   verifyEmailReadDisclosure,
-  type LoadedTurnImage,
 } from '../../features/conversations/public.js';
 import {
   isMcpModelToolName,
@@ -37,9 +36,16 @@ import { readAccountMemoryForRun } from '../../features/memory/public.js';
 import { botScopeAllows, lockRunBotScope } from '../../features/bots/public.js';
 import { assertContextSourcesAuthorized } from '../tools/invocations/context-source.js';
 import { requireCurrentFeishuBotAuthority } from '../tools/invocations/accepted-result.js';
-import { readRunInvocationStates } from '../tools/invocations/run-state.js';
+import {
+  readRunInvocationStates,
+  type RunInvocationState,
+} from '../tools/invocations/run-state.js';
 import { lockToolRunBinding } from '../tools/invocations/binding.js';
-import { assertBotPromptScope, withBotInstructions } from './bot-prompt-scope.js';
+import {
+  assertBotPromptScope,
+  assertBotPromptSources,
+  withBotInstructions,
+} from './bot-prompt-scope.js';
 import type {
   ModelContextMeasurement,
   ModelStepTransport,
@@ -54,6 +60,10 @@ import {
 type ModelInput = Parameters<ModelStepTransport>[0];
 type MeasureInput = Parameters<ModelContextMeasurement>[0];
 export type ModelStartReply = HarnessModelStep | { type: 'pause_requested' };
+
+export function remainingModelTokens(maxTokens: number, used: number | null, reserve = 0) {
+  return used === null ? null : Math.max(0, maxTokens - used - reserve);
+}
 
 /** Single-step transport handling shares the attempt's accepted usage and delta state. */
 export function createModelHandlers(environment: AttemptEnvironment) {
@@ -70,7 +80,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     modelController,
   } = environment;
   let offered: typeof tools | undefined;
-  async function catalog(client: PoolClient) {
+  async function catalog(client: PoolClient, lockedStates?: readonly RunInvocationState[]) {
     // Establish users FOR SHARE -> lockOwner BEFORE any memory/Bot/skill lock so
     // Runs without frozen account memory never form personal_bots <-> lockOwner cycles.
     if (context.personalBot) {
@@ -79,7 +89,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       await lockOwner(client, context.ownerId);
     }
     // Frozen memory takes the model owner lock. Bot edits hold it before locking the Bot.
-    const policy = await readRunPolicy(client, context);
+    const policy = await readRunPolicy(client, context, lockedStates);
     const { states } = policy;
     const scope = context.personalBot ? await lockRunBotScope(client, context) : null;
     if (
@@ -154,7 +164,6 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       permittedTools,
       policy,
       effectivePolicy,
-      exposesExternalMcp,
       scope,
       skillCatalog,
       hasLoadedSkill,
@@ -177,8 +186,8 @@ export function createModelHandlers(environment: AttemptEnvironment) {
   // actual model dispatch always performs live readAccountMemoryForRun before enqueue so remote
   // source revocation between measurement and dispatch can never be bypassed.
   let measuredRunMemory: { value: Awaited<ReturnType<typeof readAccountMemoryForRun>> } | undefined;
-  // Ephemeral in-memory normalized image parts for the current turn only (never written to DB/snapshot).
-  let cachedTurnImages: LoadedTurnImage[] | undefined;
+  // Ephemeral in-memory provider image parts for the current turn only (never written to DB/snapshot).
+  let cachedTurnImages: MeasureInput['turnImages'];
   async function closeModel(): Promise<void> {
     modelController.abort();
     const current = attemptState.modelStream;
@@ -247,28 +256,30 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     request: ModelInput | MeasureInput,
     modelRef?: string,
   ): Promise<ModelStartReply | HarnessContextMeasurement> {
-    if (request.type === 'model') {
-      if (!attemptState.nextPermit) throw stateConflict('model requires a safe-point permit');
-      attemptState.nextPermit = false;
-    }
-    if (!approvalAuthorizesActions(initial.approval))
-      throw forbidden('rejected approval cannot authorize another action');
-    if (!deps.harness || !context.contextPolicy) throw unavailable();
-    const remaining =
-      attemptState.cumulative.tokens === null
-        ? null
-        : Math.max(0, context.maxTokens - attemptState.cumulative.tokens);
-    if (request.remaining_tokens !== remaining)
-      throw stateConflict('model balance must match accepted cumulative usage');
-    if (attemptState.cumulative.iterations >= context.maxIterations)
-      throw new ApplicationError(429, 'BUDGET_EXCEEDED', '本轮推理预算用完，已停下。');
-    if (!deps.modelTransport) throw unavailable();
     const admitted = await guarded(async (client) => {
+      if (request.type === 'model') {
+        if (!attemptState.nextPermit) throw stateConflict('model requires a safe-point permit');
+        attemptState.nextPermit = false;
+      }
+      if (!approvalAuthorizesActions(initial.approval))
+        throw forbidden('rejected approval cannot authorize another action');
+      const { contextPolicy } = context;
+      if (!deps.harness || !contextPolicy) throw unavailable();
+      const remaining = remainingModelTokens(context.maxTokens, attemptState.cumulative.tokens);
+      if (request.remaining_tokens !== remaining)
+        throw stateConflict('model balance must match accepted cumulative usage');
+      if (attemptState.cumulative.iterations >= context.maxIterations)
+        throw new ApplicationError(429, 'BUDGET_EXCEEDED', '本轮推理预算用完，已停下。');
+      const { modelTransport } = deps;
+      if (!modelTransport) throw unavailable();
       const selected = await resolveRunSelection(client, context.ownerId, context.runId);
       const { permittedTools, policy, effectivePolicy, skillCatalog, hasLoadedSkill } =
         await catalog(client);
       return {
         selected,
+        contextPolicy,
+        modelTransport,
+        remaining,
         permittedTools,
         policy,
         effectivePolicy,
@@ -277,10 +288,10 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         researching: policy.states.some((row) => row.tool_id === 'browser_research_public_web'),
       };
     });
-    const { selected } = admitted;
+    const { selected, contextPolicy, modelTransport, remaining } = admitted;
     let { permittedTools } = admitted;
     if (!selected) throw stateConflict('legacy Run model binding unavailable');
-    if (selected.model_id !== context.contextPolicy.model_binding.model) throw unavailable();
+    if (selected.model_id !== contextPolicy.model_binding.model) throw unavailable();
     // Respect admission-frozen image_input capability so pause/resume never changes meaning.
     const effectiveImageInput =
       context.modelImageInput !== undefined ? context.modelImageInput : selected.image_input;
@@ -297,14 +308,19 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       );
     }
     if (turnImageAttachmentIds.length > 0 && !cachedTurnImages) {
-      cachedTurnImages = await loadRunTurnImages(environment.pool, {
+      const loaded = await loadRunTurnImages(environment.pool, {
         ownerId: context.ownerId,
         conversationId: context.conversationId,
         runId: context.runId,
         attachmentIds: turnImageAttachmentIds,
       });
+      cachedTurnImages = loaded.map(({ mediaType, data, filename }) => ({
+        mediaType,
+        data,
+        filename,
+      }));
     }
-    const transport = await deps.modelTransport(
+    const transport = await modelTransport(
       { ...selected, image_input: effectiveImageInput },
       {
         runId: context.runId,
@@ -404,13 +420,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
     const reasoningEffort = optedInNoneModels.includes(selected.model_id.trim().toLowerCase())
       ? ('none' as const)
       : undefined;
-    const reasoningOption = reasoningEffort ? { reasoning_effort: reasoningEffort } : {};
-    // Meter the exact SDK option after every catalog change, including the
-    // finish-only restriction below. Compact and probe never opt in.
-    let parallelToolCalls = allowsParallelReads(permittedTools.map(({ name }) => name));
-    const turnImageParts = cachedTurnImages?.length
-      ? cachedTurnImages.map(({ mediaType, data, filename }) => ({ mediaType, data, filename }))
-      : undefined;
+    const turnImageParts = cachedTurnImages?.length ? cachedTurnImages : undefined;
     // Ephemeral single-use chart visual verification (never added to cachedTurnImages, DB, or snapshot).
     // Consumption state is read from durable `run_chart_inspections` so pause/resume never re-sends old charts.
     let ephemeralChartPart:
@@ -422,13 +432,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
           filename?: string;
         }
       | undefined;
-    if (
-      effectiveImageInput === true &&
-      (turnImageParts?.length ?? 0) < ATTACHMENT_MAX_IMAGES &&
-      effective.messages.some(
-        (msg) => msg.role === 'tool' && msg.content.includes('"tool_id":"sandbox_run"'),
-      )
-    ) {
+    if (effectiveImageInput === true && (turnImageParts?.length ?? 0) < ATTACHMENT_MAX_IMAGES) {
       let candidate: { artifactId: string; invocationId: string } | undefined;
       for (let i = effective.messages.length - 1; i >= 0 && !candidate; i--) {
         const msg = effective.messages[i]!;
@@ -484,37 +488,27 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       )
         ? candidateBrowserImage
         : undefined;
-    const resolveTurnImageIndex = (messages: typeof effective.messages): number | undefined => {
-      if (!turnImageParts?.length || !currentInput) return undefined;
-      for (let i = messages.length - 1; i >= 0; i--) {
-        const msg = messages[i];
-        if (msg?.role === 'user' && msg.content === currentInput.content) return i;
-      }
-      return undefined;
-    };
-    const turnImageOptionsFor = (messages: typeof effective.messages) => ({
-      ...(turnImageParts
-        ? {
-            turnImages: turnImageParts,
-            ...(resolveTurnImageIndex(messages) !== undefined
-              ? { turnImagesMessageIndex: resolveTurnImageIndex(messages) }
-              : {}),
-          }
-        : {}),
+    const imageIndex =
+      turnImageParts && currentInput
+        ? effective.messages.findLastIndex(
+            (msg) => msg.role === 'user' && msg.content === currentInput.content,
+          )
+        : -1;
+    // Assemble provider options once per measured catalog, then send those exact
+    // options if this request reaches dispatch. Never reuse measurement across calls.
+    const prepareRequest = () => ({
+      ...effective,
+      ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+      parallel_tool_calls: allowsParallelReads(permittedTools.map(({ name }) => name)),
+      ...(turnImageParts ? { turnImages: turnImageParts } : {}),
+      ...(imageIndex === -1 ? {} : { turnImagesMessageIndex: imageIndex }),
       ...(ephemeralChartPart ? { chartImage: ephemeralChartPart } : {}),
       ...(ephemeralBrowserPart ? { browserImage: ephemeralBrowserPart } : {}),
     });
-    let measurement = await transport.measure(
-      {
-        ...effective,
-        type: 'measure_context',
-        ...reasoningOption,
-        parallel_tool_calls: parallelToolCalls,
-        ...turnImageOptionsFor(effective.messages),
-      },
-      permittedTools,
-      context.contextPolicy,
-    );
+    let prepared = prepareRequest();
+    const measure = () =>
+      transport.measure({ ...prepared, type: 'measure_context' }, permittedTools, contextPolicy);
+    let measurement = await measure();
     // Reserve room for the next observation as well as the final model input.
     // Without an input meter, use the Run's observed cost per completed model call.
     const { tokens, iterations } = attemptState.cumulative;
@@ -525,10 +519,9 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       (attemptState.cumulative.iterations + 1 >= context.maxIterations ||
         (remaining !== null &&
           remaining <=
-            2 * (inputTokens + context.contextPolicy.completion_cap) + Math.min(inputTokens, 6000)))
+            2 * (inputTokens + contextPolicy.completion_cap) + Math.min(inputTokens, 6000)))
     ) {
       permittedTools = permittedTools.filter(({ name }) => name === 'finish_goal');
-      parallelToolCalls = false;
       effective = {
         ...effective,
         messages: [
@@ -540,17 +533,8 @@ export function createModelHandlers(environment: AttemptEnvironment) {
           },
         ],
       };
-      measurement = await transport.measure(
-        {
-          ...effective,
-          type: 'measure_context',
-          ...reasoningOption,
-          parallel_tool_calls: parallelToolCalls,
-          ...turnImageOptionsFor(effective.messages),
-        },
-        permittedTools,
-        context.contextPolicy,
-      );
+      prepared = prepareRequest();
+      measurement = await measure();
     }
     if (request.type === 'measure_context') {
       return HarnessContextMeasurementSchema.parse(measurement);
@@ -603,23 +587,21 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       if (privateReceipt) await requireCurrentFeishuBotAuthority(client, context);
       const requestExposesExternalMcp = permittedTools.some(({ name }) => isMcpModelToolName(name));
       const expectedPolicy = requestExposesExternalMcp ? admitted.effectivePolicy : admitted.policy;
-      const preflight = await catalog(client);
-      const preflightPolicy = requestExposesExternalMcp
-        ? preflight.effectivePolicy
-        : preflight.policy;
-      if (
-        preflightPolicy.states.length !== states.length ||
-        preflightPolicy.memoryDisclosureScope !== expectedPolicy.memoryDisclosureScope ||
-        preflightPolicy.hasOfficeEvidence !== expectedPolicy.hasOfficeEvidence ||
-        preflightPolicy.taint.size !== expectedPolicy.taint.size ||
-        [...preflightPolicy.taint].some((source) => !expectedPolicy.taint.has(source)) ||
-        !isDeepStrictEqual(admitted.skillCatalog, preflight.skillCatalog) ||
-        permittedTools.some(
-          (tool) => !preflight.permittedTools.some((current) => isDeepStrictEqual(current, tool)),
+      const assertCatalogUnchanged = (live: Awaited<ReturnType<typeof catalog>>) => {
+        const policy = requestExposesExternalMcp ? live.effectivePolicy : live.policy;
+        if (
+          policy.states.length !== states.length ||
+          policy.memoryDisclosureScope !== expectedPolicy.memoryDisclosureScope ||
+          policy.hasOfficeEvidence !== expectedPolicy.hasOfficeEvidence ||
+          !isDeepStrictEqual(policy.taint, expectedPolicy.taint) ||
+          !isDeepStrictEqual(admitted.skillCatalog, live.skillCatalog) ||
+          permittedTools.some(
+            (tool) => !live.permittedTools.some((current) => isDeepStrictEqual(current, tool)),
+          )
         )
-      ) {
-        throw forbidden('Run authority changed before provider dispatch');
-      }
+          throw forbidden('Run authority changed before provider dispatch');
+      };
+      assertCatalogUnchanged(await catalog(client, states));
       // Persist external tool definition exposure inside the Run-locked transaction
       // BEFORE submitting the model request. A DB failure aborts without sending;
       // once committed, E remains durable even if the model submission outcome is unknown.
@@ -631,21 +613,9 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       const verifyDispatchAuthority = async (current: PoolClient) => {
         await assertActionAuthority(current);
         const live = await catalog(current);
-        const policy = requestExposesExternalMcp ? live.effectivePolicy : live.policy;
-        if (
-          policy.states.length !== states.length ||
-          policy.memoryDisclosureScope !== expectedPolicy.memoryDisclosureScope ||
-          policy.hasOfficeEvidence !== expectedPolicy.hasOfficeEvidence ||
-          policy.taint.size !== expectedPolicy.taint.size ||
-          [...policy.taint].some((source) => !expectedPolicy.taint.has(source)) ||
-          !isDeepStrictEqual(admitted.skillCatalog, live.skillCatalog) ||
-          permittedTools.some(
-            (tool) => !live.permittedTools.some((item) => isDeepStrictEqual(item, tool)),
-          )
-        )
-          throw forbidden('Run authority changed before provider dispatch');
+        assertCatalogUnchanged(live);
         if (live.scope) {
-          await assertBotPromptScope(current, context, live.scope);
+          await assertBotPromptSources(current, context, live.scope);
           await assertContextSourcesAuthorized(current, context, observations);
         }
         if (privateReceipt) await requireCurrentFeishuBotAuthority(current, context);
@@ -682,18 +652,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         ref: modelRef!,
         batcher: new ModelDeltaBatcher(
           transport
-            .model(
-              {
-                ...effective,
-                type: 'model',
-                ...reasoningOption,
-                parallel_tool_calls: parallelToolCalls,
-                ...turnImageOptionsFor(effective.messages),
-              },
-              permittedTools,
-              modelSignal,
-              authorizeDispatch,
-            )
+            .model({ ...prepared, type: 'model' }, permittedTools, modelSignal, authorizeDispatch)
             [Symbol.asyncIterator](),
           batchOptions,
         ),
