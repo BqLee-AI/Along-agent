@@ -18,7 +18,7 @@
 #### Scenario: D8 的有限执行声明
 
 - WHEN D8 声明有限范围 enforced
-- THEN 清单包含 integration 执行指向、真实证据文件和唯一必需消费者 ID；未覆盖范围明确保留 partial，不以非空 scope 或旧 healthz 通过扩大保证（映射 D8；design/13 §4.2）
+- THEN 由 `integration` 核对 `runtime` 作业，正式入口按独立声明的唯一必需消费者 ID 校验本次真实报告；未覆盖范围明确保留 partial，不以非空 scope 或旧 healthz 通过扩大保证（映射 D8；design/13 §4.2）
 
 ### Requirement: 缺执行即红
 
@@ -50,7 +50,7 @@
 
 ### Requirement: D8 正式消费者与本次执行证据
 
-完整范围的 CI 与根 `test:contracts` SHALL 运行同一正式合同入口，从当前树构建 Bun 生产镜像，在真实隔离 PG16 与签名身份上验证统一 `delegation/1` + `harness/v8` 生产者和消费者。保留 healthz 双跑与契约包。D8 正式消费者与 `ci/gates.json` 的 scope、evidence 及 `consumer_cases` SHALL 保持一致，并将批准与任务安全不变量拆分为三项独立可验证保证：
+完整范围的 CI 与根 `test:contracts` SHALL 运行同一正式合同入口，从当前树构建 Bun 生产镜像，在真实隔离 PG16 与签名身份上验证统一 `delegation/1` + `harness/v8` 生产者和消费者。保留 healthz 双跑与契约包。D8 正式消费者 SHALL 以独立于测试发现和本次报告的必需 ID 集合为准；该集合取代通用门清单中的 D8 消费者声明。根入口和 CI 必须在本次新容器内核验本次报告。批准与任务安全不变量分为三项独立可验证保证：
 
 1. **文档批准恢复**：`delegation/1` 文档批准挂起并经显式批准后，同 Run 唯一后继 attempt 消费原批准执行精确替换并完成独立新回读（保留 pending 拒绝、并发恢复互斥与旧 attempt 拒绝）；
 2. **文档拒绝当场终结**：文档批准拒绝在原拒绝事务内直接终结 Run（`cancelled`、零新 attempt、零文件写入），后续继续/恢复请求返回 `409 STATE_CONFLICT`；
@@ -370,12 +370,12 @@ CI 分支保护 SHALL 要求 `checks` 与 `integration` 两个必需状态通过
 
 ### Requirement: 测试金字塔分层与生产级测试治理
 
-仓库测试体系 SHALL 遵循测试金字塔结构与生产级代码质量标准：大量毫秒级单元测试覆盖纯规则、校验、状态转移、权限交集与组件行为；适量集成与契约测试聚焦真实 PostgreSQL 约束、事务锁序、回滚、跨进程通知、MCP/文件 IO 与 `ci/gates.json` 声明的 D8 正式消费者合同；少量关键真实浏览器 E2E 覆盖核心端到端用户旅程。新增与重构测试 SHALL 满足：① 复用共享测试夹具（Web `apps/web/test/helpers/` 与 API `apps/api/test/helpers/`），禁止跨文件复制粘贴 DOM/Pool/Bot 初始化样板，同时保持文件级隔离不共享可变状态；② 对同类输入/权限/错误矩阵采用参数化（`test.each`）合并相似用例；③ 测试命名表达可观察行为与边界条件而非内部实现细节，除 D10 安全口径红线与关键业务回执事实外避免依赖脆弱 UI 文案字符串；④ 测试目录具备明确代码归属（`.github/CODEOWNERS`）并按生产代码标准执行 Code Review；重塑与重构过程不得削弱 D1–D10 与 `ci/gates.json` 声明的 D8 有效行为覆盖，高风险测试下沉或合并须附行为迁移映射。见 `CONTRIBUTING.md` §6 与 `docs/design/13-p0-bootstrap-and-ci-rules.md` §4。
+仓库测试体系 SHALL 遵循测试金字塔结构与生产级代码质量标准：大量毫秒级单元测试覆盖纯规则、校验、状态转移、权限交集与组件行为；适量集成与契约测试聚焦真实 PostgreSQL 约束、事务锁序、回滚、跨进程通知、MCP/文件 IO 与独立声明的 D8 正式消费者合同；少量关键真实浏览器 E2E 覆盖核心端到端用户旅程。新增与重构测试 SHALL 满足：① 复用共享测试夹具（Web `apps/web/test/helpers/` 与 API `apps/api/test/helpers/`），禁止跨文件复制粘贴 DOM/Pool/Bot 初始化样板，同时保持文件级隔离不共享可变状态；② 对同类输入/权限/错误矩阵采用参数化（`test.each`）合并相似用例；③ 测试命名表达可观察行为与边界条件而非内部实现细节，除 D10 安全口径红线与关键业务回执事实外避免依赖脆弱 UI 文案字符串；④ 测试目录具备明确代码归属（`.github/CODEOWNERS`）并按生产代码标准执行 Code Review；重塑与重构过程不得削弱 D1–D10 与独立声明的 D8 有效行为覆盖，高风险测试下沉或合并须附行为迁移映射。见 `CONTRIBUTING.md` §6 与 `docs/design/13-p0-bootstrap-and-ci-rules.md` §4。
 
 #### Scenario: 纯规则下沉单测与参数化不削弱数据库及安全边界
 
 - **WHEN** 将纯策略、参数校验或权限组合用例从重型 PG16 集成测试下沉为 `test.each` 参数化单元测试，并收敛跨文件重复夹具
-- **THEN** 单元测试毫秒级独立通过且不依赖数据库，保留的 PG16 集成测试继续覆盖真实事务、锁、并发与回滚边界，D1–D10 与 `ci/gates.json` 声明的 D8 必需消费者唯一通过且可通过行为迁移映射逐项核验无覆盖缺失
+- **THEN** 单元测试毫秒级独立通过且不依赖数据库，保留的 PG16 集成测试继续覆盖真实事务、锁、并发与回滚边界，D1–D10 与独立声明的 D8 必需消费者唯一通过且可通过行为迁移映射逐项核验无覆盖缺失
 
 #### Scenario: 语义行为断言替代脆弱中文 UI 文案匹配
 
