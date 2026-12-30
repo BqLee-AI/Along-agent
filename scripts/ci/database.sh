@@ -135,6 +135,9 @@ export BETTER_AUTH_SECRET=ci-only-secret-for-identity-tests
 # Match the fixture rules used by the API when tests start it without injecting time.
 export TZDB_VERSION=fixture-v1
 sh scripts/db/apply.sh
+# apply.sh requires an empty database and doesn't provision cluster roles.
+# Create them before any test can clone a role-less template.
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/db/init-roles.sql
 if [[ "$scope" == api-tests ]]; then
   if (( ${#pg_tests[@]} > 0 )); then
     bun --no-env-file test --parallel=4 --timeout 30000 "${pg_tests[@]}"
