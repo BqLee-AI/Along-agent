@@ -99,9 +99,17 @@ it('truncates the plain-text preview while keeping it text', () => {
 it('accepts an 800 KiB takeover screenshot in the browser state response', async () => {
   // This exceeds the historical 700 KiB limit while remaining below the 1 MiB limit.
   const image = `iVBORw0KGgo${'A'.repeat(4 * Math.ceil((800 * 1024) / 3) - 12)}=`;
-  const state = { state: 'human', origin: 'https://example.com', generation: 8, image, files: [] };
+  const state = {
+    state: 'human' as const,
+    origin: 'https://example.com',
+    generation: 8,
+    image,
+    files: [],
+  };
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async () => okEnvelope(state)) as typeof fetch;
+  globalThis.fetch = Object.assign(async () => okEnvelope(state), {
+    preconnect: originalFetch.preconnect,
+  });
   try {
     await expect(
       readBrowserTask('22222222-2222-4222-8222-222222222222', new AbortController().signal),
