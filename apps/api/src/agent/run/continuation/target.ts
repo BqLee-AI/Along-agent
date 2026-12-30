@@ -6,7 +6,7 @@ import {
   type WorkspaceGrant,
 } from '@along/contracts';
 import type { TimeContext } from '../../../features/time/public.js';
-import type { ToolContext } from '../../tools/contracts.js';
+import { canResolveReminderCancellation, type ToolContext } from '../../tools/contracts.js';
 import {
   readInvocationSnapshots,
   type InvocationSnapshot,
@@ -166,9 +166,7 @@ function isEligibleContinuationCandidate(
     gates.allowWorkspace &&
     hasValidWorkspaceIntersection(candidate, ownerId, gates.currentWorkspaceGrants);
   const reminderCancel =
-    gates.allowReminderCancel &&
-    candidate.tools_allowlist.includes('get_task') &&
-    candidate.tools_allowlist.includes('cancel_reminder');
+    gates.allowReminderCancel && canResolveReminderCancellation(candidate.tools_allowlist);
   const reminderCreate =
     gates.allowReminderCreate && candidate.tools_allowlist.includes('create_reminder');
   const recurringGap = candidate.recurring_clarification_tools?.length

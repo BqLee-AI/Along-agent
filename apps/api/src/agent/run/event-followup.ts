@@ -13,7 +13,7 @@ import {
   type FollowupRunScope,
   type RunRow,
 } from '../../features/conversations/public.js';
-import { lockDueFollowup } from '../../features/followups/public.js';
+import { lockDueFollowup, readDueFollowupSourceGrant } from '../../features/followups/public.js';
 import { isActiveOwner } from '../../features/identity/public.js';
 import { lockOwner, resolveSelection } from '../../features/model-providers/public.js';
 import { isBackgroundOpportunitySkipped } from '../../features/oversight/public.js';
@@ -114,37 +114,9 @@ export async function admitDueFollowup(
       )
         return reject('bot_scope_revoked');
 
-      const source = (
-        await client.query<Pick<RunRow, 'frozen_context' | 'tools_allowlist'>>(
-          `SELECT r.frozen_context,r.tools_allowlist FROM agent_runs r
-         JOIN messages m ON m.id=r.input_message_id AND m.owner_id=r.owner_id
-          AND m.conversation_id=r.conversation_id AND m.role='user' AND m.source_run_id IS NULL
-         WHERE r.id=$1 AND r.owner_id=$2 AND r.conversation_id=$3 AND m.id=$4
-          AND r.execution='harness'`,
-          [target.sourceRunId, ownerId, conversationId, target.inputMessageId],
-        )
-      ).rows[0];
-      const sourceFrozen = source?.frozen_context;
-      const originalGrant = sourceFrozen?.workspaceGrants?.find(
-        (grant) => grant.workspace_id === target.workspaceId,
-      );
-      const { workspace_id, owner_id, registration_digest, root_identity } = target.workspaceGrant;
-      if (
-        !sourceFrozen ||
-        sourceFrozen.authorization_revision !== 'delegation/1' ||
-        sourceFrozen.followup ||
-        sourceFrozen.personalBot?.id !== bot.id ||
-        !source?.tools_allowlist.includes('workspace_read') ||
-        workspace_id !== target.workspaceId ||
-        owner_id !== ownerId ||
-        !originalGrant ||
-        originalGrant.owner_id !== owner_id ||
-        originalGrant.registration_digest !== registration_digest ||
-        originalGrant.root_identity !== root_identity
-      )
-        return reject('invalid_source_authority');
+      const grant = await readDueFollowupSourceGrant(client, binding, target);
+      if (!grant) return reject('invalid_source_authority');
 
-      const grant = { workspace_id, owner_id, registration_digest, root_identity };
       let label: string | null;
       try {
         label = await currentReadableWorkspaceLabel(client, ownerId, grant, target.path);
@@ -189,7 +161,14 @@ export async function admitDueFollowup(
         continuation: null,
         timezone: null,
         time_capabilities: { elapsed_revision: null, wall_rules: null },
-        workspaces: [{ workspace_id, label, readable_paths: [target.path], writable_paths: [] }],
+        workspaces: [
+          {
+            workspace_id: grant.workspace_id,
+            label,
+            readable_paths: [target.path],
+            writable_paths: [],
+          },
+        ],
       });
       const allowlist = ['workspace_read'];
       const frozenContext = {

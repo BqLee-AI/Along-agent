@@ -4,6 +4,7 @@ export {
   listDueFollowupEvents,
   listFollowups,
   lockDueFollowup,
+  readDueFollowupSourceGrant,
   readFollowupSource,
   readNextFollowupDelayMs,
   registerFollowupFromSource,

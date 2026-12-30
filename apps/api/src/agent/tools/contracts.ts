@@ -110,9 +110,21 @@ export type ToolId =
   | 'sandbox_run'
   | 'load_skill';
 
+const REMINDER_CANCELLATION_TOOLS = ['get_task', 'cancel_reminder'] as const;
+
+/** Resolving a cancellation target requires both task details and the cancellation tool. */
+export function canResolveReminderCancellation(
+  tools: readonly string[] | ReadonlySet<string>,
+): boolean {
+  for (const name of REMINDER_CANCELLATION_TOOLS) {
+    if (!('has' in tools ? tools.has(name) : tools.includes(name))) return false;
+  }
+  return true;
+}
+
 /** Shared capability predicate for paginated `list_tasks` parameters (`after_task_id`, `future_only`). */
 export function canPaginateTaskList(allowlist: readonly string[]): boolean {
-  return allowlist.includes('get_task') && allowlist.includes('cancel_reminder');
+  return canResolveReminderCancellation(allowlist);
 }
 
 export const TASK_STATES = [
