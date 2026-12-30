@@ -5,13 +5,13 @@ import { activeOwnerIds, lockViewerAccess } from '../../identity/public.js';
 import { decryptCredential, encryptCredential } from '../../model-providers/public.js';
 import { forbidden } from '../../../platform/errors.js';
 import { officeGrantPurpose, officeRefreshLockKey } from '../credential-bindings.js';
+import { parseScopes, type TokenGrant } from '../feishu/user-oauth.js';
 import {
   FeishuError,
   loadConfig,
   type FeishuClient,
   type FeishuConfig,
   type Purpose,
-  type TokenGrant,
 } from './feishu.js';
 
 export type Viewer = { ownerId: string; sessionId: string };
@@ -135,7 +135,7 @@ export async function saveGrant(
       refresh,
       grant.expires_in,
       grant.refresh_token_expires_in,
-      grant.scope.trim().split(/\s+/u),
+      parseScopes(grant.scope),
       config.appId,
       identity?.open_id ?? null,
       identity?.name ?? null,

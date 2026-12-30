@@ -16,7 +16,8 @@ import {
   officeWriteIdentityLockKey,
   officeWriteRefreshLockKey,
 } from '../credential-bindings.js';
-import type { FeishuConfig, TokenGrant } from '../learning/feishu.js';
+import type { TokenGrant } from '../feishu/user-oauth.js';
+import type { FeishuConfig } from '../learning/feishu.js';
 import type { Viewer } from '../learning/grant-store.js';
 import { FeishuWriteError, writeScopes, type FeishuWriteClient } from './feishu-write.js';
 
