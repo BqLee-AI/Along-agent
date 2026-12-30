@@ -4,7 +4,7 @@ import { withOwnerTransaction } from '../../db/transaction.js';
 import { ApplicationError } from '../../platform/errors.js';
 import { lockOwner } from '../model-providers/public.js';
 import { backgroundPauseGate } from '../oversight/public.js';
-import type { EmailSearchReadResult, StandingEmailAccess } from './standing.js';
+import type { StandingEmailAccess } from './standing.js';
 
 export interface ProactiveEmailRef {
   sourceId: string;
@@ -95,6 +95,25 @@ export function createEmailProactiveAccess(
   standing: StandingEmailAccess,
   clock: () => Date = () => new Date(),
 ): EmailProactiveAccess {
+  // The stamp and the evidence must cover the same window, not reuse the same
+  // result: pause and claim eligibility can change before each IMAP dispatch.
+  function readMailbox(ownerId: string, guard?: () => Promise<void>) {
+    return standing.searchRead({
+      ownerId,
+      lookbackDays: 7,
+      maxMessages: 20,
+      assertPermitted: async () => {
+        await guard?.();
+        await withOwnerTransaction(pool, ownerId, async (client) => {
+          await lockOwner(client, ownerId);
+          if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) {
+            throw new ApplicationError(403, 'FORBIDDEN', '后台已暂停，停止邮箱读取。');
+          }
+        });
+      },
+    });
+  }
+
   return {
     async readSourceStamp(ownerId, guard) {
       await guard?.();
@@ -108,20 +127,7 @@ export function createEmailProactiveAccess(
       if (local === 'paused') return 'paused';
       // Include a bounded live mailbox digest (uidValidity + totalMatched + message UIDs/flags)
       // so newly arrived emails ALWAYS change the stamp instead of staying `quiet` forever (P1-05).
-      const result: EmailSearchReadResult = await standing.searchRead({
-        ownerId,
-        lookbackDays: 7,
-        maxMessages: 20,
-        assertPermitted: async () => {
-          await guard?.();
-          await withOwnerTransaction(pool, ownerId, async (client) => {
-            await lockOwner(client, ownerId);
-            if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) {
-              throw new ApplicationError(403, 'FORBIDDEN', '后台已暂停，停止邮箱读取。');
-            }
-          });
-        },
-      });
+      const result = await readMailbox(ownerId, guard);
       // If coverage is truncated, include a fresh nonce so `scan_stamp` never falsely marks
       // an incomplete mailbox view as fully scanned and settled (P1-05).
       const folderDigest = result.folders.map((folder) => ({
@@ -161,20 +167,7 @@ export function createEmailProactiveAccess(
 
     async listEvidence(ownerId, guard) {
       await guard?.();
-      const result: EmailSearchReadResult = await standing.searchRead({
-        ownerId,
-        lookbackDays: 7,
-        maxMessages: 20,
-        assertPermitted: async () => {
-          await guard?.();
-          await withOwnerTransaction(pool, ownerId, async (client) => {
-            await lockOwner(client, ownerId);
-            if (await backgroundPauseGate.isBackgroundPaused(client, ownerId)) {
-              throw new ApplicationError(403, 'FORBIDDEN', '后台已暂停，停止邮箱读取。');
-            }
-          });
-        },
-      });
+      const result = await readMailbox(ownerId, guard);
       const observedAt = clock().toISOString();
       const byFolder = new Map<string, typeof result.messages>();
       for (const msg of result.messages) {
