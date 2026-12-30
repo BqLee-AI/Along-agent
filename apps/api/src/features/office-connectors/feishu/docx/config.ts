@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { activeCredentialKey, parseBase64Key32 } from '../../../../platform/crypto/index.js';
-
-const directDocx = /^https:\/\/[a-z0-9-]+\.feishu\.cn\/docx\/[A-Za-z0-9]{27}$/u;
+import { FeishuDirectDocxUrlSchema } from '../../../../platform/harness-contracts.js';
 const envRef = z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/u);
 const configuration = z
   .object({
@@ -11,7 +10,7 @@ const configuration = z
     appId: z.string().regex(/^cli_[a-z0-9]{12,64}$/iu),
     secretEnv: envRef,
     observationKeyEnv: envRef,
-    documents: z.array(z.string().regex(directDocx)).min(1),
+    documents: z.array(FeishuDirectDocxUrlSchema).min(1),
   })
   .strict()
   .refine((value) => value.secretEnv !== value.observationKeyEnv);

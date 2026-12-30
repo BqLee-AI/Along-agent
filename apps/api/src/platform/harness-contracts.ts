@@ -133,6 +133,10 @@ export const HarnessMemorySourceSchema = z
     { message: 'invalid memory source slice' },
   );
 
+// Frozen references use the canonical URL, not the looser syntax accepted when reading links.
+export const FeishuDirectDocxUrlSchema = z
+  .string()
+  .regex(/^https:\/\/[a-z0-9-]+\.feishu\.cn\/docx\/[A-Za-z0-9]{27}$/u);
 const feishuDocxPayloadLimit = 240_000;
 export const FeishuDocxReadPayloadSchema = z
   .object({
@@ -140,10 +144,7 @@ export const FeishuDocxReadPayloadSchema = z
     source: z
       .object({
         type: z.literal('feishu_docx'),
-        url: z
-          .string()
-          .max(512)
-          .regex(/^https:\/\/[a-z0-9-]+\.feishu\.cn\/docx\/[A-Za-z0-9]{27}$/u),
+        url: FeishuDirectDocxUrlSchema.max(512),
         title: z.string().max(8192),
         // The omitted identity decodes historical receipts only; new reads require a bot.
         identity: z.literal('bot').optional(),

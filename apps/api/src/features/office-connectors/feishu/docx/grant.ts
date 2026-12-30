@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
+import { FeishuDirectDocxUrlSchema } from '../../../../platform/harness-contracts.js';
 import type { FeishuBotDocxConfiguration } from './config.js';
 
 export async function readFeishuBotDocxBinding(
@@ -29,7 +30,7 @@ export const feishuBotDocxGrantSchema = z
     generation: z.string().uuid(),
     appId: z.string().regex(/^cli_[a-z0-9]{12,64}$/iu),
     sessionId: z.string().uuid(),
-    url: z.string().regex(/^https:\/\/[a-z0-9-]+\.feishu\.cn\/docx\/[A-Za-z0-9]{27}$/u),
+    url: FeishuDirectDocxUrlSchema,
   })
   .strict();
 

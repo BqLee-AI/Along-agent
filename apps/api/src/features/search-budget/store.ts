@@ -1,10 +1,13 @@
 import type { Pool, PoolClient } from 'pg';
-import type { SearchBudgetSettings, SearchBudgetView } from '@along/contracts';
+import {
+  BAIDU_COST_MILLI_YUAN,
+  type SearchBudgetSettings,
+  type SearchBudgetView,
+} from '@along/contracts';
 import { withOwnerRead } from '../../db/transaction.js';
 
 type Budget = Omit<SearchBudgetView, 'backend' | 'dailyUsage'>;
 
-const BAIDU_COST_MILLI_YUAN = 36;
 const resetDisplay = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
   year: 'numeric',

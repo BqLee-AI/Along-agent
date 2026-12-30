@@ -4,6 +4,7 @@ import {
   contact,
   consumeContactChallenge,
   findChallenge,
+  INVITATION_TTL_MS,
   issueChallenge,
   lockedChallenge,
   lockPendingInvitation,
@@ -690,7 +691,7 @@ export function createInvitedAccountService(
         await requireAvailableInvitationAddress(client, digest);
         const invitationId = randomUUID(),
           at = await now(client),
-          expiresAt = new Date(at.getTime() + 48 * 3600000),
+          expiresAt = new Date(at.getTime() + INVITATION_TTL_MS),
           sealed = sealIdentity(k, address.address, `identity:invitation:${invitationId}`);
         const row = (
           await client.query<Invitation>(
@@ -795,7 +796,7 @@ export function createInvitedAccountService(
         await revokeChallenges(client, 'invitation_id=$1', [row.id]);
         const generation = Number(row.generation) + 1,
           at = await now(client),
-          expiresAt = new Date(at.getTime() + 48 * 3600000);
+          expiresAt = new Date(at.getTime() + INVITATION_TTL_MS);
         const updated = (
           await client.query<Invitation>(
             "UPDATE identity_invitations SET state='pending',lookup_digest=$5,lookup_key_id=$6,generation=$2,expires_at=$3,updated_at=$4 WHERE id=$1 RETURNING *",

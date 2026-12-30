@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { FileText, LoaderCircle, RefreshCw, Search } from 'lucide-react';
 import {
+  BAIDU_COST_MILLI_YUAN,
   SEARCH_BUDGET_MAX_SETTING,
   SearchBudgetSettingsSchema,
   SearchBudgetViewSchema,
@@ -376,7 +377,8 @@ export function AccountSearchBudget({ csrfToken }: { csrfToken: string }) {
           </div>
           <Usage value={admin} />
           <p className="text-xs leading-5 text-muted-foreground">
-            按本安装超出所填免费额度的调用量和 0.036 元/次估算，实际费用以服务账单为准。
+            按本安装超出所填免费额度的调用量和 {(BAIDU_COST_MILLI_YUAN / 1_000).toFixed(3)}{' '}
+            元/次估算，实际费用以服务账单为准。
           </p>
           <form className="space-y-4 border-t border-separator/75 pt-4" onSubmit={save}>
             <p id="search-budget-free-note" className="text-xs leading-5 text-muted-foreground">

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 export const SEARCH_BUDGET_MAX_SETTING = 1_000_000;
+export const BAIDU_COST_MILLI_YUAN = 36;
 
 const count = z.number().int().nonnegative();
 const setting = count.max(SEARCH_BUDGET_MAX_SETTING);
