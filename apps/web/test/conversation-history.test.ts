@@ -253,10 +253,14 @@ describe('actual HTTP readonly history consumers', () => {
   let server: Server;
   let base: string;
   const requests: { method: string | undefined; url: string }[] = [];
-  const client = (path: string) =>
-    createBrowserApi((input, init) =>
-      fetch(`${base}/${path}${new URL(String(input), base).search}`, init),
-    );
+  const eventPath = `/api/v1/conversations/${cid}`;
+  const messagePath = `${eventPath}/messages`;
+  const client = (fixturePath?: string) =>
+    createBrowserApi((input, init) => {
+      const url = new URL(String(input), base);
+      if (fixturePath) url.pathname = fixturePath;
+      return fetch(url, init);
+    });
 
   const deltas = Array.from({ length: 200 }, (_, i) => ({
     protocol_version: 'v2',
@@ -288,7 +292,7 @@ describe('actual HTTP readonly history consumers', () => {
         return;
       }
       const data =
-        url.pathname === '/events' || url.pathname === '/mismatch-events'
+        url.pathname === eventPath || url.pathname === '/mismatch-events'
           ? {
               conversation_id: cid,
               status: 'open',
@@ -337,29 +341,37 @@ describe('actual HTTP readonly history consumers', () => {
   });
 
   it('paginates messages preserving raw whitespace/timestamps and paginates full-then-empty events with incremental transcript reuse', async () => {
+    const firstRequest = requests.length;
+    const browser = client();
     const p1 = await readHistoryCollectionPage(
-      client('messages').api.v1.conversations({ id: cid }).messages.get(),
+      browser.api.v1.conversations({ id: cid }).messages.get(),
       ConversationMessagePageSchema,
     );
     const p2 = await readHistoryCollectionPage(
-      client('messages')
-        .api.v1.conversations({ id: cid })
+      browser.api.v1
+        .conversations({ id: cid })
         .messages.get({ query: { cursor: p1.next_cursor! } }),
       ConversationMessagePageSchema,
     );
     expect(p1.items[0]).toMatchObject({ content: rawMessage, created_at: timestamp });
     expect(p2.next_cursor).toBeNull();
 
-    const e1 = await readHistoryEventPage(cid, rid, 0, undefined, client('events'));
-    const e2 = await readHistoryEventPage(
-      cid,
-      rid,
-      Number(e1.nextCursor),
-      undefined,
-      client('events'),
-    );
+    const e1 = await readHistoryEventPage(cid, rid, 0, undefined, browser);
+    const e2 = await readHistoryEventPage(cid, rid, Number(e1.nextCursor), undefined, browser);
     expect(e1.nextCursor).toBe('400');
     expect(e2).toEqual({ items: [], nextCursor: null });
+    expect(
+      requests.slice(firstRequest).map(({ method, url }) => {
+        const { pathname, searchParams } = new URL(url, base);
+        searchParams.sort();
+        return { method, pathname, query: searchParams.toString() };
+      }),
+    ).toEqual([
+      { method: 'GET', pathname: messagePath, query: '' },
+      { method: 'GET', pathname: messagePath, query: 'cursor=tail' },
+      { method: 'GET', pathname: eventPath, query: `after_seq=0&limit=200&run_id=${rid}` },
+      { method: 'GET', pathname: eventPath, query: `after_seq=400&limit=200&run_id=${rid}` },
+    ]);
 
     const merged = mergeThreadEvents([], [...e1.items, e1.items[0]!]);
     const prev = collectRunTranscripts(merged);
@@ -381,24 +393,24 @@ describe('actual HTTP readonly history consumers', () => {
   it('rejects invalid roles/mismatched runs and preserves 503 NOT_READY + requestId on GET-only retries', async () => {
     await expect(
       readHistoryCollectionPage(
-        client('invalid-messages').api.v1.conversations({ id: cid }).messages.get(),
+        client('/invalid-messages').api.v1.conversations({ id: cid }).messages.get(),
         ConversationMessagePageSchema,
       ),
     ).rejects.toThrow();
     await expect(
-      readHistoryEventPage(cid, rid, 0, undefined, client('mismatch-events')),
+      readHistoryEventPage(cid, rid, 0, undefined, client('/mismatch-events')),
     ).rejects.toThrow('不匹配');
 
     for (let i = 0; i < 2; i++) {
       await expect(
         readHistoryCollectionPage(
-          client('unavailable').api.v1.conversations({ id: cid }).messages.get(),
+          client('/unavailable').api.v1.conversations({ id: cid }).messages.get(),
           ConversationMessagePageSchema,
         ),
       ).rejects.toThrow(ApiReadError);
       await expect(
         readHistoryCollectionPage(
-          client('unavailable').api.v1.conversations({ id: cid }).messages.get(),
+          client('/unavailable').api.v1.conversations({ id: cid }).messages.get(),
           ConversationMessagePageSchema,
         ),
       ).rejects.toMatchObject({
