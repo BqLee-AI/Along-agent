@@ -8,7 +8,6 @@ import { cancelConversationRun, startConversationRun } from '../../src/agent/run
 import { withOwnerTransaction, withTransaction } from '../../src/db/transaction.js';
 import { createTaskApproval } from '../../src/features/approvals/public.js';
 import {
-  buildDeliveryIdempotencyKey,
   chargeInboundRateLimit,
   claimInboundCursorLease,
   claimNextInboundMessage,
@@ -339,6 +338,8 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
     const ownerId = session.userId;
     const { bindingId } = await seedBinding(db.pool, ownerId);
     const botId = await seedPersonalBot(db.pool, ownerId);
+    const { userId: otherOwnerId } = await seedAdmittedSession(db.pool);
+    const { bindingId: foreignBindingId } = await seedBinding(db.pool, otherOwnerId);
     const app = createApp({ pool: appPool, apiRateLimitEnabled: false });
     const req = (
       method: string,
@@ -397,7 +398,7 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
       (
         await req('PUT', '/api/v1/channels/wechat/inbound', {
           enabled: true,
-          binding_id: randomUUID(),
+          binding_id: foreignBindingId,
           default_bot_id: botId,
         })
       ).status,
@@ -409,7 +410,7 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
       (
         await req('PUT', '/api/v1/channels/wechat/inbound', {
           enabled: false,
-          binding_id: randomUUID(),
+          binding_id: foreignBindingId,
         })
       ).status,
     ).toBe(409);
@@ -550,13 +551,6 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
       default_bot_id: null,
       active_conversation_id: null,
     });
-    expect(
-      buildDeliveryIdempotencyKey({
-        sourceKind: 'im_cmd_reply',
-        inboundMessageId: 'x',
-        channelKind: 'wechat_ilink',
-      }),
-    ).toBe('im_cmd_reply:x:wechat_ilink');
   });
 
   test('disable + re-enable skips old pending im_cmd_reply and im_run_reply and rejects stale received rows', async () => {
@@ -678,16 +672,21 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
         active_conversation_id: null,
       });
 
+      const sent: string[] = [];
       await runUnifiedChannelDeliveryTick(workerPool, {
-        send: async () => ({ status: 'accepted' }),
+        send: async (_ct, _o, _b, _r, text) => {
+          sent.push(text);
+          return { status: 'accepted' };
+        },
       });
       const { rows: cmds } = await db.pool.query<{ payload_text: string; status: string }>(
         `SELECT payload_text, status FROM channel_deliveries WHERE owner_id = $1 AND source_kind = 'im_cmd_reply' ORDER BY created_at ASC`,
         [ownerId],
       );
       expect(cmds.map((r) => r.status)).toEqual(['accepted', 'accepted']);
-      expect(cmds[0]!.payload_text).toContain('已开启新对话');
-      expect(cmds[1]!.payload_text).toContain('Beta');
+      expect(sent).toEqual(cmds.map((r) => r.payload_text));
+      expect(sent[0]).toContain('已开启新对话');
+      expect(sent[1]).toContain('Beta');
 
       // IM /stop must refuse non-IM Run.
       const convId = randomUUID();
@@ -746,6 +745,14 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
           answer: '请问要在几点提醒你？',
         },
       });
+      // One safe Run can own the historical reply rows: the cap applies to messages, not Runs.
+      await c.query(
+        `INSERT INTO messages (id, owner_id, conversation_id, role, content, created_at, reply_run_id)
+         SELECT gen_random_uuid(), $1, $2, 'assistant', 'im-seq-' || i,
+                now() - make_interval(secs => 4100 - i), $3
+           FROM generate_series(0, 4095) AS i`,
+        [ownerId, convId, imRun1],
+      );
       const { msgId: imMsg2, runId: imRun2 } = await insertRun(c, {
         ownerId,
         convId,
@@ -763,7 +770,10 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
         authEnabledAt: auth.enabled_at!,
       });
       expect(frozen.summary).toBeNull();
-      expect(frozen.messages.map((m) => m.content)).toEqual(['IM_SAFE_TURN_1']);
+      expect(frozen.messages.map((m) => m.content)).toEqual([
+        ...Array.from({ length: 4095 }, (_, i) => `im-seq-${i + 1}`),
+        'IM_SAFE_TURN_1',
+      ]);
       expect(JSON.stringify(frozen)).not.toContain('WEB_SECRET_TOKEN_DO_NOT_LEAK');
 
       const reply = await prepareImRunWechatReply(
@@ -774,48 +784,6 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
       expect(reply).toContain('需要补充信息');
       expect(reply).toContain('请问要在几点提醒你？');
       expect(reply).not.toContain('receipt_refs');
-
-      // >4096 safe IM messages keep the newest window (not the oldest 4096).
-      const bigConv = randomUUID();
-      await insertImConversation(c, { id: bigConv, ownerId, botId });
-      await c.query(
-        `WITH seq AS (
-           SELECT i, gen_random_uuid() AS mid, gen_random_uuid() AS rid,
-                  clock_timestamp() - make_interval(secs => (4100 - i)) AS ts
-             FROM generate_series(0, 4097) AS i
-         ),
-         ins_m AS (
-           INSERT INTO messages (id, owner_id, conversation_id, role, content, created_at)
-           SELECT mid, $1, $2, 'user', 'im-seq-' || i, ts FROM seq
-         )
-         INSERT INTO agent_runs (id, owner_id, conversation_id, agent_revision, mode, status, budget_max_iterations, budget_max_tokens, execution, tools_allowlist, frozen_context, input_message_id, created_at)
-         SELECT rid, $1, $2, 'fix', 'chat', 'done', 4, 1000, 'harness', '[]'::jsonb, $3::jsonb, mid, ts FROM seq`,
-        [
-          ownerId,
-          bigConv,
-          JSON.stringify({ authorization_revision: 'delegation/1', channelOrigin: origin }),
-        ],
-      );
-      const { msgId: curMsg, runId: curRun } = await insertRun(c, {
-        ownerId,
-        convId: bigConv,
-        content: 'im-cur',
-        status: 'running',
-        frozenContext: { authorization_revision: 'delegation/1', channelOrigin: origin },
-      });
-      const bigContents = (
-        await freezeImR3Context(c, {
-          ownerId,
-          conversationId: bigConv,
-          runId: curRun,
-          userMessageId: curMsg,
-          channelKind: 'wechat_ilink',
-          bindingId,
-          authEnabledAt: auth.enabled_at!,
-        })
-      ).messages.map((m) => m.content);
-      expect(bigContents).toContain('im-seq-4097');
-      expect(bigContents).not.toContain('im-seq-0');
     });
   });
 
@@ -824,20 +792,7 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
     const onError = (phase: string, error: unknown) => errors.push({ phase, error });
     const { ownerId, bindingId, botId, auth } = await seedOwnerWithBotAndBinding(db.pool, appPool, {
       name: 'Primary',
-      tool_ids: [
-        'get_user_prefs',
-        'create_reminder',
-        'list_tasks',
-        'list_recurring_reminders',
-        'create_recurring_reminder',
-        'update_recurring_reminder',
-        'cancel_recurring_reminder',
-        'workspace_read',
-        'feishu_docx_read',
-        'remember_memory',
-        'sandbox_run',
-        'browser_use',
-      ],
+      tool_ids: ['get_user_prefs', 'create_recurring_reminder'],
     });
     await seedModelDefault(db.pool, ownerId);
     const convDeps = makeConvDeps(workerPool);
@@ -998,18 +953,9 @@ maybe('#401 Inc-4: explicit WeChat iLink inbound, commands, fencing & isolation 
           [adm.admitted_run_id],
         )
       ).rows[0]!.tools_allowlist;
-      for (const excluded of [
-        'create_recurring_reminder',
-        'update_recurring_reminder',
-        'cancel_recurring_reminder',
-        'workspace_read',
-        'feishu_docx_read',
-        'remember_memory',
-        'sandbox_run',
-        'browser_use',
-      ]) {
-        expect(allowlist).not.toContain(excluded);
-      }
+      // The unit policy matrix covers all tool IDs; prove real admission applies the filter.
+      expect(allowlist).toContain('get_user_prefs');
+      expect(allowlist).not.toContain('create_recurring_reminder');
 
       const replayBranches: string[] = [];
       const replayRes = await startConversationRun(

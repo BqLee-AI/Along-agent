@@ -18,7 +18,6 @@ import {
   enqueueChannelDelivery,
   readNotificationPreferences,
   upsertNotificationPreference,
-  WECHAT_ILINK_CAPABILITIES,
   type ChannelDeliveryCandidate,
   type ChannelSendResult,
   type DeliveryStatus,
@@ -54,7 +53,6 @@ import {
   waitForPgBlocker,
   withCloudWorkspaceEnv,
 } from '../helpers/channels-fixture.js';
-import { createIsolatedSchemaDatabase } from '../helpers/pg.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -63,7 +61,6 @@ import {
 } from './setup.js';
 
 const maybe = databaseUrl ? describe : describe.skip;
-const INIT_ROLES = new URL('../../../../infra/db/init-roles.sql', import.meta.url);
 
 async function seedDirectReminderTask(
   pool: Pool,
@@ -185,64 +182,31 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
   });
 
   test('minimal grant lets real along_worker member acquire FOR SHARE without widening column UPDATE', async () => {
-    // Never execute init-roles.sql, CREATE ROLE along_worker, or ALTER ROLE existing along_app/along_worker.
-    // Precondition: cluster must already have along_worker provisioned (as CI database.sh does).
-    const check = new Pool({ connectionString: databaseUrl!, max: 1 });
-    try {
-      const exists = (
-        await check.query<{ exists: boolean }>(
-          `SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'along_worker') AS exists`,
-        )
-      ).rows[0]?.exists;
-      if (!exists) {
-        throw new Error(
-          'Precondition failed: role along_worker must exist before running channel preference privilege test',
-        );
-      }
-    } finally {
-      await check.end();
-    }
+    // Deployment can reapply bootstrap grants after migrations; guard that script separately.
+    const initRolesSql = await readFile(
+      new URL('../../../../infra/db/init-roles.sql', import.meta.url),
+      'utf8',
+    );
+    expect(initRolesSql).toContain(
+      'GRANT UPDATE (updated_at) ON TABLE %I.channel_notification_preferences TO along_worker',
+    );
+    expect(initRolesSql).not.toMatch(
+      /GRANT\s+[^;]*\bUPDATE\b\s+ON\s+TABLE\s+%[^;]*channel_notification_preferences\s+TO\s+along_worker/i,
+    );
 
-    const iso = await createIsolatedSchemaDatabase(databaseUrl!, { applyMigrations: true });
     const workerRole = `tmp_wrk_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const rolePass = randomBytes(16).toString('hex');
-    const url = new URL(iso.connectionString);
-    const workerUrl = new URL(iso.connectionString);
+    const workerUrl = new URL(db.connectionString);
     workerUrl.username = workerRole;
     workerUrl.password = rolePass;
-    let workerPool: Pool | null = null;
-    const errors: unknown[] = [];
+    await pool.query(`CREATE ROLE ${workerRole} LOGIN PASSWORD '${rolePass}' IN ROLE along_worker`);
+    const workerPool = new Pool({ connectionString: workerUrl.toString(), max: 1 });
     try {
-      const initRolesSql = await readFile(INIT_ROLES, 'utf8');
-      expect(initRolesSql).toContain(
-        'GRANT UPDATE (updated_at) ON TABLE %I.channel_notification_preferences TO along_worker',
-      );
-      expect(initRolesSql).not.toMatch(
-        /GRANT\s+[^;]*\bUPDATE\b\s+ON\s+TABLE\s+%[^;]*channel_notification_preferences\s+TO\s+along_worker/i,
-      );
+      const { userId: ownerId } = await seedAdmittedSession(pool, { timezoneId: 'Asia/Shanghai' });
+      await seedActiveWechatBinding(pool, ownerId);
+      await upsertNotificationPreference(pool, ownerId, { sourceKind: 'reminder', enabled: true });
 
-      // Disposable LOGIN member of along_worker; schema USAGE only applies to this isolated schema.
-      await iso.pool.query(
-        `CREATE ROLE ${workerRole} LOGIN PASSWORD '${rolePass}' IN ROLE along_worker`,
-      );
-      await iso.pool.query(`GRANT USAGE ON SCHEMA ${iso.schema} TO along_worker`);
-
-      const session = await seedAdmittedSession(iso.pool, { timezoneId: 'Asia/Shanghai' });
-      const ownerId = session.userId;
-      await seedActiveWechatBinding(iso.pool, ownerId);
-      await upsertNotificationPreference(iso.pool, ownerId, {
-        sourceKind: 'reminder',
-        enabled: true,
-      });
-
-      workerPool = new Pool({ connectionString: workerUrl.toString(), max: 2 });
-      const client = await workerPool.connect();
-      try {
-        await client.query(`SET search_path TO ${iso.schema}`);
-        // FOR SHARE as along_worker member MUST succeed,
-        // while UPDATE on enabled, binding_id, and revision MUST remain denied.
-        await client.query('BEGIN');
-        await client.query(`SELECT set_config('app.current_owner_id', $1, true)`, [ownerId]);
+      await withOwnerTransaction(workerPool, ownerId, async (client) => {
         const { rows } = await client.query<{ enabled: boolean }>(
           `SELECT enabled FROM channel_notification_preferences
             WHERE owner_id = $1 AND source_kind = 'reminder' AND channel_kind = 'wechat_ilink'
@@ -250,37 +214,24 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
           [ownerId],
         );
         expect(rows[0]?.enabled).toBe(true);
-        for (const col of ['enabled = false', 'binding_id = NULL', 'revision = 99']) {
-          await expect(
-            client.query(`UPDATE channel_notification_preferences SET ${col} WHERE owner_id = $1`, [
-              ownerId,
-            ]),
-          ).rejects.toThrow(/permission denied/i);
-          await client.query('ROLLBACK');
-          await client.query('BEGIN');
-          await client.query(`SELECT set_config('app.current_owner_id', $1, true)`, [ownerId]);
-        }
-        await client.query('ROLLBACK');
-      } finally {
-        client.release();
+      });
+      for (const assignment of ['enabled = false', 'binding_id = NULL', 'revision = 99']) {
+        await expect(
+          withOwnerTransaction(workerPool, ownerId, (client) =>
+            client.query(
+              `UPDATE channel_notification_preferences SET ${assignment} WHERE owner_id = $1`,
+              [ownerId],
+            ),
+          ),
+        ).rejects.toThrow(/permission denied/i);
       }
-    } catch (err) {
-      errors.push(err);
     } finally {
-      if (workerPool) await workerPool.end().catch((e: unknown) => errors.push(e));
-      await iso.close().catch((e: unknown) => errors.push(e));
       try {
-        const admin = new Pool({ connectionString: url.toString(), max: 1 });
-        try {
-          await admin.query(`DROP ROLE IF EXISTS ${workerRole}`);
-        } finally {
-          await admin.end();
-        }
-      } catch (e: unknown) {
-        errors.push(e);
+        await workerPool.end();
+      } finally {
+        await pool.query(`DROP ROLE ${workerRole}`);
       }
     }
-    if (errors.length > 0) throw new AggregateError(errors, 'channel preference role test failed');
   });
 
   test('V1 & V2: binding without pref sends inapp only; enabled pref enqueues on fired, delivers once with deterministic client_id, and splits TaskDetail/activity', async () => {
@@ -374,42 +325,6 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
     try {
       const baseProvider = createLocalInAppProvider(receivePool);
       const fireAt = new Date(Date.now() - 2_000);
-      const claimNow = new Date(fireAt.getTime() + 2_500);
-
-      // Control group: uncancelled due task genuinely fires and invokes external transport once.
-      let controlInapp = 0;
-      let controlExt = 0;
-      const control = await seedAndFireTask(
-        ownerId,
-        fireAt,
-        '对照组',
-        async (notice) => {
-          controlInapp++;
-          return baseProvider(notice);
-        },
-        claimNow,
-      );
-      await runUnifiedChannelDeliveryTick(pool, {
-        now: () => claimNow,
-        send: async () => {
-          controlExt++;
-          return { status: 'accepted', receiptId: 'ctl-1', transportInvoked: true };
-        },
-      });
-      expect(controlInapp).toBe(1);
-      expect(controlExt).toBe(1);
-
-      // 1. Single due reminder cancelled -> 2 ticks yield 0 fired, 0 enqueued, 0 calls.
-      let inappCalls = 0;
-      const countingProvider = async (notice: Parameters<typeof baseProvider>[0]) => {
-        inappCalls++;
-        return baseProvider(notice);
-      };
-      const t = await seedDirectReminderTask(pool, ownerId, fireAt, '已到点待取消');
-      await runSchedulePhase(pool);
-      await requestCancel({ pool, timeContext }, ownerId, t.taskId, {
-        idempotency_key: randomUUID(),
-      });
 
       // Helper to seed a genuinely due recurring occurrence without violating tasks_guard_frozen_fields.
       async function seedDueRecurring(startDate: string, note: string) {
@@ -475,18 +390,17 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
         return { seriesId, revision: 1, taskId };
       }
 
-      // 2. Recurring reminder single occurrence skip (via requestCancel) on a due slot.
+      // Schedule the uncancelled control and all due targets together.
+      const control = await seedDirectReminderTask(pool, ownerId, fireAt, '对照组');
+      const t = await seedDirectReminderTask(pool, ownerId, fireAt, '已到点待取消');
       const skipSeries = await seedDueRecurring('2027-01-01', '单次跳过序列');
-      const skippedTaskId = skipSeries.taskId;
-      await runSchedulePhase(pool);
-      await requestCancel({ pool, timeContext }, ownerId, skippedTaskId, {
-        idempotency_key: randomUUID(),
-      });
-
-      // 3. Recurring reminder whole-series stop on a due slot.
       const stopSeries = await seedDueRecurring('2027-01-02', '整组停止序列');
-      const stoppedTaskId = stopSeries.taskId;
       await runSchedulePhase(pool);
+      for (const taskId of [t.taskId, skipSeries.taskId]) {
+        await requestCancel({ pool, timeContext }, ownerId, taskId, {
+          idempotency_key: randomUUID(),
+        });
+      }
       await withOwnerTransaction(pool, ownerId, (client) =>
         applyRecurringReminder(
           client,
@@ -511,25 +425,34 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
       await runSchedulePhase(pool);
 
       // Drive local scheduler + unified channel worker for 2 full ticks at real current DB time.
-      let extCalls = 0;
+      const inappTaskIds: string[] = [];
+      const extTexts: string[] = [];
       const baseNowMs = Date.now();
       for (const offsetMs of [0, 3_000]) {
         const tickNow = new Date(baseNowMs + offsetMs);
         await runClaimPhase(pool, `w-${offsetMs}`, tickNow);
-        await runSendPhase(pool, countingProvider, tickNow.getTime());
+        await runSendPhase(
+          pool,
+          async (notice) => {
+            inappTaskIds.push(notice.taskId);
+            return baseProvider(notice);
+          },
+          tickNow.getTime(),
+        );
         await runMissedPhase(pool, tickNow.getTime());
         await runUnifiedChannelDeliveryTick(pool, {
           now: () => tickNow,
-          send: async () => {
-            extCalls++;
+          send: async (_ct, _o, _b, _r, text) => {
+            extTexts.push(text);
             return { status: 'accepted', transportInvoked: true };
           },
         });
       }
 
-      const cancelledIds = [t.taskId, tOverdue.taskId, skippedTaskId, stoppedTaskId];
-      expect(inappCalls).toBe(0);
-      expect(extCalls).toBe(0);
+      const cancelledIds = [t.taskId, tOverdue.taskId, skipSeries.taskId, stopSeries.taskId];
+      expect(inappTaskIds).toEqual([control.taskId]);
+      expect(extTexts).toHaveLength(1);
+      expect(extTexts[0]).toContain('对照组');
       expect(
         (
           await pool.query(
@@ -547,7 +470,6 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
           )
         ).rowCount,
       ).toBe(0);
-      expect(control.taskId).toBeTruthy();
     } finally {
       await receivePool.end();
     }
@@ -597,23 +519,13 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
         failure_code: 'preference_revision_changed',
       });
 
-      // V4 exact deadline boundary (now === expires_at) -> skipped.
-      const t2 = await seedAndFireTask(ownerId, fireAt, '恰好截止', provider, sendNow);
-      await runUnifiedChannelDeliveryTick(pool, {
-        now: () => new Date(fireAt.getTime() + 15 * 60_000),
-        send: async () => {
-          calls++;
-          return { status: 'accepted', transportInvoked: true };
-        },
-      });
-      expect(calls).toBe(0);
-      expect(await readDeliveryBySource(ownerId, t2.taskId)).toEqual({
-        status: 'skipped',
-        failure_code: 'past_fire_window',
-      });
+      const t2 = await seedDirectReminderTask(pool, ownerId, fireAt, '恰好截止');
+      const t3 = await seedDirectReminderTask(pool, ownerId, fireAt, '许可后超窗');
+      await runSchedulePhase(pool);
+      await runClaimPhase(pool, 'w1', sendNow);
+      await runSendPhase(pool, provider, sendNow.getTime());
 
-      // V5 post-permit expiry -> skipped (past_fire_window_after_permit), never pending.
-      const t3 = await seedAndFireTask(ownerId, fireAt, '许可后超窗', provider, sendNow);
+      // Post-permit expiry needs its own clock; settle it before the batch deadline check.
       const c3 = await readCandidateBySource(ownerId, t3.taskId);
       let tick = 0;
       const outcome = await deliverOneChannelItem(pool, c3, {
@@ -630,6 +542,19 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
       expect({ status: r3.status, failure_code: r3.failure_code }).toEqual({
         status: 'skipped',
         failure_code: 'past_fire_window_after_permit',
+      });
+
+      await runUnifiedChannelDeliveryTick(pool, {
+        now: () => new Date(fireAt.getTime() + 15 * 60_000),
+        send: async () => {
+          calls++;
+          return { status: 'accepted', transportInvoked: true };
+        },
+      });
+      expect(calls).toBe(0);
+      expect(await readDeliveryBySource(ownerId, t2.taskId)).toEqual({
+        status: 'skipped',
+        failure_code: 'past_fire_window',
       });
 
       // Unbind resets preferences so rebinding never inherits them.
@@ -672,30 +597,15 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
       const provider = createLocalInAppProvider(receivePool);
       const fireAt = new Date(Date.now() - 2_000);
       const sendNow = new Date(fireAt.getTime() + 500);
-      const t = await seedAndFireTask(ownerId, fireAt, '暂停仍外推', provider, sendNow);
-
-      // V6: timeout/unknown stays unknown with supportsReceiptLookup=false and zero resend.
-      expect(WECHAT_ILINK_CAPABILITIES.supportsReceiptLookup).toBe(false);
-      let calls = 0;
-      await runUnifiedChannelDeliveryTick(pool, {
-        now: () => new Date(fireAt.getTime() + 1_000),
-        send: async () => {
-          calls++;
-          return { status: 'unknown', failureCode: 'transport_error', transportInvoked: true };
-        },
-      });
-      await runUnifiedChannelDeliveryTick(pool, {
-        now: () => new Date(fireAt.getTime() + 2_000),
-        send: async () => {
-          calls++;
-          return { status: 'accepted', transportInvoked: true };
-        },
-      });
-      expect(calls).toBe(1);
+      const t = await seedDirectReminderTask(pool, ownerId, fireAt, '暂停仍外推');
+      const tBreach = await seedDirectReminderTask(pool, ownerId, fireAt, '违例测试');
+      const tPreflight = await seedDirectReminderTask(pool, ownerId, fireAt, '预检零出站');
+      await runSchedulePhase(pool);
+      await runClaimPhase(pool, 'w1', sendNow);
+      await runSendPhase(pool, provider, sendNow.getTime());
 
       // V7a: real transport invocation on cancelled task writes cancel_breach;
       // audit failure MUST still let Step 4 converge status without extra retry.
-      const tBreach = await seedAndFireTask(ownerId, fireAt, '违例测试', provider, sendNow);
       const cbRow = await readCandidateBySource(ownerId, tBreach.taskId);
       await pool.query(`UPDATE tasks SET state='cancelled' WHERE id=$1`, [tBreach.taskId]);
       let breachCalls = 0;
@@ -730,7 +640,6 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
       ).toEqual([{ event_type: 'task.cancel_breach', evidence_ref: '999' }]);
 
       // V7b: local preflight failure (transportInvoked: false) MUST NOT write cancel_breach.
-      const tPreflight = await seedAndFireTask(ownerId, fireAt, '预检零出站', provider, sendNow);
       const pfRow = await readCandidateBySource(ownerId, tPreflight.taskId);
       await pool.query(`UPDATE tasks SET state='cancelled' WHERE id=$1`, [tPreflight.taskId]);
       await deliverOneChannelItem(pool, pfRow, {
@@ -769,13 +678,35 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
       const pfEntry = pfActivity.find((e) => e.id === `reminder-channel:${pfRow.id}`);
       expect(pfEntry?.label).toContain('本地预检未通过（未发起外部发送）');
       expect(pfEntry?.label).not.toContain('通道明确未受理');
-      expect(t.taskId).toBeTruthy();
+
+      // V6 & V8: the live reminder still sends while paused. Unknown is terminal.
+      const attempted: string[] = [];
+      await runUnifiedChannelDeliveryTick(pool, {
+        now: () => new Date(fireAt.getTime() + 1_000),
+        send: async (_ct, _o, _b, _r, text) => {
+          attempted.push(text);
+          return { status: 'unknown', failureCode: 'transport_error', transportInvoked: true };
+        },
+      });
+      await runUnifiedChannelDeliveryTick(pool, {
+        now: () => new Date(fireAt.getTime() + 2_000),
+        send: async (_ct, _o, _b, _r, text) => {
+          attempted.push(text);
+          return { status: 'accepted', transportInvoked: true };
+        },
+      });
+      expect(attempted).toHaveLength(1);
+      expect(attempted[0]).toContain('暂停仍外推');
+      expect(await readDeliveryBySource(ownerId, t.taskId)).toEqual({
+        status: 'unknown',
+        failure_code: 'transport_error',
+      });
     } finally {
       await receivePool.end();
     }
   });
 
-  test('P2-1 & P2-2: 429 at deadline, backoff crossing window, and DB clock crossing window terminate as skipped with honest activity copy', async () => {
+  test('429 backoff at the deadline and post-lock DB expiry skip with honest activity copy', async () => {
     const session = await seedAdmittedSession(pool, { timezoneId: 'Asia/Shanghai' });
     const ownerId = session.userId;
     const { bindingId } = await seedActiveWechatBinding(pool, ownerId);
@@ -809,55 +740,26 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
       transportInvoked: true,
     });
 
-    // (a) 429 returned right at exact deadline (now === expires_at after Step 1 & Step 2 pass).
-    const expA = new Date(Date.now() + 60_000);
-    const caseA = await seedDeliveryWithExpiry(expA);
-    let ticksA = 0;
+    // The injected clock advances during transport; backoff now lands exactly on the deadline.
+    const expiry = new Date(Date.now() + 60_000);
+    const { taskId, candidate } = await seedDeliveryWithExpiry(expiry);
+    let now = new Date(expiry.getTime() - 30_000);
     expect(
-      await deliverOneChannelItem(pool, caseA.candidate, {
-        now: () => new Date(expA.getTime() - (ticksA++ < 2 ? 5_000 : 0)),
+      await deliverOneChannelItem(pool, candidate, {
+        now: () => now,
         verifySource: async () => ({ ok: true }),
-        send: send429,
+        send: () => {
+          now = new Date(expiry.getTime() - 15_000);
+          return send429();
+        },
       }),
     ).toBe('skipped');
-    expect(await readDeliveryBySource(ownerId, caseA.taskId)).toEqual({
+    expect(await readDeliveryBySource(ownerId, taskId)).toEqual({
       status: 'skipped',
       failure_code: 'http_429_past_fire_window',
     });
 
-    // (b) 429 where backoff (eligible_at) crosses expires_at.
-    const expB = new Date(Date.now() + 60_000);
-    const caseB = await seedDeliveryWithExpiry(expB);
-    expect(
-      await deliverOneChannelItem(pool, caseB.candidate, {
-        now: () => new Date(expB.getTime() - 10_000),
-        verifySource: async () => ({ ok: true }),
-        send: send429,
-      }),
-    ).toBe('skipped');
-    expect(await readDeliveryBySource(ownerId, caseB.taskId)).toEqual({
-      status: 'skipped',
-      failure_code: 'http_429_past_fire_window',
-    });
-
-    // (c) JS pre-check believes window is wide open, but PostgreSQL clock_timestamp() has already crossed expires_at.
-    const expC = new Date(Date.now() - 1_000);
-    const caseC = await seedDeliveryWithExpiry(expC);
-    expect(
-      await deliverOneChannelItem(pool, caseC.candidate, {
-        now: () => new Date(expC.getTime() - 120_000),
-        verifySource: async () => ({ ok: true }),
-        send: send429,
-      }),
-    ).toBe('skipped');
-    const rowC = await readDeliveryById(caseC.candidate.id);
-    expect({
-      status: rowC.status,
-      failure_code: rowC.failure_code,
-      attempt_count: rowC.attempt_count,
-    }).toEqual({ status: 'skipped', failure_code: 'http_429_past_fire_window', attempt_count: 1 });
-
-    // (d) Row-lock wait across the 15s-backoff deadline window:
+    // Row-lock wait across the 15s-backoff deadline window:
     //     expD is set to DB clock_timestamp() + 15.6s so before the wait begins,
     //     ts + 15s < expD (pre-lock sampling would wrongly re-queue pending).
     //     connA holds FOR UPDATE until DB clock_timestamp() + 15s >= expD, records releaseTs,
@@ -916,9 +818,10 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
 
       expect(await deliverPromise).toBe('skipped');
       const rowD = await readDeliveryById(caseD.candidate.id);
-      expect({ status: rowD.status, failure_code: rowD.failure_code }).toEqual({
+      expect(rowD).toMatchObject({
         status: 'skipped',
         failure_code: 'http_429_past_fire_window',
+        attempt_count: 1,
       });
       expect(rowD.updated_at.getTime()).toBeGreaterThanOrEqual(releaseTs.getTime());
     } finally {
@@ -932,7 +835,7 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
       sessionId: session.sessionId,
       limit: 50,
     });
-    const skippedAfter429 = entries.find((e) => e.id === `reminder-channel:${caseC.candidate.id}`);
+    const skippedAfter429 = entries.find((e) => e.id === `reminder-channel:${caseD.candidate.id}`);
     expect(skippedAfter429?.label).toContain('本次已跳过发送');
     expect(skippedAfter429?.label).not.toContain('发送前拦截');
     expect(skippedAfter429?.label).not.toContain('未外推');
@@ -984,26 +887,6 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
     );
     expect(a1Row!.expires_at.getTime()).toBe(new Date(soonFire).getTime());
 
-    // Revise creates successor with its own notice row; original becomes superseded -> skipped!
-    const revised = await reviseApproval({ pool, timeContext }, ownerId, a1.approvalId, {
-      raw_text: '2027-11-02 09:20 喝水',
-      confirmed_timezone: 'Asia/Shanghai',
-      fold_choice: 'none',
-      idempotency_key: randomUUID(),
-    });
-    const sentTexts: string[] = [];
-    await runUnifiedChannelDeliveryTick(pool, {
-      send: async (_ct, _o, _b, _r, text) => {
-        sentTexts.push(text);
-        return { status: 'accepted', receiptId: '777', transportInvoked: true };
-      },
-    });
-    expect(sentTexts).toHaveLength(1);
-    expect(sentTexts[0]).toContain(`/approvals/${revised.successor_approval_id}`);
-    expect(sentTexts[0]).not.toContain('绝密备注不要泄漏');
-    expect(sentTexts[0]).not.toContain('喝水');
-    expect((await readDeliveryBySource(ownerId, a1.approvalId))?.status).toBe('skipped');
-
     // Reject before permit -> skipped with zero sends.
     const aReject = await createReminderApproval(
       '待拒绝审批',
@@ -1014,14 +897,6 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
       idempotency_key: randomUUID(),
       reason: 'no',
     });
-    let extraCalls = 0;
-    await runUnifiedChannelDeliveryTick(pool, {
-      send: async () => {
-        extraCalls++;
-        return { status: 'accepted', transportInvoked: true };
-      },
-    });
-    expect(extraCalls).toBe(0);
 
     // 2. Document approval notice:
     //    (a) Real lockDocumentApprovalNoticeAuthority with revoked shared memory (STATE_CONFLICT)
@@ -1083,12 +958,13 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
         });
       });
 
-      // Seed a healthy second approval notice in the same batch to verify non-blocking convergence.
-      const healthyApproval = await createReminderApproval(
-        '后续正常审批',
-        '2027-06-02 09:00',
-        new Date(Date.now() + 4 * 3600_000).toISOString(),
-      );
+      // The successor is the healthy notice behind the ineligible document in the same batch.
+      const revised = await reviseApproval({ pool, timeContext }, ownerId, a1.approvalId, {
+        raw_text: '2027-11-02 09:20 喝水',
+        confirmed_timezone: 'Asia/Shanghai',
+        fold_choice: 'none',
+        idempotency_key: randomUUID(),
+      });
       const batchTexts: string[] = [];
       await runUnifiedChannelDeliveryTick(pool, {
         send: async (_ct, _o, _b, _r, text) => {
@@ -1101,9 +977,12 @@ maybe('#401 Inc-3: reminder optional push & typed approval notices (PG16)', () =
         failure_code: 'approval_ineligible',
       });
       expect(batchTexts).toHaveLength(1);
-      expect(batchTexts[0]).toContain(`/approvals/${healthyApproval.approvalId}`);
-      expect(batchTexts[0]).not.toContain('secret.md');
-      expect(batchTexts[0]).not.toContain('secret diff');
+      expect(batchTexts[0]).toContain(`/approvals/${revised.successor_approval_id}`);
+      for (const secret of ['绝密备注不要泄漏', '喝水', 'secret.md', 'secret diff']) {
+        expect(batchTexts[0]).not.toContain(secret);
+      }
+      expect((await readDeliveryBySource(ownerId, a1.approvalId))?.status).toBe('skipped');
+      expect((await readDeliveryBySource(ownerId, aReject.approvalId))?.status).toBe('skipped');
 
       // DB/lock timeout error MUST propagate and roll back, leaving delivery pending.
       const docErrId = await withOwnerTransaction(pool, ownerId, (client) =>

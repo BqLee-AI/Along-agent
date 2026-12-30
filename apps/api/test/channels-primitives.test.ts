@@ -145,6 +145,7 @@ describe('channels idempotency and deterministic client_id', () => {
       }),
     ];
     expect(new Set(keys).size).toBe(keys.length);
+    expect(keys.at(-1)).toBe('im_cmd_reply:in1:wechat_ilink');
   });
 });
 
