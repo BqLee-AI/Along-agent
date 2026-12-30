@@ -4,16 +4,13 @@ import {
   type McpSnapshotTool,
   type McpToolUnselectableReason,
 } from '@along/contracts';
-import { Client, ProtocolError, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { canonicalJson } from '../../platform/canonical-json.js';
+import type { AuthorizeDispatch } from '../../platform/net/outbound-fetch.js';
 import {
-  OutboundError,
-  outboundFetchWithOptions,
-  type AuthorizeDispatch,
-  type OutboundAddressPolicy,
-  type OutboundTransport,
-} from '../../platform/net/outbound-fetch.js';
-import { boundedCumulativeResponse } from './bounded-response.js';
+  runManagedMcp,
+  type ManagedMcpListFailureCode,
+  type ManagedMcpOptions,
+} from './managed-session.js';
 import { MAX_MCP_SCHEMA_JSON_BYTES, validateSupportedMcpInputSchema } from './schema-validator.js';
 import {
   normalizeMcpInputSchemaMetadata,
@@ -21,24 +18,12 @@ import {
 } from './metadata-normalizer.js';
 import { assignMcpModelNames } from './tool-naming.js';
 
-export const REMOTE_MCP_SYNC_DEADLINE_MS = 15_000;
-/** 131 KiB cumulative response ceiling across initialize + notifications/initialized + tools/list, including SSE trailing bytes. */
-export const REMOTE_MCP_SYNC_MAX_RESPONSE_BYTES = 131 * 1024; // 134,144 bytes
 export const REMOTE_MCP_MAX_TOOLS = 32;
 export const REMOTE_MCP_MAX_DESCRIPTION_UTF16 = 8_192;
 
-const SYNC_RPC_SEQUENCE = ['initialize', 'notifications/initialized', 'tools/list'] as const;
-
-export type SyncFailureCode =
-  | 'REMOTE_MCP_TIMEOUT'
-  | 'REMOTE_MCP_SERVICE_FAILED'
-  | 'REMOTE_MCP_PROTOCOL_ERROR'
-  | 'REMOTE_MCP_RESULT_TOO_LARGE'
-  | 'REMOTE_MCP_BLOCKED_ADDRESS';
-
 export type SyncManagedMcpResult =
   | { status: 'ok'; tools: McpSnapshotTool[]; catalogSha256: string }
-  | { status: 'failed'; code: SyncFailureCode };
+  | { status: 'failed'; code: ManagedMcpListFailureCode };
 
 export interface SyncManagedMcpInput {
   serverId: string;
@@ -47,12 +32,6 @@ export interface SyncManagedMcpInput {
   authHeader: { name: string; value: string } | null;
   signal?: AbortSignal;
   authorizeDispatch: AuthorizeDispatch;
-}
-
-export interface SyncManagedMcpOptions {
-  deadlineMs?: number;
-  outboundPolicy?: OutboundAddressPolicy;
-  outboundTransport?: OutboundTransport;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -207,161 +186,11 @@ function validateAndNormalizeTools(
  * per-dispatch `authorizeDispatch`, 15 s total deadline, 131 KiB cumulative response
  * ceiling, no GET SSE subscription, no retries, and no redirects.
  */
-export async function syncManagedMcpCatalog(
+export function syncManagedMcpCatalog(
   input: SyncManagedMcpInput,
-  options: SyncManagedMcpOptions = {},
+  options: ManagedMcpOptions = {},
 ): Promise<SyncManagedMcpResult> {
-  const operation = new AbortController();
-  const signal = input.signal
-    ? AbortSignal.any([input.signal, operation.signal])
-    : operation.signal;
-
-  let stopped: { status: 'failed'; code: SyncFailureCode } | undefined;
-  let authorizationError: { error: unknown } | undefined;
-
-  const stop = (code: SyncFailureCode) => {
-    if (signal.aborted) return;
-    stopped = { status: 'failed', code };
-    operation.abort(stopped);
-  };
-  const fail = (code: SyncFailureCode): never => {
-    stop(code);
-    throw signal.reason;
-  };
-
-  const deadlineMs =
-    options.deadlineMs !== undefined &&
-    Number.isSafeInteger(options.deadlineMs) &&
-    options.deadlineMs > 0 &&
-    options.deadlineMs < REMOTE_MCP_SYNC_DEADLINE_MS
-      ? options.deadlineMs
-      : REMOTE_MCP_SYNC_DEADLINE_MS;
-  const timer = setTimeout(() => stop('REMOTE_MCP_TIMEOUT'), deadlineMs);
-
-  const responseBudget = { remaining: REMOTE_MCP_SYNC_MAX_RESPONSE_BYTES };
-  let nextRpc = 0;
-
-  const client = new Client(
-    { name: 'along-managed-mcp', version: '1.0.0' },
-    {
-      versionNegotiation: { mode: 'legacy' },
-      enforceStrictCapabilities: true,
-    },
+  return runManagedMcp({ method: 'tools/list', input }, options, (discovery) =>
+    validateAndNormalizeTools(input.serverId, input.slug, discovery),
   );
-
-  const transport = new StreamableHTTPClientTransport(new URL(input.endpointUrl), {
-    reconnectionOptions: {
-      maxRetries: 0,
-      maxReconnectionDelay: 0,
-      initialReconnectionDelay: 0,
-      reconnectionDelayGrowFactor: 1,
-    },
-    requestInit: { redirect: 'error', credentials: 'omit' },
-    async fetch(url, init) {
-      if (String(url) !== input.endpointUrl) return fail('REMOTE_MCP_PROTOCOL_ERROR');
-      // Suppress optional GET SSE subscription and local cancellation notification.
-      if (init?.method === 'GET') return new Response(null, { status: 405 });
-      if (init?.method !== 'POST' || typeof init.body !== 'string') {
-        return fail('REMOTE_MCP_PROTOCOL_ERROR');
-      }
-      let rpc: { method?: string; id?: number | string };
-      try {
-        rpc = JSON.parse(init.body) as { method?: string; id?: number | string };
-      } catch {
-        return fail('REMOTE_MCP_PROTOCOL_ERROR');
-      }
-      if (rpc.method === 'notifications/cancelled') return new Response(null, { status: 202 });
-      if (nextRpc >= SYNC_RPC_SEQUENCE.length || rpc.method !== SYNC_RPC_SEQUENCE[nextRpc++]) {
-        return fail('REMOTE_MCP_PROTOCOL_ERROR');
-      }
-
-      const dispatchSignal = init.signal ? AbortSignal.any([signal, init.signal]) : signal;
-      dispatchSignal.throwIfAborted();
-
-      const headers = new Headers(init.headers);
-      if (input.authHeader) {
-        headers.set(input.authHeader.name, input.authHeader.value);
-      }
-
-      let response: Response;
-      try {
-        response = await outboundFetchWithOptions(
-          input.endpointUrl,
-          {
-            ...init,
-            headers,
-            redirect: 'error',
-            credentials: 'omit',
-            signal: dispatchSignal,
-          },
-          {
-            ...(options.outboundPolicy ? { policy: options.outboundPolicy } : {}),
-            ...(options.outboundTransport ? { transport: options.outboundTransport } : {}),
-            authorizeDispatch: async (enqueue) => {
-              try {
-                await input.authorizeDispatch(enqueue);
-              } catch (error) {
-                if (!signal.aborted && !dispatchSignal.aborted) authorizationError = { error };
-                throw error;
-              }
-            },
-          },
-        );
-      } catch (error) {
-        if (authorizationError) throw authorizationError.error;
-        if (signal.aborted) throw signal.reason;
-        if (dispatchSignal.aborted) throw error;
-        if (error instanceof OutboundError) {
-          if (error.category === 'blocked_address' || error.category === 'invalid_endpoint') {
-            return fail('REMOTE_MCP_BLOCKED_ADDRESS');
-          }
-          if (error.category === 'timeout') return fail('REMOTE_MCP_TIMEOUT');
-        }
-        return fail('REMOTE_MCP_SERVICE_FAILED');
-      }
-
-      if (
-        dispatchSignal.aborted ||
-        !response.ok ||
-        response.redirected ||
-        (rpc.id !== undefined && (response.status === 202 || !response.body))
-      ) {
-        void response.body?.cancel().catch(() => {});
-        dispatchSignal.throwIfAborted();
-        return fail(
-          response.ok && !response.redirected
-            ? 'REMOTE_MCP_PROTOCOL_ERROR'
-            : 'REMOTE_MCP_SERVICE_FAILED',
-        );
-      }
-
-      return boundedCumulativeResponse(response, dispatchSignal, responseBudget, () =>
-        fail('REMOTE_MCP_RESULT_TOO_LARGE'),
-      );
-    },
-  });
-  client.onerror = () => {
-    if (!authorizationError) stop('REMOTE_MCP_PROTOCOL_ERROR');
-  };
-
-  try {
-    const reqOptions = { signal };
-    await client.connect(transport, reqOptions);
-    // Low-level request avoids SDK auto-pagination and schema compilation paths.
-    const discovery = await client.request({ method: 'tools/list' }, reqOptions);
-    signal.throwIfAborted();
-    return validateAndNormalizeTools(input.serverId, input.slug, discovery);
-  } catch (error) {
-    if (authorizationError) throw authorizationError.error;
-    if (signal.aborted) {
-      return stopped ?? { status: 'failed', code: 'REMOTE_MCP_SERVICE_FAILED' };
-    }
-    return ProtocolError.isInstance(error)
-      ? { status: 'failed', code: 'REMOTE_MCP_SERVICE_FAILED' }
-      : { status: 'failed', code: 'REMOTE_MCP_PROTOCOL_ERROR' };
-  } finally {
-    clearTimeout(timer);
-    operation.abort();
-    await client.close();
-  }
 }

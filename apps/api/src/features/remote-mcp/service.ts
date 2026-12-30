@@ -29,7 +29,8 @@ import { assertWithinResourceQuota } from '../entitlements/public.js';
 import { lockViewerAccess } from '../identity/public.js';
 import { openMcpCredential, sealMcpCredential } from './crypto.js';
 import { normalizeMcpAuthHeaderName, normalizeMcpEndpointUrl } from './endpoint-policy.js';
-import { syncManagedMcpCatalog, type SyncFailureCode } from './sync-client.js';
+import type { ManagedMcpListFailureCode } from './managed-session.js';
+import { syncManagedMcpCatalog } from './sync-client.js';
 
 export interface McpActor {
   ownerId: string;
@@ -170,7 +171,7 @@ function isPgUniqueViolation(error: unknown): boolean {
   );
 }
 
-function mapSyncFailure(code: SyncFailureCode): ApplicationError {
+function mapSyncFailure(code: ManagedMcpListFailureCode): ApplicationError {
   switch (code) {
     case 'REMOTE_MCP_TIMEOUT':
       return new ApplicationError(504, code, 'MCP server synchronization timed out');

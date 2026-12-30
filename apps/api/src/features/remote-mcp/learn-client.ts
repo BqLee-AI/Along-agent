@@ -2,9 +2,10 @@ import {
   LearnDocsQuerySchema,
   LearnDocsSearchPayloadSchema,
 } from '../../platform/harness-contracts';
-import { Client, ProtocolError, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { ProtocolError } from '@modelcontextprotocol/client';
 import type { z } from 'zod';
 import { boundedResponse } from './bounded-response.js';
+import { assertMcpResponse, createMcpTransport } from './mcp-transport.js';
 
 const ENDPOINT = 'https://learn.microsoft.com/api/mcp';
 const TOOL = 'microsoft_docs_search';
@@ -12,7 +13,6 @@ const TOOL = 'microsoft_docs_search';
 // to verify timeout abort behavior without blocking the unit suite for 15 seconds.
 export const REMOTE_MCP_DEADLINE_MS = 15_000;
 const RESPONSE_BYTES = 131_072;
-const RPC_SEQUENCE = ['initialize', 'notifications/initialized', 'tools/list', 'tools/call'];
 
 type Fetch = (url: string | URL, init?: RequestInit) => Promise<Response>;
 type Input = {
@@ -138,46 +138,22 @@ export async function searchMicrosoftLearn(
       : REMOTE_MCP_DEADLINE_MS;
   const timer = setTimeout(() => stop(failure('REMOTE_MCP_TIMEOUT')), deadlineMs);
   let authorizationFailure: { error: unknown } | undefined;
-  let nextRpc = 0;
-  const client = new Client(
-    { name: 'along-microsoft-learn', version: '1.0.0' },
-    {
-      versionNegotiation: { mode: 'legacy' },
-      enforceStrictCapabilities: true,
-    },
-  );
-  const transport = new StreamableHTTPClientTransport(new URL(ENDPOINT), {
-    reconnectionOptions: {
-      maxRetries: 0,
-      maxReconnectionDelay: 0,
-      initialReconnectionDelay: 0,
-      reconnectionDelayGrowFactor: 1,
-    },
-    requestInit: { redirect: 'error', credentials: 'omit' },
-    async fetch(url, init) {
-      if (String(url) !== ENDPOINT) return fail(protocol);
-      // Suppress the SDK's optional GET SSE subscription and local cancellation
-      // notification without sending either to Microsoft.
-      if (init?.method === 'GET') return new Response(null, { status: 405 });
-      if (init?.method !== 'POST' || typeof init.body !== 'string') return fail(protocol);
-      const rpc = JSON.parse(init.body) as { method?: string; id?: number | string };
-      if (rpc.method === 'notifications/cancelled') return new Response(null, { status: 202 });
-      if (nextRpc >= RPC_SEQUENCE.length || rpc.method !== RPC_SEQUENCE[nextRpc++])
-        return fail(protocol);
-
-      const dispatchSignal = init.signal ? AbortSignal.any([signal, init.signal]) : signal;
-      dispatchSignal.throwIfAborted();
+  const failWire = (code: Parameters<typeof failure>[0]): never =>
+    fail(code === 'REMOTE_MCP_PROTOCOL_ERROR' ? protocol : service);
+  const { client, transport } = createMcpTransport(
+    ENDPOINT,
+    'along-microsoft-learn',
+    ['tools/list', 'tools/call'],
+    signal,
+    failWire,
+    async (init, id) => {
+      const dispatchSignal = init.signal;
       let pending: Promise<Response> | undefined;
       try {
         const allowed = await waitForAuthorization(
           input.authorized(() => {
             dispatchSignal.throwIfAborted();
-            pending = request(ENDPOINT, {
-              ...init,
-              redirect: 'error',
-              credentials: 'omit',
-              signal: dispatchSignal,
-            });
+            pending = request(ENDPOINT, init);
             void pending.catch(() => undefined);
           }),
           dispatchSignal,
@@ -190,16 +166,7 @@ export async function searchMicrosoftLearn(
 
       try {
         const response = await pending;
-        if (
-          dispatchSignal.aborted ||
-          !response.ok ||
-          response.redirected ||
-          (rpc.id !== undefined && (response.status === 202 || !response.body))
-        ) {
-          void response.body?.cancel().catch(() => {});
-          dispatchSignal.throwIfAborted();
-          return fail(response.ok && !response.redirected ? protocol : service);
-        }
+        assertMcpResponse(response, dispatchSignal, id, failWire);
         return await boundedResponse(response, dispatchSignal, RESPONSE_BYTES, () =>
           fail(capacity),
         );
@@ -207,7 +174,7 @@ export async function searchMicrosoftLearn(
         return fail(service);
       }
     },
-  });
+  );
   client.onerror = () => stop(protocol);
 
   try {
