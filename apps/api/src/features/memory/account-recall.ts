@@ -228,6 +228,18 @@ export type PartialScoredAccountRow = MemoryRow & {
   totalEvidenceCount?: number;
 };
 
+function lacksCoreMatch(row: PartialScoredAccountRow): boolean {
+  return (row.core_id_hits ?? 0) <= 0 && (row.core_user_score ?? 0) <= 0;
+}
+
+// Apply only to a caller-owned copy; the original scores still bound the remote scan.
+function downgradeToCoreScores(row: PartialScoredAccountRow): void {
+  row.trigger_hints = [];
+  row.id_hits = row.core_id_hits;
+  row.user_score = row.core_user_score;
+  if (row.core_bot_tiebreak !== undefined) row.bot_tiebreak = row.core_bot_tiebreak;
+}
+
 export function compareCreatedAtDesc(
   a: { created_at: Date; created_at_us?: string },
   b: { created_at: Date; created_at_us?: string },
@@ -326,16 +338,10 @@ async function queryAccountMemoryCandidates(
       // At least one supporting source on this revision was revoked locally; stop trusting
       // `trigger_hints` immediately while keeping valid facts that still match core fields.
       downgraded = true;
-      if (hasQuery && row.core_id_hits <= 0 && row.core_user_score <= 0) continue;
-      filtered.push({
-        ...row,
-        evidence,
-        trigger_hints: [],
-        id_hits: row.core_id_hits,
-        user_score: row.core_user_score,
-        bot_tiebreak: row.core_bot_tiebreak,
-        totalEvidenceCount,
-      });
+      if (hasQuery && lacksCoreMatch(row)) continue;
+      const candidate = { ...row, evidence, totalEvidenceCount };
+      downgradeToCoreScores(candidate);
+      filtered.push(candidate);
       continue;
     }
     filtered.push({ ...row, evidence, totalEvidenceCount });
@@ -397,8 +403,7 @@ export async function ownerAccountCandidates(
 
 /**
  * Shared remote office evidence verification with exact branch-and-bound early stopping and
- * partial-revocation core-score downgrading. Used by both `readShared()` and `unified-recall.ts`
- * so both paths enforce identical revocation and ranking guarantees.
+ * partial-revocation core-score downgrading for `readShared()` and `searchAccountMemories()`.
  */
 export async function verifyAccountCandidates<T extends PartialScoredAccountRow>(opts: {
   rows: readonly T[];
@@ -420,14 +425,6 @@ export async function verifyAccountCandidates<T extends PartialScoredAccountRow>
   const passed: T[] = [];
   let hadUnavailable = false;
   let anyDowngraded = false;
-
-  const downgradeRow = (row: T): T => ({
-    ...row,
-    trigger_hints: [],
-    id_hits: row.core_id_hits,
-    user_score: row.core_user_score,
-    ...(row.core_bot_tiebreak !== undefined ? { bot_tiebreak: row.core_bot_tiebreak } : {}),
-  });
 
   for (let i = 0; i < ordered.length; i++) {
     const row = ordered[i]!;
@@ -455,12 +452,12 @@ export async function verifyAccountCandidates<T extends PartialScoredAccountRow>
         totalCount > 0 &&
         survivingSources.length < totalCount
       ) {
-        if ((row.core_id_hits ?? 0) <= 0 && (row.core_user_score ?? 0) <= 0) {
-          continue;
-        }
+        if (lacksCoreMatch(row)) continue;
         anyDowngraded = true;
         opts.verifiedCache.set(key, survivingSources);
-        passed.push(downgradeRow(row));
+        const candidate = { ...row };
+        downgradeToCoreScores(candidate);
+        passed.push(candidate);
       } else {
         opts.verifiedCache.set(key, survivingSources);
         passed.push(row);
@@ -567,20 +564,11 @@ async function readShared(
       const surviving = verified.get(row.id)!.filter((source) => eligible.has(source));
       if (!surviving.length) continue;
       if (query !== undefined && surviving.length < row.evidence.length) {
-        if (candidate.core_id_hits <= 0 && candidate.core_user_score <= 0) {
-          continue;
-        }
+        if (lacksCoreMatch(candidate)) continue;
         finalDowngraded = true;
-        survivingEntries.push({
-          row,
-          rank: {
-            ...candidate,
-            trigger_hints: [],
-            id_hits: candidate.core_id_hits,
-            user_score: candidate.core_user_score,
-            bot_tiebreak: candidate.core_bot_tiebreak,
-          },
-        });
+        const rank = { ...candidate };
+        downgradeToCoreScores(rank);
+        survivingEntries.push({ row, rank });
         continue;
       }
       survivingEntries.push({ row, rank: candidate });
