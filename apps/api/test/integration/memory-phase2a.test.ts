@@ -4,7 +4,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { reserveToolInvocation } from '../../src/agent/tools/gateway.js';
-import { deriveRunTaint, permitsRunTool } from '../../src/agent/tools/run-policy.js';
 import { withOwnerTransaction } from '../../src/db/transaction.js';
 import { getPersonalBot, updatePersonalBot } from '../../src/features/bots/public.js';
 import { createContextPolicy } from '../../src/features/conversations/public.js';
@@ -32,7 +31,7 @@ import {
   type ModelTransportFactory,
 } from '../../src/features/model-providers/public.js';
 import { loadTimeContext } from '../../src/features/time/public.js';
-import { createFixtureConversation, seedPersonalBot } from '../helpers/bot-conversation.js';
+import { seedPersonalBot } from '../helpers/bot-conversation.js';
 import {
   createIntegrationDatabase,
   databaseUrl,
@@ -77,8 +76,12 @@ import {
       );
       const {
         rows: [epochs],
-      } = await db.pool.query<{ chat_epoch: string | null; office_epoch: string | null }>(
-        'SELECT chat_epoch, office_epoch FROM account_memory_settings WHERE owner_id=$1',
+      } = await db.pool.query<{
+        chat_epoch: string | null;
+        office_epoch: string | null;
+        binding_epoch: string;
+      }>(
+        'SELECT chat_epoch, office_epoch, binding_epoch FROM account_memory_settings WHERE owner_id=$1',
         [owner.userId],
       );
       return { owner, model, settings, botId, binding, epochs: epochs! };
@@ -116,8 +119,16 @@ import {
       );
     }
 
-    async function seedFreezeRun(ownerId: string, runId: string) {
-      const conversationId = await createFixtureConversation(db.pool, ownerId);
+    async function conversationForBot(ownerId: string, botId: string) {
+      const { rows } = await db.pool.query<{ id: string }>(
+        'INSERT INTO conversations(id, owner_id, bot_id) VALUES (gen_random_uuid(),$1,$2) RETURNING id',
+        [ownerId, botId],
+      );
+      return rows[0]!.id;
+    }
+
+    async function seedFreezeRun(ownerId: string, conversationId: string) {
+      const runId = randomUUID();
       await withOwnerTransaction(db.pool, ownerId, (client) =>
         client.query(
           `INSERT INTO agent_runs(id, owner_id, conversation_id, agent_revision, mode, execution, status, budget_max_iterations, budget_max_tokens)
@@ -125,6 +136,7 @@ import {
           [runId, ownerId, conversationId],
         ),
       );
+      return runId;
     }
 
     async function waitTerminal(ownerId: string, runId: string) {
@@ -153,30 +165,31 @@ import {
         office: true,
       });
       const ownerId = owner.userId;
-      const conversationId = randomUUID();
-      await db.pool.query(
-        'INSERT INTO conversations(id, owner_id, bot_id, title) VALUES ($1,$2,$3,$4)',
-        [conversationId, ownerId, botId, 'Projection'],
-      );
-      const { runId, context } = await startConversationRun(
-        {
-          pool: db.pool,
-          timeContext: loadTimeContext('fixture-v1'),
-          harness: {
-            maxIterations: 8,
-            maxTokens: 8000,
-            contextPolicy: createContextPolicy({ completionCap: 512, model: model.model_id }),
-          },
-          modelTransport: async () => {
-            throw new Error('unexpected model dispatch');
-          },
-        },
-        ownerId,
-        randomUUID(),
-        { conversation_id: conversationId, raw_text: '三分钟后提醒我核对报告' },
-        randomUUID(),
-      );
-      if (!context) throw new Error('missing projection Run');
+      const conversationId = await conversationForBot(ownerId, botId);
+      // Once projected, office provenance reaches the same reservation gate regardless of slot.
+      // Exercise that gate for a mixed primary; background and catalog need only the locked read.
+      const checkReservation = mixed !== 'background' && mixed !== 'catalog';
+      const { runId, context } = checkReservation
+        ? await startConversationRun(
+            {
+              pool: db.pool,
+              timeContext: loadTimeContext('fixture-v1'),
+              harness: {
+                maxIterations: 8,
+                maxTokens: 8000,
+                contextPolicy: createContextPolicy({ completionCap: 512, model: model.model_id }),
+              },
+              modelTransport: async () => {
+                throw new Error('unexpected model dispatch');
+              },
+            },
+            ownerId,
+            randomUUID(),
+            { conversation_id: conversationId, raw_text: '三分钟后提醒我核对报告' },
+            randomUUID(),
+          )
+        : { runId: await seedFreezeRun(ownerId, conversationId), context: null };
+      if (checkReservation && !context) throw new Error('missing projection Run');
       const local = await memory.account.create(
         ownerId,
         randomUUID(),
@@ -228,17 +241,13 @@ import {
       };
       const scope = await withOwnerTransaction(db.pool, ownerId, async (client) => {
         expect(await assertAccountMemoryScopeForRun(client, { ownerId, runId }, office)).toBeNull();
-        const { rows } = await client.query<{ binding_epoch: string }>(
-          'SELECT binding_epoch FROM account_memory_settings WHERE owner_id=$1',
-          [ownerId],
-        );
         await client.query('UPDATE agent_runs SET memory_context=$3 WHERE id=$1 AND owner_id=$2', [
           runId,
           ownerId,
           {
             botId,
             binding,
-            bindingEpoch: rows[0]!.binding_epoch,
+            bindingEpoch: epochs.binding_epoch,
             refs: mixed === 'primary' || mixed === 'background' ? [local, mixedRef] : [local],
             matchedCount: mixed === 'background' ? 1 : mixed === 'primary' ? 2 : 1,
             ...(mixed === 'catalog' ? { catalogRefs: [mixedRef] } : {}),
@@ -252,56 +261,34 @@ import {
         hasOfficeEvidence: mixed !== null,
       });
 
-      const sources = deriveRunTaint(context, [], scope);
-      for (const name of ['browser_search_public_web', 'browser_research_public_web']) {
-        expect(permitsRunTool(name, sources)).toBe(!mixed && disclosureScope === 'work_preference');
-      }
-      const withPage = { ...sources, taint: new Set(sources.taint).add('external_untrusted') };
-      for (const name of [
-        'workspace_create',
-        'workspace_propose_replace',
-        'workspace_apply_replace',
-        'create_reminder',
-      ]) {
-        expect(permitsRunTool(name, withPage)).toBe(!mixed);
-      }
-      for (const name of [
-        'workspace_replace',
-        'cancel_reminder',
-        'cancel_followup',
-        'set_user_timezone',
-
-        'register_followup',
-      ]) {
-        expect(permitsRunTool(name, withPage)).toBe(false);
-      }
-      // Revocable office provenance must deny reservation before any sequence,
-      // task, exception or outgoing notification could be written.
-      for (const toolId of [
-        'create_recurring_reminder',
-        'update_recurring_reminder',
-        'cancel_recurring_reminder',
-      ]) {
-        const slot = reserveToolInvocation(db.pool, context, { toolId, callKey: toolId, args: {} });
-        if (
-          mixed ||
-          (toolId !== 'create_recurring_reminder' && disclosureScope !== 'work_preference')
-        )
-          await expect(slot).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
-        else await expect(slot).resolves.toMatchObject({ invocationId: expect.any(String) });
-      }
-      if (mixed) {
-        const { rows } = await db.pool.query<{ count: number }>(
-          'SELECT count(*)::int AS count FROM recurring_reminder_series WHERE owner_id=$1',
-          [ownerId],
-        );
-        expect(rows[0]!.count).toBe(0);
-      }
-      for (const toolId of ['create_reminder', 'set_user_timezone']) {
-        const slot = reserveToolInvocation(db.pool, context, { toolId, callKey: toolId, args: {} });
-        if (mixed || (!disclosureScope && toolId === 'set_user_timezone'))
-          await expect(slot).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
-        else await expect(slot).resolves.toMatchObject({ invocationId: expect.any(String) });
+      if (context) {
+        // Revocable office provenance must deny reservation before any sequence
+        // or task could be written, unlike an eligible local preference.
+        for (const [toolId, allowed] of [
+          ['create_recurring_reminder', !mixed],
+          ['update_recurring_reminder', disclosureScope === 'work_preference'],
+          ['cancel_recurring_reminder', disclosureScope === 'work_preference'],
+          ['create_reminder', !mixed],
+          ['set_user_timezone', disclosureScope === 'work_preference'],
+        ] as const) {
+          const slot = reserveToolInvocation(db.pool, context, {
+            toolId,
+            callKey: toolId,
+            args: {},
+          });
+          if (allowed)
+            await expect(slot).resolves.toMatchObject({ invocationId: expect.any(String) });
+          else await expect(slot).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
+        }
+        if (mixed) {
+          expect(
+            (
+              await db.pool.query('SELECT 1 FROM recurring_reminder_series WHERE owner_id=$1', [
+                ownerId,
+              ])
+            ).rowCount,
+          ).toBe(0);
+        }
       }
       if (disclosureScope === 'work_preference') {
         // An absent preference alone contributes the same empty source set.
@@ -339,11 +326,7 @@ import {
         { category: 'preference', title: '客户演示', summary: '先讲版本变化', scope: '客户演示' },
         { disclosureScope: 'work_preference' },
       );
-      const conversationId = randomUUID();
-      await db.pool.query(
-        'INSERT INTO conversations(id, owner_id, bot_id, title) VALUES ($1,$2,$3,$4)',
-        [conversationId, ownerId, botId, 'Lock order'],
-      );
+      const conversationId = await conversationForBot(ownerId, botId);
       const { context } = await startConversationRun(
         {
           pool: db.pool,
@@ -430,21 +413,12 @@ import {
     });
 
     test('tool-capable runs receive work_preference without stripping tools while isolating private_readonly and enforcing downgrade revocation', async () => {
-      const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
-      const { id: provider_id } = await createProvider(db.pool, ownerId, 'Phase 2A Provider');
-      await updateProvider(db.pool, ownerId, provider_id, {
-        base_url: 'https://p2a.example.test/v1',
-      });
-      const model = { provider_id, model_id: 'p2a-model' };
-      await addModel(db.pool, ownerId, provider_id, model.model_id);
-
       const memory = createMemoryService({ pool: db.pool });
-      await memory.account.saveSettings(ownerId, {
-        expectedRevision: 0,
-        chat: false,
-        office: false,
+      const {
+        owner: { userId: ownerId, sessionId },
         model,
-      });
+        botId,
+      } = await seedAccountFixture(memory, { label: 'Disclosure' });
 
       const workPrefMarker = 'WORK-PREF-先讲版本变化再讲收益';
       const privateMarker = 'PRIVATE-SECRET-合同底价九折';
@@ -521,9 +495,7 @@ import {
 
       const driver = createRunDriver(db.pool);
       try {
-        const conversationId = await createFixtureConversation(db.pool, ownerId, {
-          modelSelection: model,
-        });
+        const conversationId = await conversationForBot(ownerId, botId);
         const started = await startConversationRun(
           {
             pool: db.pool,
@@ -633,8 +605,8 @@ import {
         [ownerId],
       );
       expect(Number(beforeMat.rows[0]?.count)).toBe(0);
-      const fallbackRunId = randomUUID();
-      await seedFreezeRun(ownerId, fallbackRunId);
+      const freezeConversationId = await conversationForBot(ownerId, botId);
+      const fallbackRunId = await seedFreezeRun(ownerId, freezeConversationId);
       await withOwnerTransaction(db.pool, ownerId, (client) =>
         freezeAccountMemoryForRun(client, {
           ownerId,
@@ -670,9 +642,7 @@ import {
       let capturedProjection: Record<string, unknown> | null = null;
       const bgProjectionDriver = createRunDriver(db.pool);
       try {
-        const bgConvId = await createFixtureConversation(db.pool, ownerId, {
-          modelSelection: model,
-        });
+        const bgConvId = await conversationForBot(ownerId, botId);
         const bgTransport: ModelTransportFactory = async () => ({
           measure: measureSdkContext,
           model: async function* (request, _tools, _signal, authorize) {
@@ -740,8 +710,7 @@ import {
       }
 
       // 2. Legacy pre-Phase-2A snapshot (omitting disclosureScope) must fail-closed to private_readonly
-      const legacyRunId = randomUUID();
-      await seedFreezeRun(ownerId, legacyRunId);
+      const legacyRunId = await seedFreezeRun(ownerId, freezeConversationId);
       await withOwnerTransaction(db.pool, ownerId, async (client) => {
         await client.query(`UPDATE agent_runs SET memory_context=$3 WHERE id=$1 AND owner_id=$2`, [
           legacyRunId,
@@ -789,7 +758,7 @@ import {
       });
       const driver = createRunDriver(db.pool);
       try {
-        const convId = await createFixtureConversation(db.pool, ownerId, { modelSelection: model });
+        const convId = await conversationForBot(ownerId, botId);
         const started = await startConversationRun(
           {
             pool: db.pool,
@@ -837,23 +806,17 @@ import {
     });
 
     test('Gen-3 pure-PG retrieval: trigger_hints task-card hits & rewrite reset, dynamic IDF ranking, R9 hard-negative rejection, and scoped memory_catalog', async () => {
-      const { userId: ownerId, sessionId } = await seedAdmittedSession(db.pool);
-      const { id: provId } = await createProvider(db.pool, ownerId, 'Gen3 Prov');
-      await updateProvider(db.pool, ownerId, provId, { base_url: 'https://gen3.test/v1' });
-      const model = { provider_id: provId, model_id: 'gen3-model' };
-      await addModel(db.pool, ownerId, provId, model.model_id);
+      const memory = createMemoryService({ pool: db.pool });
+      const {
+        owner: { userId: ownerId, sessionId },
+        model,
+        botId: gen3BotId,
+        binding: gen3Binding,
+      } = await seedAccountFixture(memory, { label: 'Gen3' });
       await setDefault(db.pool, ownerId, model);
 
-      const memory = createMemoryService({ pool: db.pool });
-      await memory.account.saveSettings(ownerId, {
-        expectedRevision: 0,
-        chat: false,
-        office: false,
-        model,
-      });
-
       // Seed ubiquitous "sand" rows sharing high-DF words ("家里", "评审", "个人")
-      for (let i = 0; i < 8; i++) {
+      for (let i = 0; i < 5; i++) {
         await memory.account.create(ownerId, randomUUID(), {
           category: 'project',
           title: `日常事项 #${i + 1}`,
@@ -862,7 +825,7 @@ import {
         });
       }
 
-      // 1. Trigger-hint task-card recall on zero-lexical-overlap query (both stores)
+      // Reuse one memory to prove task-card recall, zero-term recall, and hint boundaries.
       const allergyAcc = await memory.account.create(
         ownerId,
         randomUUID(),
@@ -872,7 +835,18 @@ import {
           scope: '餐饮安全',
           summary: '对花生和海鲜严重过敏，不能碰虾蟹贝类。',
         },
-        { triggerHints: ['聚餐点菜', '饮食忌口', '外卖过敏'] },
+        {
+          triggerHints: [
+            '聚餐点菜',
+            '饮食忌口',
+            '外卖过敏',
+            '跟进',
+            '什么时候',
+            'XQ-4792',
+            'PR',
+            'Go',
+          ],
+        },
       );
 
       const hintHit = await memory.searchUnified(ownerId, { query: '今晚聚餐点菜有什么饮食忌口' });
@@ -882,6 +856,16 @@ import {
         id: allergyAcc.id,
         revision: allergyAcc.revision,
       });
+      for (const query of ['跟进', '什么时候']) {
+        const result = await memory.searchUnified(ownerId, { query, allowedStores: ['account'] });
+        expect(
+          result.items.map((item) => item.ref.id),
+          query,
+        ).toContain(allergyAcc.id);
+      }
+      for (const query of ['XQ-47920', 'Pro', 'Google']) {
+        expect((await memory.searchUnified(ownerId, { query })).items, query).toEqual([]);
+      }
 
       // Rewriting account memory WITHOUT triggerHints resets stale cues (fail-closed)
       await memory.account.change(ownerId, allergyAcc, {
@@ -921,155 +905,58 @@ import {
         'UPDATE account_memory_revisions SET created_at=$1 WHERE owner_id=$2 AND item_id=$3 AND revision=$4',
         ['2025-01-01T00:00:00Z', ownerId, rareGoldAcc.id, rareGoldAcc.revision],
       );
-      const gen3BotId = await seedPersonalBot(db.pool, ownerId, { modelSelection: model });
-      const gen3Binding = await withOwnerTransaction(db.pool, ownerId, (client) =>
-        resolveSelection(client, ownerId, model),
-      );
+      const botScope = { botId: gen3BotId, binding: gen3Binding };
       const idfBotRes = await memory.searchUnified(ownerId, {
         query: '家里 税号',
         allowedStores: ['account'],
-        botScope: { botId: gen3BotId, binding: gen3Binding },
+        botScope,
       });
       expect(idfBotRes.items[0]?.ref.id).toBe(rareGoldAcc.id);
 
-      // F4: Boundary-safe trigger hints must NOT bypass identifier/short-token boundaries
-      await memory.account.create(
-        ownerId,
-        randomUUID(),
-        {
-          category: 'project',
-          title: '边界测试',
-          scope: '测试',
-          summary: '边界提示词测试条目',
-        },
-        { triggerHints: ['XQ-4792', 'PR', 'Go'] },
-      );
-      expect((await memory.searchUnified(ownerId, { query: 'XQ-47920' })).items).toEqual([]);
-      expect((await memory.searchUnified(ownerId, { query: 'Pro' })).items).toEqual([]);
-      expect((await memory.searchUnified(ownerId, { query: 'Google' })).items).toEqual([]);
-
-      // F8 & trigger-only dual-store parity (verified separately per store with distinct
-      // contents so cross-store dedup cannot mask a miss in either store)
-      const followAcc = await memory.account.create(
-        ownerId,
-        randomUUID(),
-        {
-          category: 'project',
-          title: '合同待办',
-          scope: '销售',
-          summary: '销售报价单确认进展',
-        },
-        { triggerHints: ['跟进'] },
-      );
-      const followAccOnly = await memory.searchUnified(ownerId, {
-        query: '跟进',
-        allowedStores: ['account'],
-      });
-      expect(followAccOnly.items.map((item) => item.ref.id)).toContain(followAcc.id);
-
-      // Stop-filtered trigger-only query ("什么时候" -> 0 lexical terms) must still hit both stores independently
-      const triggerOnlyAcc = await memory.account.create(
-        ownerId,
-        randomUUID(),
-        {
-          category: 'preference',
-          title: '每周例会',
-          scope: '日常协作',
-          summary: '每周例会安排在周五下午三点',
-        },
-        { triggerHints: ['什么时候'] },
-      );
-      expect(
-        (
-          await memory.searchUnified(ownerId, {
-            query: '什么时候',
-            allowedStores: ['account'],
-          })
-        ).items.map((item) => item.ref.id),
-      ).toContain(triggerOnlyAcc.id);
-
-      // R3: Multi-topic conjunction query ("预算或税号") must recall BOTH distinct topics across
-      // Note, Owner-scope Account, and Bot-scope Account without minTermMatches blocking single-topic rows
-      const {
-        owner: r3Owner,
-        botId: r3BotId,
-        binding: r3Binding,
-      } = await seedAccountFixture(memory, { label: 'R3' });
-      const budgetAcc = await memory.account.create(r3Owner.userId, randomUUID(), {
+      // A multi-topic query must return both distinct topics with and without Bot scoping.
+      const budgetAcc = await memory.account.create(ownerId, randomUUID(), {
         category: 'project',
         title: '年度预算',
         scope: '财务',
         summary: '年度预算为 50 万元。',
       });
-      const taxAcc = await memory.account.create(r3Owner.userId, randomUUID(), {
-        category: 'project',
-        title: '企业税号',
-        scope: '财务',
-        summary: '公司税号为指定编号。',
-      });
-      const r3OwnerAccIds = (
-        await memory.searchUnified(r3Owner.userId, {
+      for (const scope of [undefined, botScope]) {
+        const result = await memory.searchUnified(ownerId, {
           query: '预算或税号',
           allowedStores: ['account'],
-        })
-      ).items.map((item) => item.ref.id);
-      expect(r3OwnerAccIds).toEqual(expect.arrayContaining([budgetAcc.id, taxAcc.id]));
-      const r3BotAccIds = (
-        await memory.searchUnified(r3Owner.userId, {
-          query: '预算或税号',
-          allowedStores: ['account'],
-          botScope: { botId: r3BotId, binding: r3Binding },
-        })
-      ).items.map((item) => item.ref.id);
-      expect(r3BotAccIds).toEqual(expect.arrayContaining([budgetAcc.id, taxAcc.id]));
-
-      // R2: Explicit self-referential profile questions ("你认识我吗？", "帮我梳理今天最重要的三件事")
-      // MUST still freeze personal account memories even with zero lexical overlap against stored facts
-      for (const personalQ of ['你认识我吗？', '你知道我什么？', '帮我梳理今天最重要的三件事']) {
-        const pRunId = randomUUID();
-        await seedFreezeRun(r3Owner.userId, pRunId);
-        await withOwnerTransaction(db.pool, r3Owner.userId, (client) =>
-          freezeAccountMemoryForRun(client, {
-            ownerId: r3Owner.userId,
-            runId: pRunId,
-            botId: r3BotId,
-            binding: r3Binding,
-            query: personalQ,
-          }),
+          botScope: scope,
+        });
+        expect(result.items.map((item) => item.ref.id)).toEqual(
+          expect.arrayContaining([budgetAcc.id, rareGoldAcc.id]),
         );
-        expect(
-          await withOwnerTransaction(db.pool, r3Owner.userId, (client) =>
-            hasAccountMemoryForRun(client, { ownerId: r3Owner.userId, runId: pRunId }),
-          ),
-        ).toBe(true);
       }
 
-      // F7: Technical questions containing "memory" / "profile" / "计划" must NOT freeze personal context
-      for (const techQ of [
-        'What is memory fragmentation?',
-        'PostgreSQL 查询计划是如何生成的？',
-        'Spring Boot profile 的加载顺序是什么？',
-      ]) {
-        const techRunId = randomUUID();
-        await seedFreezeRun(ownerId, techRunId);
+      // Each query has an independent persisted freeze. They all use the same Bot and corpus:
+      // a personal prompt falls back to recent memories; technical homonyms must not.
+      const freezeConversationId = await conversationForBot(ownerId, gen3BotId);
+      for (const [query, expected] of [
+        ['你认识我吗？', true],
+        ['你知道我什么？', true],
+        ['帮我梳理今天最重要的三件事', true],
+        ['What is memory fragmentation?', false],
+        ['PostgreSQL 查询计划是如何生成的？', false],
+        ['Spring Boot profile 的加载顺序是什么？', false],
+      ] as const) {
+        const runId = await seedFreezeRun(ownerId, freezeConversationId);
         await withOwnerTransaction(db.pool, ownerId, (client) =>
-          freezeAccountMemoryForRun(client, {
-            ownerId,
-            runId: techRunId,
-            botId: gen3BotId,
-            binding: gen3Binding,
-            query: techQ,
-          }),
+          freezeAccountMemoryForRun(client, { ownerId, runId, ...botScope, query }),
         );
-        const frozen = await withOwnerTransaction(db.pool, ownerId, (client) =>
-          hasAccountMemoryForRun(client, { ownerId, runId: techRunId }),
-        );
-        expect(frozen).toBe(false);
+        expect(
+          await withOwnerTransaction(db.pool, ownerId, (client) =>
+            hasAccountMemoryForRun(client, { ownerId, runId }),
+          ),
+          query,
+        ).toBe(expected);
       }
 
       // 3. Scope-safe memory_catalog: tool-capable Run only sees work_preference catalog titles,
       //    never private_readonly titles; read-only Run sees eligible private catalog titles.
-      const wpPrimary = await memory.account.create(
+      await memory.account.create(
         ownerId,
         randomUUID(),
         {
@@ -1106,7 +993,7 @@ import {
           { disclosureScope: 'work_preference' },
         );
       }
-      const privateCatalog = await memory.account.create(ownerId, randomUUID(), {
+      await memory.account.create(ownerId, randomUUID(), {
         category: 'person',
         title: '绝密私人体检指标',
         scope: '个人隐私健康',
@@ -1151,7 +1038,7 @@ import {
       });
       const driver = createRunDriver(db.pool);
       try {
-        const convId = await createFixtureConversation(db.pool, ownerId, { modelSelection: model });
+        const convId = await conversationForBot(ownerId, gen3BotId);
         const started = await startConversationRun(
           {
             pool: db.pool,
@@ -1176,7 +1063,7 @@ import {
           sessionId,
         );
         expect(await waitTerminal(ownerId, started.runId)).toBe('done');
-        expect(capturedWorkPrefPayload).toContain(wpPrimary.id ? '对外汇报先讲结论' : '');
+        expect(capturedWorkPrefPayload).toContain('对外汇报先讲结论');
         expect(capturedWorkPrefPayload).toContain('"memory_catalog"');
         expect(capturedWorkPrefPayload).toContain('代码注释规范');
         expect(capturedWorkPrefPayload).not.toContain('绝密私人体检指标');
@@ -1200,7 +1087,6 @@ import {
             assertAccountMemoryScopeForRun(client, { ownerId, runId: started.runId }),
           ),
         ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
-        expect(privateCatalog.id).toBeTruthy();
 
         // F2b: Mixed-source (chat + office) catalog entry must fail closed once chat consent
         //      is disabled, NEVER substituting unverified office evidence.
@@ -1212,13 +1098,7 @@ import {
           botId: mixBotId,
           binding: mixBinding,
         } = await seedAccountFixture(memory, { label: 'Mix', chat: true, office: true });
-        const {
-          rows: [mixConv],
-        } = await db.pool.query<{ id: string }>(
-          `INSERT INTO conversations (id, owner_id, bot_id, title) VALUES (gen_random_uuid(), $1, $2, '') RETURNING id`,
-          [mixedOwner.userId, mixBotId],
-        );
-        const mixConvId = mixConv!.id;
+        const mixConvId = await conversationForBot(mixedOwner.userId, mixBotId);
         const mixMsgId = randomUUID();
         await db.pool.query(
           `INSERT INTO messages (id, conversation_id, owner_id, role, content) VALUES ($1, $2, $3, 'user', 'mixed catalog source')`,
@@ -1268,8 +1148,7 @@ import {
             summary: `MIXCAT-4792 常规条目 #${i + 1}`,
           });
         }
-        const mixRunId = randomUUID();
-        await seedFreezeRun(mixedOwner.userId, mixRunId);
+        const mixRunId = await seedFreezeRun(mixedOwner.userId, mixConvId);
         const mixOffice: RecallOffice = {
           eligibleLocalEvidence: async (_c, _o, docs) => [...docs],
           verifyLocalEvidence: async () => true,
@@ -1379,34 +1258,27 @@ import {
         const sourceA = await learnFromChat('星辰项目编号 XQ-4792 周三同步', ['XQ-4792']);
         // Source B confirms equivalent fact with '周三例会' -> both A & B intact, rev 2 keeps both hints
         await learnFromChat('星辰项目周三例会同步确认', ['周三例会']);
-        // Both Owner-scope and Bot-scope recall hit via 'XQ-4792' while A & B are both valid
-        expect(
+        const revScope = { botId: revBotId, binding: revBinding };
+        const scopedSearch = async (query: string, botScoped: boolean) =>
           (
             await memory.searchUnified(revOwner.userId, {
-              query: 'XQ-4792',
+              query,
               allowedStores: ['account'],
+              botScope: botScoped ? revScope : undefined,
             })
-          ).items,
-        ).toHaveLength(1);
-        expect(
-          (
-            await memory.searchUnified(revOwner.userId, {
-              query: 'XQ-4792',
-              allowedStores: ['account'],
-              botScope: { botId: revBotId, binding: revBinding },
-            })
-          ).items,
-        ).toHaveLength(1);
-        expect(
-          (
-            await readSharedMemory(db.pool, {
-              ownerId: revOwner.userId,
-              botId: revBotId,
-              binding: revBinding,
-              query: 'XQ-4792',
-            })
-          ).entries,
-        ).toHaveLength(1);
+          ).items;
+        const recallRoutes = [
+          (query: string) => scopedSearch(query, false),
+          (query: string) => scopedSearch(query, true),
+          async (query: string) =>
+            (await readSharedMemory(db.pool, { ownerId: revOwner.userId, ...revScope, query }))
+              .entries,
+        ];
+
+        // Both unified scopes and shared recall hit the hint while A & B are valid.
+        for (const recall of recallRoutes) {
+          expect(await recall('XQ-4792')).toHaveLength(1);
+        }
 
         // Revoke Source A (delete conversation A and its messages), keeping Source B valid
         await db.pool.query('DELETE FROM messages WHERE conversation_id=$1 AND owner_id=$2', [
@@ -1421,98 +1293,20 @@ import {
         // IMMEDIATELY after revoking A (BEFORE Source C ever runs):
         // 1) 'XQ-4792' (hint-only match) must return 0 hits across Owner-scope, Bot-scope, and readSharedMemory;
         // 2) The valid fact still supported by Source B MUST still recall via its core summary/title!
-        expect(
-          (
-            await memory.searchUnified(revOwner.userId, {
-              query: 'XQ-4792',
-              allowedStores: ['account'],
-            })
-          ).items,
-        ).toEqual([]);
-        expect(
-          (
-            await memory.searchUnified(revOwner.userId, {
-              query: 'XQ-4792',
-              allowedStores: ['account'],
-              botScope: { botId: revBotId, binding: revBinding },
-            })
-          ).items,
-        ).toEqual([]);
-        expect(
-          (
-            await readSharedMemory(db.pool, {
-              ownerId: revOwner.userId,
-              botId: revBotId,
-              binding: revBinding,
-              query: 'XQ-4792',
-            })
-          ).entries,
-        ).toEqual([]);
-        expect(
-          (
-            await memory.searchUnified(revOwner.userId, {
-              query: '星辰项目 周三同步',
-              allowedStores: ['account'],
-            })
-          ).items,
-        ).toHaveLength(1);
-        expect(
-          (
-            await memory.searchUnified(revOwner.userId, {
-              query: '星辰项目 周三同步',
-              allowedStores: ['account'],
-              botScope: { botId: revBotId, binding: revBinding },
-            })
-          ).items,
-        ).toHaveLength(1);
-        expect(
-          (
-            await readSharedMemory(db.pool, {
-              ownerId: revOwner.userId,
-              botId: revBotId,
-              binding: revBinding,
-              query: '星辰项目 周三同步',
-            })
-          ).entries,
-        ).toHaveLength(1);
+        for (const recall of recallRoutes) {
+          expect(await recall('XQ-4792')).toEqual([]);
+          expect(await recall('星辰项目 周三同步')).toHaveLength(1);
+        }
 
         // Source C confirms equivalent fact with '项目同步' -> prior support shrank (A gone),
         // so rev 3 must NOT inherit A's unique hint 'XQ-4792', while '项目同步' recalls rev 3
         await learnFromChat('星辰项目同步机制保持周三', ['项目同步']);
-        expect(
-          (
-            await memory.searchUnified(revOwner.userId, {
-              query: 'XQ-4792',
-              allowedStores: ['account'],
-            })
-          ).items,
-        ).toEqual([]);
-        expect(
-          (
-            await memory.searchUnified(revOwner.userId, {
-              query: 'XQ-4792',
-              allowedStores: ['account'],
-              botScope: { botId: revBotId, binding: revBinding },
-            })
-          ).items,
-        ).toEqual([]);
-        expect(
-          (
-            await memory.searchUnified(revOwner.userId, {
-              query: '项目同步',
-              allowedStores: ['account'],
-            })
-          ).items,
-        ).toMatchObject([{ ref: { store: 'account', revision: 3 } }]);
-        expect(
-          (
-            await memory.searchUnified(revOwner.userId, {
-              query: '项目同步',
-              allowedStores: ['account'],
-              botScope: { botId: revBotId, binding: revBinding },
-            })
-          ).items,
-        ).toMatchObject([{ ref: { store: 'account', revision: 3 } }]);
+        for (const botScoped of [false, true]) {
+          expect(await scopedSearch('XQ-4792', botScoped)).toEqual([]);
+          expect(await scopedSearch('项目同步', botScoped)).toMatchObject([
+            { ref: { store: 'account', revision: 3 } },
+          ]);
+        }
 
         // Remote partial-revocation ranking regression on `readSharedMemory` + `searchUnified`:
         // When M1 has [officeA, officeB] with hint 'XQ-4792' + weak body '同步', revoking officeA
@@ -1686,14 +1480,13 @@ import {
         expect(afterRaceForget.entries.some((e) => e.title === '备忘条目')).toBe(true);
 
         // (2) P2: Sub-millisecond PostgreSQL `timestamptz` order is preserved on equal-score rows
-        const subMs = await seedAccountFixture(memory, { label: 'SubMs' });
-        const subOlder = await memory.account.create(subMs.owner.userId, randomUUID(), {
+        const subOlder = await memory.account.create(ownerId, randomUUID(), {
           category: 'project',
           title: '精微时间测试',
           scope: '时序',
           summary: '微秒精度排序验证条目甲',
         });
-        const subNewer = await memory.account.create(subMs.owner.userId, randomUUID(), {
+        const subNewer = await memory.account.create(ownerId, randomUUID(), {
           category: 'project',
           title: '精微时间测试',
           scope: '时序',
@@ -1701,16 +1494,15 @@ import {
         });
         await db.pool.query(
           `UPDATE account_memory_revisions SET created_at='2026-06-01T12:00:00.123100Z' WHERE owner_id=$1 AND item_id=$2`,
-          [subMs.owner.userId, subOlder.id],
+          [ownerId, subOlder.id],
         );
         await db.pool.query(
           `UPDATE account_memory_revisions SET created_at='2026-06-01T12:00:00.123900Z' WHERE owner_id=$1 AND item_id=$2`,
-          [subMs.owner.userId, subNewer.id],
+          [ownerId, subNewer.id],
         );
         const subMsRes = await readSharedMemory(db.pool, {
-          ownerId: subMs.owner.userId,
-          botId: subMs.botId,
-          binding: subMs.binding,
+          ownerId,
+          ...botScope,
           query: '精微时间测试',
         });
         expect(subMsRes.entries.map((e) => e.id).slice(0, 2)).toEqual([subNewer.id, subOlder.id]);

@@ -4,8 +4,9 @@ import {
   DELEGATION_TOOL_DEFINITIONS,
   LOAD_SKILL_RESERVED_TOOL_DEFINITION,
   RESTRICTED_LIST_TASKS_TOOL_DEFINITION,
+  selectDelegationToolDefinitions,
 } from '../src/agent/tools/catalog.js';
-import { TOOL_INPUT_SCHEMAS } from '../src/agent/tools/schemas.js';
+import { PaginatedListTasksInputSchema, TOOL_INPUT_SCHEMAS } from '../src/agent/tools/schemas.js';
 import { HarnessToolSchema } from '../src/platform/harness-contracts';
 
 const ALL_DESCRIPTORS = [
@@ -32,6 +33,42 @@ describe('tool catalog schemas derived from gateway Zod schemas', () => {
     for (const name of Object.keys(TOOL_INPUT_SCHEMAS)) {
       expect(names.has(name), `missing catalog descriptor for ${name}`).toBe(true);
     }
+  });
+
+  test('only the full cancel catalog exposes pagination arguments accepted by its list schema', () => {
+    const restricted = selectDelegationToolDefinitions(['list_tasks'], [])[0]!;
+    const full = selectDelegationToolDefinitions(
+      ['list_tasks', 'get_task', 'cancel_reminder'],
+      [],
+    ).find(({ name }) => name === 'list_tasks')!;
+    for (const [field, value] of [
+      ['future_only', true],
+      ['after_task_id', '07000000-0000-4000-8000-000000000001'],
+    ] as const) {
+      expect(restricted.parameters.properties).toBeDefined();
+      expect(restricted.parameters.properties).not.toHaveProperty(field);
+      expect(full.parameters.properties).toHaveProperty(field);
+      expect(TOOL_INPUT_SCHEMAS.list_tasks.safeParse({ [field]: value }).success).toBe(false);
+      expect(PaginatedListTasksInputSchema.safeParse({ [field]: value }).success).toBe(true);
+    }
+  });
+
+  test('research rejects search-only metadata on reads and refuses duplicate sources', () => {
+    const schema = TOOL_INPUT_SCHEMAS.browser_research_public_web;
+    const source = '07000000-0000-4000-8000-000000000001:1';
+    expect(schema.safeParse({ query: '公开模型 版本公告', purpose: 'unknown' }).success).toBe(
+      false,
+    );
+    expect(schema.safeParse({ sources: [source], purpose: 'find_sources' }).success).toBe(false);
+    expect(schema.safeParse({ sources: [source, source] }).success).toBe(false);
+  });
+
+  test('preferences accept no caller-supplied owner', () => {
+    expect(
+      TOOL_INPUT_SCHEMAS.get_user_prefs.safeParse({
+        owner_id: '07000000-0000-4000-8000-000000000001',
+      }).success,
+    ).toBe(false);
   });
 
   test('preserves critical flattened union, nested batch, and override shapes', () => {

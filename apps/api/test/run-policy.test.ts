@@ -139,6 +139,42 @@ test('attached files freeze E and P before any tool, and quoted actions cannot g
   }
 });
 
+test('only local work preferences permit public search; office provenance also blocks bounded writes', () => {
+  const context = {
+    authorizationRevision: 'delegation/1' as const,
+    r3Context: {
+      manifest: { message_ids: [] },
+      messages: [],
+      summary: null,
+      input: {
+        type: 'user' as const,
+        message_id: '07000000-0000-4000-8000-000000000001',
+        content: '三分钟后提醒我核对报告',
+      },
+    },
+  };
+  for (const [disclosureScope, hasOfficeEvidence] of [
+    ['work_preference', false],
+    ['private_readonly', false],
+    ['private_readonly', true],
+  ] as const) {
+    const memory = { disclosureScope, hasOfficeEvidence };
+    const policy = deriveRunTaint(context, [], memory);
+    for (const id of ['browser_search_public_web', 'browser_research_public_web']) {
+      expect(permitsRunTool(id, policy)).toBe(disclosureScope === 'work_preference');
+    }
+    const withPage = deriveRunTaint(context, [receipt('browser_read_public_page')], memory);
+    for (const id of [
+      'workspace_create',
+      'workspace_propose_replace',
+      'workspace_apply_replace',
+      'create_reminder',
+    ]) {
+      expect(permitsRunTool(id, withPage)).toBe(!hasOfficeEvidence);
+    }
+  }
+});
+
 test('recurring reminder reads are L0; sensitive writes cannot export revocable or external data', () => {
   const list = resolveRunToolPolicy(null, 'list_recurring_reminders');
   expect(list).toMatchObject({

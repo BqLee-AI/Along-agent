@@ -78,15 +78,17 @@ describe('reminder text and calendar boundaries', () => {
       kind: 'ok',
       normalized: { fire_at_utc: '2027-11-02T07:20:00Z' },
     });
-    for (const [override, reason] of [
-      [{ raw_text: '下午三点二十分' }, 'DATE_MISSING'],
-      [{ reminderContent: '   ' }, 'CONTENT_MISSING'],
-      [{ confirmedTimezone: null }, 'TIMEZONE_MISSING'],
-      [{ raw_text: '2027年11月2日三点二十分' }, 'DAYPART_MISSING'],
+    for (const [override, reason, phrase_key] of [
+      [{ raw_text: '15:20' }, 'DATE_MISSING', 'ASK_DATE'],
+      [{ raw_text: '下午三点二十分' }, 'DATE_MISSING', 'ASK_DATE'],
+      [{ reminderContent: '   ' }, 'CONTENT_MISSING', 'ASK_REMINDER_CONTENT'],
+      [{ confirmedTimezone: null }, 'TIMEZONE_MISSING', 'ASK_TIMEZONE'],
+      [{ raw_text: '2027年11月2日3点20分' }, 'DAYPART_MISSING', 'ASK_DAYPART'],
+      [{ raw_text: '2027年11月2日三点二十分' }, 'DAYPART_MISSING', 'ASK_DAYPART'],
     ] as const) {
       expect(normalizeTime(context, { ...complete, ...override })).toMatchObject({
         kind: 'clarify',
-        classified: { reason },
+        classified: { reason, phrase_key },
       });
     }
   });
