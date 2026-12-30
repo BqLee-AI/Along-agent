@@ -165,12 +165,22 @@ describe('direct reminder accepted facts', () => {
     };
   }
   async function counts(ctx: ToolContext) {
-    const values: Record<string, number> = {};
-    for (const table of ['approvals', 'tasks', 'task_events', 'outbox'])
-      values[table] = (
-        await db.pool.query(`SELECT count(*)::int n FROM ${table} WHERE owner_id=$1`, [ctx.ownerId])
-      ).rows[0].n;
-    return values;
+    // Read all four effects at one PG snapshot, including the zero-write cases.
+    const { rows } = await db.pool.query(
+      `SELECT (SELECT count(*)::int FROM approvals WHERE owner_id=$1) approvals,
+              (SELECT count(*)::int FROM tasks WHERE owner_id=$1) tasks,
+              (SELECT count(*)::int FROM task_events WHERE owner_id=$1) task_events,
+              (SELECT count(*)::int FROM outbox WHERE owner_id=$1) outbox`,
+      [ctx.ownerId],
+    );
+    return rows[0];
+  }
+
+  async function createTarget(ctx: ToolContext, key = 'create/1', input = args) {
+    const { outcome, binding } = await call(ctx, key, input);
+    if (outcome.status !== 'ok' || outcome.result.kind !== 'task_created')
+      throw new Error('expected task creation');
+    return { taskId: outcome.result.task_id, invocationId: binding.invocationId };
   }
   async function cancelInput(taskId: string) {
     const { rows } = await db.pool.query(
@@ -693,35 +703,13 @@ describe('direct reminder accepted facts', () => {
     expect(await counts(ctx)).toEqual(before);
   });
 
-  it('does not cancel a task identified only by a model-selected ID', async () => {
-    const ctx = await fresh(['create_reminder', 'cancel_reminder']);
-    const created = await call(ctx, 'create/target');
-    if (created.outcome.status !== 'ok' || created.outcome.result.kind !== 'task_created')
-      throw new Error('expected task creation');
-    const taskId = created.outcome.result.task_id;
-    const before = await counts(ctx);
-    const cancel = await call(ctx, 'cancel/unverified', { task_id: taskId }, 'cancel_reminder');
-    expect(cancel.outcome).toMatchObject({
-      status: 'ok',
-      result: { kind: 'clarify', reason: 'TARGET_IDENTITY_REQUIRED' },
-    });
-    expect(await counts(ctx)).toEqual(before);
-    const task = await db.pool.query('SELECT state FROM tasks WHERE id=$1', [taskId]);
-    expect(task.rows[0].state).toBe('saved');
-  });
   it('rejects an ID paired with another target and can cancel the intended task', async () => {
     const ctx = await fresh(['create_reminder', 'cancel_reminder'], text, { legacyScope: true });
-    const intended = await call(ctx, 'create/intended');
-    const other = await call(ctx, 'create/other', { ...args, note: '另一条提醒' });
-    if (
-      intended.outcome.status !== 'ok' ||
-      intended.outcome.result.kind !== 'task_created' ||
-      other.outcome.status !== 'ok' ||
-      other.outcome.result.kind !== 'task_created'
-    )
-      throw new Error('expected task creation');
-    const intendedId = intended.outcome.result.task_id;
-    const otherId = other.outcome.result.task_id;
+    const { taskId: intendedId } = await createTarget(ctx, 'create/intended');
+    const { taskId: otherId } = await createTarget(ctx, 'create/other', {
+      ...args,
+      note: '另一条提醒',
+    });
     const identity = await cancelInput(intendedId);
     const before = await counts(ctx);
     const wrong = await call(
@@ -744,15 +732,13 @@ describe('direct reminder accepted facts', () => {
       result: { kind: 'reminder_cancelled', task_id: intendedId, state: 'cancel_pending' },
     });
   });
-  it('does not cancel when the expected time or timezone belongs to another target', async () => {
+  it('requires more than an ID and rejects mismatched wall time or timezone', async () => {
     const ctx = await fresh(['create_reminder', 'cancel_reminder']);
-    const created = await call(ctx, 'create/target');
-    if (created.outcome.status !== 'ok' || created.outcome.result.kind !== 'task_created')
-      throw new Error('expected task creation');
-    const taskId = created.outcome.result.task_id;
+    const { taskId } = await createTarget(ctx);
     const identity = await cancelInput(taskId);
     const before = await counts(ctx);
     for (const [key, input] of [
+      ['unverified', { task_id: taskId }],
       ['time', { ...identity, expected_wall_time: '2027-11-04 15:01' }],
       ['timezone', { ...identity, expected_timezone_id: 'Asia/Tokyo' }],
     ] as const) {
@@ -775,10 +761,7 @@ describe('direct reminder accepted facts', () => {
         legacyScope: true,
       },
     );
-    const created = await call(ctx, 'create/1');
-    if (created.outcome.status !== 'ok' || created.outcome.result.kind !== 'task_created')
-      throw new Error('expected task creation');
-    const taskId = created.outcome.result.task_id;
+    const { taskId, invocationId } = await createTarget(ctx);
     const detail = await call(ctx, 'detail/1', { task_id: taskId }, 'get_task');
     expect(detail.outcome).toMatchObject({
       status: 'ok',
@@ -814,7 +797,7 @@ describe('direct reminder accepted facts', () => {
         {
           description: '已记录提醒',
           status: 'achieved' as const,
-          receipt_refs: [created.binding.invocationId],
+          receipt_refs: [invocationId],
         },
         {
           description: '取消请求已接受，等待撤销回执',
@@ -918,13 +901,11 @@ describe('direct reminder accepted facts', () => {
 
   it('does not expose another owner task through detail or cancellation', async () => {
     const owner = await fresh(['create_reminder']);
-    const created = await call(owner, 'create/1');
-    if (created.outcome.status !== 'ok' || created.outcome.result.kind !== 'task_created')
-      throw new Error('expected task creation');
-    const taskId = created.outcome.result.task_id;
+    const { taskId } = await createTarget(owner);
     const other = await fresh(['get_task', 'cancel_reminder']);
     const detail = await call(other, 'detail/1', { task_id: taskId }, 'get_task');
     expect(detail.outcome.status).toBe('denied');
+    // The denied detail read closes its Run; cancellation must reach its own authorization check.
     const cancel = await call(
       await fresh(['get_task', 'cancel_reminder']),
       'cancel/1',
@@ -938,10 +919,7 @@ describe('direct reminder accepted facts', () => {
   });
   it('rolls back cancellation when accepted result persistence fails', async () => {
     const ctx = await fresh(['create_reminder', 'cancel_reminder'], text, { legacyScope: true });
-    const created = await call(ctx, 'create/1');
-    if (created.outcome.status !== 'ok' || created.outcome.result.kind !== 'task_created')
-      throw new Error('expected task creation');
-    const taskId = created.outcome.result.task_id;
+    const { taskId } = await createTarget(ctx);
     const input = await cancelInput(taskId);
     const binding = await reserveToolInvocation(db.pool, ctx, {
       callKey: 'cancel/1',
@@ -991,10 +969,7 @@ describe('direct reminder accepted facts', () => {
   });
   it('does not cancel after the owner is disabled', async () => {
     const ctx = await fresh(['create_reminder', 'cancel_reminder']);
-    const created = await call(ctx, 'create/1');
-    if (created.outcome.status !== 'ok' || created.outcome.result.kind !== 'task_created')
-      throw new Error('expected task creation');
-    const taskId = created.outcome.result.task_id;
+    const { taskId } = await createTarget(ctx);
     const input = await cancelInput(taskId);
     const binding = await reserveToolInvocation(db.pool, ctx, {
       callKey: 'cancel/1',
@@ -1236,20 +1211,15 @@ describe('direct reminder accepted facts', () => {
         args: reminderArgs,
       });
       await db.pool.query("UPDATE users SET status='disabled' WHERE id=$1", [disabled.ownerId]);
-      expect(
-        await invokeTool(db.pool, disabled, {
-          ...binding,
-          toolId: 'create_reminder',
-          args: reminderArgs,
-        }),
-      ).toMatchObject({ status: 'denied' });
-      expect(
-        await invokeTool(db.pool, disabled, {
-          ...pending,
-          toolId: 'create_reminder',
-          args: reminderArgs,
-        }),
-      ).toMatchObject({ status: 'denied' });
+      for (const reserved of [binding, pending]) {
+        expect(
+          await invokeTool(db.pool, disabled, {
+            ...reserved,
+            toolId: 'create_reminder',
+            args: reminderArgs,
+          }),
+        ).toMatchObject({ status: 'denied' });
+      }
       const client = await db.pool.connect();
       try {
         await expectApplicationRejection(readRunCreatedReminders(client, disabled), {

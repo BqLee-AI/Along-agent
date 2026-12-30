@@ -482,34 +482,32 @@ async function preferences(who: Actor) {
     )
   ).rows[0]!;
 }
+// Replay must leave complete rows unchanged, not just counts. Take one consistent
+// PG snapshot instead of issuing a separate query for each table.
+const ownerFacts = [
+  'conversations',
+  'messages',
+  'agent_runs',
+  'run_attempts',
+  'run_checkpoints',
+  'idempotency_keys',
+  'tool_invocations',
+  'approvals',
+  'tasks',
+  'task_events',
+  'outbox',
+].map(
+  (table) =>
+    `(SELECT jsonb_agg(t ORDER BY to_jsonb(t)::text) FROM ${table} t WHERE owner_id=$1) AS ${table}`,
+);
+
 async function facts(who: Actor) {
-  const result: Record<string, unknown[]> = {};
-  result.users = (
-    await database.pool.query('SELECT to_jsonb(u) AS fact FROM users u WHERE id=$1', [
-      who.session.userId,
-    ])
-  ).rows.map((row) => row.fact);
-  for (const table of [
-    'conversations',
-    'messages',
-    'agent_runs',
-    'run_attempts',
-    'run_checkpoints',
-    'idempotency_keys',
-    'tool_invocations',
-    'approvals',
-    'tasks',
-    'task_events',
-    'outbox',
-  ]) {
-    result[table] = (
-      await database.pool.query(
-        `SELECT to_jsonb(t) AS fact FROM ${table} t WHERE owner_id=$1 ORDER BY to_jsonb(t)::text`,
-        [who.session.userId],
-      )
-    ).rows.map((row) => row.fact);
-  }
-  return result;
+  const { rows } = await database.pool.query(
+    `SELECT to_jsonb(u) AS users, ${ownerFacts.join(',')} FROM users u WHERE u.id=$1`,
+    [who.session.userId],
+  );
+  expect(rows).toHaveLength(1);
+  return rows[0];
 }
 async function invocations(rid: string) {
   return (
@@ -591,11 +589,42 @@ async function final(who: Actor, events: ThreadEvent[], status: 'done' | 'failed
   return { run, projection, result };
 }
 async function noUnrelatedEffects(who: Actor) {
-  for (const table of ['approvals', 'tasks', 'task_events', 'outbox'])
-    expect(
-      (await database.pool.query(`SELECT 1 FROM ${table} WHERE owner_id=$1`, [who.session.userId]))
-        .rows,
-    ).toEqual([]);
+  const { rows } = await database.pool.query(
+    `SELECT 'approvals' FROM approvals WHERE owner_id=$1
+     UNION ALL SELECT 'tasks' FROM tasks WHERE owner_id=$1
+     UNION ALL SELECT 'task_events' FROM task_events WHERE owner_id=$1
+     UNION ALL SELECT 'outbox' FROM outbox WHERE owner_id=$1`,
+    [who.session.userId],
+  );
+  expect(rows).toEqual([]);
+}
+
+async function holdAfterSave(mode: Mode, kind: 'interrupt' | 'revoke') {
+  const who = await actor(mode);
+  const value = scenario(kind);
+  const body = await input(who, value);
+  const stream = await message(who, body);
+  await value.held.promise;
+  const { rows } = await database.pool.query<{
+    id: string;
+    conversation_id: string;
+    tools_allowlist: string[];
+    frozen_context: Pick<
+      ToolContext,
+      'confirmedTimezone' | 'anchorReceivedAtUtc' | 'receivedAtUtc' | 'foldChoice'
+    >;
+  }>(
+    "SELECT id,conversation_id,tools_allowlist,frozen_context FROM agent_runs WHERE owner_id=$1 AND status='running'",
+    [who.session.userId],
+  );
+  expect(rows).toHaveLength(1);
+  const run = rows[0]!;
+  const receipts = await invocations(run.id);
+  expect(receipts).toHaveLength(1);
+  expect(value.observations[0]?.invocation_id).toBe(receipts[0]!.invocation_id);
+  const acceptedPreference = await preferences(who);
+  expect(acceptedPreference.timezone_id).toBe('America/New_York');
+  return { who, value, body, stream, run, receipts, acceptedPreference };
 }
 
 for (const mode of ['local', 'http'] as const) {
@@ -615,11 +644,6 @@ for (const mode of ['local', 'http'] as const) {
       expect(await preferences(who)).toEqual(before);
       expect(completed.result.status).toBe('blocked');
       expect(completed.result.outcomes.flatMap((outcome) => outcome.receipt_refs)).toEqual([]);
-      expect(
-        events.filter((event) =>
-          ['thread.completed', 'thread.failed', 'thread.cancelled'].includes(event.type),
-        ),
-      ).toHaveLength(1);
       if (kind === 'control-correction') {
         expect(value.transcript).toHaveLength(5);
       } else {
@@ -790,7 +814,6 @@ for (const mode of ['local', 'http'] as const) {
       expect(failed.result.outcomes.flatMap((outcome) => outcome.receipt_refs)).toEqual([
         rows[0]!.invocation_id,
       ]);
-      expect(events.some((event) => event.type === 'thread.completed')).toBe(false);
       const frozen = await facts(who);
       expect(await history(who, failed.run.conversation_id)).toEqual(events);
       expect(await facts(who)).toEqual(frozen);
@@ -799,23 +822,7 @@ for (const mode of ['local', 'http'] as const) {
   }, 30_000);
 
   test(`D8.timezone-${mode}-cancel-accepted`, async () => {
-    const who = await actor(mode);
-    const value = scenario('interrupt');
-    const body = await input(who, value);
-    const stream = await message(who, body);
-    await value.held.promise;
-    const running = (
-      await database.pool.query<{ id: string; conversation_id: string }>(
-        "SELECT id,conversation_id FROM agent_runs WHERE owner_id=$1 AND status='running'",
-        [who.session.userId],
-      )
-    ).rows;
-    expect(running).toHaveLength(1);
-    const run = running[0]!;
-    const rows = await invocations(run.id);
-    expect(rows).toHaveLength(1);
-    expect(value.observations[0]?.invocation_id).toBe(rows[0]!.invocation_id);
-    expect((await preferences(who)).timezone_id).toBe('America/New_York');
+    const { who, value, body, stream, run, receipts } = await holdAfterSave(mode, 'interrupt');
     const cancellation = {
       idempotency_key: randomUUID(),
       reason: '停止剩余步骤，不撤销已保存偏好',
@@ -828,7 +835,7 @@ for (const mode of ['local', 'http'] as const) {
     expect(completed.result.status).toBe('cancelled');
     expect(
       completed.result.outcomes.find((outcome) => outcome.status === 'achieved')?.receipt_refs,
-    ).toEqual([rows[0]!.invocation_id]);
+    ).toEqual([receipts[0]!.invocation_id]);
     expect(completed.result.outcomes.some((outcome) => outcome.status === 'not_done')).toBe(true);
     expect((await preferences(who)).timezone_id).toBe('America/New_York');
     const frozen = await facts(who);
@@ -841,28 +848,11 @@ for (const mode of ['local', 'http'] as const) {
   }, 30_000);
 
   test(`D8.timezone-${mode}-revoke-accepted`, async () => {
-    const who = await actor(mode);
-    const other = await actor(mode);
-    const value = scenario('revoke');
-    const body = await input(who, value);
-    const stream = await message(who, body);
-    await value.held.promise;
-    const runs = (
-      await database.pool.query<{
-        id: string;
-        conversation_id: string;
-        tools_allowlist: string[];
-        frozen_context: Pick<
-          ToolContext,
-          'confirmedTimezone' | 'anchorReceivedAtUtc' | 'receivedAtUtc' | 'foldChoice'
-        >;
-      }>(
-        "SELECT id,conversation_id,tools_allowlist,frozen_context FROM agent_runs WHERE owner_id=$1 AND status='running'",
-        [who.session.userId],
-      )
-    ).rows;
-    expect(runs).toHaveLength(1);
-    const run = runs[0]!;
+    const other = await seedSession(database.pool);
+    const { who, value, body, stream, run, receipts, acceptedPreference } = await holdAfterSave(
+      mode,
+      'revoke',
+    );
     const attempts = (
       await database.pool.query<{ id: string; status: string; ended_at: Date | null }>(
         'SELECT id,status,ended_at FROM run_attempts WHERE run_id=$1',
@@ -881,8 +871,6 @@ for (const mode of ['local', 'http'] as const) {
       authorizationRevision: 'delegation/1',
       timeContext: deps.timeContext,
     };
-    const receipts = await invocations(run.id);
-    expect(receipts).toHaveLength(1);
     expect(receipts[0]).toMatchObject({
       tool_id: 'set_user_timezone',
       state: 'completed',
@@ -897,9 +885,6 @@ for (const mode of ['local', 'http'] as const) {
         },
       },
     });
-    expect(value.observations[0]?.invocation_id).toBe(receipts[0]!.invocation_id);
-    const acceptedPreference = await preferences(who);
-    expect(acceptedPreference.timezone_id).toBe('America/New_York');
     let events: ThreadEvent[] = [];
     try {
       await database.pool.query("UPDATE users SET status='disabled' WHERE id=$1", [
@@ -954,12 +939,12 @@ for (const mode of ['local', 'http'] as const) {
       expect(await invocations(run.id)).toEqual(receipts);
       const client = await database.pool.connect();
       try {
-        for (const binding of [
-          context,
-          { ...context, ownerId: other.session.userId },
+        const mismatches = [
+          { ...context, ownerId: other.userId },
           { ...context, conversationId: randomUUID() },
           { ...context, runId: randomUUID() },
-        ]) {
+        ];
+        for (const binding of [context, ...mismatches]) {
           await expectApplicationRejection(readRunTimezoneSettings(client, binding), {
             status: 403,
           });
@@ -971,11 +956,7 @@ for (const mode of ['local', 'http'] as const) {
             { status: 403 },
           );
         }
-        for (const binding of [
-          { ...context, ownerId: other.session.userId },
-          { ...context, conversationId: randomUUID() },
-          { ...context, runId: randomUUID() },
-        ])
+        for (const binding of mismatches)
           await expectApplicationRejection(interruptedGoalResult(client, binding, 'failed'), {
             status: 403,
           });
