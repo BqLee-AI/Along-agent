@@ -373,8 +373,7 @@ defineAuthoritySuite('harness durable authority against PostgreSQL', (ctx) => {
       ).rejects.toMatchObject({ errorCode: 'STATE_CONFLICT' });
   });
 
-  it('resumes a bound Run with only its frozen input even after later visible turns', async () => {
-    const fixture = await waiting();
+  async function addLaterTurn(fixture: Awaited<ReturnType<typeof waiting>>) {
     const laterText = 'A later turn must not join the old approval context.';
     await expect(
       startConversationRun(
@@ -395,38 +394,7 @@ defineAuthoritySuite('harness durable authority against PostgreSQL', (ctx) => {
        VALUES (gen_random_uuid(),$1,$2,'user',$3)`,
       [fixture.actor.userId, fixture.context.conversationId, laterText],
     );
-    await confirmDocumentApproval(ctx.deps, fixture.actor.userId, fixture.approvalId, {
-      presentation_hash: fixture.receipt.presentation_hash,
-      seen_content: fixture.receipt.preview.body,
-      idempotency_key: randomUUID(),
-    });
-    const resumed = await resume(fixture);
-    if (!resumed.context) throw new Error('resumed context missing');
-    const session = await createHarnessSession(
-      ctx.deps,
-      resumed.context,
-      async () => true,
-      new AbortController().signal,
-    );
-    expect(startMessages(session.start)).toEqual([
-      {
-        message_id: fixture.context.userMessageId,
-        role: 'user',
-        content: fixture.context.inputText,
-      },
-    ]);
-    expect(session.start.snapshot?.original_manifest.message_ids).toEqual([]);
-    expect(session.start.approval).toMatchObject({
-      kind: 'document',
-      approval_id: fixture.approvalId,
-      status: 'approved',
-      apply_invocation_id: null,
-    });
-    expect(session.start.observations.map((observation) => observation.invocation_id)).toEqual([
-      fixture.readInvocationId,
-      fixture.invocationId,
-    ]);
-  });
+  }
 
   it('rejects unresolved effects as done and atomically rolls back terminal message/checkpoint/attempt/Run on a real trigger failure', async () => {
     const fixture = await fresh();
@@ -685,7 +653,7 @@ defineAuthoritySuite('harness durable authority against PostgreSQL', (ctx) => {
     });
   });
 
-  it('persists suspension without completed, pending resume rejects, GET and same inbound key do not execute or allocate attempts', async () => {
+  it('keeps pending reads and replay inert, then cancels on rejection without allocating an attempt', async () => {
     const fixture = await waiting();
     const view = await getRunView(
       ctx.deps,
@@ -743,11 +711,30 @@ defineAuthoritySuite('harness durable authority against PostgreSQL', (ctx) => {
         { checkpoint_id: randomUUID(), idempotency_key: randomUUID() },
       ),
     ).rejects.toBeInstanceOf(ApplicationError);
-    const attempts = await ctx.database.pool.query(
-      'SELECT count(*)::int n FROM run_attempts WHERE run_id=$1',
-      [fixture.context.runId],
-    );
-    expect(attempts.rows[0]?.n).toBe(1);
+    const attempts = async () =>
+      (
+        await ctx.database.pool.query('SELECT count(*)::int n FROM run_attempts WHERE run_id=$1', [
+          fixture.context.runId,
+        ])
+      ).rows[0]?.n;
+    expect(await attempts()).toBe(1);
+
+    await rejectDocumentApproval(ctx.deps, fixture.actor.userId, fixture.approvalId, {
+      idempotency_key: randomUUID(),
+    });
+    expect(
+      await getRunView(
+        ctx.deps,
+        fixture.actor.userId,
+        fixture.context.conversationId,
+        fixture.context.runId,
+      ),
+    ).toMatchObject({ status: 'cancelled', attempt_no: 1, can_resume: false });
+    await expect(resume(fixture)).rejects.toMatchObject({
+      errorCode: 'STATE_CONFLICT',
+      code: 400010,
+    });
+    expect(await attempts()).toBe(1);
   });
 
   for (const action of ['clear', 'delete'] as const) {
@@ -821,8 +808,9 @@ defineAuthoritySuite('harness durable authority against PostgreSQL', (ctx) => {
     });
   }
 
-  it('approved document resumes once with original decision truth, retaining Run/invocation and rejecting old attempt; rejected cancels atomically', async () => {
+  it('resumes an approved document once with frozen input despite later turns and rejects the old attempt', async () => {
     const approved = await waiting();
+    await addLaterTurn(approved);
     await confirmDocumentApproval(ctx.deps, approved.actor.userId, approved.approvalId, {
       presentation_hash: approved.receipt.presentation_hash,
       seen_content: approved.receipt.preview.body,
@@ -849,6 +837,14 @@ defineAuthoritySuite('harness durable authority against PostgreSQL', (ctx) => {
       },
       new AbortController().signal,
     );
+    expect(startMessages(session.start)).toEqual([
+      {
+        message_id: approved.context.userMessageId,
+        role: 'user',
+        content: approved.context.inputText,
+      },
+    ]);
+    expect(session.start.snapshot?.original_manifest.message_ids).toEqual([]);
     expect(session.start.approval).toMatchObject({
       kind: 'document',
       approval_id: approved.approvalId,
@@ -919,29 +915,6 @@ defineAuthoritySuite('harness durable authority against PostgreSQL', (ctx) => {
         )
       ).rows[0]?.n,
     ).toBe(2);
-
-    const rejected = await waiting();
-    await rejectDocumentApproval(ctx.deps, rejected.actor.userId, rejected.approvalId, {
-      idempotency_key: randomUUID(),
-    });
-    const rejectedView = await getRunView(
-      ctx.deps,
-      rejected.actor.userId,
-      rejected.context.conversationId,
-      rejected.context.runId,
-    );
-    expect(rejectedView).toMatchObject({ status: 'cancelled', attempt_no: 1, can_resume: false });
-    await expect(resume(rejected)).rejects.toMatchObject({
-      errorCode: 'STATE_CONFLICT',
-      code: 400010,
-    });
-    expect(
-      (
-        await ctx.database.pool.query('SELECT count(*)::int n FROM run_attempts WHERE run_id=$1', [
-          rejected.context.runId,
-        ])
-      ).rows[0]?.n,
-    ).toBe(1);
   });
 
   for (const kind of ['failed', 'unknown'] as const) {

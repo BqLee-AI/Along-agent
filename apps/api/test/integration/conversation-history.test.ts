@@ -68,13 +68,18 @@ async function get(
   return reply;
 }
 
-async function user(pool: Pool): Promise<string> {
+async function admittedReader(pool: Pool): Promise<string> {
   const id = randomUUID();
   await pool.query("INSERT INTO users(id,auth_email,display_name) VALUES ($1,$2,'history')", [
     id,
     `${id}@history.test`,
   ]);
   await admitTestUser(pool, id);
+  return id;
+}
+
+async function user(pool: Pool): Promise<string> {
+  const id = await admittedReader(pool);
   await seedPersonalBot(pool, id, {
     id,
     config: { name: 'History', tool_ids: [], workspace_ids: [] },
@@ -302,7 +307,9 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
     expect(
       (await get(pool, owner, paged(`${base}/${cids[1]}/messages`, mf.next_cursor))).status,
     ).toBe(400);
-    expect((await get(pool, await user(pool), paged(base, first.next_cursor))).status).toBe(400);
+    expect(
+      (await get(pool, await admittedReader(pool), paged(base, first.next_cursor))).status,
+    ).toBe(400);
     const decoded = JSON.parse(Buffer.from(mf.next_cursor!, 'base64url').toString('utf8'));
     for (const patch of [
       { v: '2' },
@@ -322,20 +329,25 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
       SELECT gen_random_uuid(),$1,$1,'2026-10-28T09:00:00Z'::timestamptz+g*interval '1 microsecond' FROM generate_series(1,51) g`,
       [owner],
     );
-    const first = ConversationListPageSchema.parse(
-      (await get(pool, owner, `${base}?limit=50`)).body.data,
-    );
-    expect(first.items).toHaveLength(50);
-    expect(first.next_cursor).not.toBeNull();
-    const last = ConversationListPageSchema.parse(
-      (await get(pool, owner, paged(base, first.next_cursor, 50))).body.data,
-    );
-    expect(last.items).toHaveLength(1);
-    expect(last.next_cursor).toBeNull();
-    expect(new Set([...first.items, ...last.items].map((item) => item.conversation_id)).size).toBe(
-      51,
-    );
-    const cid = first.items[0]!.conversation_id;
+    async function collect<T>(
+      path: string,
+      schema: {
+        parse(data: unknown): { items: T[]; next_cursor: string | null };
+      },
+    ) {
+      const page = async (cursor: string | null) =>
+        schema.parse((await get(pool, owner, paged(path, cursor, 50))).body.data);
+      const first = await page(null);
+      expect(first.items).toHaveLength(50);
+      expect(first.next_cursor).not.toBeNull();
+      const last = await page(first.next_cursor);
+      expect(last.items).toHaveLength(1);
+      expect(last.next_cursor).toBeNull();
+      return [...first.items, ...last.items];
+    }
+    const conversations = await collect(base, ConversationListPageSchema);
+    expect(new Set(conversations.map((item) => item.conversation_id)).size).toBe(51);
+    const cid = conversations[0]!.conversation_id;
     await pool.query(
       `INSERT INTO messages(id,owner_id,conversation_id,role,content,created_at)
       SELECT gen_random_uuid(),$1,$2,'user',g::text,'2026-10-28T09:00:00Z'::timestamptz+g*interval '1 microsecond' FROM generate_series(1,51) g`,
@@ -346,30 +358,12 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
       SELECT gen_random_uuid(),$1,$2,'history/test','chat','done',10,8000,'2026-10-28T09:00:00Z'::timestamptz+g*interval '1 microsecond' FROM generate_series(1,51) g`,
       [owner, cid],
     );
-    const mp = `${base}/${cid}/messages`;
-    const rp = `${base}/${cid}/runs`;
-    const mf = ConversationMessagePageSchema.parse(
-      (await get(pool, owner, `${mp}?limit=50`)).body.data,
-    );
-    const ml = ConversationMessagePageSchema.parse(
-      (await get(pool, owner, paged(mp, mf.next_cursor, 50))).body.data,
-    );
-    expect(mf.items).toHaveLength(50);
-    expect(ml.items).toHaveLength(1);
-    expect(ml.next_cursor).toBeNull();
-    expect([...mf.items, ...ml.items].map((item) => item.content)).toEqual(
+    const messages = await collect(`${base}/${cid}/messages`, ConversationMessagePageSchema);
+    expect(messages.map((item) => item.content)).toEqual(
       Array.from({ length: 51 }, (_, i) => String(i + 1)),
     );
-    const rf = ConversationRunPageSchema.parse(
-      (await get(pool, owner, `${rp}?limit=50`)).body.data,
-    );
-    const rl = ConversationRunPageSchema.parse(
-      (await get(pool, owner, paged(rp, rf.next_cursor, 50))).body.data,
-    );
-    expect(rf.items).toHaveLength(50);
-    expect(rl.items).toHaveLength(1);
-    expect(rl.next_cursor).toBeNull();
-    expect(new Set([...rf.items, ...rl.items].map((item) => item.run_id)).size).toBe(51);
+    const runs = await collect(`${base}/${cid}/runs`, ConversationRunPageSchema);
+    expect(new Set(runs.map((item) => item.run_id)).size).toBe(51);
   });
 
   it('returns the WeChat receipt only in the requested run and history formats', async () => {
@@ -508,7 +502,7 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
 
   it('negotiates frozen accepted skill and MCP usage without exposing candidate bodies or raw results', async () => {
     const owner = await user(pool);
-    const other = await user(pool);
+    const other = await admittedReader(pool);
     const cid = await conversation(pool, owner);
     const at = '2026-10-28T09:00:00.123456Z';
     const mid = await message(pool, owner, cid, 'history tool facts', at);
@@ -664,7 +658,7 @@ maybe('owner-scoped read-only conversation history HTTP', () => {
 
   it('projects only accepted in-scope DeepSeek evidence without exposing private tool data', async () => {
     const owner = await user(pool);
-    const stranger = await user(pool);
+    const stranger = await admittedReader(pool);
     const cid = await conversation(pool, owner);
     const at = '2026-10-28T09:00:00.123456Z';
     const rid = await run(pool, owner, cid, at);
