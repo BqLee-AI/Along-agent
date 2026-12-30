@@ -43,7 +43,29 @@ export interface ContextSourceMetadata {
   source: unknown;
   shape_valid: boolean;
   slice_length: number | null;
-  encoded_result: unknown | null;
+}
+
+// Bound the temporary wire bodies, not the number of observations in a Run.
+export const CONTEXT_BODY_BATCH_SIZE = 4;
+
+export interface ContextSourceBody {
+  invocation_id: string;
+  accepted_result: unknown;
+  approval_id: string | null;
+}
+
+export async function readContextSourceBodies(
+  client: PoolClient,
+  ctx: ToolContext,
+  invocationIds: readonly string[],
+) {
+  const { rows } = await client.query<ContextSourceBody>(
+    `SELECT invocation_id,accepted_result,approval_id FROM tool_invocations
+     WHERE invocation_id=ANY($1::uuid[]) AND owner_id=$2 AND conversation_id=$3 AND run_id=$4
+       AND state='completed'`,
+    [invocationIds, ctx.ownerId, ctx.conversationId, ctx.runId],
+  );
+  return new Map(rows.map((row) => [row.invocation_id, row]));
 }
 
 // Ordinary metadata is projected in PostgreSQL without materializing large
@@ -65,7 +87,7 @@ export async function readContextSourceMetadata(
   await assertToolRunBinding(client, ctx);
   if (ctx.signal?.aborted) throw forbidden();
   if (invocationIds.length === 0) return new Map();
-  const { rows } = await client.query<ContextSourceMetadata>(
+  const { rows } = await client.query<ContextSourceMetadata & { encoded: boolean | null }>(
     `SELECT invocation_id,tool_id,state,result_version,outcome_kind,frozen_context,
        CASE WHEN accepted_result->>'encoding' IN ('feishu-aead/1','feishu-aead/2') THEN 'ok' ELSE accepted_result->>'status' END AS result_status,
        CASE WHEN accepted_result->>'encoding' IN ('feishu-aead/1','feishu-aead/2') THEN 'feishu_docx_read' ELSE p->>'kind' END AS kind,
@@ -109,9 +131,8 @@ export async function readContextSourceMetadata(
              )
              ELSE NULL END
          ELSE NULL END AS source,
-       CASE WHEN coalesce(accepted_result->>'encoding','') NOT IN ('feishu-aead/1','feishu-aead/2')
-         AND (accepted_result ? 'encoding' OR accepted_result ? 'data')
-         THEN accepted_result ELSE NULL END AS encoded_result,
+       (coalesce(accepted_result->>'encoding','') NOT IN ('feishu-aead/1','feishu-aead/2')
+         AND (accepted_result ? 'encoding' OR accepted_result ? 'data')) AS encoded,
        CASE WHEN p->>'kind'='context_slice' THEN
          CASE WHEN jsonb_typeof(p->'content')='string' THEN char_length(p->>'content')
            WHEN jsonb_typeof(p->'items')='array' THEN jsonb_array_length(p->'items') END END AS slice_length,
@@ -151,88 +172,95 @@ export async function readContextSourceMetadata(
      WHERE invocation_id=ANY($1::uuid[]) AND owner_id=$2 AND conversation_id=$3 AND run_id=$4`,
     [invocationIds, ctx.ownerId, ctx.conversationId, ctx.runId],
   );
-  for (const row of rows) {
-    if (row.encoded_result == null) continue;
-    try {
-      const accepted = hydrateWorkspaceReadResult(row.encoded_result);
-      row.result_status = accepted.status;
-      row.shape_valid = true;
-      if (accepted.status !== 'ok') {
-        row.encoded_result = null;
-        continue;
-      }
-      const payload = accepted.result;
-      row.kind = payload.kind;
-      if (payload.kind === 'read') {
-        const { content, ...source } = payload;
-        row.source = { ...source, content_total: [...content].length };
-      } else if (payload.kind === 'list') {
-        const { entries, failures, ...source } = payload;
-        row.source = { ...source, entries_total: entries.length, failures_total: failures.length };
-      } else if (payload.kind === 'search') {
-        const { matches, failures, ...source } = payload;
-        row.source = { ...source, matches_total: matches.length, failures_total: failures.length };
-      } else if (payload.kind === 'context_slice') {
-        if ('content' in payload) {
-          const { content, ...source } = payload;
-          row.source = source;
-          row.slice_length = [...content].length;
-        } else {
-          const { items, ...source } = payload;
-          row.source = source;
-          row.slice_length = items.length;
-        }
-      } else if (payload.kind === 'attachment_slice') {
-        const { content, ...source } = payload;
-        void content;
-        row.source = source;
-      } else if (payload.kind === 'email_search_read') {
-        row.source = {
-          kind: 'email_search_read',
-          folders: payload.folders.map((folder) => ({
-            connection_id: folder.connection_id,
-            connection_grant_revision: folder.connection_grant_revision,
-            folder_id: folder.folder_id,
-            folder_grant_revision: folder.folder_grant_revision,
-            folder_name: folder.folder_name,
-            uid_validity: folder.uid_validity,
-          })),
-        };
-      } else if (payload.kind === 'browser_use') {
-        if (payload.result.kind === 'snapshot') {
-          row.source = {
-            kind: 'browser_use',
-            result_kind: 'snapshot',
-            url: payload.result.url,
-            title: payload.result.title,
-            summary: payload.result.text.slice(0, 240),
-            elements_total: payload.result.elements.length,
-            text_length: payload.result.text.length,
-            ...(payload.result.screenshot_captured ? { screenshot_captured: true } : {}),
-          };
-        } else if (payload.result.kind === 'extract') {
-          const itemsTotal =
-            payload.result.tables?.length ??
-            payload.result.links?.length ??
-            payload.result.lists?.length ??
-            0;
-          row.source = {
-            kind: 'browser_use',
-            result_kind: 'extract',
-            url: payload.result.url,
-            title: payload.result.title,
-            summary: `extract:${payload.result.extract_kind}`,
-            extract_kind: payload.result.extract_kind,
-            items_total: itemsTotal,
-          };
-        }
-      }
-    } catch {
-      row.shape_valid = false;
-    }
-    row.encoded_result = null;
+  const encoded = rows.filter((row) => row.encoded);
+  for (let i = 0; i < encoded.length; i += CONTEXT_BODY_BATCH_SIZE) {
+    const batch = encoded.slice(i, i + CONTEXT_BODY_BATCH_SIZE);
+    const bodies = await readContextSourceBodies(
+      client,
+      ctx,
+      batch.map((row) => row.invocation_id),
+    );
+    for (const row of batch)
+      projectEncodedMetadata(row, bodies.get(row.invocation_id)?.accepted_result);
   }
   return new Map(rows.map((row) => [row.invocation_id, row]));
+}
+
+function projectEncodedMetadata(row: ContextSourceMetadata, body: unknown) {
+  try {
+    const accepted = hydrateWorkspaceReadResult(body);
+    row.result_status = accepted.status;
+    row.shape_valid = true;
+    if (accepted.status !== 'ok') return;
+    const payload = accepted.result;
+    row.kind = payload.kind;
+    if (payload.kind === 'read') {
+      const { content, ...source } = payload;
+      row.source = { ...source, content_total: [...content].length };
+    } else if (payload.kind === 'list') {
+      const { entries, failures, ...source } = payload;
+      row.source = { ...source, entries_total: entries.length, failures_total: failures.length };
+    } else if (payload.kind === 'search') {
+      const { matches, failures, ...source } = payload;
+      row.source = { ...source, matches_total: matches.length, failures_total: failures.length };
+    } else if (payload.kind === 'context_slice') {
+      if ('content' in payload) {
+        const { content, ...source } = payload;
+        row.source = source;
+        row.slice_length = [...content].length;
+      } else {
+        const { items, ...source } = payload;
+        row.source = source;
+        row.slice_length = items.length;
+      }
+    } else if (payload.kind === 'attachment_slice') {
+      const { content, ...source } = payload;
+      void content;
+      row.source = source;
+    } else if (payload.kind === 'email_search_read') {
+      row.source = {
+        kind: 'email_search_read',
+        folders: payload.folders.map((folder) => ({
+          connection_id: folder.connection_id,
+          connection_grant_revision: folder.connection_grant_revision,
+          folder_id: folder.folder_id,
+          folder_grant_revision: folder.folder_grant_revision,
+          folder_name: folder.folder_name,
+          uid_validity: folder.uid_validity,
+        })),
+      };
+    } else if (payload.kind === 'browser_use') {
+      if (payload.result.kind === 'snapshot') {
+        row.source = {
+          kind: 'browser_use',
+          result_kind: 'snapshot',
+          url: payload.result.url,
+          title: payload.result.title,
+          summary: payload.result.text.slice(0, 240),
+          elements_total: payload.result.elements.length,
+          text_length: payload.result.text.length,
+          ...(payload.result.screenshot_captured ? { screenshot_captured: true } : {}),
+        };
+      } else if (payload.result.kind === 'extract') {
+        const itemsTotal =
+          payload.result.tables?.length ??
+          payload.result.links?.length ??
+          payload.result.lists?.length ??
+          0;
+        row.source = {
+          kind: 'browser_use',
+          result_kind: 'extract',
+          url: payload.result.url,
+          title: payload.result.title,
+          summary: `extract:${payload.result.extract_kind}`,
+          extract_kind: payload.result.extract_kind,
+          items_total: itemsTotal,
+        };
+      }
+    }
+  } catch {
+    row.shape_valid = false;
+  }
 }
 
 export async function authorizeContextSource(

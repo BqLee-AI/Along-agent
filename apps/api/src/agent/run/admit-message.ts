@@ -40,7 +40,7 @@ import {
 } from '../../platform/errors.js';
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
-import { buildHarnessStart, unavailable } from '../runtime/context.js';
+import { buildHarnessStart, runContextFromFrozen, unavailable } from '../runtime/context.js';
 import {
   isAccountMemoryAdvice,
   isBlockingReminderDirective,
@@ -53,7 +53,7 @@ import {
   IM_MINIMAL_TOOL_ALLOWLIST,
   narrowImAllowlist,
 } from './admission/allowlist.js';
-import { buildAdmissionContexts } from './admission/build-context.js';
+import { buildFrozenAdmissionContext } from './admission/build-context.js';
 import { resolveAdmissionContinuation } from './admission/continuation.js';
 import { freezeAdmissionGrants } from './admission/freeze-grants.js';
 import {
@@ -443,26 +443,15 @@ export async function startConversationRun(
         const maxTokens = interactiveVisual
           ? resolveVisualRunMaxTokens(deps.harness.maxTokens)
           : deps.harness.maxTokens;
-        const executionInputText = content;
-
-        const { frozenContext, buildRunContext } = buildAdmissionContexts({
-          deps,
+        const frozenContext = buildFrozenAdmissionContext({
+          timeContext: deps.timeContext,
           ownerId,
-          conversationId: conversation.id,
-          runId,
-          attemptId,
-          requestId,
           userMessageId,
           receivedAtUtc,
           timezone,
           confirmedTimezone,
           input,
-          executionInputText,
-          maxIterations,
-          maxTokens,
           serverOwned,
-          ownership,
-          modelContextPolicy,
           selectedImageInput: selected.image_input,
           hasDocumentAttachments,
           bot,
@@ -493,15 +482,13 @@ export async function startConversationRun(
             leaseToken: ownership?.token,
             selected,
             modelContextPolicy,
-            ...(channelSource
+            freezeHistory: channelSource
               ? {
-                  freezeImHistory: {
-                    channelKind: channelSource.channelKind,
-                    bindingId: channelSource.bindingId,
-                    authEnabledAt: channelSource.authEnabledAt,
-                  },
+                  channelKind: channelSource.channelKind,
+                  bindingId: channelSource.bindingId,
+                  authEnabledAt: channelSource.authEnabledAt,
                 }
-              : { freezeChatHistory: true }),
+              : 'chat',
           },
         );
 
@@ -575,7 +562,26 @@ export async function startConversationRun(
         });
         await handOffEvent(client, eventId, runId);
 
-        const runContext = buildRunContext(r3Context!, contextPolicy);
+        const runContext = runContextFromFrozen(
+          deps,
+          frozenContext,
+          {
+            ownerId,
+            conversationId: conversation.id,
+            runId,
+            attemptId,
+            requestId,
+            userMessageId,
+            inputText: content,
+            allowlist,
+            maxIterations,
+            maxTokens,
+            execution: 'harness',
+            ...(ownership ? { ownership } : {}),
+          },
+          r3Context!,
+          contextPolicy,
+        );
         buildHarnessStart(runContext, null, [], null);
         return { conversationId: conversation.id, runId, context: runContext };
       }),

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { HarnessR3SnapshotSchema } from '../../platform/harness-contracts';
 import { ApplicationError, stateConflict, validationError } from '../../platform/errors.js';
 import { assertCurrentWorkspaceGrant } from '../../features/workspaces/public.js';
 import type { ConversationDeps, StartResult } from '../execution/contracts.js';
@@ -8,20 +7,17 @@ import {
   isActiveExecutionProfile,
   ContinueRunBodySchema,
   PauseRunBodySchema,
-  decodeRunSnapshot,
   insertPauseSuccessor,
   activatePauseSuccessor,
-  readRunEventCursor,
   requireOwnerRunCapacity,
 } from '../../features/conversations/public.js';
+import { withLatest } from '../runtime/context.js';
 import {
-  buildHarnessStart,
-  contextOf,
-  readSnapshotObservations,
-  restoreSnapshotContext,
-  withLatest,
-} from '../runtime/context.js';
-import { resumeRun } from './resume-run.js';
+  prepareResume,
+  readPauseResumeSnapshot,
+  resumeBudgetExhausted,
+  resumeRun,
+} from './resume-run.js';
 
 export async function requestConversationPause(
   deps: ConversationDeps,
@@ -121,19 +117,11 @@ export async function continueConversationPause(
         pause.purpose !== 'none'
       )
         throw stateConflict('Run has no matching user pause');
-      const payload = await decodeRunSnapshot(
+      const snapshot = await readPauseResumeSnapshot(
         client,
-        {
-          ownerId,
-          conversationId,
-          runId,
-          attemptId: pause.attempt_id,
-          kind: 'pause',
-          id: pauseId,
-        },
-        pause.snapshot,
+        { ownerId, conversationId, runId },
+        { id: pauseId, attempt_id: pause.attempt_id, snapshot: pause.snapshot },
       );
-      const snapshot = HarnessR3SnapshotSchema.parse(payload);
       const pendingCalls = snapshot.native_state.pending_model?.tool_calls;
       const finalGoal =
         !!locked.run.frozen_context.authorization_revision &&
@@ -141,21 +129,21 @@ export async function continueConversationPause(
         pendingCalls[0]?.function.name === 'finish_goal' &&
         snapshot.usage.iterations <= locked.run.budget_max_iterations &&
         (snapshot.usage.tokens === null || snapshot.usage.tokens < locked.run.budget_max_tokens);
-      if (
-        !finalGoal &&
-        (snapshot.usage.iterations >= locked.run.budget_max_iterations ||
-          (snapshot.usage.tokens !== null && snapshot.usage.tokens >= locked.run.budget_max_tokens))
-      )
+      if (!finalGoal && resumeBudgetExhausted(locked.run, snapshot))
         throw new ApplicationError(429, 'BUDGET_EXCEEDED', '原运行预算已用完，不能继续。');
       for (const grant of locked.run.frozen_context.workspaceGrants ?? [])
         await assertCurrentWorkspaceGrant(client, ownerId, grant);
       const attemptId = randomUUID();
-      const context = await contextOf(client, deps, locked.run, attemptId, requestId);
-      if (ownership) context.ownership = ownership;
-      await restoreSnapshotContext(client, context, snapshot);
-      const observations = await readSnapshotObservations(client, context, snapshot);
-      buildHarnessStart(context, snapshot, observations, null);
-      const afterSeq = ownership ? await readRunEventCursor(client, runId) : null;
+      const { context, afterSeq } = await prepareResume(
+        client,
+        deps,
+        locked.run,
+        attemptId,
+        requestId,
+        snapshot,
+        null,
+        ownership ? { ownership } : undefined,
+      );
       // The paused Run does not occupy a slot until this successor commits.
       await requireOwnerRunCapacity(client, ownerId);
       await insertPauseSuccessor(client, {

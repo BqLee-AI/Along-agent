@@ -190,7 +190,7 @@ export async function admitDueFollowup(
       // Retain the inbox and plan locks while staging the Run. A late handoff
       // must discard every staged write but still record why it was rejected.
       await client.query('SAVEPOINT stage_followup_run');
-      await initializeRun(
+      const { contextPolicy } = await initializeRun(
         client,
         {
           runId,
@@ -211,7 +211,7 @@ export async function admitDueFollowup(
           modelContextPolicy: policyForSelectedModel(harness.contextPolicy, selected),
         },
       );
-      await freezeSingleMessageR3Context(client, {
+      const r3Context = await freezeSingleMessageR3Context(client, {
         ownerId,
         conversationId,
         runId,
@@ -238,8 +238,8 @@ export async function admitDueFollowup(
         },
         attemptId,
         eventId,
+        { admittedThisStage: { r3Context, contextPolicy }, ownership },
       );
-      context.ownership = ownership;
       buildHarnessStart(context, null, [], null);
       const finalEligibility = await lockDueFollowup(client, binding);
       if (finalEligibility.kind === 'rejected') {

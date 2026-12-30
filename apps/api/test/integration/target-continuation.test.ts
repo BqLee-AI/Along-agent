@@ -6,7 +6,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { GoalResult } from '@along/contracts';
 import {
-  acceptTargetContinuation,
+  createTargetContinuationResolver,
   readCancellationScopeInput,
 } from '../../src/agent/run/continuation/target.js';
 import { acceptReminderDate } from '../../src/features/conversations/run/reminder-date-continuation.js';
@@ -354,12 +354,11 @@ test.each([
     try {
       await client.query('BEGIN');
       await client.query('SELECT id FROM conversations WHERE id=$1 FOR UPDATE', [f.conversationId]);
-      const accepted = await acceptTargetContinuation(client, {
+      const accepted = await createTargetContinuationResolver(client, {
         ...f,
         inputMessageId: messageId,
         sourceRunId: f.runId,
-        timeContext,
-      });
+      })({ timeContext });
       expect(accepted?.continuation.source_result).toBeNull();
       await client.query(
         `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id)
@@ -488,12 +487,11 @@ test('conversation admission lock permits only one successor of a real target ga
         "INSERT INTO messages(id,owner_id,conversation_id,role,content) VALUES($1,$2,$3,'user','第一个')",
         [inputMessageId, f.ownerId, f.conversationId],
       );
-      const accepted = await acceptTargetContinuation(client, {
+      const accepted = await createTargetContinuationResolver(client, {
         ...f,
         inputMessageId,
         sourceRunId: f.runId,
-        timeContext,
-      });
+      })({ timeContext });
       if (accepted) {
         await client.query(
           `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id) VALUES($1,$2,$3,'test','chat',16,4096,'harness',$4::jsonb,$5::jsonb,$6)`,
@@ -549,12 +547,11 @@ test('an older unanswered target gap prevents an ambiguous continuation', async 
   );
   const client = await db.pool.connect();
   try {
-    const continuation = await acceptTargetContinuation(client, {
+    const continuation = await createTargetContinuationResolver(client, {
       ...f,
       inputMessageId,
       sourceRunId: f.runId,
-      timeContext,
-    });
+    })({ timeContext });
     expect(continuation).toBeNull();
   } finally {
     client.release();
@@ -577,12 +574,11 @@ test('old profiles and unrelated intervening inputs cannot authorize a continuat
     const client = await db.pool.connect();
     try {
       expect(
-        await acceptTargetContinuation(client, {
+        await createTargetContinuationResolver(client, {
           ...f,
           inputMessageId,
           sourceRunId: f.runId,
-          timeContext,
-        }),
+        })({ timeContext }),
       ).toBeNull();
     } finally {
       client.release();
@@ -628,21 +624,19 @@ test('a foreign owner or an absent structured gap cannot provide authority', asy
   const client = await db.pool.connect();
   try {
     expect(
-      await acceptTargetContinuation(client, {
+      await createTargetContinuationResolver(client, {
         ...f,
         ownerId: randomUUID(),
         inputMessageId,
         sourceRunId: f.runId,
-        timeContext,
-      }),
+      })({ timeContext }),
     ).toBeNull();
     expect(
-      await acceptTargetContinuation(client, {
+      await createTargetContinuationResolver(client, {
         ...f,
         inputMessageId,
         sourceRunId: f.runId,
-        timeContext,
-      }),
+      })({ timeContext }),
     ).toBeNull();
   } finally {
     client.release();
@@ -697,12 +691,11 @@ test('accepted effects are carried as receipts and must remain in the successor 
   );
   const client = await db.pool.connect();
   try {
-    const accepted = await acceptTargetContinuation(client, {
+    const accepted = await createTargetContinuationResolver(client, {
       ...f,
       sourceRunId: f.runId,
       inputMessageId: nextMessage,
-      timeContext,
-    });
+    })({ sourceInvocationId: reserved.invocationId, timeContext });
     expect(accepted?.continuation.receipts).toMatchObject([
       {
         invocation_id: reserved.invocationId,
@@ -710,6 +703,7 @@ test('accepted effects are carried as receipts and must remain in the successor 
         result: { status: 'ok' },
       },
     ]);
+    expect(accepted?.continuation.source_result).toEqual(accepted?.continuation.receipts[0]);
     await client.query(
       `INSERT INTO agent_runs(id,owner_id,conversation_id,agent_revision,mode,budget_max_iterations,budget_max_tokens,execution,tools_allowlist,frozen_context,input_message_id) VALUES($1,$2,$3,'test','chat',16,4096,'harness',$4::jsonb,$5::jsonb,$6)`,
       [
@@ -765,13 +759,20 @@ test.each(['target_selection', 'destination'] as const)(
     );
     const client = await db.pool.connect();
     try {
-      const accepted = await acceptTargetContinuation(client, {
+      const resolveTarget = createTargetContinuationResolver(client, {
         ...f,
         inputMessageId,
         sourceRunId: f.runId,
-        timeContext,
-        kind,
       });
+      const kinds = ['target_selection', 'destination'] as const;
+      expect(
+        await resolveTarget({
+          timeContext,
+          kind: kinds,
+          capabilities: { workspace: false, reminderCancel: false, reminderCreate: false },
+        }),
+      ).toBeNull();
+      const accepted = await resolveTarget({ timeContext, kind: kinds });
       expect(accepted?.workspaceGrants).toEqual([grant]);
       expect(accepted?.workspaceCreateAllowed).toBe(false);
       expect(accepted?.continuation).toMatchObject({
@@ -782,14 +783,12 @@ test.each(['target_selection', 'destination'] as const)(
         source_result: null,
       });
       expect(
-        await acceptTargetContinuation(client, {
+        await createTargetContinuationResolver(client, {
           ...f,
           ownerId: randomUUID(),
           inputMessageId,
           sourceRunId: f.runId,
-          timeContext,
-          kind,
-        }),
+        })({ timeContext, kind }),
       ).toBeNull();
     } finally {
       client.release();
@@ -814,13 +813,11 @@ test('a destination continuation preserves the predecessor creation eligibility'
   );
   const client = await db.pool.connect();
   try {
-    const accepted = await acceptTargetContinuation(client, {
+    const accepted = await createTargetContinuationResolver(client, {
       ...f,
       inputMessageId,
       sourceRunId: f.runId,
-      timeContext,
-      kind: 'destination',
-    });
+    })({ timeContext, kind: 'destination' });
     expect(accepted?.workspaceCreateAllowed).toBe(true);
     expect(accepted?.workspaceGrants?.[0]?.output_directories).toEqual([
       { path: 'outputs', identity: 'directory' },
@@ -855,13 +852,11 @@ test('a document destination and an older target gap are ambiguous', async () =>
   const client = await db.pool.connect();
   try {
     expect(
-      await acceptTargetContinuation(client, {
+      await createTargetContinuationResolver(client, {
         ...f,
         inputMessageId,
         sourceRunId: f.runId,
-        timeContext,
-        kind: 'destination',
-      }),
+      })({ timeContext, kind: 'destination' }),
     ).toBeNull();
   } finally {
     client.release();
@@ -889,12 +884,11 @@ test('workspace tools alone or a foreign frozen grant cannot authorize a documen
     const client = await db.pool.connect();
     try {
       expect(
-        await acceptTargetContinuation(client, {
+        await createTargetContinuationResolver(client, {
           ...f,
           inputMessageId,
           sourceRunId: f.runId,
-          timeContext,
-        }),
+        })({ timeContext }),
       ).toBeNull();
     } finally {
       client.release();

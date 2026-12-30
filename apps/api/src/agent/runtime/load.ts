@@ -1,9 +1,8 @@
 import type { Pool } from 'pg';
-import {
-  HarnessR3SnapshotSchema,
-  type HarnessR3Snapshot,
-  type HarnessR3ContextStart,
-  type HarnessApprovalDecision,
+import type {
+  HarnessR3Snapshot,
+  HarnessR3ContextStart,
+  HarnessApprovalDecision,
 } from '../../platform/harness-contracts';
 import { forbidden, stateConflict } from '../../platform/errors.js';
 import { isActiveOwner } from '../../features/identity/public.js';
@@ -11,15 +10,15 @@ import { lockOwner } from '../../features/model-providers/public.js';
 import { assertContextSourcesAuthorized } from '../tools/invocations/context-source.js';
 import type { ConversationDeps, RunContext } from '../execution/contracts.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
-import { decodeRunSnapshot, lockRun } from '../../features/conversations/public.js';
+import { lockRun } from '../../features/conversations/public.js';
 import { lockRunBotScope } from '../../features/bots/public.js';
 import { assertAccountMemoryScopeForRun } from '../../features/memory/public.js';
 import { assertBotPromptScope } from './bot-prompt-scope.js';
 import { readRunSkillScope } from '../tools/skill-scope.js';
 import { readSnapshot } from './restore-snapshot.js';
 import { readRunApprovalDecision } from '../execution/load-approval-decision.js';
-import { validateR3SnapshotContext } from '../../features/conversations/public.js';
-import { contextOf, readSnapshotObservations } from './context.js';
+import { readPauseResumeSnapshot, readResumeByAttempt } from '../run/resume-run.js';
+import { contextOf, readSnapshotObservations, restoreSnapshotContext } from './context.js';
 
 export interface LoadedAttempt {
   context: RunContext;
@@ -70,59 +69,25 @@ export async function loadHarnessSession(
     if (locked.run.execution !== 'harness') throw stateConflict('not a harness Run');
     const feishu = locked.run.frozen_context?.feishuDocx;
     if (feishu && !('kind' in feishu)) throw stateConflict('legacy Feishu Run cannot be restored');
-    const resume = (
-      await client.query<{ checkpoint_id: string }>(
-        `SELECT payload->>'checkpoint_id' AS checkpoint_id
-           FROM idempotency_keys
-          WHERE scope='harness_resume' AND (payload->>'attempt_id')=$1::text
-            AND (payload->>'run_id')=$2::text AND owner_id=$3`,
-        [supplied.attemptId, supplied.runId, supplied.ownerId],
-      )
-    ).rows[0];
-    const pausedResume = (
-      await client.query<{ id: string; attempt_id: string; snapshot: unknown; source: string }>(
-        `SELECT p.id,p.attempt_id,p.snapshot,r.payload->>'source' AS source
-       FROM idempotency_keys r JOIN harness_pauses p ON p.id=(r.payload->>'pause_id')::uuid
-       WHERE r.scope='harness_pause_resume' AND (r.payload->>'attempt_id')=$1::text
-         AND (r.payload->>'run_id')=($2::uuid)::text AND r.owner_id=$3 AND p.state='consumed'
-         AND p.run_id=$2 AND p.owner_id=r.owner_id AND p.conversation_id=$4`,
-        [supplied.attemptId, supplied.runId, supplied.ownerId, supplied.conversationId],
-      )
-    ).rows[0];
-    if (resume && pausedResume) throw stateConflict('ambiguous continuation');
+    const resume = await readResumeByAttempt(client, supplied);
     const context = await contextOf(
       client,
       deps,
       locked.run,
       supplied.attemptId,
       supplied.requestId,
-      resume?.checkpoint_id,
+      {
+        ...(resume?.kind === 'approval' ? { checkpointId: resume.checkpoint_id } : {}),
+        ...(supplied.ownership ? { ownership: supplied.ownership } : {}),
+      },
     );
-    if (supplied.ownership) context.ownership = supplied.ownership;
-    // Resolved by the host from the Run's frozen bindings, not the model snapshot.
-    if (supplied.frozenToolPolicies && !context.frozenToolPolicies)
-      context.frozenToolPolicies = supplied.frozenToolPolicies;
-    const pausedPayload = pausedResume
-      ? await decodeRunSnapshot(
-          client,
-          {
-            ...context,
-            kind: 'pause',
-            id: pausedResume.id,
-            attemptId: pausedResume.attempt_id,
-          },
-          pausedResume.snapshot,
-        )
-      : null;
-    const snapshot = pausedResume
-      ? HarnessR3SnapshotSchema.parse(pausedPayload)
-      : resume
-        ? await readSnapshot(client, locked.run, resume.checkpoint_id)
-        : null;
-    if (snapshot) {
-      await validateR3SnapshotContext(client, context, snapshot);
-      context.r3Context = snapshot.context;
-    }
+    const snapshot =
+      resume?.kind === 'pause'
+        ? await readPauseResumeSnapshot(client, context, resume)
+        : resume
+          ? await readSnapshot(client, locked.run, resume.checkpoint_id)
+          : null;
+    if (snapshot) await restoreSnapshotContext(client, context, snapshot);
     if (snapshot && context.personalBot) {
       // Acquire users FOR SHARE -> lockOwner BEFORE lockRunBotScope regardless of frozen memory.
       if (!(await isActiveOwner(client, context.ownerId, { lock: 'share' })))

@@ -386,8 +386,7 @@ async function readSseEvents(response: Response): Promise<ThreadEvent[]> {
         expect(firstChunk.done).toBe(false);
         expect(decoder.decode(firstChunk.value)).toContain('thread.started');
 
-        // Deterministically wait until the producer has completed `getRunView()` (seeing
-        // `running`) and actually parked inside `runSub.wait()` with a healthy LISTEN channel.
+        // Wait until the producer has observed `running` and parked on a healthy LISTEN channel.
         await parked.promise;
         expect(subscriberHub.isConnected()).toBe(true);
         const endReading = reader.read();

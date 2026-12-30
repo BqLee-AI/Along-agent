@@ -29,8 +29,6 @@ export interface RunContext {
   requestId: string;
   ownership?: RunAuthority;
   inputText: string;
-  reminderInputText?: string;
-  reminderNeedsRestatement?: boolean;
   confirmedTimezone: string | null;
   anchorReceivedAtUtc: string;
   receivedAtUtc: string;

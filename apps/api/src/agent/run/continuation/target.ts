@@ -3,6 +3,7 @@ import {
   decodeChatMessage,
   GoalResultSchema,
   workspaceGrantSchema,
+  type GoalResult,
   type WorkspaceGrant,
 } from '@along/contracts';
 import type { TimeContext } from '../../../features/time/public.js';
@@ -31,6 +32,22 @@ type Frozen = {
   trustedExecutionContext?: { continuation?: { run_id: string } | null };
 };
 type ContinuationKind = 'target_selection' | 'destination' | 'time' | 'timezone';
+
+export interface TargetContinuation {
+  continuation: {
+    run_id: string;
+    invocation_id: string | null;
+    original_input_message_id: string;
+    original_text: string;
+    goal_result: GoalResult;
+    receipts: InvocationSnapshot[];
+    source_result: InvocationSnapshot | null;
+  };
+  anchor: string | undefined;
+  workspaceGrants?: WorkspaceGrant[];
+  workspaceCreateAllowed: boolean;
+  createdArtifactReadAllowed: boolean;
+}
 
 interface ContinuationCapabilityGates {
   allowWorkspace: boolean;
@@ -187,44 +204,35 @@ function isEligibleContinuationCandidate(
   return reminderCancel || reminderCreate;
 }
 
-// The caller holds the conversation admission lock. Only immutable, completed
-// predecessor results are read; no Run lock is taken out of attempt order.
-export async function acceptTargetContinuation(
-  client: PoolClient,
-  input: Binding & {
-    sourceRunId: string;
-    inputMessageId: string;
-    timeContext: TimeContext;
-    kind?: ContinuationKind;
-    sourceInvocationId?: string;
-    /**
-     * Current-run capability gates passed by admission so a minimal-privilege Bot can continue
-     * clarifications within its own granted scope without requiring unrelated reminder tools,
-     * and cannot continue a clarification whose capability or workspace scope was revoked.
-     */
-    capabilities?: {
-      workspace?: boolean;
-      reminderCancel?: boolean;
-      reminderCreate?: boolean;
-      recurringTools?: readonly string[];
-      currentWorkspaceGrants?: readonly WorkspaceGrant[];
-    };
-  },
-) {
-  const prior = (
-    await client.query<{
-      id: string;
-      status: string;
-      input_message_id: string;
-      goal_result: unknown;
-      frozen_context: Frozen;
-      tools_allowlist: string[];
-      cancellation_scope_candidates: unknown;
-      has_cancel_clarification: boolean;
-      recurring_clarification_tools: string[];
-      input_text: string;
-    }>(
-      `WITH previous AS (
+type PredecessorBinding = Binding & { inputMessageId: string; sourceRunId: string };
+type TargetContinuationOptions = {
+  timeContext: TimeContext;
+  kind?: ContinuationKind | readonly ContinuationKind[];
+  sourceInvocationId?: string;
+  /** A minimal-privilege Bot can continue only gaps within its current grants. */
+  capabilities?: {
+    workspace?: boolean;
+    reminderCancel?: boolean;
+    reminderCreate?: boolean;
+    recurringTools?: readonly string[];
+    currentWorkspaceGrants?: readonly WorkspaceGrant[];
+  };
+};
+type ReceiptRun = { frozen_context: Frozen; tools_allowlist: string[] };
+type Predecessor = ReceiptRun & {
+  id: string;
+  status: string;
+  input_message_id: string;
+  goal_result: unknown;
+  cancellation_scope_candidates: unknown;
+  has_cancel_clarification: boolean;
+  recurring_clarification_tools: string[];
+  input_text: string;
+};
+
+async function readPredecessor(client: PoolClient, binding: PredecessorBinding) {
+  const { rows } = await client.query<Predecessor>(
+    `WITH previous AS (
       SELECT id,content FROM messages WHERE owner_id=$1 AND conversation_id=$2 AND role='user' AND id<>$3
       ORDER BY created_at DESC,id DESC LIMIT 1
     ) SELECT r.id,r.status,r.input_message_id,r.goal_result,r.frozen_context,r.tools_allowlist,r.cancellation_scope_candidates,
@@ -232,13 +240,33 @@ export async function acceptTargetContinuation(
       ${RECURRING_CLARIFICATION_TOOLS_SQL} AS recurring_clarification_tools,p.content AS input_text
       FROM previous p JOIN agent_runs r ON r.input_message_id=p.id
       WHERE r.owner_id=$1 AND r.conversation_id=$2`,
-      [input.ownerId, input.conversationId, input.inputMessageId],
-    )
-  ).rows;
-  if (prior.length !== 1 || prior[0]!.id !== input.sourceRunId) return null;
-  const run = prior[0]!;
+    [binding.ownerId, binding.conversationId, binding.inputMessageId],
+  );
+  return rows.length === 1 ? rows[0] : undefined;
+}
+
+// The caller holds the conversation admission lock. Reuse the immutable predecessor
+// only within this admission; each capability set still checks its own uniqueness.
+export function createTargetContinuationResolver(client: PoolClient, binding: PredecessorBinding) {
+  let predecessor: Promise<Predecessor | undefined> | undefined;
+  return async (options: TargetContinuationOptions): Promise<TargetContinuation | null> => {
+    const run = await (predecessor ??= readPredecessor(client, binding));
+    if (!run || run.id !== binding.sourceRunId) return null;
+    return acceptTargetContinuation(client, binding, run, options);
+  };
+}
+
+async function acceptTargetContinuation(
+  client: PoolClient,
+  binding: PredecessorBinding,
+  run: Predecessor,
+  input: TargetContinuationOptions,
+): Promise<TargetContinuation | null> {
   const goal = GoalResultSchema.safeParse(run.goal_result);
-  const kind = input.kind ?? 'target_selection';
+  const kind = goal.success ? goal.data.clarification?.kind : undefined;
+  const requested = input.kind ?? 'target_selection';
+  if (!kind || (typeof requested === 'string' ? kind !== requested : !requested.includes(kind)))
+    return null;
   const gates: ContinuationCapabilityGates = {
     allowWorkspace: input.capabilities?.workspace ?? true,
     allowReminderCancel: input.capabilities?.reminderCancel ?? true,
@@ -246,15 +274,14 @@ export async function acceptTargetContinuation(
     recurringTools: input.capabilities?.recurringTools,
     currentWorkspaceGrants: input.capabilities?.currentWorkspaceGrants,
   };
-  const workspaceScope = hasWorkspaceScope(run, input.ownerId);
-  const eligible = isEligibleContinuationCandidate(run, kind, input.ownerId, gates);
+  const workspaceScope = hasWorkspaceScope(run, binding.ownerId);
+  const eligible = isEligibleContinuationCandidate(run, kind, binding.ownerId, gates);
   if (
     run.status !== 'done' ||
     run.frozen_context?.authorization_revision !== 'delegation/1' ||
     !eligible ||
     !goal.success ||
-    !['blocked', 'partial'].includes(goal.data.status) ||
-    goal.data.clarification?.kind !== kind
+    !['blocked', 'partial'].includes(goal.data.status)
   )
     return null;
   // Do not promote private or isolated web content into trusted continuation facts.
@@ -262,7 +289,7 @@ export async function acceptTargetContinuation(
     `SELECT 1 FROM tool_invocations WHERE owner_id=$1 AND conversation_id=$2 AND run_id=$3
      AND ((tool_id='feishu_docx_read' AND state='completed' AND outcome_kind='success')
        OR tool_id IN ('browser_search_public_web','browser_research_public_web')) LIMIT 1`,
-    [input.ownerId, input.conversationId, run.id],
+    [binding.ownerId, binding.conversationId, run.id],
   );
   if (isolatedRun.rowCount) return null;
   const candidates = await client.query<{
@@ -291,15 +318,15 @@ export async function acceptTargetContinuation(
         AND (n.frozen_context->'trustedExecutionContext'->'continuation'->>'run_id'=r.id::text
           OR n.frozen_context->'reminderDateSource'->>'sourceRunId'=r.id::text))`,
     [
-      input.ownerId,
-      input.conversationId,
+      binding.ownerId,
+      binding.conversationId,
       kind === 'target_selection' || kind === 'destination'
         ? ['target_selection', 'destination']
         : [kind],
     ],
   );
   const eligibleCandidates = candidates.rows.filter((candidate) =>
-    isEligibleContinuationCandidate(candidate, candidate.kind, input.ownerId, gates),
+    isEligibleContinuationCandidate(candidate, candidate.kind, binding.ownerId, gates),
   );
   if (eligibleCandidates.length !== 1 || eligibleCandidates[0]!.id !== run.id) return null;
   const previousContinuation = run.frozen_context.trustedExecutionContext?.continuation;
@@ -312,7 +339,7 @@ export async function acceptTargetContinuation(
   const original = (
     await client.query<{ content: string }>(
       `SELECT content FROM messages WHERE id=$1 AND owner_id=$2 AND conversation_id=$3 AND role='user'`,
-      [originalId, input.ownerId, input.conversationId],
+      [originalId, binding.ownerId, binding.conversationId],
     )
   ).rows[0];
   if (!original) return null;
@@ -320,7 +347,14 @@ export async function acceptTargetContinuation(
     goal.data.outcomes.filter((o) => o.status === 'achieved').flatMap((o) => o.receipt_refs),
   );
   const refs = [...new Set(goal.data.outcomes.flatMap((o) => o.receipt_refs))];
-  const snapshots = await readContinuationReceipts(client, input, run.id, refs, input.timeContext);
+  const snapshots = await walkContinuationReceipts(
+    client,
+    binding,
+    run.id,
+    refs,
+    input.timeContext,
+    run,
+  );
   const receipts = snapshots.filter(
     (snapshot) =>
       achieved.has(snapshot.invocation_id) ||
@@ -329,15 +363,18 @@ export async function acceptTargetContinuation(
         snapshot.result.result.kind === 'reminder_cancelled'),
   );
   const sourceResult = input.sourceInvocationId
-    ? ((
-        await readContinuationReceipts(
+    ? (snapshots.find((receipt) => receipt.invocation_id === input.sourceInvocationId) ??
+      (
+        await walkContinuationReceipts(
           client,
-          input,
+          binding,
           run.id,
           [input.sourceInvocationId],
           input.timeContext,
+          run,
         )
-      )[0] ?? null)
+      )[0] ??
+      null)
     : null;
   return {
     continuation: {
@@ -422,12 +459,23 @@ export async function readCancellationScopeInput(
 
 // Walk only the frozen, already-admitted predecessor chain. Historical receipts
 // remain historical facts and are never supplied as this Run's observations.
-export async function readContinuationReceipts(
+export function readContinuationReceipts(
   client: PoolClient,
   binding: Binding,
   runId: string,
   refs: readonly string[],
   timeContext: TimeContext,
+): Promise<InvocationSnapshot[]> {
+  return walkContinuationReceipts(client, binding, runId, refs, timeContext);
+}
+
+async function walkContinuationReceipts(
+  client: PoolClient,
+  binding: Binding,
+  runId: string,
+  refs: readonly string[],
+  timeContext: TimeContext,
+  predecessor?: Predecessor,
 ): Promise<InvocationSnapshot[]> {
   if (refs.length > 4096) throw stateConflict('too many continuation receipts');
   const remaining = new Set(refs);
@@ -437,12 +485,15 @@ export async function readContinuationReceipts(
   while (current && remaining.size) {
     if (visited.has(current)) throw stateConflict('invalid continuation chain');
     visited.add(current);
-    const row: { frozen_context: Frozen; tools_allowlist: string[] } | undefined = (
-      await client.query<{ frozen_context: Frozen; tools_allowlist: string[] }>(
-        `SELECT frozen_context,tools_allowlist FROM agent_runs WHERE id=$1 AND owner_id=$2 AND conversation_id=$3`,
-        [current, binding.ownerId, binding.conversationId],
-      )
-    ).rows[0];
+    const row: ReceiptRun | undefined =
+      predecessor?.id === current
+        ? predecessor
+        : (
+            await client.query<ReceiptRun>(
+              `SELECT frozen_context,tools_allowlist FROM agent_runs WHERE id=$1 AND owner_id=$2 AND conversation_id=$3`,
+              [current, binding.ownerId, binding.conversationId],
+            )
+          ).rows[0];
     if (!row || row.frozen_context?.authorization_revision !== 'delegation/1')
       throw stateConflict('invalid continuation receipt source');
     const matching = (await readRunInvocationStates(client, { ...binding, runId: current })).filter(

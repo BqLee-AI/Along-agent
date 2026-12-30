@@ -4,34 +4,23 @@ import {
   type WorkspaceGrant,
   type WorkspaceSummary,
 } from '@along/contracts';
-import { type SendMessageBody } from '../../../features/conversations/public.js';
-import type { ConversationDeps, RunContext } from '../../execution/contracts.js';
-import type { RunOwnership } from '../../execution/driver/ownership.js';
-import type { ContextPolicy } from '../../../platform/harness-contracts';
+import type { RunRow, SendMessageBody } from '../../../features/conversations/public.js';
+import type { ConversationDeps } from '../../execution/contracts.js';
 import type { FrozenAdmissionGrants } from './freeze-grants.js';
 import type { AdmitChannelSource } from './preflight.js';
-import type { resolveAdmissionContinuation } from './continuation.js';
+import type { TargetContinuation } from '../continuation/target.js';
 
-type ContinuationResult = Awaited<ReturnType<typeof resolveAdmissionContinuation>>;
+type FrozenContext = NonNullable<RunRow['frozen_context']>;
 
-export interface BuildAdmissionContextsInput {
-  deps: ConversationDeps;
+interface BuildFrozenAdmissionContextInput {
+  timeContext: ConversationDeps['timeContext'];
   ownerId: string;
-  conversationId: string;
-  runId: string;
-  attemptId: string;
-  requestId: string;
   userMessageId: string;
   receivedAtUtc: string;
   timezone: string | null;
   confirmedTimezone: string | null;
   input: SendMessageBody;
-  executionInputText: string;
-  maxIterations: number;
-  maxTokens: number;
   serverOwned: boolean;
-  ownership: RunOwnership | undefined;
-  modelContextPolicy: ContextPolicy;
   selectedImageInput: boolean | null | undefined;
   hasDocumentAttachments: boolean;
   bot: { id: string; revision: number; config: { role: string; instructions: string } };
@@ -39,31 +28,23 @@ export interface BuildAdmissionContextsInput {
     | { id: string; revision: number; name: string; body: string; allowed_tools?: string[] }
     | undefined;
   workspaceSet: { grants: WorkspaceGrant[]; summaries: WorkspaceSummary[] };
-  targetContinuation: ContinuationResult['targetContinuation'];
-  reminderDate: ContinuationResult['reminderDate'];
+  targetContinuation: TargetContinuation | null;
+  reminderDate: { anchor: string; source: NonNullable<FrozenContext['reminderDateSource']> };
   grants: FrozenAdmissionGrants;
   channelSource: AdmitChannelSource | undefined;
 }
 
-/** Pure builder assembling `trustedExecutionContext`, persisted `frozenContext`, and runtime `RunContext`. */
-export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
+/** Assemble the frozen facts admitted for a chat Run. */
+export function buildFrozenAdmissionContext(opts: BuildFrozenAdmissionContextInput): FrozenContext {
   const {
-    deps,
+    timeContext,
     ownerId,
-    conversationId,
-    runId,
-    attemptId,
-    requestId,
     userMessageId,
     receivedAtUtc,
     timezone,
     confirmedTimezone,
     input,
-    executionInputText,
-    maxIterations,
-    maxTokens,
     serverOwned,
-    ownership,
     selectedImageInput,
     hasDocumentAttachments,
     bot,
@@ -83,7 +64,6 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
     skillProfile,
     executionProfile,
     frozenMcpTools,
-    frozenToolPolicies,
     emailReadScope,
     frozenMaxLookbackDays,
     frozenMaxMessages,
@@ -122,11 +102,11 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
         allowlist.includes('create_reminder') || allowlist.includes('register_followup')
           ? 'elapsed/1'
           : null,
-      wall_rules: deps.timeContext.available
+      wall_rules: timeContext.available
         ? {
-            ruleset_id: deps.timeContext.ruleset_id,
-            tzdb_version: deps.timeContext.tzdb_version,
-            alias_version: deps.timeContext.aliases.version,
+            ruleset_id: timeContext.ruleset_id,
+            tzdb_version: timeContext.tzdb_version,
+            alias_version: timeContext.aliases.version,
           }
         : null,
     },
@@ -141,7 +121,7 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
     ...(skill ? { skill } : {}),
   };
 
-  const frozenContext = {
+  return {
     personalBot,
     execution_profile: executionProfile,
     ...(skillCatalog.length ? { skillCatalog } : {}),
@@ -149,9 +129,9 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
     anchorReceivedAtUtc,
     receivedAtUtc,
     foldChoice: input.fold_choice,
-    rulesetId: deps.timeContext.ruleset_id,
-    tzdbVersion: deps.timeContext.tzdb_version,
-    aliasVersion: deps.timeContext.available ? deps.timeContext.aliases.version : null,
+    rulesetId: timeContext.ruleset_id,
+    tzdbVersion: timeContext.tzdb_version,
+    aliasVersion: timeContext.available ? timeContext.aliases.version : null,
     reminderDateSource: reminderDate.source,
     ...(allowlist.includes('cancel_reminder')
       ? { cancellationScopeRevision: 'scope/1' as const }
@@ -197,48 +177,4 @@ export function buildAdmissionContexts(opts: BuildAdmissionContextsInput) {
       ? { calendarWriteTarget }
       : {}),
   };
-
-  function buildRunContext(
-    r3Context: NonNullable<RunContext['r3Context']>,
-    contextPolicy: RunContext['contextPolicy'],
-  ): RunContext {
-    return {
-      ownerId,
-      conversationId,
-      runId,
-      attemptId,
-      requestId,
-      ...(ownership ? { ownership } : {}),
-      inputText: executionInputText,
-      ...(reminderDate.originalText ? { reminderInputText: reminderDate.originalText } : {}),
-      ...(reminderDate.source.kind === 'unresolved' ? { reminderNeedsRestatement: true } : {}),
-      confirmedTimezone,
-      anchorReceivedAtUtc,
-      receivedAtUtc,
-      foldChoice: input.fold_choice,
-      maxIterations,
-      maxTokens,
-      execution: 'harness',
-      executionProfile,
-      ...(skillCatalog.length ? { skillCatalog } : {}),
-      userMessageId,
-      allowlist,
-      personalBot,
-      r3Context,
-      contextPolicy,
-      workspaceGrants: workspaceSet.grants,
-      ...(feishuDocx ? { feishuDocx } : {}),
-      ...(frozenMcpTools.length > 0 ? { mcpTools: frozenMcpTools } : {}),
-      ...(frozenToolPolicies ? { frozenToolPolicies } : {}),
-      ...(deps.remoteMcpOptions ? { remoteMcpOptions: deps.remoteMcpOptions } : {}),
-      ...(deps.externalActionConfig ? { externalActionConfig: deps.externalActionConfig } : {}),
-      ...(deps.emailConnector?.standing ? { emailStanding: deps.emailConnector.standing } : {}),
-      authorizationRevision: 'delegation/1',
-      trustedExecutionContext,
-      timeContext: deps.timeContext,
-      modelImageInput: selectedImageInput,
-    };
-  }
-
-  return { frozenContext, buildRunContext };
 }

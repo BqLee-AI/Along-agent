@@ -12,7 +12,7 @@ import { validationError } from '../../../platform/errors.js';
 import type { ConversationDeps } from '../../execution/contracts.js';
 import { canResolveReminderCancellation } from '../../tools/contracts.js';
 import { readReminderTimeErrors } from '../../tools/reminders/reminder-source.js';
-import { acceptTargetContinuation } from '../continuation/target.js';
+import { createTargetContinuationResolver } from '../continuation/target.js';
 import { buildDelegationAllowlist, type WorkspaceGrantSet } from './allowlist.js';
 
 /**
@@ -74,29 +74,23 @@ export async function resolveAdmissionContinuation(
     currentWorkspaceGrants: workspaceSet.grants,
   };
 
-  let targetContinuation = input.clarification_of_run_id
-    ? ((canContinueReminderCancel || canContinueWorkspace || recurringTools.length
-        ? await acceptTargetContinuation(client, {
-            ownerId,
-            conversationId,
-            inputMessageId: userMessageId,
-            sourceRunId: input.clarification_of_run_id,
-            timeContext,
-            capabilities: continuationCapabilities,
-          })
-        : null) ??
-      (canContinueWorkspace
-        ? await acceptTargetContinuation(client, {
-            ownerId,
-            conversationId,
-            inputMessageId: userMessageId,
-            sourceRunId: input.clarification_of_run_id,
-            timeContext,
-            kind: 'destination',
-            capabilities: continuationCapabilities,
-          })
-        : null))
+  const sourceRunId = input.clarification_of_run_id;
+  const resolveTarget = sourceRunId
+    ? createTargetContinuationResolver(client, {
+        ownerId,
+        conversationId,
+        inputMessageId: userMessageId,
+        sourceRunId,
+      })
     : null;
+  let targetContinuation =
+    resolveTarget && (canContinueReminderCancel || canContinueWorkspace || recurringTools.length)
+      ? await resolveTarget({
+          timeContext,
+          kind: canContinueWorkspace ? ['target_selection', 'destination'] : 'target_selection',
+          capabilities: continuationCapabilities,
+        })
+      : null;
 
   const reminderDate = await acceptReminderDate(
     client,
@@ -109,52 +103,39 @@ export async function resolveAdmissionContinuation(
       foldChoice: input.fold_choice,
       confirmedTimezone,
       directCreation: canContinueReminderCreate,
-      ...(input.clarification_of_run_id
-        ? { clarificationOfRunId: input.clarification_of_run_id }
-        : {}),
+      ...(sourceRunId ? { clarificationOfRunId: sourceRunId } : {}),
     },
     { readReminderTimeErrors },
   );
 
   if (
+    resolveTarget &&
     !targetContinuation &&
     reminderDate.source.kind === 'clarification' &&
     reminderDate.source.sourceRunId &&
     (canContinueReminderCancel || canContinueReminderCreate)
   ) {
-    const sourceInput = {
-      ownerId,
-      conversationId,
-      inputMessageId: userMessageId,
-      sourceRunId: reminderDate.source.sourceRunId,
+    targetContinuation = await resolveTarget({
       sourceInvocationId: reminderDate.source.sourceInvocationId,
       timeContext,
+      kind: ['time', 'timezone'],
       capabilities: continuationCapabilities,
-    };
-    targetContinuation =
-      (await acceptTargetContinuation(client, { ...sourceInput, kind: 'time' })) ??
-      (await acceptTargetContinuation(client, { ...sourceInput, kind: 'timezone' }));
+    });
   }
 
-  if (!targetContinuation && input.clarification_of_run_id && recurringTools.length) {
+  if (resolveTarget && !targetContinuation && recurringTools.length) {
     // Unlike one-time relative dates, a recurring command carries a fixed local
     // anchor; only a matching recurring clarification can take this path.
-    const recurringInput = {
-      ownerId,
-      conversationId,
-      inputMessageId: userMessageId,
-      sourceRunId: input.clarification_of_run_id,
+    targetContinuation = await resolveTarget({
       timeContext,
+      kind: ['time', 'timezone'],
       capabilities: {
         recurringTools,
         workspace: false,
         reminderCancel: false,
         reminderCreate: false,
       },
-    };
-    targetContinuation =
-      (await acceptTargetContinuation(client, { ...recurringInput, kind: 'time' })) ??
-      (await acceptTargetContinuation(client, { ...recurringInput, kind: 'timezone' }));
+    });
   }
 
   if (targetContinuation?.workspaceGrants && !excludeWorkspace) {

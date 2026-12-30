@@ -3,7 +3,10 @@ import type { HarnessApprovalDecision } from '../../platform/harness-contracts';
 import { stateConflict } from '../../platform/errors.js';
 import { readDocumentApprovalDecision } from '../../features/approvals/public.js';
 import { readBrowserApprovalDecision } from '../../features/conversations/public.js';
-import { readRunInvocationStates } from '../tools/invocations/run-state.js';
+import {
+  readRunInvocationStates,
+  type RunInvocationState,
+} from '../tools/invocations/run-state.js';
 
 // Approval storage selection comes only from tools' immutable invocation
 // projection, never from a caller's kind claim or an untrusted approval UUID.
@@ -12,11 +15,15 @@ export async function readRunApprovalDecision(
   binding: { ownerId: string; conversationId: string; runId: string },
   invocationId: string,
   approvalId: string,
+  // Optional immutable row read from this Run on the caller's current transaction.
+  row?: RunInvocationState,
 ): Promise<HarnessApprovalDecision> {
-  const states = await readRunInvocationStates(client, binding);
-  const row = states.find((state) => state.invocation_id === invocationId);
+  row ??= (await readRunInvocationStates(client, binding)).find(
+    (state) => state.invocation_id === invocationId,
+  );
   if (
-    row?.state !== 'completed' ||
+    row?.invocation_id !== invocationId ||
+    row.state !== 'completed' ||
     row.outcome_kind !== 'approval_pending' ||
     !row.approval_ref ||
     row.approval_ref.approval_id !== approvalId

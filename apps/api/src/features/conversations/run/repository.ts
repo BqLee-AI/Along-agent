@@ -42,6 +42,11 @@ export interface RunRow {
   waiting_approval_id: string | null;
   goal_result: GoalResult | null;
 }
+// Run locks and release inspection must not materialize history or private memory.
+export const RUN_COLUMNS = `r.id,r.owner_id,r.conversation_id,r.execution,r.status,
+  r.budget_max_iterations,r.budget_max_tokens,r.tools_allowlist,r.frozen_context,
+  r.input_message_id,r.waiting_checkpoint_id,r.waiting_invocation_id,r.waiting_approval_id,r.goal_result`;
+
 export interface FollowupRunScope {
   eventId: string;
   followupId: string;
@@ -61,7 +66,6 @@ export interface FrozenContext {
   tzdbVersion: string;
   aliasVersion: string | null;
   reminderDateSource?: ReminderDateSource;
-  messageRefs?: string[];
   workspaceGrants?: WorkspaceGrant[];
   createdArtifactReadRevision?: 'owner-created/1';
   feishuDocx?: { connectionId: string; sessionId: string; url: string } | FeishuBotDocxGrant;
@@ -119,7 +123,7 @@ export async function lockRun(
   if (!attempt) throw notFound('Run attempt not found');
   const run = (
     await client.query<RunRow>(
-      `SELECT r.* FROM agent_runs r
+      `SELECT ${RUN_COLUMNS} FROM agent_runs r
       JOIN conversations c ON c.id=r.conversation_id AND c.owner_id=r.owner_id
       WHERE r.id=$1 AND r.owner_id=$2 AND r.conversation_id=$3
       FOR UPDATE OF r`,
