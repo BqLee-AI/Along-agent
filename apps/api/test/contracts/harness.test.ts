@@ -81,7 +81,7 @@ async function seedDocumentWorkspace(actor: HarnessActor) {
   return { root, workspaceId, initial };
 }
 
-async function approval(mode: ConsumerMode) {
+async function pendingDocument(mode: ConsumerMode) {
   const actor = await fixture.actor(mode);
   const { root, workspaceId, initial } = await seedDocumentWorkspace(actor);
   const id = randomUUID();
@@ -107,7 +107,25 @@ async function approval(mode: ConsumerMode) {
     approval_kind: 'document',
   });
   expect(await readFile(join(root, 'brief.md'), 'utf8')).toBe(initial);
-  const resume = { checkpoint_id: waiting.waiting.checkpoint_id, idempotency_key: randomUUID() };
+  return {
+    actor,
+    root,
+    initial,
+    id,
+    body,
+    stream,
+    initialEvents,
+    run,
+    approvalId,
+    checkpoint: waiting.waiting,
+    attemptId: waiting.attempt_id,
+  };
+}
+
+async function approval(mode: ConsumerMode) {
+  const { actor, root, initial, id, stream, run, approvalId, checkpoint, attemptId } =
+    await pendingDocument(mode);
+  const resume = { checkpoint_id: checkpoint.checkpoint_id, idempotency_key: randomUUID() };
   const frozen = await fixture.facts(actor.ownerId);
   await typedFailure(actor.resume(run.conversation_id, run.run_id, resume), 409, 'STATE_CONFLICT');
   await typedFailure(
@@ -159,7 +177,7 @@ async function approval(mode: ConsumerMode) {
       waiting: null,
       can_resume: false,
     });
-    expect(running.attempt_id).not.toBe(waiting.attempt_id);
+    expect(running.attempt_id).not.toBe(attemptId);
     const successorFacts = await fixture.facts(actor.ownerId);
     await typedFailure(
       actor.resume(run.conversation_id, run.run_id, {
@@ -225,7 +243,7 @@ async function approval(mode: ConsumerMode) {
     }),
   );
   if (!observation) throw new Error('native omitted accepted original tool observation');
-  expect(observation.invocation_id).toBe(waiting.waiting.invocation_id);
+  expect(observation.invocation_id).toBe(checkpoint.invocation_id);
   expect(
     (
       await fixture.database.pool.query(
@@ -250,7 +268,7 @@ async function approval(mode: ConsumerMode) {
   ).toEqual([
     {
       run_id: run.run_id,
-      checkpoint_id: waiting.waiting.checkpoint_id,
+      checkpoint_id: checkpoint.checkpoint_id,
       attempt_id: finalView.attempt_id,
     },
   ]);
@@ -271,15 +289,7 @@ async function approval(mode: ConsumerMode) {
 }
 
 async function rejected(mode: ConsumerMode) {
-  const actor = await fixture.actor(mode);
-  const { root, workspaceId, initial } = await seedDocumentWorkspace(actor);
-  const id = randomUUID();
-  const body = await actor.createMessage(fixture.input(id, 'document', [workspaceId]));
-  const initialEvents = await (await actor.message(body)).events;
-  const run = started(initialEvents);
-  const approvalId = pending(initialEvents);
-  const waiting = await actor.view(run.conversation_id, run.run_id);
-  if (!waiting.waiting) throw new Error('missing native wait');
+  const { actor, root, initial, id, run, approvalId, checkpoint } = await pendingDocument(mode);
 
   // Delegated document rejection terminates the Run atomically inside the rejection transaction.
   expect(await actor.rejectDocument(approvalId)).toMatchObject({
@@ -320,7 +330,7 @@ async function rejected(mode: ConsumerMode) {
   ).toEqual([]);
   await typedFailure(
     actor.resume(run.conversation_id, run.run_id, {
-      checkpoint_id: waiting.waiting.checkpoint_id,
+      checkpoint_id: checkpoint.checkpoint_id,
       idempotency_key: randomUUID(),
     }),
     409,
@@ -539,23 +549,16 @@ async function cancelled(mode: ConsumerMode) {
 }
 
 async function replay(mode: ConsumerMode) {
-  const actor = await fixture.actor(mode);
-  const { workspaceId } = await seedDocumentWorkspace(actor);
-  const id = randomUUID();
-  const body = await actor.createMessage(fixture.input(id, 'document', [workspaceId]));
-  const initial = await (await actor.message(body)).events;
-  const run = started(initial);
-  const waiting = await actor.view(run.conversation_id, run.run_id);
-  if (!waiting.waiting) throw new Error('missing replay waiting point');
-  await actor.confirmDocument(pending(initial));
-  const resume = { checkpoint_id: waiting.waiting.checkpoint_id, idempotency_key: randomUUID() };
+  const { actor, body, initialEvents, run, approvalId, checkpoint } = await pendingDocument(mode);
+  await actor.confirmDocument(approvalId);
+  const resume = { checkpoint_id: checkpoint.checkpoint_id, idempotency_key: randomUUID() };
   const resumed = await (await actor.resume(run.conversation_id, run.run_id, resume)).events;
   const completed = await actor.view(run.conversation_id, run.run_id);
   expect(completed.status).toBe('done');
   const stopped = await cancelHeld(actor);
   const facts = await fixture.facts(actor.ownerId);
   const transcript = structuredClone([...fixture.transcripts]);
-  const completedEvents = [...initial, ...resumed];
+  const completedEvents = [...initialEvents, ...resumed];
   for (let repeat = 0; repeat < 2; repeat++) {
     expect(await (await actor.message(body)).events).toEqual(completedEvents);
     expect(await (await actor.resume(run.conversation_id, run.run_id, resume)).events).toEqual(
@@ -691,17 +694,16 @@ async function toolDenied(mode: ConsumerMode) {
 }
 
 // Exact top-level IDs are consumed from this execution's Bun JUnit report.
-test('D8.approval.local', () => approval('local'), 30_000);
-test('D8.approval.http', () => approval('http'), 30_000);
-test('D8.rejected.local', () => rejected('local'), 30_000);
-test('D8.rejected.http', () => rejected('http'), 30_000);
-test('D8.reminder-approval.local', () => reminderApproval('local'), 30_000);
-test('D8.reminder-approval.http', () => reminderApproval('http'), 30_000);
-test('D8.cancel.local', () => cancelled('local'), 30_000);
-test('D8.cancel.http', () => cancelled('http'), 30_000);
-test('D8.replay.local', () => replay('local'), 30_000);
-test('D8.replay.http', () => replay('http'), 30_000);
-test('D8.dto.local', () => dto('local'), 30_000);
-test('D8.dto.http', () => dto('http'), 30_000);
-test('D8.tool-denied.local', () => toolDenied('local'), 30_000);
-test('D8.tool-denied.http', () => toolDenied('http'), 30_000);
+for (const [name, consume] of Object.entries({
+  approval,
+  rejected,
+  'reminder-approval': reminderApproval,
+  cancel: cancelled,
+  replay,
+  dto,
+  'tool-denied': toolDenied,
+})) {
+  for (const mode of ['local', 'http'] as const) {
+    test(`D8.${name}.${mode}`, () => consume(mode), 30_000);
+  }
+}

@@ -9,3 +9,4 @@ apps/api/test/integration/personal-skills-native-wiring.test.ts
 apps/api/test/integration/server-owned-driver-effect-race.test.ts
 apps/api/test/integration/server-owned-native.test.ts
 apps/api/test/integration/server-owned-resume-race.test.ts
+apps/api/test/integration/tool-invocations-nontransactional.test.ts
