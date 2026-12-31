@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import type { ContextStep } from '../execution/context-diagnostics.js';
 import { isDeepStrictEqual } from 'node:util';
 import { readRunSkillScope } from '../tools/skill-scope.js';
 import { narrowListTasksDefinition } from '../tools/catalog.js';
@@ -66,7 +67,10 @@ export function remainingModelTokens(maxTokens: number, used: number | null, res
 }
 
 /** Single-step transport handling shares the attempt's accepted usage and delta state. */
-export function createModelHandlers(environment: AttemptEnvironment) {
+export function createModelHandlers(
+  environment: AttemptEnvironment,
+  observe?: (event: ContextStep, failureCode?: string) => void,
+) {
   const {
     deps,
     context,
@@ -221,8 +225,13 @@ export function createModelHandlers(environment: AttemptEnvironment) {
               : null;
           attemptState.modelToolCount = attemptState.delivered.size;
         } else attemptState.latestModelMessage = null;
-        attemptState.cumulative.iterations++;
         const usage = step.type === 'complete' ? step.reply.usage : step.usage;
+        // The SDK returns pre-enqueue failures as terminal steps, not thrown exceptions.
+        observe?.(
+          { phase: 'usage', tokens: usage?.total_tokens ?? null },
+          step.type === 'failed' ? step.error.code : undefined,
+        );
+        attemptState.cumulative.iterations++;
         attemptState.cumulative.tokens =
           attemptState.cumulative.tokens === null || usage === null
             ? null
@@ -506,8 +515,29 @@ export function createModelHandlers(environment: AttemptEnvironment) {
       ...(ephemeralBrowserPart ? { browserImage: ephemeralBrowserPart } : {}),
     });
     let prepared = prepareRequest();
-    const measure = () =>
-      transport.measure({ ...prepared, type: 'measure_context' }, permittedTools, contextPolicy);
+    const record = (phase: 'measured' | 'dispatched', result: HarnessContextMeasurement) =>
+      observe?.({
+        phase,
+        messages: prepared.messages.length,
+        tools: permittedTools.length,
+        memory: !!memory,
+        observations: attemptState.delivered.size,
+        wireBytes: result.wire_bytes,
+        httpBytes: result.http_bytes,
+        inputTokens: result.input_meter.input_tokens,
+        quality: result.input_meter.quality,
+        outputTokens: prepared.max_output_tokens,
+        limit: result.limit_reason,
+      });
+    const measure = async () => {
+      const result = await transport.measure(
+        { ...prepared, type: 'measure_context' },
+        permittedTools,
+        contextPolicy,
+      );
+      record('measured', result);
+      return result;
+    };
     let measurement = await measure();
     // Reserve room for the next observation as well as the final model input.
     // Without an input meter, use the Run's observed cost per completed model call.
@@ -640,6 +670,7 @@ export function createModelHandlers(environment: AttemptEnvironment) {
         await guarded(async (current) => {
           await verifyDispatchAuthority(current);
           enqueue();
+          record('dispatched', measurement);
         });
       };
       // Establish the model reservation under the same attempt → Run

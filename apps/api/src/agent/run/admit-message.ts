@@ -39,6 +39,7 @@ import {
   validationError,
 } from '../../platform/errors.js';
 import type { ConversationDeps, RunContext, StartResult } from '../execution/contracts.js';
+import { reportContext } from '../execution/context-diagnostics.js';
 import { withRunTransaction } from '../execution/driver/ownership.js';
 import { buildHarnessStart, runContextFromFrozen, unavailable } from '../runtime/context.js';
 import {
@@ -140,6 +141,7 @@ export async function startConversationRun(
     serverOwnedEligible,
   } = preflight;
   let ownership = preflight.ownership;
+  let restricted = 0;
 
   const finalizeReplay = (
     client: PoolClient,
@@ -482,6 +484,11 @@ export async function startConversationRun(
             leaseToken: ownership?.token,
             selected,
             modelContextPolicy,
+            ...(deps.onContextDiagnostic && {
+              onRestrictedCount: (count: number) => {
+                restricted = count;
+              },
+            }),
             freezeHistory: channelSource
               ? {
                   channelKind: channelSource.channelKind,
@@ -617,6 +624,21 @@ export async function startConversationRun(
       replay,
       context: null,
     };
+  }
+  // Publish only committed Web freezes, never rolled-back admissions or idempotent replays.
+  const frozen = started.context.r3Context;
+  if (deps.onContextDiagnostic && !channelSource && frozen?.input.type === 'user') {
+    reportContext(deps.onContextDiagnostic, {
+      runId: started.runId,
+      attemptId: started.context.attemptId,
+      step: 0,
+      phase: 'frozen',
+      included: frozen.messages.length,
+      summarized: frozen.summary?.message_ids.length ?? 0,
+      restricted,
+      inputBytes: Buffer.byteLength(frozen.input.content),
+      attachments: frozen.input.attachments?.length ?? 0,
+    });
   }
   if (ownership) {
     try {

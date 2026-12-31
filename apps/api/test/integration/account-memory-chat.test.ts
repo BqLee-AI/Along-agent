@@ -20,6 +20,7 @@ import { createPersonalSkill } from '../../src/features/skills/public.js';
 import {
   addModel,
   createProvider,
+  createConfiguredSdkStep,
   measureSdkContext,
   updateProvider,
   type ModelTransportFactory,
@@ -43,7 +44,8 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
     const driver = createRunDriver(db.pool);
     const beforeHandoff = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
-    const denied = Promise.withResolvers<void>();
+    const denied = Promise.withResolvers<string>();
+    const phases: string[] = [];
     const replacement = Promise.withResolvers<void>();
     const pureMemory = Promise.withResolvers<void>();
     try {
@@ -98,15 +100,21 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
           if (summaries.length === 1) {
             beforeHandoff.resolve();
             await resume.promise;
+            const sdk = createConfiguredSdkStep(
+              { baseUrl: 'https://controlled-fixture.invalid/v1', model: model.model_id },
+              async (_url, _init, check) => {
+                await check!(() => {
+                  sent++;
+                });
+                throw new Error('revoked dispatch was queued');
+              },
+            );
+            yield* sdk(request, tools, _signal, authorize);
+            return;
           }
-          try {
-            await authorize!(() => {
-              sent++;
-            });
-          } catch (error) {
-            denied.resolve();
-            throw error;
-          }
+          await authorize!(() => {
+            sent++;
+          });
           replacement.resolve();
           if (summaries.length === 3) pureMemory.resolve();
           yield {
@@ -152,6 +160,10 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
           {
             pool: db.pool,
             runDriver: driver,
+            onContextDiagnostic: (event) => {
+              phases.push(event.phase);
+              if (event.phase === 'rejected') denied.resolve(event.reason);
+            },
             timeContext: loadTimeContext('fixture-v1'),
             modelTransport,
             harness: {
@@ -178,7 +190,9 @@ import { withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
       await beforeHandoff.promise;
       await account.change(ownerId, entry, { ...topic, summary: '先说客户面临的问题。' });
       resume.resolve();
-      await denied.promise;
+      expect(await denied.promise).toBe('conflict');
+      expect(phases).not.toContain('usage');
+      expect(phases).not.toContain('dispatched');
       expect(sent).toBe(0);
       await ask();
       await replacement.promise;

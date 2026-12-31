@@ -108,6 +108,7 @@ export async function freezeSingleMessageR3Context(
 export async function freezeR3Context(
   client: PoolClient,
   binding: R3ContextBinding & { executionInputText?: string },
+  onRestrictedCount?: (count: number) => void,
 ): Promise<R3Context> {
   const { ownerId, conversationId, runId, userMessageId, executionInputText } = binding;
   const locked = await client.query(
@@ -122,13 +123,16 @@ export async function freezeR3Context(
   if (!run.rowCount) throw stateConflict('R3 Run binding unavailable');
 
   const sizes = (
-    await client.query<{ count: string; bytes: string; max_bytes: number }>(
-      `SELECT count(*)::text AS count,
-              coalesce(sum(octet_length(content)), 0)::text AS bytes,
-              coalesce(max(octet_length(content)), 0) AS max_bytes
+    await client.query<{ count: string; bytes: string; max_bytes: number; restricted: string }>(
+      // Include isolated rows only for diagnostics; their content never enters the capacity meter.
+      `SELECT count(*) FILTER (WHERE source_run_id IS NULL)::text AS count,
+              coalesce(sum(octet_length(content)) FILTER (WHERE source_run_id IS NULL), 0)::text AS bytes,
+              coalesce(max(octet_length(content)) FILTER (WHERE source_run_id IS NULL), 0) AS max_bytes,
+              count(*) FILTER (WHERE source_run_id IS NOT NULL)::text AS restricted
          FROM messages
-        WHERE owner_id=$1 AND conversation_id=$2 AND role IN ('user','assistant') AND source_run_id IS NULL`,
-      [ownerId, conversationId],
+        WHERE owner_id=$1 AND conversation_id=$2 AND role IN ('user','assistant')
+          AND ($3::boolean OR source_run_id IS NULL)`,
+      [ownerId, conversationId, !!onRestrictedCount],
     )
   ).rows[0];
   if (
@@ -139,6 +143,7 @@ export async function freezeR3Context(
   )
     capacity();
 
+  onRestrictedCount?.(Number(sizes.restricted));
   const { summary, uncovered } = await readConversationCompactState(
     client,
     ownerId,

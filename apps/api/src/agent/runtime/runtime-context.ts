@@ -7,7 +7,10 @@ import {
 import { ApplicationError } from '../../platform/errors.js';
 import type { HarnessSessionOperations } from './session.js';
 
-type ContextOperations = Pick<HarnessSessionOperations, 'measureContext' | 'readContextSource'>;
+type ContextOperations = Pick<
+  HarnessSessionOperations,
+  'measureContext' | 'readContextSource' | 'observeContext'
+>;
 type ModelCandidate = Parameters<ContextOperations['measureContext']>[0];
 export type RuntimeModelMessage = ModelCandidate['messages'][number];
 
@@ -378,6 +381,11 @@ export class RuntimeContext {
         unit.projected = observation.view === 'projected';
         unit.entries = entries[i]!;
       }
+      this.operations.observeContext?.({
+        phase: 'projected',
+        observations: this.units.length,
+        projected: prepared.reduce((n, view) => n + Number(view.view === 'projected'), 0),
+      });
       return true;
     }
     return false;

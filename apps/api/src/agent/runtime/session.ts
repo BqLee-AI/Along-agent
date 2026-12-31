@@ -42,7 +42,8 @@ import {
   type HarnessUsage,
 } from '../../platform/harness-contracts';
 import type { ThreadEvent } from '@along/stream-protocol';
-import { forbidden, stateConflict } from '../../platform/errors.js';
+import { ApplicationError, forbidden, stateConflict } from '../../platform/errors.js';
+import { rejection, reportContext, type ContextStep } from '../execution/context-diagnostics.js';
 import { hasRejectedDocumentApproval } from '../../features/approvals/public.js';
 import { readRunContextSource } from '../tools/invocations/context-query.js';
 import { assertContextSourcesAuthorized } from '../tools/invocations/context-source.js';
@@ -87,6 +88,7 @@ type ReplySource =
 type AcceptReply<T> = (reply: T) => undefined;
 
 export interface HarnessSessionOperations {
+  observeContext?: ((event: ContextStep) => void) | undefined;
   permitsTool?(name: string): Promise<boolean>;
   permitsBatch(names: readonly string[]): Promise<boolean>;
   measureContext(input: HarnessModelInput): Promise<HarnessContextMeasurement>;
@@ -280,7 +282,23 @@ export async function createHarnessSession(
     modelSignal,
     modelController,
   };
-  const modelHandlers = createModelHandlers(environment);
+  const observer = deps.onContextDiagnostic;
+  let dispatchedStep = 0;
+  const observeContext = observer
+    ? (event: ContextStep, failureCode?: string) => {
+        const step = attemptState.cumulative.iterations + 1;
+        if (event.phase === 'dispatched') dispatchedStep = step;
+        // A failed SDK step only represents provider usage after the request was queued.
+        const detail = failureCode && dispatchedStep !== step ? rejection(failureCode) : event;
+        reportContext(observer, {
+          runId: context.runId,
+          attemptId: context.attemptId,
+          step,
+          ...detail,
+        });
+      }
+    : undefined;
+  const modelHandlers = createModelHandlers(environment, observeContext);
   const toolHandlers = createToolHandlers(environment, send, modelHandlers.permitsBatch);
   const finishHandlers = createFinishHandlers(environment, send);
   const guardStart: HarnessSession['guardStart'] = (accept) =>
@@ -452,6 +470,7 @@ export async function createHarnessSession(
     });
 
   const operations: HarnessSessionOperations = {
+    observeContext,
     permitsTool: modelHandlers.permitsTool,
     permitsBatch: modelHandlers.permitsBatch,
     measureContext: async (input) => {
@@ -462,12 +481,19 @@ export async function createHarnessSession(
       );
     },
     startModel: async (input, accept) => {
-      const validated = validateModelInput(input);
-      return transferDirect(
-        { type: 'model' },
-        () => modelHandlers.model({ type: 'model', ...validated }, input.model_ref),
-        accept,
-      );
+      const step = attemptState.cumulative.iterations + 1;
+      try {
+        const validated = validateModelInput(input);
+        return await transferDirect(
+          { type: 'model' },
+          () => modelHandlers.model({ type: 'model', ...validated }, input.model_ref),
+          accept,
+        );
+      } catch (error) {
+        if (dispatchedStep !== step && error instanceof ApplicationError)
+          observeContext?.(rejection(error.errorCode));
+        throw error;
+      }
     },
     nextModel: (modelRef, accept) =>
       transferDirect({ type: 'model_next' }, () => modelHandlers.next(modelRef), accept),

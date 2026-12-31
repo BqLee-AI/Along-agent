@@ -133,7 +133,9 @@ test('projects the oldest seen pair under full-request pressure and keeps the ne
   const oldRead = read(oldId, 'older text');
   const newRead = read(newId, 'newer text');
   const oldProjection = projected(oldId);
+  const projections: unknown[] = [];
   const context = fixture({
+    observeContext: (event) => projections.push(event),
     measureContext: async ({ messages }) =>
       messages.some((message) => message.role === 'tool' && message.tool_call_id === 'old')
         ? { ...measurement, http_bytes: HARNESS_MAX_FRAME_BYTES + 1, limit_reason: 'context' }
@@ -148,6 +150,7 @@ test('projects the oldest seen pair under full-request pressure and keeps the ne
   const newPair = toolPair('new', newRead);
   context.append(newRead, newPair);
   const candidate = await context.measure(budget, true);
+  expect(projections).toEqual([{ phase: 'projected', observations: 2, projected: 1 }]);
   expect(requests).toEqual([`projected:${oldId}`]);
   expect(context.units[0]?.observation).toBe(oldProjection);
   expect(context.units[1]?.observation).toBe(newRead);
