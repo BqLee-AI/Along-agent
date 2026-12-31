@@ -15,6 +15,7 @@ import {
   resolveSelection,
 } from '../../features/model-providers/public.js';
 import { ApplicationError, forbidden, notFound, stateConflict } from '../../platform/errors.js';
+import { compactPrefixEnd } from './compact-prefix.js';
 
 export type CompactConversationResult =
   | { status: 'no_content'; summary_id: null; revision: null; covered_count: 0 }
@@ -22,8 +23,8 @@ export type CompactConversationResult =
 
 const COMPACT_SYSTEM_PROMPT = [
   'You are summarizing an ongoing conversation so future turns keep full factual continuity with minimal token usage.',
-  'Preserve concrete facts, user preferences, decisions, IDs, dates, file paths, open tasks, and unresolved questions.',
-  'Do not invent details. Return plain concise summary text only.',
+  'Preserve concrete facts, user corrections and preferences, decisions, exact IDs, dates, file paths, open tasks, and unresolved requests.',
+  'Distinguish assistant guesses from confirmed facts. Do not invent details. Return plain concise summary text only.',
 ].join(' ');
 
 export async function compactConversation(
@@ -33,11 +34,8 @@ export async function compactConversation(
   signal?: AbortSignal,
 ): Promise<CompactConversationResult> {
   const pool = requirePool(deps);
-  if (!deps.modelTransport) {
-    throw new ApplicationError(503, 'HARNESS_UNAVAILABLE', '模型服务暂不可用。');
-  }
 
-  // Step 1: Read current uncovered messages & resolve owner's default model (no model I/O inside TX).
+  // Step 1: Select the uncovered prefix before resolving the default model.
   const prepared = await withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) {
       throw forbidden('owner authorization revoked');
@@ -65,8 +63,16 @@ export async function compactConversation(
       ownerId,
       conversationId,
     );
-    if (!uncovered.length) return { kind: 'no_content' as const };
+    const prefixEnd = compactPrefixEnd(uncovered);
+    if (!prefixEnd) return { kind: 'no_content' as const };
 
+    const modelTransport = deps.modelTransport;
+    if (!modelTransport) {
+      throw new ApplicationError(503, 'HARNESS_UNAVAILABLE', '模型服务暂不可用。');
+    }
+
+    // This query result is local to preparation; drop the retained tail without copying the prefix.
+    uncovered.length = prefixEnd;
     const selection = await resolveSelection(client, ownerId);
     const providerRow = (
       await client.query<{
@@ -92,7 +98,8 @@ export async function compactConversation(
     return {
       kind: 'compact' as const,
       summary,
-      uncovered,
+      prefix: uncovered,
+      modelTransport,
       modelConfig: {
         base_url: providerRow.base_url,
         api_key: apiKey,
@@ -112,10 +119,10 @@ export async function compactConversation(
   }
   transcriptLines.push(
     'New messages to fold into the summary:\n' +
-      prepared.uncovered.map((m) => `${m.role}: ${m.content}`).join('\n'),
+      prepared.prefix.map((m) => `${m.role}: ${m.content}`).join('\n'),
   );
 
-  const transport = await deps.modelTransport(prepared.modelConfig, {
+  const transport = await prepared.modelTransport(prepared.modelConfig, {
     runId: randomUUID(),
     attemptId: randomUUID(),
     operation: 'compact',
@@ -152,10 +159,8 @@ export async function compactConversation(
   }
 
   // Step 3: Commit summary under conversation lock, verifying no concurrent summary superseded us.
-  const coveredMessageIds = [
-    ...(prepared.summary?.messageIds ?? []),
-    ...prepared.uncovered.map((m) => m.id),
-  ];
+  const coveredMessageIds = prepared.summary?.messageIds.slice() ?? [];
+  for (const message of prepared.prefix) coveredMessageIds.push(message.id);
 
   const saved = await withOwnerTransaction(pool, ownerId, async (client) => {
     if (!(await isActiveOwner(client, ownerId, { lock: 'share' }))) {
