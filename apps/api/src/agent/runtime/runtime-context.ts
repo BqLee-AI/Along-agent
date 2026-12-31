@@ -1,5 +1,6 @@
 import {
   HARNESS_MAX_FRAME_BYTES,
+  HARNESS_MAX_MESSAGES,
   HARNESS_MAX_MULTIMODAL_HTTP_BYTES,
   type ContextPolicy,
   type HarnessObservation,
@@ -33,6 +34,7 @@ export interface RuntimeContextOptions {
   toolNames: ReadonlySet<string>;
   contextPolicy: ContextPolicy;
   historyIndex: number;
+  inputIndex?: number;
   protectedMessages: RuntimeModelMessage[];
   historyMessages: RuntimeModelMessage[];
   units: RuntimeContextUnit[];
@@ -41,7 +43,6 @@ export interface RuntimeContextOptions {
 }
 
 const DOCX_EXCERPT_BYTES = 8192;
-const MAX_MESSAGES = 256;
 
 /** The excerpt is only a model view; the accepted result and its identity stay intact. */
 export function modelObservationView(observation: HarnessObservation) {
@@ -147,17 +148,32 @@ export function rebuildRuntimeMessages(options: RuntimeContextOptions): RuntimeM
 }
 
 export class RuntimeContext {
-  readonly protectedMessages: RuntimeModelMessage[];
-  readonly historyMessages: RuntimeModelMessage[];
+  readonly currentInputIndex: number | undefined;
   readonly units: RuntimeContextUnit[];
 
   constructor(
     private readonly operations: ContextOperations,
     private readonly options: RuntimeContextOptions,
   ) {
-    this.protectedMessages = options.protectedMessages;
-    this.historyMessages = options.historyMessages;
+    this.currentInputIndex =
+      options.inputIndex === undefined
+        ? undefined
+        : options.inputIndex + options.historyMessages.length;
     this.units = options.units;
+  }
+
+  appendFeedback(first: RuntimeModelMessage, second?: RuntimeModelMessage): void {
+    const { protectedMessages } = this.options;
+    if (second) protectedMessages.push(first, second);
+    else protectedMessages.push(first);
+  }
+
+  feedbackCheckpoint(): () => void {
+    const { protectedMessages } = this.options;
+    const count = protectedMessages.length;
+    return () => {
+      protectedMessages.length = count;
+    };
   }
 
   rebuildMessages(): RuntimeModelMessage[] {
@@ -235,7 +251,7 @@ export class RuntimeContext {
       // Match the direct transport's logical wire size without constructing a
       // legacy process envelope. Only the output number can change on a retry.
       const minimumWireBytes =
-        messages.length === 0 || messages.length > MAX_MESSAGES
+        messages.length === 0 || messages.length > HARNESS_MAX_MESSAGES
           ? Infinity
           : Buffer.byteLength(
               JSON.stringify({
@@ -255,7 +271,16 @@ export class RuntimeContext {
           break;
         }
         const candidate = { messages, remaining_tokens: remaining, max_output_tokens: output };
-        const measured = await this.operations.measureContext(candidate);
+        let measured;
+        try {
+          measured = await this.operations.measureContext(candidate, this.currentInputIndex);
+        } catch (error) {
+          // Host prefixes can cross the message limit after the local preflight.
+          if (!(error instanceof ApplicationError) || error.errorCode !== 'HARNESS_CONTEXT_LIMIT')
+            throw error;
+          output = initialOutput;
+          break;
+        }
         if (measured.limit_reason === 'budget') throw budgetExceeded();
         const meter = measured.input_meter;
         let ceiling = Math.min(measured.output_ceiling, completion_cap);

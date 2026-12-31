@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
-import { listProviders } from '../../src/features/model-providers/public.js';
+import { listProviders, measureSdkContext } from '../../src/features/model-providers/public.js';
 import { readSearchBudget } from '../../src/features/search-budget/public.js';
 import { setTestSearchBudget } from '../helpers/search-budget.js';
 import { deepSeekEndpoints, withDeepSeekSearchFixture } from './fixtures/deepseek-search.js';
@@ -109,7 +109,9 @@ defineNativeSuite(
             return new Response(null, { status: 500 });
           },
           async (calls) => {
-            for (const simple of [false, true]) {
+            for (const mode of ['full', 'simple', 'closing']) {
+              const simple = mode !== 'full';
+              const closing = mode === 'closing';
               const id = randomUUID();
               const kind = simple ? 'webresearchsimple' : 'webresearch';
               const prompt = simple
@@ -120,9 +122,28 @@ defineNativeSuite(
                 authorization_revision: 'delegation/1',
                 raw_text: `nativeCase:${id}:${kind} ${prompt}`,
               };
-              const response = await post(messagePath, payload, headers);
-              expect(response.status).toBe(200);
-              const text = await response.text();
+              const measurements: { tools: string[]; tail: string | null | undefined }[] = [];
+              const previousIterations = ctx.maxIterations;
+              const previousMeasure = ctx.testMeasure;
+              if (closing) {
+                ctx.maxIterations = 2;
+                ctx.testMeasure = async (...args) => {
+                  measurements.push({
+                    tools: args[1].map((tool) => tool.name),
+                    tail: args[0].messages.at(-1)?.content,
+                  });
+                  return measureSdkContext(...args);
+                };
+              }
+              let text: string;
+              try {
+                const response = await post(messagePath, payload, headers);
+                expect(response.status).toBe(200);
+                text = await response.text();
+              } finally {
+                ctx.maxIterations = previousIterations;
+                ctx.testMeasure = previousMeasure;
+              }
               const requests = modelRequests.get(id) ?? [];
               const rounds = simple ? 2 : 6;
               expect(requests.map((request) => request.model)).toEqual(
@@ -133,9 +154,19 @@ defineNativeSuite(
               expect(initialTools).not.toContain(searchTool);
               for (const followup of requests.slice(1)) {
                 const names = followup.tools?.map((tool) => tool.function.name);
-                expect(names).toEqual(
-                  expect.arrayContaining([researchTool, 'get_user_prefs', 'finish_goal']),
-                );
+                if (closing) {
+                  expect(measurements.at(-2)?.tools).toContain(researchTool);
+                  expect(names).toEqual(['finish_goal']);
+                  expect(measurements.at(-1)).toEqual({
+                    tools: ['finish_goal'],
+                    tail: followup.messages.at(-1)?.content,
+                  });
+                  expect(followup.messages.at(-1)?.role).toBe('system');
+                } else {
+                  expect(names).toEqual(
+                    expect.arrayContaining([researchTool, 'get_user_prefs', 'finish_goal']),
+                  );
+                }
                 expect(names).not.toContain('set_user_timezone');
                 expect(names).not.toContain('cancel_reminder');
               }
@@ -238,6 +269,7 @@ defineNativeSuite(
                 body: { url: officialReleaseUrl },
               },
               searchRequest(availabilityQuery),
+              searchRequest(simpleQuery),
               searchRequest(simpleQuery),
               searchRequest(simpleQuery),
               { ...authorizedPost, url: deepSeekEndpoints.fetch, body: { url: simpleSourceUrl } },

@@ -91,10 +91,14 @@ export interface HarnessSessionOperations {
   observeContext?: ((event: ContextStep) => void) | undefined;
   permitsTool?(name: string): Promise<boolean>;
   permitsBatch(names: readonly string[]): Promise<boolean>;
-  measureContext(input: HarnessModelInput): Promise<HarnessContextMeasurement>;
+  measureContext(
+    input: HarnessModelInput,
+    currentInputIndex?: number,
+  ): Promise<HarnessContextMeasurement>;
   startModel(
     input: HarnessModelInput & { model_ref: string },
     accept: AcceptReply<ModelStartReply>,
+    currentInputIndex?: number,
   ): Promise<void>;
   nextModel(modelRef: string, accept: AcceptReply<HarnessModelStep>): Promise<void>;
   emitDelta(delta: string): Promise<{ accepted: true }>;
@@ -473,20 +477,29 @@ export async function createHarnessSession(
     observeContext,
     permitsTool: modelHandlers.permitsTool,
     permitsBatch: modelHandlers.permitsBatch,
-    measureContext: async (input) => {
+    measureContext: async (input, currentInputIndex) => {
       // Validate model input bounds before entering runDirect/DB transactions or row locks.
       const validated = validateModelInput(input);
       return runDirect({ type: 'measure_context' }, () =>
-        modelHandlers.model({ type: 'measure_context', ...validated }),
+        modelHandlers.model(
+          { type: 'measure_context', ...validated },
+          undefined,
+          currentInputIndex,
+        ),
       );
     },
-    startModel: async (input, accept) => {
+    startModel: async (input, accept, currentInputIndex) => {
       const step = attemptState.cumulative.iterations + 1;
       try {
         const validated = validateModelInput(input);
         return await transferDirect(
           { type: 'model' },
-          () => modelHandlers.model({ type: 'model', ...validated }, input.model_ref),
+          () =>
+            modelHandlers.model(
+              { type: 'model', ...validated },
+              input.model_ref,
+              currentInputIndex,
+            ),
           accept,
         );
       } catch (error) {

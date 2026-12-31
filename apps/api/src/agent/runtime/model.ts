@@ -21,6 +21,7 @@ import {
 import { ATTACHMENT_MAX_IMAGES } from '@along/contracts';
 import {
   HarnessContextMeasurementSchema,
+  HARNESS_MAX_MESSAGES,
   HarnessObservationSchema,
   MAX_PARALLEL_READ_CALLS,
   type HarnessContextMeasurement,
@@ -64,6 +65,25 @@ export type ModelStartReply = HarnessModelStep | { type: 'pause_requested' };
 
 export function remainingModelTokens(maxTokens: number, used: number | null, reserve = 0) {
   return used === null ? null : Math.max(0, maxTokens - used - reserve);
+}
+
+// Host memory and follow-up prompts are prefixes. The budget-driven closing
+// instruction is a suffix, so it must not move the frozen image target.
+export function prepareRequest(
+  request: ModelInput | MeasureInput,
+  prefixLength: number,
+  currentInputIndex: number | undefined,
+  inputText: string | undefined,
+) {
+  if (request.messages.length > HARNESS_MAX_MESSAGES)
+    throw new ApplicationError(422, 'HARNESS_CONTEXT_LIMIT', '模型请求超过本轮容量。');
+  if (!request.turnImages?.length) return request;
+  const index = currentInputIndex === undefined ? -1 : currentInputIndex + prefixLength;
+  const message = request.messages[index];
+  if (index < prefixLength || message?.role !== 'user' || message.content !== inputText)
+    throw new ApplicationError(502, 'HARNESS_PROTOCOL_ERROR', '本轮图片与用户输入位置不符。');
+  request.turnImagesMessageIndex = index;
+  return request;
 }
 
 /** Single-step transport handling shares the attempt's accepted usage and delta state. */
@@ -259,11 +279,20 @@ export function createModelHandlers(
       throw stateConflict('model continuation reference conflict');
     return nextModelStep();
   }
-  function model(request: ModelInput, modelRef: string): Promise<ModelStartReply>;
-  function model(request: MeasureInput): Promise<HarnessContextMeasurement>;
+  function model(
+    request: ModelInput,
+    modelRef: string,
+    currentInputIndex?: number,
+  ): Promise<ModelStartReply>;
+  function model(
+    request: MeasureInput,
+    modelRef?: undefined,
+    currentInputIndex?: number,
+  ): Promise<HarnessContextMeasurement>;
   async function model(
     request: ModelInput | MeasureInput,
     modelRef?: string,
+    currentInputIndex?: number,
   ): Promise<ModelStartReply | HarnessContextMeasurement> {
     const admitted = await guarded(async (client) => {
       if (request.type === 'model') {
@@ -497,25 +526,34 @@ export function createModelHandlers(
       )
         ? candidateBrowserImage
         : undefined;
-    const imageIndex =
-      turnImageParts && currentInput
-        ? effective.messages.findLastIndex(
-            (msg) => msg.role === 'user' && msg.content === currentInput.content,
-          )
-        : -1;
-    // Assemble provider options once per measured catalog, then send those exact
-    // options if this request reaches dispatch. Never reuse measurement across calls.
-    const prepareRequest = () => ({
-      ...effective,
-      ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-      parallel_tool_calls: allowsParallelReads(permittedTools.map(({ name }) => name)),
-      ...(turnImageParts ? { turnImages: turnImageParts } : {}),
-      ...(imageIndex === -1 ? {} : { turnImagesMessageIndex: imageIndex }),
-      ...(ephemeralChartPart ? { chartImage: ephemeralChartPart } : {}),
-      ...(ephemeralBrowserPart ? { browserImage: ephemeralBrowserPart } : {}),
-    });
-    let prepared = prepareRequest();
-    const record = (phase: 'measured' | 'dispatched', result: HarnessContextMeasurement) =>
+    const prefixLength = effective.messages.length - request.messages.length;
+    const measure = async () => {
+      const prepared = prepareRequest(
+        {
+          ...effective,
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+          parallel_tool_calls: allowsParallelReads(permittedTools.map(({ name }) => name)),
+          ...(turnImageParts ? { turnImages: turnImageParts } : {}),
+          ...(ephemeralChartPart ? { chartImage: ephemeralChartPart } : {}),
+          ...(ephemeralBrowserPart ? { browserImage: ephemeralBrowserPart } : {}),
+        },
+        prefixLength,
+        currentInputIndex,
+        currentInput?.content,
+      );
+      const measurement = await transport.measure(
+        { ...prepared, type: 'measure_context' },
+        permittedTools,
+        contextPolicy,
+      );
+      record('measured', measurement, prepared);
+      return { prepared, measurement };
+    };
+    const record = (
+      phase: 'measured' | 'dispatched',
+      result: HarnessContextMeasurement,
+      prepared: ModelInput | MeasureInput,
+    ) =>
       observe?.({
         phase,
         messages: prepared.messages.length,
@@ -529,16 +567,7 @@ export function createModelHandlers(
         outputTokens: prepared.max_output_tokens,
         limit: result.limit_reason,
       });
-    const measure = async () => {
-      const result = await transport.measure(
-        { ...prepared, type: 'measure_context' },
-        permittedTools,
-        contextPolicy,
-      );
-      record('measured', result);
-      return result;
-    };
-    let measurement = await measure();
+    let { prepared, measurement } = await measure();
     // Reserve room for the next observation as well as the final model input.
     // Without an input meter, use the Run's observed cost per completed model call.
     const { tokens, iterations } = attemptState.cumulative;
@@ -563,8 +592,7 @@ export function createModelHandlers(
           },
         ],
       };
-      prepared = prepareRequest();
-      measurement = await measure();
+      ({ prepared, measurement } = await measure());
     }
     if (request.type === 'measure_context') {
       return HarnessContextMeasurementSchema.parse(measurement);
@@ -670,7 +698,7 @@ export function createModelHandlers(
         await guarded(async (current) => {
           await verifyDispatchAuthority(current);
           enqueue();
-          record('dispatched', measurement);
+          record('dispatched', measurement, prepared);
         });
       };
       // Establish the model reservation under the same attempt → Run

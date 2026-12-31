@@ -6,6 +6,7 @@ import {
   type HarnessContextMeasurement,
   type HarnessTool,
 } from '../../../platform/harness-contracts';
+import { ApplicationError } from '../../../platform/errors.js';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { LanguageModelV2, LanguageModelV2CallOptions } from '@ai-sdk/provider';
 import type { ModelContextMeasurement, ModelStepTransport } from './model-contract.js';
@@ -55,21 +56,12 @@ export function sdkCallOptionsWithMeta(
   const turnImages = browserImages ? (request.turnImages ?? []) : [];
   const chartImage = browserImages ? request.chartImage : undefined;
   const browserImage = browserImages ? request.browserImage : undefined;
-  let targetUserIndex = -1;
-  if (turnImages.length > 0) {
-    if (
-      request.turnImagesMessageIndex !== undefined &&
-      request.messages[request.turnImagesMessageIndex]?.role === 'user'
-    ) {
-      targetUserIndex = request.turnImagesMessageIndex;
-    } else {
-      for (let i = request.messages.length - 1; i >= 0; i--) {
-        if (request.messages[i]?.role === 'user') {
-          targetUserIndex = i;
-          break;
-        }
-      }
-    }
+  const targetUserIndex = request.turnImagesMessageIndex;
+  if (
+    turnImages.length &&
+    (targetUserIndex === undefined || request.messages[targetUserIndex]?.role !== 'user')
+  ) {
+    throw new ApplicationError(502, 'HARNESS_PROTOCOL_ERROR', '本轮图片缺少有效的用户输入位置。');
   }
   let imageCount = 0;
   let imageBase64Bytes = 0;
