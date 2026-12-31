@@ -33,6 +33,7 @@ import {
 
 export const HARNESS_CONTEXT_PROTOCOL_VERSION = 'harness/v8' as const;
 export const HARNESS_MAX_FRAME_BYTES = 1024 * 1024;
+export const HARNESS_MAX_MESSAGES = 256;
 /** Independent HTTP body limit ONLY for provider requests containing authorized image parts. */
 export const HARNESS_MAX_MULTIMODAL_HTTP_BYTES = 4 * 1024 * 1024;
 // The provider envelope admits up to 64 proposals so oversized batches can
@@ -986,7 +987,7 @@ export type HarnessProtocolVersion = typeof HARNESS_CONTEXT_PROTOCOL_VERSION;
 
 export const HarnessModelInputSchema = z
   .object({
-    messages: z.array(HarnessModelMessageSchema).min(1).max(256),
+    messages: z.array(HarnessModelMessageSchema).min(1).max(HARNESS_MAX_MESSAGES),
     remaining_tokens: safe.nullable(),
     max_output_tokens: positive,
   })

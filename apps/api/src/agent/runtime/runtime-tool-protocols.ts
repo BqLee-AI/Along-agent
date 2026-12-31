@@ -473,6 +473,6 @@ export class RuntimeToolProtocols {
   }
 
   private message(role: 'system' | 'user', content: string) {
-    this.context.protectedMessages.push({ role, content });
+    this.context.appendFeedback({ role, content });
   }
 }

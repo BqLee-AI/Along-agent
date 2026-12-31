@@ -14,6 +14,8 @@ import {
   type RuntimeModelMessage,
 } from '../src/agent/runtime/runtime-context.js';
 import { RuntimeState } from '../src/agent/runtime/runtime-state.js';
+import { forbidden, stateConflict } from '../src/platform/errors.js';
+import { prepareRequest } from '../src/agent/runtime/model.js';
 
 type Operations = ConstructorParameters<typeof RuntimeContext>[0];
 type Options = ConstructorParameters<typeof RuntimeContext>[1];
@@ -127,6 +129,124 @@ test('remeasures the final output and preserves v4 history placement', async () 
   expect(candidate).toBe(candidates[1]);
   expect(candidate.messages).toEqual([system, history, input]);
 });
+
+test('keeps the current input between identical history and feedback through remeasurement and pause rollback', async () => {
+  const positions: (number | undefined)[] = [];
+  const context = fixture(
+    {
+      measureContext: async (_, index) => {
+        positions.push(index);
+        return measurement;
+      },
+    },
+    {
+      historyMessages: [input],
+      protectedMessages: [system, { role: 'user', content: 'attachment metadata' }, input],
+      inputIndex: 2,
+    },
+  );
+  const undo = context.feedbackCheckpoint();
+  context.appendFeedback(input);
+  const candidate = await context.measure(budget, true);
+  expect(candidate.messages).toEqual([
+    system,
+    input,
+    { role: 'user', content: 'attachment metadata' },
+    input,
+    input,
+  ]);
+  expect(positions).toEqual([3, 3]);
+  expect(context.currentInputIndex).toBe(3);
+  undo();
+  expect(context.rebuildMessages()).toEqual(candidate.messages.slice(0, -1));
+});
+
+test('admits 256 logical messages but never sends 257 for measurement', async () => {
+  const counts: number[] = [];
+  const context = fixture(
+    {
+      measureContext: async ({ messages }) => {
+        counts.push(messages.length);
+        return measurement;
+      },
+    },
+    { protectedMessages: [system, input, ...Array(253).fill(system)] },
+  );
+  await context.measure(budget, true);
+  context.appendFeedback(system);
+  await expect(context.measure(budget, true)).rejects.toMatchObject({
+    errorCode: 'HARNESS_CONTEXT_LIMIT',
+  });
+  expect(counts).toEqual([256, 256]);
+});
+
+test('host prefixes shift only the current image; a closing suffix still counts against capacity', () => {
+  const messages = [
+    system,
+    history,
+    input,
+    system,
+    input,
+    input,
+    ...Array<RuntimeModelMessage>(250).fill(system),
+  ];
+  const request = {
+    type: 'model' as const,
+    messages,
+    remaining_tokens: null,
+    max_output_tokens: 32,
+    turnImages: [{ mediaType: 'image/png' as const, data: 'YWJj' }],
+  };
+  expect(prepareRequest({ ...request }, 2, 2, input.content).turnImagesMessageIndex).toBe(4);
+  for (const index of [undefined, 1, 0]) {
+    expect(() =>
+      prepareRequest({ ...request }, 2, index, index === 0 ? 'different' : input.content),
+    ).toThrow(expect.objectContaining({ errorCode: 'HARNESS_PROTOCOL_ERROR' }));
+  }
+  expect(() =>
+    prepareRequest({ ...request, messages: [...messages, system] }, 2, 2, input.content),
+  ).toThrow(expect.objectContaining({ errorCode: 'HARNESS_CONTEXT_LIMIT' }));
+});
+
+test('projects a seen tool pair when a host prefix makes 257 messages', async () => {
+  const oldRead = read(oldId, 'older text');
+  const context = fixture(
+    {
+      measureContext: async (candidate) => {
+        prepareRequest(
+          { ...candidate, type: 'measure_context', messages: [system, ...candidate.messages] },
+          1,
+          undefined,
+          undefined,
+        );
+        return measurement;
+      },
+      readContextSource: async (_, accept) => accept(projected(oldId)),
+    },
+    { protectedMessages: [system, input, ...Array<RuntimeModelMessage>(251).fill(system)] },
+  );
+  context.append(oldRead, toolPair('old', oldRead));
+  context.markSeen();
+  const candidate = await context.measure(budget, true);
+  expect(candidate.messages).toHaveLength(255);
+  expect(candidate.messages.at(-1)?.content).toContain(oldId);
+  expect(context.units[0]?.projected).toBe(true);
+});
+
+test.each([forbidden(), stateConflict('changed')])(
+  'does not retry authority errors as capacity failures: %s',
+  async (error) => {
+    const context = fixture({
+      measureContext: async () => {
+        throw error;
+      },
+    });
+    context.append(read(oldId, 'private'));
+    context.markSeen();
+    await expect(context.measure(budget, true)).rejects.toBe(error);
+    expect(context.units[0]?.projected).toBe(false);
+  },
+);
 
 test('projects the oldest seen pair under full-request pressure and keeps the new pair intact', async () => {
   const requests: string[] = [];

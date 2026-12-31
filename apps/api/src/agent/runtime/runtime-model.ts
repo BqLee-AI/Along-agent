@@ -82,10 +82,11 @@ export async function readRuntimeModel(
   budget: RuntimeBudget,
   candidate: ModelCandidate,
   markSeen: () => void,
+  currentInputIndex: number | undefined,
 ): Promise<Reply> {
   const modelRef = `model/${budget.iterations + 1}`;
   let step = await captureRuntimeReply<HarnessModelStep | { type: 'pause_requested' }>((accept) =>
-    ops.startModel({ ...candidate, model_ref: modelRef }, accept),
+    ops.startModel({ ...candidate, model_ref: modelRef }, accept, currentInputIndex),
   );
   if (step.type === 'pause_requested') return step;
   budget.iterations++;

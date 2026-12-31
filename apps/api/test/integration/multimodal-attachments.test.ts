@@ -610,6 +610,15 @@ maybe('PG16 multimodal attachments & controlled office parsing (#399 Phase 1)', 
     expect(modelRequests).toHaveLength(1);
     const turn1Payload = JSON.stringify(modelRequests[0]);
     expect(turn1Payload).toContain('data:image/png;base64,');
+    expect(modelRequests[0]?.messages).toContainEqual(
+      expect.objectContaining({
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Describe this PNG image' },
+          expect.objectContaining({ type: 'image_url' }),
+        ],
+      }),
+    );
 
     // Assert ZERO base64 in messages, message_attachments, agent_runs.r3_context, run_checkpoints!
     const rawB64Prefix = pngBytes.toString('base64').slice(0, 24);

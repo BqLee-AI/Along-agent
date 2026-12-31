@@ -1039,6 +1039,18 @@ describe('multimodal SDK metering (1 MiB text vs 4 MiB multimodal HTTP) & exact 
       turnImages,
       turnImagesMessageIndex: 0,
     };
+    const { turnImagesMessageIndex: index, ...unbound } = req;
+    const duplicate = {
+      ...unbound,
+      messages: [{ role: 'system' as const, content: 'rules' }, ...req.messages, ...req.messages],
+    };
+    for (const invalid of [duplicate, { ...duplicate, turnImagesMessageIndex: index }]) {
+      await expect(
+        serializeSdkRequestWithMeta('vision-test', invalid, [], true),
+      ).rejects.toMatchObject({
+        errorCode: 'HARNESS_PROTOCOL_ERROR',
+      });
+    }
     const serialized = await serializeSdkRequestWithMeta('vision-test', req, [], true);
     const mmOk = await measureSdkContext(req, [], policy, meter, true);
     expect(mmOk.wire_bytes).toBeLessThan(4096);

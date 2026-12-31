@@ -57,7 +57,7 @@ export async function executeRuntimeLoop(
   const { accepted } = tools;
   const bootstrapFailure = tools.restoreHistory(start.trusted_context?.continuation ?? null);
   const message = (role: 'system' | 'assistant', content: string) => {
-    context.protectedMessages.push({ role, content });
+    context.appendFeedback({ role, content });
   };
   const finish = async (code: string) => {
     await ops.finish({
@@ -89,10 +89,7 @@ export async function executeRuntimeLoop(
   };
   const pausePoint = async (beforePause?: () => void) => {
     if (!(await ops.pauseProbe()).pending) return false;
-    const prevProtectedCount = context.protectedMessages.length;
-    const reset = () => {
-      context.protectedMessages.length = prevProtectedCount;
-    };
+    const reset = context.feedbackCheckpoint();
     beforePause?.();
     const { paused } = await persistSnapshot(
       (snapshot) => ops.pausePoint({ context: snapshot }),
@@ -133,7 +130,13 @@ export async function executeRuntimeLoop(
         throw error;
       }
       if (await pausePoint()) return;
-      const result = await readRuntimeModel(ops, budget, candidate, () => context.markSeen());
+      const result = await readRuntimeModel(
+        ops,
+        budget,
+        candidate,
+        () => context.markSeen(),
+        context.currentInputIndex,
+      );
       if (result.type === 'pause_requested') continue;
       if (result.type === 'failed') return finish(result.error.code);
       model = result.reply.message;
@@ -201,7 +204,7 @@ export async function executeRuntimeLoop(
           : invalidGoal;
       if (feedback.accepted) return;
       if (!correction) state.closingGoal = true;
-      context.protectedMessages.push(
+      context.appendFeedback(
         { role: 'assistant', content: content ?? '', tool_calls },
         { role: 'tool', tool_call_id: call.id, content: JSON.stringify(feedback) },
       );
