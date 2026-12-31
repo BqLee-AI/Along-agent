@@ -1,6 +1,7 @@
 import { GoalResultSchema } from '@along/contracts';
 import type { HarnessR3ContextStart, HarnessR3Snapshot } from '../../platform/harness-contracts';
 import { ApplicationError } from '../../platform/errors.js';
+import { rejection } from '../execution/context-diagnostics.js';
 import type { RunToolPolicyContext } from '../tools/contracts.js';
 import {
   hasMemoryWriteDirective,
@@ -120,8 +121,17 @@ export async function executeRuntimeLoop(
     if (await pausePoint()) return;
     let model = state.pendingModel;
     if (!model) {
-      if (!budget.canStartModel) return finish('BUDGET_EXCEEDED');
-      const candidate = await context.measure(budget, true);
+      if (!budget.canStartModel) {
+        ops.observeContext?.({ phase: 'rejected', reason: 'budget' });
+        return finish('BUDGET_EXCEEDED');
+      }
+      let candidate;
+      try {
+        candidate = await context.measure(budget, true);
+      } catch (error) {
+        if (error instanceof ApplicationError) ops.observeContext?.(rejection(error.errorCode));
+        throw error;
+      }
       if (await pausePoint()) return;
       const result = await readRuntimeModel(ops, budget, candidate, () => context.markSeen());
       if (result.type === 'pause_requested') continue;

@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import type { ContextObserver } from './context-diagnostics.js';
 import type { ThreadEvent } from '@along/stream-protocol';
 import type {
   RunContext as RunFacts,
@@ -47,6 +48,7 @@ export interface RunContext extends Omit<RunFacts, 'ownership'>, RunToolPolicyCo
 }
 
 export interface ConversationDeps {
+  onContextDiagnostic?: ContextObserver;
   pool: Pool | null;
   timeContext: TimeContext;
   proactiveService?: Pick<ProactiveService, 'isMatterConversation'> | undefined;

@@ -5,14 +5,298 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { configureWorkspaceRegistry } from '../../src/features/workspaces/public.js';
+import { measureSdkContext } from '../../src/features/model-providers/public.js';
+import { createMemoryService } from '../../src/features/memory/public.js';
+import {
+  HarnessR3ContextSchema,
+  type HarnessModelMessage,
+} from '../../src/platform/harness-contracts.js';
 import type { ThreadEvent } from '@along/stream-protocol';
 import { frames, started, pending } from '../helpers/harness-consumer.js';
-import { defineNativeSuite, learnCases, parseR3Visible, Run } from './harness-native-helpers.js';
+import {
+  continuityAnswers,
+  defineNativeSuite,
+  learnCases,
+  parseR3Envelope,
+  parseR3Visible,
+  type R3EnvelopeMessage,
+  Run,
+} from './harness-native-helpers.js';
+
+type BaselineKind = keyof typeof continuityAnswers;
+
+function correctionStages(messages: readonly HarnessModelMessage[]) {
+  return messages.flatMap((message) => {
+    if (message.role === 'assistant' && 'tool_calls' in message)
+      return message.tool_calls.map((call) =>
+        call.function.name === 'get_user_prefs' ? 'read-call' : 'finish-call',
+      );
+    if (message.role === 'tool') {
+      const { code } = JSON.parse(message.content) as { code?: string };
+      return [code === 'INVALID_GOAL_RESULT' ? 'finish-rejection' : 'read-result'];
+    }
+    if (
+      message.role === 'system' &&
+      message.content.startsWith('Correct only the structured result')
+    )
+      return ['guidance'];
+    return [];
+  });
+}
 
 defineNativeSuite(
   'production native Learn MCP, R3 context, approvals, and stop boundaries',
   (ctx) => {
     const { modelCalls, modelRequests, hold, actor, post, view, input } = ctx;
+
+    async function baselineTurn(
+      conversationId: string,
+      headers: Record<string, string>,
+      kind: BaselineKind,
+      text: string,
+      requestCount: number,
+      history: R3EnvelopeMessage[] = [],
+    ) {
+      const id = randomUUID();
+      const body = { ...input(conversationId, id, kind), raw_text: text };
+      const bytes: number[] = [];
+      const scansBefore = ctx.historyScans;
+      ctx.baseline = { id, kind, bytes };
+      const candidates: { messages: readonly HarnessModelMessage[]; bytes: number }[] = [];
+      const sqlBefore = ctx.baselineSqlQueries;
+      const previousMeasure = ctx.testMeasure;
+      ctx.testMeasure = async (...args) => {
+        const measurement = await measureSdkContext(...args);
+        candidates.push({ messages: args[0].messages, bytes: measurement.http_bytes });
+        return measurement;
+      };
+      let events: ThreadEvent[];
+      try {
+        const response = await post('/api/v1/conversations/messages', body, headers);
+        expect(response.status).toBe(200);
+        events = frames(await response.text());
+      } finally {
+        ctx.testMeasure = previousMeasure;
+        ctx.baseline = undefined;
+      }
+      const sqlRoundTrips = ctx.baselineSqlQueries - sqlBefore;
+      const terminal = events.at(-1);
+      if (terminal?.type !== 'thread.completed' || !('goal_result' in terminal.payload))
+        throw new Error(`expected a completed delegation, got ${terminal?.type}`);
+      const usage = terminal.payload.usage;
+      expect(terminal.payload.goal_result.answer).toBe(continuityAnswers[kind]);
+      expect(usage).toEqual({ iterations: requestCount, tokens: 5 * requestCount });
+
+      const { run_id: runId } = started(events);
+      const requests = modelRequests.get(id) ?? [];
+      // Diagnostics off: one capacity aggregate and one uncovered-history read,
+      // even across several model steps; no extra provider request for measurement.
+      expect(ctx.historyScans - scansBefore).toBe(2);
+      expect(requests).toHaveLength(requestCount);
+      expect(bytes).toHaveLength(requestCount);
+      const { rows } = await ctx.database.pool.query<{
+        status: string;
+        r3_context: unknown;
+        input_id: string;
+        input_role: string;
+        input_content: string;
+        reply_id: string;
+        reply_role: string;
+        reply_content: string;
+        source_run_id: string | null;
+      }>(
+        `SELECT r.status, r.r3_context, i.id AS input_id, i.role AS input_role,
+                i.content AS input_content, a.id AS reply_id, a.role AS reply_role,
+                a.content AS reply_content, a.source_run_id
+         FROM agent_runs r
+         JOIN messages i ON i.id=r.input_message_id
+         JOIN messages a ON a.reply_run_id=r.id OR a.source_run_id=r.id
+         WHERE r.id=$1 AND r.conversation_id=$2`,
+        [runId, conversationId],
+      );
+      expect(rows).toHaveLength(1);
+      const stored = rows[0]!;
+      expect(stored).toMatchObject({
+        status: 'done',
+        input_role: 'user',
+        input_content: body.raw_text,
+        reply_role: 'assistant',
+        reply_content: continuityAnswers[kind],
+        source_run_id: kind === 'baselineMemory' ? runId : null,
+      });
+      const frozen = HarnessR3ContextSchema.parse(stored.r3_context);
+      expect(frozen).toEqual({
+        manifest: { message_ids: history.map(({ message_id }) => message_id) },
+        summary: null,
+        messages: history,
+        input: { type: 'user', message_id: stored.input_id, content: body.raw_text },
+      });
+      const rawInput = { role: 'user', content: body.raw_text } as const;
+      const stages = requests.map(({ messages }, index) => {
+        const { tail, ...envelope } = parseR3Envelope(messages);
+        expect(envelope).toEqual({ summary: frozen.summary, messages: frozen.messages });
+        expect(tail[0]).toEqual(rawInput);
+        expect(
+          tail.filter(({ role, content }) => role === 'user' && content === body.raw_text),
+        ).toEqual([rawInput]);
+        const stages = correctionStages(messages);
+        expect(candidates).toContainEqual({ messages, bytes: bytes[index]! });
+        return stages;
+      });
+
+      if (process.env.ALONG_TEST_CONTEXT_BASELINE === '1') {
+        console.info(
+          'context baseline',
+          JSON.stringify({
+            kind,
+            sqlRoundTrips,
+            bytes,
+            modelRequests: requests.length,
+            usage,
+            stages,
+          }),
+        );
+      }
+      const persisted: R3EnvelopeMessage[] = [
+        { message_id: stored.input_id, role: 'user', content: stored.input_content },
+        { message_id: stored.reply_id, role: 'assistant', content: stored.reply_content },
+      ];
+      return { persisted, runId, requests, stages };
+    }
+
+    it('baselines ordinary two-turn continuity from stored reply to the next SDK request', async () => {
+      const { headers, conversationId } = await actor();
+      const first = await baselineTurn(
+        conversationId,
+        headers,
+        'baselineList',
+        '给三个发布选项。',
+        1,
+      );
+      const second = await baselineTurn(
+        conversationId,
+        headers,
+        'baselineFollowup',
+        '第二个怎么做？',
+        1,
+        first.persisted,
+      );
+      for (const { requests } of [first, second]) {
+        expect(parseR3Envelope(requests[0]!.messages).tail).toHaveLength(1);
+      }
+    });
+
+    it('baselines memory isolation at the next freeze, before SDK assembly', async () => {
+      const { session, headers, conversationId } = await actor();
+      const pool = ctx.database.pool;
+      const { rows } = await pool.query('SELECT id FROM model_providers WHERE owner_id=$1', [
+        session.userId,
+      ]);
+      const { account } = createMemoryService({ pool });
+      await account.saveSettings(session.userId, {
+        expectedRevision: 0,
+        chat: false,
+        office: false,
+        model: { provider_id: rows[0].id, model_id: 'fixture-transport-only' },
+      });
+      const summary = '演示时用青绿色图表对照两个版本。';
+      await account.create(session.userId, randomUUID(), {
+        category: 'preference',
+        title: '客户演示',
+        scope: '客户演示',
+        summary,
+      });
+      const first = await baselineTurn(
+        conversationId,
+        headers,
+        'baselineMemory',
+        '客户演示怎么开头？',
+        1,
+      );
+      expect(JSON.stringify(first.requests[0]!.messages)).toContain(summary);
+      const second = await baselineTurn(
+        conversationId,
+        headers,
+        'baselinePrivateFollowup',
+        '第二个怎么做？',
+        1,
+        [first.persisted[0]!],
+      );
+      expect(JSON.stringify(second.requests[0]!.messages)).not.toContain(
+        continuityAnswers.baselineMemory,
+      );
+    });
+    it('baselines a real tool result and structured-result correction in the next SDK request', async () => {
+      const { headers, conversationId } = await actor();
+      const { requests, runId, stages } = await baselineTurn(
+        conversationId,
+        headers,
+        'baselineCorrection',
+        '用我的时区解释时间，不做变更。',
+        3,
+      );
+      const [, afterRead, afterRejection] = requests;
+      const { rows } = await ctx.database.pool.query<{
+        invocation_id: string;
+        tool_id: string;
+        state: string;
+      }>('SELECT invocation_id, tool_id, state FROM tool_invocations WHERE run_id=$1', [runId]);
+      expect(rows).toEqual([
+        { invocation_id: expect.any(String), tool_id: 'get_user_prefs', state: 'completed' },
+      ]);
+      expect(stages[0]).toEqual([]);
+      expect(stages[1]).toEqual(['read-call', 'read-result']);
+      for (const request of [afterRead!, afterRejection!]) {
+        const calls = request.messages.flatMap((message) =>
+          'tool_calls' in message ? message.tool_calls : [],
+        );
+        expect(calls).toContainEqual({
+          id: 'continuity-1',
+          type: 'function',
+          function: { name: 'get_user_prefs', arguments: '{}' },
+        });
+        const result = request.messages.find(
+          (message) => message.role === 'tool' && message.tool_call_id === 'continuity-1',
+        );
+        expect(result && JSON.parse(result.content)).toMatchObject({
+          invocation_id: rows[0]!.invocation_id,
+          tool_id: 'get_user_prefs',
+          result: { status: 'ok', result: { kind: 'prefs', timezone_id: 'Europe/London' } },
+        });
+      }
+      expect(
+        afterRejection!.messages.flatMap((message) =>
+          'tool_calls' in message ? message.tool_calls : [],
+        ),
+      ).toContainEqual({
+        id: 'continuity-2',
+        type: 'function',
+        function: { name: 'finish_goal', arguments: '{}' },
+      });
+      const correction = afterRejection!.messages.find(
+        (message) => message.role === 'tool' && message.tool_call_id === 'continuity-2',
+      );
+      expect(correction && JSON.parse(correction.content)).toMatchObject({
+        accepted: false,
+        code: 'INVALID_GOAL_RESULT',
+      });
+
+      // Report the relative order of the two groups, not a snapshot of today's
+      // renderer: feedback currently moves before the read, but a later fix may
+      // legitimately put the read first. Each call must precede its own result.
+      const finalStages = stages[2]!;
+      expect([...finalStages].sort()).toEqual([
+        'finish-call',
+        'finish-rejection',
+        'guidance',
+        'read-call',
+        'read-result',
+      ]);
+      expect(finalStages.indexOf('read-call')).toBeLessThan(finalStages.indexOf('read-result'));
+      expect(finalStages.indexOf('finish-call')).toBeLessThan(
+        finalStages.indexOf('finish-rejection'),
+      );
+    });
 
     for (const scenario of learnCases) {
       it(`isolates the Microsoft Learn query and lets the native model handle ${scenario.code}`, async () => {

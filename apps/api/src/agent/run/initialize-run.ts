@@ -33,6 +33,7 @@ export async function initializeRun(
     leaseToken?: string;
     selected: ResolvedSelection;
     modelContextPolicy: ContextPolicy;
+    onRestrictedCount?: (count: number) => void;
     freezeHistory?: 'chat' | { channelKind: string; bindingId: string; authEnabledAt: string };
   },
 ) {
@@ -42,7 +43,7 @@ export async function initializeRun(
   const binding = { ownerId, runId, conversationId, userMessageId: inputMessageId };
   const r3Context =
     freezeHistory === 'chat'
-      ? await freezeR3Context(client, binding)
+      ? await freezeR3Context(client, binding, options.onRestrictedCount)
       : freezeHistory
         ? await freezeImR3Context(client, { ...binding, ...freezeHistory })
         : undefined;

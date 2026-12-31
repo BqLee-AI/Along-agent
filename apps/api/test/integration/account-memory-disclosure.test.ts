@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { ContextDiagnostic } from '../../src/agent/execution/context-diagnostics.js';
 import { createRunDriver } from '../../src/agent/execution/driver/driver.js';
 import { startConversationRun } from '../../src/agent/run/admit-message.js';
 import { getRunView } from '../../src/agent/run/public.js';
@@ -108,9 +109,14 @@ const nextAnswer = '可以先问听众最关心什么。';
               };
             },
           });
+          const diagnostics: ContextDiagnostic[] = [];
           const deps = {
             pool: db.pool,
             runDriver: driver,
+            onContextDiagnostic: (event: ContextDiagnostic) => {
+              diagnostics.push(event);
+              if (delivery === 'inline') throw new Error('diagnostics unavailable');
+            },
             timeContext: loadTimeContext('fixture-v1'),
             modelTransport,
             harness: {
@@ -222,16 +228,39 @@ const nextAnswer = '可以先问听众最关心什么。';
             if (revocation === 'source') expect(display).not.toContain(privateAnswer);
             else expect(display).toContain(privateAnswer);
           }
-          const next = await streamRun(
-            deps,
-            await ask('再给一条客户演示建议。', randomUUID()),
-            actor,
-            randomUUID(),
-          );
+          const followup = await ask('再给一条客户演示建议。', randomUUID());
+          const next = await streamRun(deps, followup, actor, randomUUID());
           expect(await next.text()).toContain(nextAnswer);
           expect(sent[1]?.messages).toContain(question);
           expect(sent[1]?.messages).not.toContain(memoryText);
           expect(sent[1]?.messages).not.toContain(privateAnswer);
+          const freezes = diagnostics.filter((e) => e.phase === 'frozen');
+          expect(freezes).toMatchObject([
+            { runId: run.runId, restricted: 0, summarized: 0 },
+            { restricted: 1, summarized: 0 },
+          ]);
+          const dispatches = diagnostics.filter((e) => e.phase === 'dispatched');
+          expect(dispatches.map((e) => e.runId)).toEqual(freezes.map((e) => e.runId));
+          expect(dispatches.map((e) => e.memory)).toEqual([true, false]);
+          for (const event of dispatches) {
+            const measured = diagnostics.filter(
+              (e) => e.runId === event.runId && e.phase === 'measured',
+            );
+            expect(measured.length).toBeGreaterThan(1);
+            expect(measured.at(-1)).toMatchObject({
+              step: event.step,
+              attemptId: event.attemptId,
+              messages: event.messages,
+              httpBytes: event.httpBytes,
+              tools: event.tools,
+            });
+          }
+          expect(diagnostics.filter((e) => e.phase === 'usage').map((e) => e.tokens)).toEqual([
+            30, 30,
+          ]);
+          const trace = JSON.stringify(diagnostics);
+          for (const body of [question, memoryText, privateAnswer, nextAnswer, '客户演示'])
+            expect(trace).not.toContain(body);
         } finally {
           try {
             await cancelReader?.();
